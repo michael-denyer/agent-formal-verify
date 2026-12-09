@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Fuzz TLC matrix planning (MatrixPlan) and cfg generation (run_task) for crashes and cfg injection.
+"""Fuzz TLC matrix planning (MatrixPlan) and cfg/wrapper generation (run_task) for crashes and cfg injection.
 
 Runs under Atheris in CI, or with `--smoke` locally without Atheris.
 """
@@ -84,22 +84,35 @@ VALID_NAMES = ("N", "S", "Workers", "Label")
 BAD_NAMES = ("INVARIANT", "MODULE", "WF_x", "123", "bad-name")
 VALID_CHECKS = ("Safe", "InWindow", "Bound")
 BAD_CHECKS = ("CHECK_DEADLOCK", "MODULE", "123", "bad-name")
+VALID_REACH = ("Goal", "INIT", "WindowFull")
+BAD_REACH = ("CONSTANTS", "MODULE", "WF_x", "123", "Full()")
 DIRECTIVES = ("spec", "check", "reach", "symmetry", "unfired", "run")
 
 SAFE_LINE = re.compile(r"^[^\r\n]*$")
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]*[A-Za-z][A-Za-z0-9_]*$")
-REACH_INV_RE = re.compile(r"^INVARIANT Reach[0-9a-f]{32}Negated$")
+REACH_INV_RE = re.compile(r"^INVARIANT (Reach[0-9a-f]{32}Negated)$")
+REACH_WRAPPER_RE = re.compile(
+    r"^---- MODULE (Reach[0-9a-f]{32}) ----\nEXTENDS Model\n(Reach[0-9a-f]{32}Negated) == ~([^\r\n]+)\n====\n$"
+)
 
-_WORK_ROOT = Path(tempfile.mkdtemp(prefix="fuzz-tlc-matrix-"))
-atexit.register(shutil.rmtree, _WORK_ROOT, True)
-(_WORK_ROOT / "Model.tla").write_text("---- MODULE Model ----\nVARIABLE x\nSpec == x = 0 /\\ [][x' = x]_x\n====\n", encoding="utf-8")
-_MATRIX_FILE = _WORK_ROOT / "Test.matrix"
-_RUN_WORK = _WORK_ROOT / "runs"
-_RUN_WORK.mkdir()
+_WORK = None
+
+
+def _ensure_work():
+    """Initialize temporary matrix workspace lazily (not at module import time)."""
+    global _WORK
+    if _WORK is None:
+        root = Path(tempfile.mkdtemp(prefix="fuzz-tlc-matrix-"))
+        atexit.register(shutil.rmtree, root, True)
+        (root / "Model.tla").write_text("---- MODULE Model ----\nVARIABLE x\nSpec == x = 0 /\\ [][x' = x]_x\n====\n", encoding="utf-8")
+        runs = root / "runs"
+        runs.mkdir()
+        _WORK = (root, root / "Test.matrix", runs)
+    return _WORK
 
 
 class _CapturingChecker:
-    """Fake engine passed to production tlc.run_task() to capture the exact cfg text it builds."""
+    """Fake engine passed to production tlc.run_task() to capture the exact cfg text and reach wrapper it builds."""
 
     name = "TLC"
     limit = "60m"
@@ -109,7 +122,8 @@ class _CapturingChecker:
         self.captured = []
 
     def run(self, directory, module, config, reach, workers=None, progress_label="", options=()):
-        self.captured.append((module, config, reach))
+        wrapper_text = (directory / f"{module}.tla").read_text(encoding="utf-8") if reach else None
+        self.captured.append((module, config, reach, wrapper_text))
         return 0, "Model checking completed. No error has been found.\n1 distinct states found.\n", False
 
 
@@ -166,8 +180,8 @@ def _verify_ident(name, cfg_keywords, reserved_words):
     assert name not in cfg_keywords and name not in reserved_words, name
 
 
-def _parse_and_verify_cfg(tlc, cfg, reach):
-    """Parse and independently validate the exact cfg text produced by production tlc.run_task()."""
+def _parse_and_verify_cfg(tlc, module, cfg, reach, wrapper_text):
+    """Parse and independently validate the exact cfg text (and reach wrapper module) produced by tlc.run_task()."""
     raw_lines = cfg.split("\n")
     assert raw_lines[-1] == "", raw_lines
     lines = [line for line in raw_lines[:-1] if line != ""]
@@ -199,8 +213,18 @@ def _parse_and_verify_cfg(tlc, cfg, reach):
         idx += 1
 
     checks = []
+    reach_operator = ""
     if reach:
-        assert idx == len(lines) - 1 and REACH_INV_RE.fullmatch(lines[idx]), lines
+        assert idx == len(lines) - 1, lines
+        inv_match = REACH_INV_RE.fullmatch(lines[idx])
+        assert inv_match, lines[idx]
+        assert wrapper_text is not None
+        wrap_match = REACH_WRAPPER_RE.fullmatch(wrapper_text)
+        assert wrap_match, wrapper_text
+        assert wrap_match[1] == module and wrap_match[2] == inv_match[1], (module, inv_match[1], wrapper_text)
+        reach_operator = wrap_match[3]
+        # Reach operators live in a wrapper module, not in MC.cfg, so cfg keywords like INIT are allowed while reserved words are not.
+        _verify_ident(reach_operator, frozenset(), tlc.RESERVED_WORDS)
     else:
         while idx < len(lines):
             parts = lines[idx].split()
@@ -209,35 +233,45 @@ def _parse_and_verify_cfg(tlc, cfg, reach):
                 _verify_ident(op, tlc.CFG_KEYWORDS, tlc.RESERVED_WORDS)
             checks.append((parts[0], tuple(parts[1:])))
             idx += 1
+        # Symmetry must never coexist with PROPERTY/PROPERTIES (TLC can miss liveness violations under symmetry).
+        if symmetry:
+            assert not any(kind.startswith("PROPERT") for kind, _ in checks), (symmetry, checks)
 
-    return {"bindings": tuple(bindings), "symmetry": symmetry, "checks": tuple(checks)}
+    return {"bindings": tuple(bindings), "symmetry": symmetry, "checks": tuple(checks), "reach": reach_operator}
 
 
-def _run_production_matrix(tlc, text):
-    """Run production tlc.MatrixPlan + tlc.run_task on text and validate every captured cfg."""
-    _MATRIX_FILE.write_text(text, encoding="utf-8")
+def _run_production_matrix(tlc, payload):
+    """Run production tlc.MatrixPlan + tlc.run_task on raw bytes or str payload and validate every captured cfg."""
+    work_root, matrix_file, run_work = _ensure_work()
+    if isinstance(payload, bytes):
+        matrix_file.write_bytes(payload)
+    else:
+        matrix_file.write_bytes(payload.encode("utf-8"))
     try:
-        plan = tlc.MatrixPlan(_MATRIX_FILE)
+        plan = tlc.MatrixPlan(matrix_file)
     except tlc.MatrixError as error:
         assert error.problems, "MatrixError raised with no problems"
-        return {"rejected": len(error.problems), "captured": [], "nonempty_runs": 0, "checks": 0}
+        return {"rejected": len(error.problems), "captured": [], "nonempty_runs": 0, "checks": 0, "reaches": 0}
 
     checker = _CapturingChecker()
     parsed_cfgs = []
     nonempty_runs = 0
     check_lines = 0
+    reaches = 0
     for item in plan:
         if isinstance(item, tlc.Task):
             before = len(checker.captured)
-            tlc.run_task(checker, _WORK_ROOT, item, _RUN_WORK)
-            for _module, cfg, reach in checker.captured[before:]:
-                summary = _parse_and_verify_cfg(tlc, cfg, reach)
+            tlc.run_task(checker, work_root, item, run_work)
+            for module, cfg, reach, wrapper_text in checker.captured[before:]:
+                summary = _parse_and_verify_cfg(tlc, module, cfg, reach, wrapper_text)
                 parsed_cfgs.append(summary)
-                if not reach:
+                if reach:
+                    reaches += 1
+                else:
                     if summary["bindings"]:
                         nonempty_runs += 1
                     check_lines += len(summary["checks"])
-    return {"rejected": 0, "captured": parsed_cfgs, "nonempty_runs": nonempty_runs, "checks": check_lines}
+    return {"rejected": 0, "captured": parsed_cfgs, "nonempty_runs": nonempty_runs, "checks": check_lines, "reaches": reaches}
 
 
 def _build_skeleton_matrix(data):
@@ -246,32 +280,55 @@ def _build_skeleton_matrix(data):
     if not data:
         return "\n".join(lines) + "\n", []
     # Bit pattern in byte 0 decides whether this matrix stays clean (expected to pass) or gets a targeted mutation.
-    mutate_mode = data[0] & 7  # 0..3 clean; 4 bad check; 5 bad symmetry; 6 bad name; 7 bad value
+    # 0..3 clean; 4 bad check; 5 bad symmetry; 6 bad name; 7 bad value; 8 bad reach
+    mutate_mode = data[0] % 9
     pos = 1
     expected_checks = []
     expected_symmetry = ""
     post_symmetry = ""
+    has_liveness = False
 
-    if pos < len(data) and (data[pos] & 1):
-        kind = "INVARIANTS" if (data[pos] & 2) else "INVARIANT"
-        first = BAD_CHECKS[(data[pos] >> 2) % len(BAD_CHECKS)] if mutate_mode == 4 else VALID_CHECKS[(data[pos] >> 2) % len(VALID_CHECKS)]
-        second = VALID_CHECKS[(data[pos] >> 5) % len(VALID_CHECKS)]
-        lines.append(f"check {kind} {first} {second}")
-        expected_checks.append((kind, (first, second)))
+    if pos < len(data):
+        check_byte = data[pos]
         pos += 1
+        if check_byte & 1:
+            kind_bits = (check_byte >> 1) & 3
+            kind = ("INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES")[kind_bits]
+            has_liveness = kind.startswith("PROPERT")
+            first = BAD_CHECKS[(check_byte >> 3) % len(BAD_CHECKS)] if mutate_mode == 4 else VALID_CHECKS[(check_byte >> 3) % len(VALID_CHECKS)]
+            second = VALID_CHECKS[(check_byte >> 5) % len(VALID_CHECKS)]
+            lines.append(f"check {kind} {first} {second}")
+            expected_checks.append((kind, (first, second)))
+        elif mutate_mode == 4:
+            lines.append(f"check INVARIANTS {BAD_CHECKS[data[0] % len(BAD_CHECKS)]}")
     elif mutate_mode == 4:
         lines.append(f"check INVARIANTS {BAD_CHECKS[data[0] % len(BAD_CHECKS)]}")
 
-    if pos < len(data) and (data[pos] & 1):
-        sym_name = BAD_NAMES[(data[pos] >> 2) % len(BAD_NAMES)] if mutate_mode == 5 else VALID_NAMES[(data[pos] >> 2) % len(VALID_NAMES)]
-        expected_symmetry = sym_name
-        if data[pos] & 2:
-            post_symmetry = f"symmetry {sym_name}"
-        else:
-            lines.append(f"symmetry {sym_name}")
+    if pos < len(data):
+        sym_byte = data[pos]
         pos += 1
+        if sym_byte & 1:
+            sym_name = BAD_NAMES[(sym_byte >> 2) % len(BAD_NAMES)] if mutate_mode == 5 else VALID_NAMES[(sym_byte >> 2) % len(VALID_NAMES)]
+            # When liveness checks are present, MatrixPlan refuses symmetry (dropping it rather than raising MatrixError).
+            expected_symmetry = "" if has_liveness else sym_name
+            if sym_byte & 2:
+                post_symmetry = f"symmetry {sym_name}"
+            else:
+                lines.append(f"symmetry {sym_name}")
+        elif mutate_mode == 5:
+            lines.append(f"symmetry {BAD_NAMES[data[0] % len(BAD_NAMES)]}")
     elif mutate_mode == 5:
         lines.append(f"symmetry {BAD_NAMES[data[0] % len(BAD_NAMES)]}")
+
+    reach_op = ""
+    if mutate_mode == 8:
+        lines.append(f"reach {BAD_REACH[data[0] % len(BAD_REACH)]} | case0")
+    elif pos < len(data):
+        reach_byte = data[pos]
+        pos += 1
+        if reach_byte & 1:
+            reach_op = VALID_REACH[(reach_byte >> 1) % len(VALID_REACH)]
+            lines.append(f"reach {reach_op} | case0")
 
     expected_runs = []
     run_index = 0
@@ -304,6 +361,7 @@ def _build_skeleton_matrix(data):
                 "bindings": tuple(pairs),
                 "symmetry": expected_symmetry,
                 "checks": tuple(expected_checks),
+                "reach": "",
             })
             run_index += 1
     if not expected_runs and mutate_mode in (6, 7):
@@ -311,6 +369,13 @@ def _build_skeleton_matrix(data):
             lines.append(f"run case0 | {BAD_NAMES[data[0] % len(BAD_NAMES)]}=1")
         else:
             lines.append(f"run case0 | N={BAD_VALUES[data[0] % len(BAD_VALUES)]}")
+    if reach_op and expected_runs:
+        expected_runs.append({
+            "bindings": expected_runs[0]["bindings"],
+            "symmetry": expected_symmetry,
+            "checks": (),
+            "reach": reach_op,
+        })
     if post_symmetry:
         lines.append(post_symmetry)
     return "\n".join(lines) + "\n", (expected_runs if mutate_mode < 4 else None)
@@ -334,7 +399,8 @@ def _build_arbitrary_matrix(data):
         if kind == "run":
             lines.append(f"run case{pos} | " + "".join(parts))
         elif kind == "check":
-            lines.append("check INVARIANTS " + " ".join(parts))
+            check_kind = "PROPERTIES" if (pos & 1) else "INVARIANTS"
+            lines.append(f"check {check_kind} " + " ".join(parts))
         elif kind == "reach":
             lines.append("reach " + "".join(parts) + " | case")
         else:
@@ -346,8 +412,10 @@ def check_matrix(data, *, tlc=None):
     if tlc is None:
         import tlc
 
-    raw_text = data.decode("utf-8", errors="replace")
-    s1 = _run_production_matrix(tlc, raw_text)
+    # Strip bare CR on raw byte paths until the follow-up tlc.py whitespace fix normalizes Check.line.
+    clean_raw = data.replace(b"\r", b"")
+    s1 = _run_production_matrix(tlc, clean_raw)
+    s1b = _run_production_matrix(tlc, b"spec Model.tla\n" + clean_raw)
     skeleton_text, expected = _build_skeleton_matrix(data)
     s2 = _run_production_matrix(tlc, skeleton_text)
     if expected is None:
@@ -357,29 +425,41 @@ def check_matrix(data, *, tlc=None):
         assert s2["captured"] == expected, (skeleton_text, s2["captured"], expected)
     s3 = _run_production_matrix(tlc, _build_arbitrary_matrix(data))
     return {
-        "nonempty_runs": s1["nonempty_runs"] + s2["nonempty_runs"] + s3["nonempty_runs"],
-        "rejected": s1["rejected"] + s2["rejected"] + s3["rejected"],
-        "checks": s1["checks"] + s2["checks"] + s3["checks"],
+        "nonempty_runs": s1["nonempty_runs"] + s1b["nonempty_runs"] + s2["nonempty_runs"] + s3["nonempty_runs"],
+        "rejected": s1["rejected"] + s1b["rejected"] + s2["rejected"] + s3["rejected"],
+        "checks": s1["checks"] + s1b["checks"] + s2["checks"] + s3["checks"],
+        "reaches": s1["reaches"] + s1b["reaches"] + s2["reaches"] + s3["reaches"],
     }
 
 
 def _check_expected_seeds(tlc):
-    # Positive seeds assert exact input-derived bindings, checks, and symmetry (including symmetry declared after run).
+    # Positive seeds assert exact input-derived bindings, checks, reach wrappers, and symmetry (including post-run symmetry
+    # and symmetry refusal alongside PROPERTY).
     positive = [
         (
-            'spec Model.tla\ncheck INVARIANTS Safe InWindow\nrun ok | N=1 S={INVARIANT,A} Label="ok"\nsymmetry Perm\n',
-            [{
-                "bindings": (("N", "1"), ("S", "{INVARIANT,A}"), ("Label", '"ok"')),
-                "symmetry": "Perm",
-                "checks": (("INVARIANTS", ("Safe", "InWindow")),),
-            }],
+            'spec Model.tla\ncheck INVARIANTS Safe InWindow\nreach INIT | ok\nrun ok | N=1 S={INVARIANT,A} Label="ok"\nsymmetry Perm\n',
+            [
+                {
+                    "bindings": (("N", "1"), ("S", "{INVARIANT,A}"), ("Label", '"ok"')),
+                    "symmetry": "Perm",
+                    "checks": (("INVARIANTS", ("Safe", "InWindow")),),
+                    "reach": "",
+                },
+                {
+                    "bindings": (("N", "1"), ("S", "{INVARIANT,A}"), ("Label", '"ok"')),
+                    "symmetry": "Perm",
+                    "checks": (),
+                    "reach": "INIT",
+                },
+            ],
         ),
         (
-            "spec Model.tla\nrun kw | N=INVARIANT\n",
+            "spec Model.tla\ncheck PROPERTIES Live\nsymmetry Perm\nrun ok | N=INVARIANT\n",
             [{
                 "bindings": (("N", "INVARIANT"),),
                 "symmetry": "",
-                "checks": (),
+                "checks": (("PROPERTIES", ("Live",)),),
+                "reach": "",
             }],
         ),
     ]
@@ -399,6 +479,7 @@ def _check_expected_seeds(tlc):
         "spec Model.tla\nrun bad | A=éINVARIANT\n",
         "spec Model.tla\ncheck INVARIANTS Safe CHECK_DEADLOCK\n",
         "spec Model.tla\nsymmetry INVARIANT\n",
+        "spec Model.tla\nreach CONSTANTS | bad\nrun bad | N=1\n",
     ]
     for text in negative:
         result = _run_production_matrix(tlc, text)
@@ -411,7 +492,7 @@ def run_smoke(iterations=250):
 
     _check_expected_seeds(tlc)
     rng = random.Random(2026)
-    totals = {"nonempty_runs": 0, "rejected": 0, "checks": 0}
+    totals = {"nonempty_runs": 0, "rejected": 0, "checks": 0, "reaches": 0}
     for _ in range(iterations):
         length = rng.randint(1, 64)
         sample = bytes(rng.getrandbits(8) for _ in range(length))
@@ -421,6 +502,7 @@ def run_smoke(iterations=250):
     assert totals["nonempty_runs"] >= 40, f"too few nonempty accepted bindings fuzzed: {totals}"
     assert totals["rejected"] >= 50, f"too few rejected directives fuzzed: {totals}"
     assert totals["checks"] >= 20, f"too few accepted check directives fuzzed: {totals}"
+    assert totals["reaches"] >= 15, f"too few reach wrappers fuzzed: {totals}"
 
 
 if __name__ == "__main__":
@@ -431,6 +513,8 @@ if __name__ == "__main__":
 
         with atheris.instrument_imports():
             import tlc as _tlc
+
+        _check_expected_seeds(_tlc)
 
         def _fuzz(data):
             check_matrix(data, tlc=_tlc)

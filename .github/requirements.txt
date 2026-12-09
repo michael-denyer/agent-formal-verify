@@ -1,2 +1,2 @@
-# x86-64 Linux wheel for the CI check job.
+# Pinned prek for the CI check job.
 prek==0.5.12 --hash=sha256:5c6a2d1e42e3bc9933ffe762742e39d387f77cb27680d5cf9043288fce4525a8

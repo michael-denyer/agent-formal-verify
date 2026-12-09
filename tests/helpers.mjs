@@ -30,6 +30,8 @@ export const logs = join(root, "tests/fixtures");
 // it, and has lost objects that the test then failed to read (#201).
 export const gitEnv = {
   ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
+  XDG_CONFIG_HOME: "/dev/null",
+  GIT_ATTR_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_COUNT: "1",

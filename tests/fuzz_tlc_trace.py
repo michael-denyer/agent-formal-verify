@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Check that reducing a generated TLC trace reports exactly the state changes, and that parse() reads the same trace.
 
-Covers ordinary invariant/deadlock behavior traces, temporal counterexample traces (with optional stuttering and lassos),
-and initial-state violation traces. Runs under Atheris in CI, or with `--smoke` locally without Atheris.
+Covers ordinary invariant/deadlock behavior traces, temporal counterexample traces (with optional located headers,
+stuttering, actionless/bare/located lassos, and preamble/footer log lines), initial-state violations, and arbitrary
+malformed log text. Runs under Atheris in CI, or with `--smoke` locally without Atheris.
 """
 import random
 import sys
@@ -20,11 +21,32 @@ def _format_value(code, multiline):
     return str(code)
 
 
+def _check_raw_invariants(data, tlc_trace):
+    """Ensure arbitrary/malformed logs never crash parse()/reduce() and preserve Step.changed consistency."""
+    raw_lines = data.decode("utf-8", errors="replace").splitlines(keepends=True)
+    tlc_trace.reduce(raw_lines)
+    parsed = tlc_trace.parse(raw_lines)
+    if parsed is None:
+        return
+    prev = None
+    for step in parsed.steps:
+        val_map = dict(step.values)
+        if prev is None:
+            want = [(k, None, v) for k, v in step.values]
+        else:
+            want = [(k, prev.get(k), v) for k, v in step.values if prev.get(k) != v]
+        got = [(d.name, d.old, d.new) for d in step.changed]
+        assert got == want, (step.number, got, want)
+        prev = val_map
+
+
 def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
     if tlc_trace is None:
         import tlc_trace
     if tlc_trace_agreement is None:
         import tlc_trace_agreement
+
+    _check_raw_invariants(data, tlc_trace)
 
     if not data:
         lines = ["Error: The behavior up to this point is:"]
@@ -33,17 +55,24 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
         assert tlc_trace_agreement.differences(lines) == ([], [])
         return
 
-    # Byte 0 selects one-variable vs two-variable traces, entry marker format, and optional lasso form.
+    # Byte 0 selects 1-var vs 2-var, entry marker format, lasso form (0 none, 1 bare <Step>, 2 located, 3 actionless),
+    # located state headers, and optional preamble/footer log noise.
     header = data[0]
     single_var = bool(header & 1)
     entry_mode = (header >> 1) & 3
     lasso_mode = (header >> 3) & 3
+    located_states = bool(header & 0x20)
+    with_noise = bool(header & 0x40)
     steps = data[1:]
+
+    preamble = ["TLC2 Version 2.19 of 08 August 2024", "Running breadth-first search Model-Checking."] if with_noise else []
+    footer = ["12 states generated, 6 distinct states found, 0 states left on queue.", "Finished in 00s"] if with_noise else []
 
     if entry_mode == 3:
         # Initial-state violation: no "State 1:" header, only the initial state's variable assignments.
-        lines = ["Error: Invariant Safe is violated by the initial state:"]
+        lines = [*preamble, "Error: Invariant Safe is violated by the initial state:"]
         if not steps:
+            lines.extend(footer)
             assert tlc_trace.reduce(lines) is None
             assert tlc_trace.parse(lines) is None
             assert tlc_trace_agreement.differences(lines) == ([], [])
@@ -61,6 +90,7 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
         for name, value in values.items():
             lines.extend(f"{prefix}{name} = {value}".split("\n"))
         lines.append("")
+        lines.extend(footer)
         assert tlc_trace.reduce(lines) is None
         parsed = tlc_trace.parse(lines)
         assert parsed is not None and parsed.lasso is None and len(parsed.steps) == 1
@@ -76,13 +106,14 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
         if entry_mode == 2
         else "Error: The behavior up to this point is:"
     )
-    lines = [marker]
+    lines = [*preamble, marker]
     expected = []
     expected_changes = []
     expected_named = set()
     previous = {}
 
     if not steps:
+        lines.extend(footer)
         assert tlc_trace.reduce(lines) is None
         assert tlc_trace.parse(lines) is None
         assert tlc_trace_agreement.differences(lines) == ([], [])
@@ -91,7 +122,8 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
     for step, byte in enumerate(steps, start=1):
         stuttering = step > 1 and (byte & 0x30) == 0x30
         if stuttering:
-            lines.append(f"State {step}: Stuttering")
+            stutter_header = f"State {step}: <Stuttering>" if (byte & 0x01) else f"State {step}: Stuttering"
+            lines.append(stutter_header)
             lines.append("")
             expected.append(f"--- state {step}: Stuttering")
             expected_changes.append([])
@@ -107,7 +139,10 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
                 "y": _format_value((byte >> 2) & 3, bool(byte & 0x80)),
             }
         action = "Initial predicate" if step == 1 else "Step"
-        lines.append(f"State {step}: <{action}>")
+        if step > 1 and located_states:
+            lines.append(f"State {step}: <{action} line 10, col 1 to line 10, col 9 of module Spec>")
+        else:
+            lines.append(f"State {step}: <{action}>")
         expected.append(f"--- state {step}: {action}")
         prefix = "" if single_var else "/\\ "
         step_changes = []
@@ -123,19 +158,29 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
         expected_changes.append(step_changes)
         previous = values
 
-    if lasso_mode in (1, 2):
+    want_lasso = None
+    if lasso_mode in (1, 2, 3):
         target = (header >> 5) % len(steps) + 1
         if lasso_mode == 1:
             lasso = f"Back to state {target}: <Step>"
-        else:
+            want_lasso = tlc_trace.Lasso(target, "Step")
+            expected_named.add("lasso location")
+        elif lasso_mode == 2:
             lasso = f"Back to state {target}: <Step line 10, col 1 to line 10, col 9 of module Spec>"
-        expected_named.add("lasso location")
+            want_lasso = tlc_trace.Lasso(target, "Step")
+            expected_named.add("lasso location")
+        else:
+            lasso = f"Back to state {target}"
+            want_lasso = tlc_trace.Lasso(target, "")
         lines.append(lasso)
         expected.append(f"--- {lasso}")
+
+    lines.extend(footer)
 
     assert tlc_trace.reduce(lines) == expected
     parsed = tlc_trace.parse(lines)
     assert parsed is not None
+    assert parsed.lasso == want_lasso, (parsed.lasso, want_lasso)
     assert len(parsed.steps) == len(expected_changes)
     for parsed_step, want_changes in zip(parsed.steps, expected_changes):
         got_changes = [(diff.name, diff.old, diff.new) for diff in parsed_step.changed]
@@ -154,11 +199,12 @@ def run_smoke(iterations=500):
         b"",
         b"\x00",
         b"\x00\x00\x30\x01",  # ordinary 2-var with stuttering
-        b"\x01\x40\x30\x41",  # ordinary 1-var multiline with stuttering
-        b"\x04\x00\x05\x42",  # temporal counter-example marker (entry_mode=2)
-        b"\x0c\x00\x30\x02",  # temporal counter-example + bare lasso
-        b"\x14\x41\x30\x02",  # temporal counter-example + located lasso
-        b"\x06\x05",          # initial-state violation, 2-var (entry_mode=3)
+        b"\x21\x40\x31\x41",  # 1-var multiline with located headers + <Stuttering>
+        b"\x44\x00\x05\x42",  # temporal counter-example marker with preamble/footer
+        b"\x0c\x00\x30\x02",  # temporal counter-example + angle-bracket lasso
+        b"\x54\x41\x30\x02",  # temporal counter-example + located lasso + noise
+        b"\x5c\x00\x05\x02",  # actionless Back to state N lasso (lasso_mode=3)
+        b"\x46\x05",          # initial-state violation, 2-var with noise
         b"\x07\x42",          # initial-state violation, 1-var multiline
         b"\x06",              # empty initial-state violation
     ]

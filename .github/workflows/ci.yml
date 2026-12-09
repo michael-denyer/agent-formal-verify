@@ -119,7 +119,7 @@ jobs:
           pin=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import tlc; print(tlc.Tlc.version, tlc.Tlc.cached_jar())' "$scripts")
           read -r version jar <<< "$pin"
           mkdir -p "$(dirname "$jar")"
-          curl -fL --proto '=https' --tlsv1.2 --no-progress-meter --connect-timeout 30 --retry 3 -o "$jar" "https://github.com/tlaplus/tlaplus/releases/download/$version/tla2tools.jar"
+          curl -fL --proto '=https' --tlsv1.2 --no-progress-meter --connect-timeout 30 --max-time 120 --retry 3 -o "$jar" "https://github.com/tlaplus/tlaplus/releases/download/$version/tla2tools.jar"
           python3 "$scripts/tlc.py" ready
       - name: Install pinned Kani
         run: |
@@ -167,7 +167,7 @@ jobs:
           dir="$RUNNER_TEMP/everystate"
           mkdir -p "$dir"
           tarball="$dir/everystate-linux-x64.tar.gz"
-          curl -fL --proto '=https' --tlsv1.2 --no-progress-meter --connect-timeout 30 --retry 3 -o "$tarball" \
+          curl -fL --proto '=https' --tlsv1.2 --no-progress-meter --connect-timeout 30 --max-time 120 --retry 3 -o "$tarball" \
             "https://github.com/mattzcarey/everystate/releases/download/$EVERYSTATE_VERSION/everystate-linux-x64.tar.gz"
           printf '%s  %s\n' "$EVERYSTATE_SHA256" "$tarball" | sha256sum -c -
           tar -xzf "$tarball" -C "$dir"
