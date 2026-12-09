@@ -962,6 +962,9 @@ const cfgInjections = [
   ["run bad | N=WF_x", `constant 'N=WF_x' in run 'bad' ${singleValueProblem}`],
   ["run bad | N=12abc", `constant 'N=12abc' in run 'bad' ${singleValueProblem}`],
   ["run bad | N=2147483648", `constant 'N=2147483648' in run 'bad' ${intRangeProblem}`],
+  // Python 3.11+ refuses int() on a string of more than 4300 digits, which crashed the runner instead of rejecting it.
+  [`run bad | N=${"9".repeat(4301)}`, `constant 'N=${"9".repeat(4301)}' in run 'bad' ${intRangeProblem}`],
+  [`run bad | N={1,${"9".repeat(5000)}}`, `constant 'N={1,${"9".repeat(5000)}}' in run 'bad' ${intRangeProblem}`],
   ['run bad | N="a`b" Tag="c\'d"', `constant 'N="a\`b"' in run 'bad' ${backtickProblem}`],
   ['run bad | N="Ā"', `constant 'N="Ā"' in run 'bad' ${nonAsciiStringProblem}`],
   ['run bad | N="😀"', `constant 'N="😀"' in run 'bad' ${nonAsciiStringProblem}`],

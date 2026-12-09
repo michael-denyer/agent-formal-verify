@@ -283,7 +283,8 @@ def value_problem(value):
         return "holds a non-ASCII character inside a string, which TLC and everystate read differently"
     if not _is_single_cfg_value(raw_tokens):
         return "is not a single cfg constant value (integer, string, model value, or set of them)"
-    if any(CFG_INT.fullmatch(token) and int(token) > CFG_INT_MAX for token in raw_tokens):
+    # int() raises on more than 4300 digits, so read only the first 11 significant ones: more than 10 are over the limit.
+    if any(CFG_INT.fullmatch(token) and int(token.lstrip("0")[:11] or "0") > CFG_INT_MAX for token in raw_tokens):
         return f"holds an integer outside TLC's 32-bit range (0..{CFG_INT_MAX})"
     return None
 
