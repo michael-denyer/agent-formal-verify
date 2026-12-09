@@ -195,3 +195,61 @@ printf 'mutation reorder a sum\ndetects InWindow\n- next < consumed + Window\n+ 
 rejected python3 "$scripts/mutate.py" "$work/tla-missed/BoundedQueue.mutations" | tee "$work/tla.out"
 grep -q "^MISSED reorder a sum$" "$work/tla.out"
 grep -q "^UNCOVERED AllConsumed$" "$work/tla.out"
+
+# Positive real-engine check: both TLC and everystate receive the exact parsed constant values
+# (32-bit max int, leading zeros, empty/nested sets, printable ASCII string, reserved word and 1-digit model values).
+mkdir "$work/values"
+cat > "$work/values/Values.tla" <<'EOF'
+---- MODULE Values ----
+EXTENDS Naturals
+CONSTANTS MaxInt, LeadingZero, Empty, Nested, Text, Word, SingleDigit
+VARIABLE x
+ValuesMatch ==
+  /\ MaxInt = 2147483647
+  /\ LeadingZero = 42
+  /\ Empty = {}
+  /\ Nested = {{1, 2}, {3}}
+  /\ Text = "a'b"
+  /\ Word = Word
+  /\ SingleDigit = SingleDigit
+  /\ Word # SingleDigit
+Step == x' = x
+Spec == x = 0 /\ [][Step]_x
+====
+EOF
+printf 'spec Values.tla\r\ncheck\tINVARIANTS\tValuesMatch\r\nrun all | MaxInt=2147483647 LeadingZero=00042 Empty={} Nested={{1,2},{3}} Text="a'\''b" Word=LET SingleDigit=1a\r\n' > "$work/values/Values.matrix"
+bash "$scripts/tlc-matrix.sh" "$work/values/Values.matrix" | tee "$work/values.out"
+grep -q '^PASS Values all 1 distinct states found' "$work/values.out"
+
+# Multi-token constant assignments/replacements, backtick strings, and non-ASCII check whitespace must stop before either engine runs.
+mkdir "$work/inject"
+cat > "$work/inject/Inject.tla" <<'EOF'
+---- MODULE Inject ----
+CONSTANT N
+VARIABLE x
+Alt == TRUE
+Broken == FALSE
+Spec == x = 0 /\ [][x' = x]_x
+====
+EOF
+printf 'spec Inject.tla\ncheck INVARIANTS Broken\nrun bad | N={1}Broken<-Alt\n' > "$work/inject/Multi.matrix"
+set +e
+bash "$scripts/tlc-matrix.sh" "$work/inject/Multi.matrix" > "$work/inject.out"
+status=$?
+set -e
+[ "$status" -eq 2 ]
+grep -q "is not a single cfg constant value" "$work/inject.out"
+printf 'spec Inject.tla\ncheck INVARIANTS Alt\xc2\xa0Alt\ncheck INVARIANTS Broken\nrun bad | N=1\n' > "$work/inject/Nbsp.matrix"
+set +e
+bash "$scripts/tlc-matrix.sh" "$work/inject/Nbsp.matrix" > "$work/inject.out"
+status=$?
+set -e
+[ "$status" -eq 2 ]
+grep -q "line holds control or non-ASCII whitespace U+00A0" "$work/inject.out"
+printf 'spec Inject.tla\ncheck INVARIANTS Broken\nrun bad | N="a`b" Tag="c'\''d"\n' > "$work/inject/Backtick.matrix"
+set +e
+bash "$scripts/tlc-matrix.sh" "$work/inject/Backtick.matrix" > "$work/inject.out"
+status=$?
+set -e
+[ "$status" -eq 2 ]
+grep -q "holds a backtick inside a string" "$work/inject.out"
