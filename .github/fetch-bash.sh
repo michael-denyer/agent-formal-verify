@@ -5,15 +5,25 @@ set -eu
 
 mkdir -p "$BASH_TARBALL_DIR"
 cd "$BASH_TARBALL_DIR"
+tmp=bash-3.2.57.tar.gz.tmp
+trap 'rm -f "$tmp"' EXIT
 
 check() {
-  echo "$BASH_TARBALL_SHA256  bash-3.2.57.tar.gz" | sha256sum -c -
+  printf '%s  %s\n' "$BASH_TARBALL_SHA256" "$1" | sha256sum -c -
 }
 
 fetch() {
-  curl -fL --no-progress-meter --connect-timeout 30 --retry 3 -o bash-3.2.57.tar.gz "$1" && check
+  rm -f "$tmp"
+  curl -fL --proto '=https' --tlsv1.2 --no-progress-meter --connect-timeout 30 --retry 3 -o "$tmp" "$1" &&
+    check "$tmp" &&
+    mv -f "$tmp" bash-3.2.57.tar.gz
 }
 
-{ [ -f bash-3.2.57.tar.gz ] && check; } ||
-  fetch https://ftpmirror.gnu.org/bash/bash-3.2.57.tar.gz ||
+if [ -f bash-3.2.57.tar.gz ]; then
+  if check bash-3.2.57.tar.gz; then
+    exit 0
+  fi
+  rm -f bash-3.2.57.tar.gz
+fi
+fetch https://ftpmirror.gnu.org/bash/bash-3.2.57.tar.gz ||
   fetch https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz

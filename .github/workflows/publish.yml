@@ -51,4 +51,4 @@ jobs:
           fi
       - name: Publish with provenance
         if: steps.published.outputs.skip != 'true'
-        run: npm publish --provenance
+        run: npm publish --provenance --ignore-scripts
