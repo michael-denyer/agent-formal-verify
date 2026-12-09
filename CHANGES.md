@@ -1,5 +1,11 @@
 # Changes
 
+## 0.4.29 - Stricter TLA+ matrix cfg validation and hardened CI
+
+`scripts/tlc-matrix.sh`, `scripts/mutate.py` and `scripts/baseline.py` now reject unspaced multi-token `CONSTANTS` values (such as `N={1}B<-Alt` or `N={1}B=TRUE`), control and non-ASCII whitespace on matrix directive lines, backticks and non-ASCII characters inside string constants, decimal integers above TLC's 32-bit limit (`2147483647`), and model values that start with two or more digits or fail to parse identically in TLC 1.7.4 and `everystate` 0.4.6 (#488). Standard CRLF line endings stay accepted, `check` lines normalize to single ASCII spaces in `MC.cfg`, and deeply nested set constants parse iteratively instead of recursing. `references/tla-helpers.md` documents the accepted constant subset.
+
+CI workflows now hash-pin `prek` with `--only-binary=:all: --require-hashes`, disable npm lifecycle scripts during isolated skill checks and publishing, scope workflow permissions to jobs, check `runtime`, `development` and `unknown` scopes in dependency review, harden container runs and HTTPS download timeouts, and fuzz TLC matrix planning alongside expanded TLC trace fuzzing (#487).
+
 ## 0.4.28 - Kani bound diagnostics and portable recheck commands
 
 Kani verdicts give the bound-failure reason only for failed unwind and recursion checks. The verdict still shows the status, description and source location of a category's sole Undetermined check (#478).
