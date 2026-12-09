@@ -5,28 +5,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { command, excludes, fixture, keepFixture, removeFixtures, scripts } from "./helpers.mjs";
+import { command, excludes, fixture, gitEnv, keepFixture, removeFixtures, scripts } from "./helpers.mjs";
 
 afterEach(removeFixtures);
-
-// Git sets GIT_DIR and GIT_INDEX_FILE for a hook such as pre-commit, which runs these tests. Left in place, they
-// would point every git command here at the repository being committed to. The developer's git configuration,
-// such as commit signing, stays out of the fixture repositories too. git commit and git merge would also start a
-// detached git maintenance run --auto. When git's estimate of the loose objects, taken from the objects/17
-// directory alone, passes 100, that run repacks the fixture while the test goes on committing to it and reading
-// it, and has lost objects that the test then failed to read (#201).
-const gitEnv = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_COUNT: "1",
-  GIT_CONFIG_KEY_0: "maintenance.auto",
-  GIT_CONFIG_VALUE_0: "false",
-  GIT_AUTHOR_NAME: "Test",
-  GIT_AUTHOR_EMAIL: "test@example.invalid",
-  GIT_COMMITTER_NAME: "Test",
-  GIT_COMMITTER_EMAIL: "test@example.invalid",
-};
 
 // When git cannot read an object in a fixture, as "Could not read <commit>" or "unable to read tree (<tree>)",
 // keep the fixture and say whether the object is missing or reads now.

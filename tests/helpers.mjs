@@ -21,6 +21,27 @@ delete process.env.FORMAL_MIN_FREE_GIB;
 export const root = fileURLToPath(new URL("..", import.meta.url));
 export const scripts = join(root, "skills/formal-verify/scripts");
 export const logs = join(root, "tests/fixtures");
+
+// Git sets GIT_DIR and GIT_INDEX_FILE for a hook such as pre-commit, which runs these tests. Left in place, they
+// would point every git command here at the repository being committed to. The developer's git configuration,
+// such as commit signing, stays out of the fixture repositories too. git commit and git merge would also start a
+// detached git maintenance run --auto. When git's estimate of the loose objects, taken from the objects/17
+// directory alone, passes 100, that run repacks the fixture while the test goes on committing to it and reading
+// it, and has lost objects that the test then failed to read (#201).
+export const gitEnv = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
+  XDG_CONFIG_HOME: "/dev/null",
+  GIT_ATTR_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "maintenance.auto",
+  GIT_CONFIG_VALUE_0: "false",
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@example.invalid",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.invalid",
+};
 export const includes = (text, part) => assert.ok(text.includes(part), `${JSON.stringify(text)} lacks ${JSON.stringify(part)}`);
 export const excludes = (text, part) => assert.ok(!text.includes(part), `${JSON.stringify(text)} has ${JSON.stringify(part)}`);
 

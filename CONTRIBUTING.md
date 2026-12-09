@@ -22,11 +22,12 @@ lychee --offline --no-progress --include-fragments \
 zizmor --offline --persona pedantic --min-severity low .github/workflows/
 ```
 
-The security workflow also uses Atheris to generate TLC traces and check that the reducer reports every changed variable exactly once per step. Run the same check in a Python 3.12 virtual environment on x86-64 Linux.
+The security workflow also uses Atheris to generate TLC traces (checking that the reducer reports every changed variable exactly once per step and agrees with the HTML report parser) and adversarial matrix directives (checking cfg-injection validation). Run the same checks in a Python 3.12 virtual environment on x86-64 Linux, or run `--smoke` locally without Atheris:
 
 ```shell
 python -m pip install --only-binary=:all: --require-hashes -r .github/requirements-fuzz.txt
 python tests/fuzz_tlc_trace.py -runs=10000 -max_len=64
+python tests/fuzz_tlc_matrix.py -runs=10000 -max_len=128
 ```
 
 Test the plugin in Claude Code with `claude --plugin-dir /absolute/path/to/agent-formal-verify`, in Antigravity with `agy plugin install /absolute/path/to/agent-formal-verify`, in Pi with `pi -e /absolute/path/to/agent-formal-verify`, and in OpenCode by adding the checkout's absolute path to `plugins` in a project's `opencode.json`. To test model runners, prepare their tools using [tool setup](skills/formal-verify/references/setup.md). Runner changes should demonstrate a valid model passing and a broken property failing: `bash tests/models.sh` runs the checkers and the mutation runner on the bundled examples and on broken copies of them that they must reject. CI runs it in two parallel jobs: `examples` runs `models.sh --without-lean-mutations` and `lean-mutations` runs `tests/lean-mutations.sh`, and the required `Example models` check passes when both pass. It uses only the template's Lean pin, so after changing how `lean-check.sh` handles `sorry`, axioms, witnesses or kernel replay, run the checker once by hand on a project pinned to Lean 4.20.0, the oldest supported version. Verification runners must report missing tools without downloading them; preparation belongs in `setup.sh`.
@@ -62,7 +63,7 @@ For a credential or download-and-run finding, expand the hold in the portal: its
 
 Dependabot opens weekly update PRs for GitHub Actions, the pinned lint hooks, prek and the isolated-installation `skills` CLI. Updates wait seven days after release and must pass CI before review; they are not merged automatically.
 
-Update the lychee and OSV-Scanner image tags and digests, the Bash 3.2 job's Node image digest, Bash checksum and bison version, the `everystate` job's release version and checksum, and zizmor tool version manually in CI. Lean pins, TLC's version and checksum, and `everystate`'s minimum version also need deliberate updates: run a valid model and a failing property with the new tools before changing their pins.
+Update the lychee and OSV-Scanner image tags and digests, the Bash 3.2 job's Node image digest, Bash checksum and bison version, the `everystate` job's release version and checksum, and zizmor tool version manually in CI. When Dependabot updates the `gitleaks` pre-commit hook in `.pre-commit-config.yaml`, update the release version and SHA-256 checksum in `.github/workflows/gitleaks.yml` in the same pull request so they stay in step. Lean pins, TLC's version and checksum, and `everystate`'s minimum version also need deliberate updates: run a valid model and a failing property with the new tools before changing their pins.
 
 ## License
 
