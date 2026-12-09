@@ -20,7 +20,7 @@ jobs:
     name: OpenSSF Scorecard
     # Scorecard scores only the default branch, so a manual run elsewhere is skipped.
     if: ${{ github.event.repository.default_branch == github.ref_name }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read # read the repository being scored

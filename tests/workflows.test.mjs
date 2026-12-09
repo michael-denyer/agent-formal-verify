@@ -768,7 +768,7 @@ test("every GitHub Actions workflow pins actions and images, scopes permissions,
   assert.throws(() => checkWorkflowPolicy("ci.yml", ciText.replace("permissions:\n      contents: read", "permissions: write-all")), /write-all/);
   assert.throws(() => checkWorkflowPolicy("ci.yml", ciText.replace("permissions:\n      contents: read", "permissions: { contents: write }")), /unexpected write permission/);
   assert.throws(() => checkWorkflowPolicy("ci.yml", ciText.replace("contents: read", 'contents: "write"')), /unexpected write permission/);
-  assert.throws(() => checkWorkflowPolicy("ci.yml", ciText.replace("  check:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10", "  UpperJob:\n    runs-on: ubuntu-latest")), /missing timeout-minutes/);
+  assert.throws(() => checkWorkflowPolicy("ci.yml", ciText.replace("  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10", "  UpperJob:\n    runs-on: ubuntu-24.04")), /missing timeout-minutes/);
   assert.throws(() => checkWorkflowPolicy("ci.yml", ciText.replace("persist-credentials: false", "# persist-credentials: false\n          fetch-depth: 1")), /persist-credentials: false/);
   assert.throws(() => checkWorkflowPolicy("ci.yml", ciText.replace("--network none ", "")), /--network none/);
   assert.throws(() => checkWorkflowPolicy("ci.yml", ciText.replace("--read-only ", "--read-only -v /tmp:/rw ")), /read-only/);
@@ -913,19 +913,56 @@ exit "\${STUB_EXIT:-0}"`);
   assert.equal(leak.status, 1);
 });
 
-test("publish workflow validates that the release tag matches package.json and skips an already-published version", () => {
+test("publish workflow validates main ancestry, tag version, skips published versions, and verifies tarball SHA-256 before publishing", () => {
   const pkgVersion = JSON.parse(read("package.json")).version;
   const pubDoc = loadWorkflow("publish.yml");
-  const checkStep = jobStep("publish.yml", "npm", "Check the tag matches the package version", pubDoc);
-  const skipStep = jobStep("publish.yml", "npm", "Skip a version that is already published", pubDoc);
+  const checkoutStep = pubDoc.jobs.verify.steps.find((step) => String(step.uses || "").startsWith("actions/checkout@"));
+  assert.equal(checkoutStep?.with?.["fetch-depth"], 0);
+  const ancestryStep = jobStep("publish.yml", "verify", "Check the tag points at a commit on main", pubDoc);
+  const checkStep = jobStep("publish.yml", "verify", "Check the tag matches the package version", pubDoc);
+  const skipStep = jobStep("publish.yml", "verify", "Skip a version that is already published", pubDoc);
+  const packStep = jobStep("publish.yml", "verify", "Pack tarball", pubDoc);
   const publishStep = jobStep("publish.yml", "npm", "Publish with provenance", pubDoc);
   assert.equal(checkStep.id, "version");
   assert.equal(skipStep.id, "published");
   assert.equal(skipStep.env?.VERSION, "${{ steps.version.outputs.version }}");
-  assert.equal(publishStep.if, "steps.published.outputs.skip != 'true'");
+  assert.equal(packStep.id, "pack");
+  assert.equal(packStep.if, "steps.published.outputs.skip != 'true'");
+  assert.equal(pubDoc.jobs.npm.needs, "verify");
+  assert.equal(pubDoc.jobs.npm.if, "needs.verify.outputs.skip != 'true'");
+  assert.equal(publishStep.env?.TARBALL_NAME, "${{ needs.verify.outputs.tarball }}");
+  assert.equal(publishStep.env?.TARBALL_SHA256, "${{ needs.verify.outputs.sha256 }}");
   assert.ok(!publishStep["continue-on-error"]);
 
   const dir = fixture();
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", env: gitEnv }).trim();
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(repo, "a.txt"), "main\n");
+  git("add", "a.txt");
+  git("commit", "-q", "-m", "main commit");
+  const mainSha = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", mainSha);
+  git("checkout", "-q", "-b", "side");
+  writeFileSync(join(repo, "b.txt"), "side\n");
+  git("add", "b.txt");
+  git("commit", "-q", "-m", "side commit");
+  const sideSha = git("rev-parse", "HEAD");
+
+  const onMain = spawnSync("bash", ["-euo", "pipefail", "-c", ancestryStep.run], {
+    cwd: repo, encoding: "utf8",
+    env: { ...gitEnv, GITHUB_SHA: mainSha },
+  });
+  assert.equal(onMain.status, 0, onMain.stderr);
+
+  const offMain = spawnSync("bash", ["-euo", "pipefail", "-c", ancestryStep.run], {
+    cwd: repo, encoding: "utf8",
+    env: { ...gitEnv, GITHUB_SHA: sideSha },
+  });
+  assert.equal(offMain.status, 1);
+  assert.match(offMain.stdout, /::error::.*is not on main/);
+
   const outFile = join(dir, "github-output");
   writeFileSync(outFile, "");
 
@@ -943,7 +980,12 @@ test("publish workflow validates that the release tag matches package.json and s
   assert.equal(mismatched.status, 1);
   assert.match(mismatched.stdout, /::error::Tag v0\.0\.0 does not match package\.json version/);
 
-  command(dir, "npm", `if [ "\${STUB_PUBLISHED:-}" = "1" ]; then printf '%s\\n' "${pkgVersion}"; else exit 1; fi`);
+  const pubLog = join(dir, "npm-publish.log");
+  command(dir, "npm", `if [ "$1" = "publish" ]; then
+  printf '%s\\n' "$*" > "${pubLog}"
+  exit 0
+fi
+if [ "\${STUB_PUBLISHED:-}" = "1" ]; then printf '%s\\n' "${pkgVersion}"; else exit 1; fi`);
   const runSkip = (published) => {
     writeFileSync(outFile, "");
     const result = spawnSync("bash", ["-euo", "pipefail", "-c", skipStep.run], {
@@ -967,6 +1009,39 @@ test("publish workflow validates that the release tag matches package.json and s
   const fresh = runSkip(false);
   assert.equal(fresh.status, 0);
   assert.equal(fresh.output, "");
+
+  const distDir = join(dir, "dist");
+  mkdirSync(distDir);
+  const tarballName = `agent-formal-verify-${pkgVersion}.tgz`;
+  const tarballPath = join(distDir, tarballName);
+  writeFileSync(tarballPath, "fake tarball bytes\n");
+  const goodSum = execFileSync("sha256sum", [tarballPath], { encoding: "utf8" }).split(/\s+/)[0];
+
+  const badHash = spawnSync("bash", ["-euo", "pipefail", "-c", publishStep.run], {
+    cwd: dir, encoding: "utf8",
+    env: {
+      ...process.env,
+      RUNNER_TEMP: dir,
+      TARBALL_NAME: tarballName,
+      TARBALL_SHA256: "0".repeat(64),
+      PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+    },
+  });
+  assert.notEqual(badHash.status, 0);
+  assert.equal(existsSync(pubLog), false);
+
+  const goodHash = spawnSync("bash", ["-euo", "pipefail", "-c", publishStep.run], {
+    cwd: dir, encoding: "utf8",
+    env: {
+      ...process.env,
+      RUNNER_TEMP: dir,
+      TARBALL_NAME: tarballName,
+      TARBALL_SHA256: goodSum,
+      PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+    },
+  });
+  assert.equal(goodHash.status, 0, goodHash.stderr);
+  assert.equal(readFileSync(pubLog, "utf8").trim(), `publish ${tarballPath} --provenance --ignore-scripts`);
 });
 
 test("security workflow runs both TLC fuzzers and both pass smoke and stubbed Atheris entrypoints", () => {
