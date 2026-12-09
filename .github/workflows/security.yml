@@ -8,8 +8,7 @@ on:
     # Weekly, so a vulnerability published after merge still fails a run.
     - cron: "17 6 * * 1"
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: security-${{ github.ref }}
@@ -20,6 +19,8 @@ jobs:
     name: Fuzz TLC trace reduction
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,10 +31,28 @@ jobs:
           "$RUNNER_TEMP/fuzz/bin/pip" install --only-binary=:all: --require-hashes -r .github/requirements-fuzz.txt
           "$RUNNER_TEMP/fuzz/bin/python" tests/fuzz_tlc_trace.py -runs=10000 -max_len=64
 
+  fuzz-tlc-matrix:
+    name: Fuzz TLC matrix validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check matrix directives and cfg generation with Atheris
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/fuzz"
+          "$RUNNER_TEMP/fuzz/bin/pip" install --only-binary=:all: --require-hashes -r .github/requirements-fuzz.txt
+          "$RUNNER_TEMP/fuzz/bin/python" tests/fuzz_tlc_matrix.py -runs=10000 -max_len=128
+
   osv-scan:
     name: OSV vulnerability scan
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +60,8 @@ jobs:
       # The tag is mutable, so the digest pins the image.
       - name: Scan lockfiles
         run: |
-          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" \
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev -e HOME=/tmp \
+            --cap-drop ALL --security-opt no-new-privileges \
+            -v "$GITHUB_WORKSPACE:/src:ro" \
             ghcr.io/google/osv-scanner:v2.5.1@sha256:8108ae94eadea5a02c9bec6e646909d5b790b44bd62d7f5b7f0b1d6d0ffc7734 \
             scan source --recursive /src

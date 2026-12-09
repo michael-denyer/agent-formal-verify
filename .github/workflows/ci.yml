@@ -5,8 +5,7 @@ on:
     branches: [main]
   pull_request:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -16,6 +15,8 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,18 +24,20 @@ jobs:
       - name: Install prek
         run: |
           python3 -m venv "$RUNNER_TEMP/prek"
-          "$RUNNER_TEMP/prek/bin/pip" install -r .github/requirements.txt
+          "$RUNNER_TEMP/prek/bin/pip" install --only-binary=:all: --require-hashes -r .github/requirements.txt
       - name: Validate repository
         run: '"$RUNNER_TEMP/prek/bin/prek" run --all-files'
 
   skills-only:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: npm ci
+      - run: npm ci --ignore-scripts
         working-directory: tests/skills-cli
       - run: tests/skills-cli/node_modules/.bin/skills add ./skills --skill '*' --agent codex --yes --copy
       - run: diff -qr skills .agents/skills
@@ -45,6 +48,8 @@ jobs:
     name: Helper tests with Bash 3.2
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     container: node:24-bookworm@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496
     env:
       BASH_TARBALL_DIR: /tmp/bash-tarball
@@ -96,6 +101,8 @@ jobs:
     name: Examples with TLC, Lean and Kani
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,7 +119,7 @@ jobs:
           pin=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import tlc; print(tlc.Tlc.version, tlc.Tlc.cached_jar())' "$scripts")
           read -r version jar <<< "$pin"
           mkdir -p "$(dirname "$jar")"
-          curl -fL --no-progress-meter --retry 3 -o "$jar" "https://github.com/tlaplus/tlaplus/releases/download/$version/tla2tools.jar"
+          curl -fL --proto '=https' --tlsv1.2 --no-progress-meter --connect-timeout 30 --max-time 120 --retry 3 -o "$jar" "https://github.com/tlaplus/tlaplus/releases/download/$version/tla2tools.jar"
           python3 "$scripts/tlc.py" ready
       - name: Install pinned Kani
         run: |
@@ -125,6 +132,8 @@ jobs:
     name: Lean mutation regressions
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,6 +153,8 @@ jobs:
     name: TLA+ examples with everystate
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     env:
       EVERYSTATE_VERSION: v0.4.6
       EVERYSTATE_SHA256: aa98e9503c5f44e75746a0cbe6521a17f1f31537fef62820beb4550db4d12c9f
@@ -156,7 +167,7 @@ jobs:
           dir="$RUNNER_TEMP/everystate"
           mkdir -p "$dir"
           tarball="$dir/everystate-linux-x64.tar.gz"
-          curl -fL --no-progress-meter --connect-timeout 30 --retry 3 -o "$tarball" \
+          curl -fL --proto '=https' --tlsv1.2 --no-progress-meter --connect-timeout 30 --max-time 120 --retry 3 -o "$tarball" \
             "https://github.com/mattzcarey/everystate/releases/download/$EVERYSTATE_VERSION/everystate-linux-x64.tar.gz"
           printf '%s  %s\n' "$EVERYSTATE_SHA256" "$tarball" | sha256sum -c -
           tar -xzf "$tarball" -C "$dir"
@@ -174,6 +185,8 @@ jobs:
     name: Lean regressions on the oldest supported pin
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -193,13 +206,16 @@ jobs:
     name: Documentation links
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check local links and heading anchors
         run: |
-          docker run --rm --network none -v "$GITHUB_WORKSPACE:/repo:ro" -w /repo \
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            -v "$GITHUB_WORKSPACE:/repo:ro" -w /repo \
             lycheeverse/lychee:0.24.2@sha256:e2d19e57cf6ab037026f20b8e449a1f30d9d7f81eef4194763aab2eab20bd28d \
             --offline --no-progress --include-fragments \
             --exclude-path .git --exclude-path .agents/skills \
@@ -209,6 +225,8 @@ jobs:
     name: Workflow security
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
