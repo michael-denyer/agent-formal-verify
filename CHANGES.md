@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+A matrix constant that holds an integer of more than 4,300 digits, such as `N=` followed by 4,301 nines, now gets the `holds an integer outside TLC's 32-bit range` rejection and exit status 2. On Python 3.11 and later it raised `ValueError` from `int()` and ended `tlc-matrix.sh`, `mutate.py` and `baseline.py` with a traceback. A long run of leading zeros, such as `N=` followed by 5,000 zeros and a `1`, now passes validation as the value 1, as a shorter zero-padded integer always did. No engine has run a value that long.
+
 ## 0.4.29 - Stricter TLA+ matrix cfg validation and hardened CI
 
 `scripts/tlc-matrix.sh`, `scripts/mutate.py` and `scripts/baseline.py` now reject unspaced multi-token `CONSTANTS` values (such as `N={1}B<-Alt` or `N={1}B=TRUE`), control and non-ASCII whitespace on matrix directive lines, backticks and non-ASCII characters inside string constants, decimal integers above TLC's 32-bit limit (`2147483647`), and model values that start with two or more digits or fail to parse identically in TLC 1.7.4 and `everystate` 0.4.6 (#488). Standard CRLF line endings stay accepted, `check` lines normalize to single ASCII spaces in `MC.cfg`, and deeply nested set constants parse iteratively instead of recursing. `references/tla-helpers.md` documents the accepted constant subset.
