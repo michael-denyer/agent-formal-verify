@@ -27,11 +27,13 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
 
     lines = ["Error: The behavior up to this point is:"]
     expected = []
+    expected_changes = []
     expected_named = set()
     previous = {}
 
     if not data:
         assert tlc_trace.reduce(lines) is None
+        assert tlc_trace.parse(lines) is None
         assert tlc_trace_agreement.differences(lines) == ([], [])
         return
 
@@ -42,6 +44,7 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
     steps = data[1:]
     if not steps:
         assert tlc_trace.reduce(lines) is None
+        assert tlc_trace.parse(lines) is None
         assert tlc_trace_agreement.differences(lines) == ([], [])
         return
 
@@ -51,6 +54,7 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
             lines.append(f"State {step}: Stuttering")
             lines.append("")
             expected.append(f"--- state {step}: Stuttering")
+            expected_changes.append([])
             expected_named.add("stuttering values")
             continue
 
@@ -66,25 +70,36 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
         lines.append(f"State {step}: <{action}>")
         expected.append(f"--- state {step}: {action}")
         prefix = "" if single_var else "/\\ "
+        step_changes = []
         for name, value in values.items():
             lines.extend(f"{prefix}{name} = {value}".split("\n"))
-            if previous.get(name) != value:
+            if step == 1:
                 expected.extend(f"    {name} = {value}".split("\n"))
+                step_changes.append((name, None, value))
+            elif previous.get(name) != value:
+                expected.extend(f"    {name} = {value}".split("\n"))
+                step_changes.append((name, previous.get(name), value))
         lines.append("")
+        expected_changes.append(step_changes)
         previous = values
 
     if lasso_mode in (1, 2):
         target = (header >> 3) % len(steps) + 1
         if lasso_mode == 1:
             lasso = f"Back to state {target}: <Step>"
-            expected_named.add("lasso location")
         else:
             lasso = f"Back to state {target}: <Step line 10, col 1 to line 10, col 9 of module Spec>"
-            expected_named.add("lasso location")
+        expected_named.add("lasso location")
         lines.append(lasso)
         expected.append(f"--- {lasso}")
 
     assert tlc_trace.reduce(lines) == expected
+    parsed = tlc_trace.parse(lines)
+    assert parsed is not None
+    assert len(parsed.steps) == len(expected_changes)
+    for parsed_step, want_changes in zip(parsed.steps, expected_changes):
+        got_changes = [(diff.name, diff.old, diff.new) for diff in parsed_step.changed]
+        assert got_changes == want_changes, (parsed_step.number, got_changes, want_changes)
     named, other = tlc_trace_agreement.differences(lines)
     assert other == [], other
     assert set(named) == expected_named, (named, expected_named)

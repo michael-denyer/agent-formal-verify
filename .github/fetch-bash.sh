@@ -14,7 +14,7 @@ check() {
 
 fetch() {
   rm -f "$tmp"
-  curl -fL --proto '=https' --tlsv1.2 --no-progress-meter --connect-timeout 30 --retry 3 -o "$tmp" "$1" &&
+  curl -fL --proto '=https' --tlsv1.2 --no-progress-meter --connect-timeout 30 --max-time 60 --retry 3 -o "$tmp" "$1" &&
     check "$tmp" &&
     mv -f "$tmp" bash-3.2.57.tar.gz
 }

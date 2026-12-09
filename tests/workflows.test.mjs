@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { command, fixture, removeFixtures, root } from "./helpers.mjs";
+import { command, fixture, gitEnv, removeFixtures, root } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -15,7 +15,13 @@ const urls = (calls) => calls.map((call) => call.split(" ").at(-1));
 
 const sha256 = "a".repeat(64);
 const read = (path) => readFileSync(join(root, path), "utf8");
-const workflows = () => readdirSync(join(root, ".github/workflows")).filter((name) => name.endsWith(".yml")).sort();
+const workflows = () => readdirSync(join(root, ".github/workflows")).filter((name) => /\.ya?ml$/.test(name)).sort();
+
+// Explicit allowlist of job-scoped write permissions. Any other write grant fails the workflow policy test.
+const ALLOWED_JOB_WRITES = new Map([
+  ["publish.yml:npm", new Set(["id-token"])],
+  ["scorecard.yml:analysis", new Set(["security-events", "id-token"])],
+]);
 
 // Run the download with a curl that times out for each unreachable URL and serves other bytes for each junk URL,
 // and a sha256sum that accepts only the bytes curl serves for the other URLs. A cached string is the tarball the cache restored.
@@ -62,7 +68,7 @@ test("the Bash 3.2 job falls back to ftp.gnu.org over HTTPS when ftpmirror.gnu.o
   assert.equal(fallback.status, 0, fallback.stderr);
   assert.deepEqual(urls(fallback.calls), [mirror, origin]);
   for (const call of fallback.calls) {
-    assert.match(call, /^-fL --proto =https --tlsv1\.2 --no-progress-meter --connect-timeout 30 --retry 3 /);
+    assert.match(call, /^-fL --proto =https --tlsv1\.2 --no-progress-meter --connect-timeout 30 --max-time 60 --retry 3 /);
   }
   assert.match(fallback.checked[0], checksum);
   assert.equal(fallback.tarballPresent, true);
@@ -88,36 +94,113 @@ test("the Bash 3.2 job falls back to ftp.gnu.org over HTTPS when ftpmirror.gnu.o
   assert.equal(allCorrupt.tempPresent, false);
 });
 
-// The text of one job in a workflow file, from its id line to the next job's.
-function workflowJobs(file) {
-  const text = read(join(".github/workflows", file));
-  const section = text.split(/\njobs:\n/)[1];
+// Split a workflow's jobs: section into individual job blocks.
+function jobsFromText(file, text) {
+  const section = text.split(/(?:^|\n)jobs:\n/)[1];
   assert.ok(section, `${file} has no jobs section`);
   return section.split(/\n(?= {2}[a-z][\w-]*:\n)/).filter((chunk) => /^ {2}[a-z][\w-]*:\n/.test(chunk));
 }
 
 function job(id, file = "ci.yml") {
-  const text = workflowJobs(file).find((chunk) => chunk.startsWith(`  ${id}:\n`));
+  const text = jobsFromText(file, read(join(".github/workflows", file))).find((chunk) => chunk.startsWith(`  ${id}:\n`));
   assert.ok(text, `${file} has no ${id} job`);
   return text;
 }
 
-// Extract the shell body of a named multi-line `run: |` step from a workflow file.
-function stepScript(file, stepName) {
-  const text = read(join(".github/workflows", file));
-  const marker = `- name: ${stepName}\n`;
-  const start = text.indexOf(marker);
-  assert.notEqual(start, -1, `${file} has no step named ${stepName}`);
-  const after = text.slice(start + marker.length);
-  const runMatch = after.match(/\n( {8})run: \|\n/);
+// Extract the shell body of a named multi-line `run: |` step strictly from that step's own block.
+function stepScript(file, stepName, text = read(join(".github/workflows", file))) {
+  const blocks = [];
+  for (const chunk of jobsFromText(file, text)) {
+    const stepsPart = chunk.split(/\n {4}steps:\n/)[1];
+    if (!stepsPart) continue;
+    for (const block of stepsPart.split(/\n(?= {6}- )/)) {
+      const trimmed = block.replace(/^ {6}- /, "");
+      if (trimmed.startsWith(`name: ${stepName}\n`)) blocks.push(trimmed);
+    }
+  }
+  assert.equal(blocks.length, 1, `${file}: expected 1 step named "${stepName}", found ${blocks.length}`);
+  const runMatch = blocks[0].match(/(?:^|\n) {8}run: \|\n/);
   assert.ok(runMatch, `${file} step "${stepName}" has no multi-line run block`);
-  const body = after.slice(runMatch.index + runMatch[0].length);
+  const body = blocks[0].slice(runMatch.index + runMatch[0].length);
   const lines = [];
   for (const line of body.split("\n")) {
     if (line === "" || line.startsWith("          ")) lines.push(line.slice(10));
     else break;
   }
   return lines.join("\n");
+}
+
+function checkWorkflowPolicy(file, text) {
+  const header = text.split(/\njobs:\n/)[0];
+  assert.match(header, /^permissions:/m, `${file}: missing top-level permissions`);
+  assert.doesNotMatch(header, /:\s*write\b/, `${file}: top-level permissions must not grant write`);
+  assert.match(header, /^concurrency:\n/m, `${file}: missing concurrency group`);
+
+  for (const chunk of jobsFromText(file, text)) {
+    const id = chunk.match(/^ {2}([a-z][\w-]*):/)[1];
+    assert.match(chunk, /\n {4}timeout-minutes: \d+\n/, `${file} job ${id}: missing timeout-minutes`);
+    const allowed = ALLOWED_JOB_WRITES.get(`${file}:${id}`) || new Set();
+    const permMatch = chunk.match(/\n {4}permissions:\n((?: {6}[^\n]*\n?)*)/);
+    if (permMatch) {
+      for (const [, scope] of permMatch[1].matchAll(/^ {6}([\w-]+):\s*write\b/gm)) {
+        assert.ok(allowed.has(scope), `${file} job ${id}: unexpected write permission "${scope}"`);
+      }
+    }
+  }
+
+  for (const [, target] of text.matchAll(/^\s*-?\s*uses:\s*(.+)$/gm)) {
+    assert.match(target, /^[\w./-]+@[0-9a-f]{40}\s+#\s+v\d/, `${file}: unpinned action ${target}`);
+  }
+
+  const checkouts = [...text.matchAll(/uses:\s*actions\/checkout@[0-9a-f]{40}[^\n]*\n([\s\S]*?)(?=\n {6}- |\n {2}[a-z][\w-]*:|$)/g)];
+  for (const [, block] of checkouts) {
+    assert.match(block, /persist-credentials:\s*false/, `${file}: actions/checkout must set persist-credentials: false`);
+  }
+
+  for (const [, image] of text.matchAll(/^\s*container:\s*(\S+)/gm)) {
+    assert.match(image, /@sha256:[0-9a-f]{64}$/, `${file}: unpinned container image ${image}`);
+  }
+
+  for (const [cmd] of text.matchAll(/docker run\b(?:[^\n\\]|\\\n)+/g)) {
+    const flat = cmd.replace(/\\\n\s*/g, " ");
+    assert.match(flat, /@sha256:[0-9a-f]{64}\b/, `${file}: docker run image must be digest-pinned`);
+    assert.match(flat, /:ro\b/, `${file}: docker run must mount repository read-only`);
+    assert.match(flat, /--read-only\b/, `${file}: docker run must pass --read-only`);
+    assert.match(flat, /--cap-drop ALL\b/, `${file}: docker run must drop all capabilities`);
+    assert.match(flat, /--security-opt no-new-privileges\b/, `${file}: docker run must set no-new-privileges`);
+  }
+
+  for (const [cmd] of text.matchAll(/pip"?\s+install\b[^\n]*/g)) {
+    assert.match(cmd, /--only-binary=:all:/, `${file}: pip install must require binary wheels`);
+    assert.match(cmd, /--require-hashes\b/, `${file}: pip install must require package hashes`);
+  }
+
+  const npmCounts = { ci: 0, publish: 0 };
+  for (const [cmd, sub] of text.matchAll(/\bnpm (ci|publish)\b[^\n]*/g)) {
+    npmCounts[sub] += 1;
+    assert.match(cmd, /--ignore-scripts\b/, `${file}: ${cmd} must pass --ignore-scripts`);
+  }
+
+  for (const [cmd] of text.matchAll(/\bcurl\b(?:[^\n\\]|\\\n)+/g)) {
+    const flat = cmd.replace(/\\\n\s*/g, " ");
+    assert.match(flat, /(?:^|\s)(?:-[A-Za-z]*f[A-Za-z]*|--fail)(?=\s|$)/, `${file}: curl must fail on HTTP errors`);
+    assert.match(flat, /--proto '=https'/, `${file}: curl must restrict protocol to https`);
+    assert.match(flat, /--tlsv1\.2\b/, `${file}: curl must enforce TLS 1.2+`);
+    assert.match(flat, /--connect-timeout \d+/, `${file}: curl must set --connect-timeout`);
+  }
+
+  return npmCounts;
+}
+
+// Parse pip requirements files with backslash line continuations so multi-hash Dependabot updates are accepted.
+function checkRequirementsFile(label, text) {
+  const logical = text.replace(/\\\r?\n/g, " ").split(/\r?\n/)
+    .map((line) => line.replace(/#.*$/, "").trim())
+    .filter(Boolean);
+  assert.ok(logical.length > 0, `${label} has no requirements`);
+  for (const entry of logical) {
+    assert.match(entry, /^[\w.-]+==[^\s]+(?:\s+--hash=sha256:[0-9a-f]{64})+$/, `${label}: requirement must be exact-pinned with one or more sha256 hashes: ${entry}`);
+  }
 }
 
 test("the required Example models check passes only when both halves of models.sh have passed", () => {
@@ -157,65 +240,29 @@ test("the Bash 3.2 job uses a checked tarball the cache restored without reachin
 test("every GitHub Actions workflow pins actions and images, scopes permissions, hardens containers and downloads, and limits job runtimes", () => {
   const files = workflows();
   assert.ok(files.length >= 6);
+  const npmTotals = { ci: 0, publish: 0 };
   for (const file of files) {
-    const text = read(join(".github/workflows", file));
-    const header = text.split(/\njobs:\n/)[0];
-    assert.match(header, /^permissions:/m, `${file}: missing top-level permissions`);
-    assert.doesNotMatch(header, /:\s*write\b/, `${file}: top-level permissions must not grant write`);
-    assert.match(header, /^concurrency:\n/m, `${file}: missing concurrency group`);
-
-    for (const chunk of workflowJobs(file)) {
-      const id = chunk.match(/^ {2}([a-z][\w-]*):/)[1];
-      assert.match(chunk, /\n {4}timeout-minutes: \d+\n/, `${file} job ${id}: missing timeout-minutes`);
-    }
-
-    for (const [, target] of text.matchAll(/^\s*-?\s*uses:\s*(.+)$/gm)) {
-      assert.match(target, /^[\w./-]+@[0-9a-f]{40}\s+#\s+v\d/, `${file}: unpinned action ${target}`);
-    }
-
-    const checkouts = [...text.matchAll(/uses:\s*actions\/checkout@[0-9a-f]{40}[^\n]*\n([\s\S]*?)(?=\n {6}- |\n {2}[a-z][\w-]*:|$)/g)];
-    for (const [, block] of checkouts) {
-      assert.match(block, /persist-credentials:\s*false/, `${file}: actions/checkout must set persist-credentials: false`);
-    }
-
-    for (const [, image] of text.matchAll(/^\s*container:\s*(\S+)/gm)) {
-      assert.match(image, /@sha256:[0-9a-f]{64}$/, `${file}: unpinned container image ${image}`);
-    }
-
-    for (const [cmd] of text.matchAll(/docker run\b(?:[^\n\\]|\\\n)+/g)) {
-      const flat = cmd.replace(/\\\n\s*/g, " ");
-      assert.match(flat, /@sha256:[0-9a-f]{64}\b/, `${file}: docker run image must be digest-pinned`);
-      assert.match(flat, /:ro\b/, `${file}: docker run must mount repository read-only`);
-      assert.match(flat, /--read-only\b/, `${file}: docker run must pass --read-only`);
-      assert.match(flat, /--cap-drop ALL\b/, `${file}: docker run must drop all capabilities`);
-      assert.match(flat, /--security-opt no-new-privileges\b/, `${file}: docker run must set no-new-privileges`);
-    }
-
-    for (const [cmd] of text.matchAll(/pip"?\s+install\b[^\n]+/g)) {
-      assert.match(cmd, /--only-binary=:all:/, `${file}: pip install must require binary wheels`);
-      assert.match(cmd, /--require-hashes\b/, `${file}: pip install must require package hashes`);
-    }
-
-    for (const [cmd] of text.matchAll(/\bnpm (?:ci|publish)\b[^\n]+/g)) {
-      assert.match(cmd, /--ignore-scripts\b/, `${file}: ${cmd} must pass --ignore-scripts`);
-    }
-
-    for (const [cmd] of text.matchAll(/\bcurl\b(?:[^\n\\]|\\\n)+/g)) {
-      const flat = cmd.replace(/\\\n\s*/g, " ");
-      assert.match(flat, /(?:^|\s)(?:-[A-Za-z]*f[A-Za-z]*|--fail)(?=\s|$)/, `${file}: curl must fail on HTTP errors`);
-      assert.match(flat, /--proto '=https'/, `${file}: curl must restrict protocol to https`);
-      assert.match(flat, /--tlsv1\.2\b/, `${file}: curl must enforce TLS 1.2+`);
-      assert.match(flat, /--connect-timeout \d+/, `${file}: curl must set --connect-timeout`);
-    }
+    const counts = checkWorkflowPolicy(file, read(join(".github/workflows", file)));
+    npmTotals.ci += counts.ci;
+    npmTotals.publish += counts.publish;
   }
+  assert.ok(npmTotals.ci >= 1, "expected at least one npm ci command in workflows");
+  assert.ok(npmTotals.publish >= 1, "expected at least one npm publish command in workflows");
 
   for (const req of readdirSync(join(root, ".github")).filter((name) => /^requirements.*\.txt$/.test(name))) {
-    const entries = read(join(".github", req)).split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
-    assert.ok(entries.length > 0, `.github/${req} has no requirements`);
-    for (const entry of entries) {
-      assert.match(entry, /^[\w.-]+==[^\s]+ --hash=sha256:[0-9a-f]{64}$/, `.github/${req}: requirement must be exact-pinned with sha256 hash: ${entry}`);
-    }
+    checkRequirementsFile(`.github/${req}`, read(join(".github", req)));
   }
+
+  // Negative self-checks: policy checks must reject bare npm ci, unexpected job write grants, and unhashed requirements,
+  // while accepting multi-line Dependabot hash expansions.
+  const ciText = read(".github/workflows/ci.yml");
+  assert.throws(() => checkWorkflowPolicy("ci.yml", ciText.replace("npm ci --ignore-scripts", "npm ci")), /--ignore-scripts/);
+  assert.throws(() => checkWorkflowPolicy("ci.yml", ciText.replace("contents: read", "contents: write")), /unexpected write permission/);
+  checkRequirementsFile("dependabot-multi-hash", `prek==0.5.13 \\\n    --hash=sha256:${"a".repeat(64)} \\\n    --hash=sha256:${"b".repeat(64)}\n`);
+  assert.throws(() => checkRequirementsFile("unhashed", "prek==0.5.13\n"), /sha256 hashes/);
+  const synthetic = "jobs:\n  j:\n    steps:\n      - name: Direct\n        run: |\n          echo ok\n      - name: UsesOnly\n        uses: actions/checkout@0000000000000000000000000000000000000000\n      - name: Later\n        run: |\n          echo wrong\n";
+  assert.equal(stepScript("synthetic.yml", "Direct", synthetic), "echo ok");
+  assert.throws(() => stepScript("synthetic.yml", "UsesOnly", synthetic), /no multi-line run block/);
 });
 
 test("pre-commit hooks, Dependabot cooldowns, and tool version pins stay aligned across CI and scripts", () => {
@@ -259,16 +306,7 @@ test("gitleaks workflow scans only new commits when BASE_SHA is present, falls b
   const dir = fixture();
   const repo = join(dir, "repo");
   mkdirSync(repo);
-  const git = (...args) => execFileSync("git", args, {
-    cwd: repo, encoding: "utf8",
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: "Test",
-      GIT_AUTHOR_EMAIL: "test@example.com",
-      GIT_COMMITTER_NAME: "Test",
-      GIT_COMMITTER_EMAIL: "test@example.com",
-    },
-  }).trim();
+  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", env: gitEnv }).trim();
   git("init", "-q");
   writeFileSync(join(repo, "a.txt"), "one\n");
   git("add", "a.txt");
@@ -284,7 +322,7 @@ exit "\${STUB_EXIT:-0}"`);
   const runScan = (baseSha, stubExit = 0) => {
     const result = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
       cwd: repo, encoding: "utf8",
-      env: { ...process.env, BASE_SHA: baseSha, STUB_EXIT: String(stubExit), PATH: `${join(dir, "bin")}:${process.env.PATH}` },
+      env: { ...gitEnv, BASE_SHA: baseSha, STUB_EXIT: String(stubExit), PATH: `${join(dir, "bin")}:${gitEnv.PATH}` },
     });
     return { status: result.status, args: readFileSync(join(dir, "gitleaks.log"), "utf8").trim() };
   };
