@@ -33,14 +33,16 @@ a run that failed or that the label filter left out gets no verdict.
 A malformed directive prints a FAIL line and the runner goes on to the next.
 A line that could change the cfg beyond itself stops the runner before any run
 with a FAIL <matrix>:<line>: line for each and status 2: control or non-ASCII
-whitespace anywhere on a directive line; a check name, reach or symmetry
-operator or constant name that is not a TLA+ identifier or is a TLA+ reserved
-word; a check name, symmetry operator or constant name that is a cfg keyword;
-and a constant value that holds a comment opener, a string that it does not
-close, a backslash inside a string (which TLC and everystate read differently),
-a cfg keyword outside a string that is not the whole value or a whole set
-element, or anything other than a single cfg constant value (unsigned integer,
-string, model value, or set of them).
+whitespace anywhere on a directive line (outside `#` comments; trailing `\r` of
+CRLF endings is allowed); a check name, reach or symmetry operator or constant
+name that is not a TLA+ identifier or is a TLA+ reserved word; a check name,
+symmetry operator or constant name that is a cfg keyword; and a constant value
+that holds a comment opener, a string that it does not close, a backslash,
+backtick or non-ASCII character inside a string (which TLC and everystate read
+differently), a cfg keyword outside a string that is not the whole value or a
+whole set element, an integer above 2147483647, or anything other than a single
+cfg constant value (unsigned 32-bit integer, printable ASCII string, model
+value with at most one leading digit, or nested set of them).
 
 Usage: tlc-matrix.sh <matrix-file> [label-substring]
   TLC_ENGINE=<name>  TLA+ engine: tlc (default) or everystate
@@ -104,8 +106,11 @@ RESERVED_WORDS = frozenset({
     "UNION", "USE", "VARIABLE", "VARIABLES", "WITH", "WITNESS",
 })
 IDENTIFIER = re.compile(r"(?!WF_|SF_)[A-Za-z0-9_]*[A-Za-z][A-Za-z0-9_]*")
-# A single non-string cfg atom accepted identically by TLC 1.7.4 and everystate 0.4.6: unsigned integer or model value.
-CFG_ATOM = re.compile(r"(?:[0-9]+|(?!WF_|SF_)[A-Za-z0-9_]*[A-Za-z][A-Za-z0-9_]*)")
+# Single non-string cfg atoms accepted identically by TLC 1.7.4 and everystate 0.4.6:
+# unsigned 32-bit decimal integers (0..2147483647) and model values with at most one leading digit (everystate splits >=2).
+CFG_INT = re.compile(r"[0-9]+")
+CFG_INT_MAX = 2147483647
+CFG_MODEL_VALUE = re.compile(r"(?!WF_|SF_|[0-9]{2})[A-Za-z0-9_]*[A-Za-z][A-Za-z0-9_]*")
 # A constant's value split as both engines' cfg readers split it here: a closed string, a word, or one other character.
 VALUE_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[A-Za-z0-9_]+|.', re.DOTALL)
 COMMENT_OPENERS = ("(*", "\\*")
@@ -209,27 +214,38 @@ def name_problem(name):
     return "is a cfg keyword" if name in CFG_KEYWORDS else operator_problem(name)
 
 
-def _parse_cfg_value(tokens, idx):
-    """Consume one cfg constant value (unsigned integer, closed string, model value, or set of them) from tokens[idx:]."""
-    if idx >= len(tokens):
-        return None
-    tok = tokens[idx]
-    if tok.startswith('"') or CFG_ATOM.fullmatch(tok):
-        return idx + 1
-    if tok != "{":
-        return None
-    idx += 1
-    if idx < len(tokens) and tokens[idx] == "}":
-        return idx + 1
-    while True:
-        idx = _parse_cfg_value(tokens, idx)
-        if idx is None or idx >= len(tokens):
-            return None
-        if tokens[idx] == "}":
-            return idx + 1
-        if tokens[idx] != ",":
-            return None
-        idx += 1
+def _is_single_cfg_value(tokens):
+    """Iteratively verify that tokens form one cfg constant value (integer, string, model value, or nested set of them)."""
+    if not tokens:
+        return False
+    depth = 0
+    expect_value = True
+    just_opened = False
+    for tok in tokens:
+        if expect_value:
+            if tok == "{":
+                depth += 1
+                just_opened = True
+            elif tok == "}" and just_opened:
+                depth -= 1
+                expect_value = False
+                just_opened = False
+            elif tok.startswith('"') or CFG_INT.fullmatch(tok) or CFG_MODEL_VALUE.fullmatch(tok):
+                expect_value = False
+                just_opened = False
+            else:
+                return False
+        else:
+            if depth == 0:
+                return False
+            if tok == "}":
+                depth -= 1
+            elif tok == ",":
+                expect_value = True
+                just_opened = False
+            else:
+                return False
+    return depth == 0 and not expect_value
 
 
 def value_problem(value):
@@ -238,8 +254,9 @@ def value_problem(value):
 
     TLC 1.7.4 and everystate 0.4.6 read a closed string as one token, and a cfg keyword that is the whole value or
     a whole set element as a model value, so a keyword counts only in any other place. Outside those, only a single
-    unsigned integer, closed no-backslash string, model value, or nested set of them is accepted, preventing unspaced
-    multi-token CONSTANTS assignments or replacements (such as `{1}B<-Alt` or `{1}B=TRUE`).
+    unsigned 32-bit integer, printable ASCII string without backslash or backtick, model value with at most one leading
+    digit, or nested set of them is accepted, preventing unspaced multi-token CONSTANTS assignments or replacements
+    (such as `{1}B<-Alt` or `{1}B=TRUE`) and TLC/everystate lexer divergences.
     """
     raw_tokens = VALUE_TOKEN.findall(value)
     tokens = ["", *raw_tokens, ""]
@@ -258,8 +275,16 @@ def value_problem(value):
     # TLC 1.7.4 keeps a string's backslash and the character after it, and everystate 0.4.6 reads the pair as one escape.
     if any(token.startswith('"') and "\\" in token for token in raw_tokens):
         return "holds a backslash inside a string, which TLC and everystate read differently"
-    if _parse_cfg_value(raw_tokens, 0) != len(raw_tokens):
+    # TLC 1.7.4's cfg lexer treats a backtick as starting a delimited segment closed by an apostrophe, merging bindings.
+    if any(token.startswith('"') and "`" in token for token in raw_tokens):
+        return "holds a backtick inside a string, which TLC's cfg lexer reads as a delimiter"
+    # TLC 1.7.4's cfg lexer fails on some non-ASCII characters (e.g. U+0100, emoji) depending on encoding.
+    if any(token.startswith('"') and not token.isascii() for token in raw_tokens):
+        return "holds a non-ASCII character inside a string, which TLC and everystate read differently"
+    if not _is_single_cfg_value(raw_tokens):
         return "is not a single cfg constant value (integer, string, model value, or set of them)"
+    if any(CFG_INT.fullmatch(token) and int(token) > CFG_INT_MAX for token in raw_tokens):
+        return f"holds an integer outside TLC's 32-bit range (0..{CFG_INT_MAX})"
     return None
 
 

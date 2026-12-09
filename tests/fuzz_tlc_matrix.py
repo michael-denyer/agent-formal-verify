@@ -41,10 +41,15 @@ TOKENS = (
     "}",
     ",",
     "=",
+    "<-",
+    "-",
+    "`",
     "|",
     "#",
     " ",
     "\t",
+    "\r",
+    "\u00a0",
     "A",
     "B",
     "1",
@@ -73,6 +78,17 @@ BAD_VALUES = (
     "INVARIANT+1",
     "{1+INVARIANT}",
     "éINVARIANT",
+    "{1}B<-Alt",
+    "{1}B=TRUE",
+    '"x"B<-Alt',
+    "+B<-Alt",
+    "-1",
+    "_1",
+    "WF_x",
+    "12abc",
+    "2147483648",
+    '"a`b"',
+    '"Ā"',
     "1\\*comment",
     "1(*comment*)",
     '"unclosed',
@@ -132,19 +148,23 @@ def _is_ascii_word(ch):
 
 
 def _verify_value_independently(value, cfg_keywords):
-    """Independently check strings, comments, newlines and ASCII cfg-keyword boundaries without reusing tlc.value_problem."""
+    """Independently verify that value is a single safe cfg constant (0..2147483647, printable ASCII string without
+    backslash/backtick/comment openers, model value with at most one leading digit, or nested set of them)."""
     tokens = []
     i = 0
     n = len(value)
     while i < n:
         ch = value[i]
-        assert ch not in "\r\n", f"line break in constant value: {value!r}"
+        assert 0x20 <= ord(ch) <= 0x7E, f"non-printable or non-ASCII char in constant value: {value!r}"
         if ch == '"':
             start = i
             i += 1
             while i < n and value[i] != '"':
-                assert value[i] not in "\r\n", f"line break in string: {value!r}"
-                assert value[i] != "\\", f"backslash inside string: {value!r}"
+                c = value[i]
+                assert 0x20 <= ord(c) <= 0x7E, f"non-printable or non-ASCII char in string: {value!r}"
+                assert c != "\\", f"backslash inside string: {value!r}"
+                assert c != "`", f"backtick inside string: {value!r}"
+                assert value[i:i + 2] not in ("(*", "\\*"), f"comment opener in string: {value!r}"
                 i += 1
             assert i < n and value[i] == '"', f"unclosed string: {value!r}"
             i += 1
@@ -160,18 +180,49 @@ def _verify_value_independently(value, cfg_keywords):
             tokens.append(("sym", ch))
             i += 1
 
+    # Iterative single-value grammar check (mirrors TLC 1.7.4 / everystate 0.4.6 intersection without recursion).
+    assert tokens, f"empty constant value: {value!r}"
     depth = 0
+    expect_value = True
+    just_opened = False
     for idx, (kind, tok) in enumerate(tokens):
-        if kind == "sym" and tok == "{":
-            depth += 1
-        elif kind == "sym" and tok == "}":
-            depth -= 1
-        if kind == "word" and tok in cfg_keywords:
-            before = tokens[idx - 1][1] if idx > 0 else ""
-            after = tokens[idx + 1][1] if idx + 1 < len(tokens) else ""
-            whole = len(tokens) == 1
-            element = depth > 0 and before in ("{", ",") and after in (",", "}")
-            assert whole or element, f"cfg keyword {tok!r} injected outside whole value or set element: {value!r}"
+        if expect_value:
+            if kind == "sym" and tok == "{":
+                depth += 1
+                just_opened = True
+            elif kind == "sym" and tok == "}" and just_opened:
+                depth -= 1
+                expect_value = False
+                just_opened = False
+            elif kind == "str":
+                expect_value = False
+                just_opened = False
+            elif kind == "word":
+                if tok.isdigit():
+                    assert int(tok) <= 2147483647, f"integer > 32-bit max: {value!r}"
+                else:
+                    assert IDENT_RE.fullmatch(tok) and not tok.startswith(("WF_", "SF_")), f"invalid model value {tok!r} in {value!r}"
+                    assert not (len(tok) >= 2 and tok[0].isdigit() and tok[1].isdigit()), f"multi-digit prefix in {value!r}"
+                if tok in cfg_keywords:
+                    before = tokens[idx - 1][1] if idx > 0 else ""
+                    after = tokens[idx + 1][1] if idx + 1 < len(tokens) else ""
+                    whole = len(tokens) == 1
+                    element = depth > 0 and before in ("{", ",") and after in (",", "}")
+                    assert whole or element, f"cfg keyword {tok!r} injected outside whole value or set element: {value!r}"
+                expect_value = False
+                just_opened = False
+            else:
+                raise AssertionError(f"unexpected token {tok!r} in constant value: {value!r}")
+        else:
+            assert depth > 0, f"trailing token {tok!r} after complete constant value: {value!r}"
+            if kind == "sym" and tok == "}":
+                depth -= 1
+            elif kind == "sym" and tok == ",":
+                expect_value = True
+                just_opened = False
+            else:
+                raise AssertionError(f"expected ',' or '}}' after value, got {tok!r} in {value!r}")
+    assert depth == 0 and not expect_value, f"incomplete constant value: {value!r}"
 
 
 def _verify_ident(name, cfg_keywords, reserved_words):
@@ -187,6 +238,7 @@ def _parse_and_verify_cfg(tlc, module, cfg, reach, wrapper_text):
     lines = [line for line in raw_lines[:-1] if line != ""]
     for line in lines:
         assert SAFE_LINE.fullmatch(line), line
+        assert all(0x20 <= ord(ch) <= 0x7E for ch in line), repr(line)
         assert "(*" not in line and "\\*" not in line, line
 
     assert lines[0] == "CONSTANTS", lines
@@ -227,8 +279,8 @@ def _parse_and_verify_cfg(tlc, module, cfg, reach, wrapper_text):
         _verify_ident(reach_operator, frozenset(), tlc.RESERVED_WORDS)
     else:
         while idx < len(lines):
-            parts = lines[idx].split()
-            assert len(parts) >= 2 and parts[0] in tlc.CHECK_KINDS, lines[idx]
+            parts = lines[idx].split(" ")
+            assert "" not in parts and len(parts) >= 2 and parts[0] in tlc.CHECK_KINDS, lines[idx]
             for op in parts[1:]:
                 _verify_ident(op, tlc.CFG_KEYWORDS, tlc.RESERVED_WORDS)
             checks.append((parts[0], tuple(parts[1:])))
@@ -412,10 +464,8 @@ def check_matrix(data, *, tlc=None):
     if tlc is None:
         import tlc
 
-    # Strip bare CR on raw byte paths until the follow-up tlc.py whitespace fix normalizes Check.line.
-    clean_raw = data.replace(b"\r", b"")
-    s1 = _run_production_matrix(tlc, clean_raw)
-    s1b = _run_production_matrix(tlc, b"spec Model.tla\n" + clean_raw)
+    s1 = _run_production_matrix(tlc, data)
+    s1b = _run_production_matrix(tlc, b"spec Model.tla\n" + data)
     skeleton_text, expected = _build_skeleton_matrix(data)
     s2 = _run_production_matrix(tlc, skeleton_text)
     if expected is None:
@@ -477,6 +527,17 @@ def _check_expected_seeds(tlc):
         "spec Model.tla\nrun bad | A=INVARIANT+1\n",
         "spec Model.tla\nrun bad | S={1+INVARIANT}\n",
         "spec Model.tla\nrun bad | A=éINVARIANT\n",
+        "spec Model.tla\nrun bad | N={1}B<-Alt\n",
+        "spec Model.tla\nrun bad | N={1}B=TRUE\n",
+        'spec Model.tla\nrun bad | N="x"B<-Alt\n',
+        "spec Model.tla\nrun bad | N=+B<-Alt\n",
+        "spec Model.tla\nrun bad | N=-1\n",
+        "spec Model.tla\nrun bad | N=12abc\n",
+        "spec Model.tla\nrun bad | N=2147483648\n",
+        'spec Model.tla\nrun bad | N="a`b"\n',
+        'spec Model.tla\nrun bad | N="Ā"\n',
+        "spec Model.tla\ncheck INVARIANT A\rB\nrun bad | N=1\n",
+        "spec Model.tla\ncheck INVARIANTS A\u00a0B\nrun bad | N=1\n",
         "spec Model.tla\ncheck INVARIANTS Safe CHECK_DEADLOCK\n",
         "spec Model.tla\nsymmetry INVARIANT\n",
         "spec Model.tla\nreach CONSTANTS | bad\nrun bad | N=1\n",

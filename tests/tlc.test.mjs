@@ -913,6 +913,9 @@ function engineEnv(dir, engineName) {
 }
 
 const backslashProblem = "holds a backslash inside a string, which TLC and everystate read differently";
+const backtickProblem = "holds a backtick inside a string, which TLC's cfg lexer reads as a delimiter";
+const nonAsciiStringProblem = "holds a non-ASCII character inside a string, which TLC and everystate read differently";
+const intRangeProblem = "holds an integer outside TLC's 32-bit range (0..2147483647)";
 const singleValueProblem = "is not a single cfg constant value (integer, string, model value, or set of them)";
 
 // Each line can add a statement to the cfg that TLC or everystate reads, hide the statements after it,
@@ -957,6 +960,11 @@ const cfgInjections = [
   ["run bad | N=-1", `constant 'N=-1' in run 'bad' ${singleValueProblem}`],
   ["run bad | N=_1", `constant 'N=_1' in run 'bad' ${singleValueProblem}`],
   ["run bad | N=WF_x", `constant 'N=WF_x' in run 'bad' ${singleValueProblem}`],
+  ["run bad | N=12abc", `constant 'N=12abc' in run 'bad' ${singleValueProblem}`],
+  ["run bad | N=2147483648", `constant 'N=2147483648' in run 'bad' ${intRangeProblem}`],
+  ['run bad | N="a`b" Tag="c\'d"', `constant 'N="a\`b"' in run 'bad' ${backtickProblem}`],
+  ['run bad | N="Ā"', `constant 'N="Ā"' in run 'bad' ${nonAsciiStringProblem}`],
+  ['run bad | N="😀"', `constant 'N="😀"' in run 'bad' ${nonAsciiStringProblem}`],
   ['run bad | N="a""b"', `constant 'N="a""b"' in run 'bad' ${singleValueProblem}`],
   ["run bad | N={1,}", `constant 'N={1,}' in run 'bad' ${singleValueProblem}`],
   ["run bad | N={1", `constant 'N={1' in run 'bad' ${singleValueProblem}`],
@@ -1066,7 +1074,7 @@ test("CRLF matrix files pass and tab-separated check names normalize to single s
   writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\n====\n");
   writeFileSync(
     join(dir, "One.matrix"),
-    "spec One.tla\r\ncheck\tINVARIANTS\tSmall\tOther # comment\r\nrun n=1 | N=1\r\n",
+    "spec One.tla\r\ncheck\tINVARIANTS\tSmall\tOther # comment\r\nrun n=1 | N=0002147483647 Word=LET Single=1a\r\n",
   );
   writeFileSync(join(dir, "tools.jar"), "user supplied");
   const result = run(dir, "tlc-matrix.sh", [join(dir, "One.matrix")], {
@@ -1075,7 +1083,51 @@ test("CRLF matrix files pass and tab-separated check names normalize to single s
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(readFileSync(join(dir, "calls"), "utf8").trimEnd(),
-    "CONSTANTS\n  N = 1\nSPECIFICATION Spec\nINVARIANTS Small Other");
+    "CONSTANTS\n  N = 0002147483647\n  Word = LET\n  Single = 1a\nSPECIFICATION Spec\nINVARIANTS Small Other");
+});
+
+test("deeply nested set constants parse iteratively without RecursionError across tlc, mutate, and baseline", () => {
+  const dir = realpathSync(fixture());
+  const deep = "{".repeat(1000) + "1" + "}".repeat(1000);
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nSmall == TRUE\nStep == x' = x + 1\nSpec == x = 0 /\\ [][Step]_x\n====\n");
+  writeFileSync(join(dir, "One.matrix"), `spec One.tla\ncheck INVARIANTS Small\nrun deep | N=${deep}\n`);
+  writeFileSync(join(dir, "One.mutations"), "mutation skip\ndetects Small\n- x + 1\n+ x + 2\n");
+  writeFileSync(join(dir, "tools.jar"), "user supplied");
+  const matrix = join(dir, "One.matrix");
+  const tlcRes = run(dir, "tlc-matrix.sh", [matrix], engineEnv(dir, "tlc"));
+  assert.equal(tlcRes.status, 0, tlcRes.stdout + tlcRes.stderr);
+  const record = join(dir, "baseline.json");
+  const baseRes = run(dir, "baseline.py", ["record", record, matrix]);
+  assert.equal(baseRes.status, 0, baseRes.stdout + baseRes.stderr);
+});
+
+test("mutate.py exits 2 and baseline.py fails on backtick strings, 32-bit overflow, multi-token constants, and NBSP before TLC runs", () => {
+  const dir = realpathSync(fixture());
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x' = x + 1\n====\n");
+  writeFileSync(
+    join(dir, "One.matrix"),
+    'spec One.tla\ncheck INVARIANTS Small\u00a0Other\nrun n=1 | A={1}B<-Alt C="a`b" D=2147483648\n',
+  );
+  writeFileSync(join(dir, "One.mutations"), "mutation skip\ndetects Small\n- x + 1\n+ x + 2\n");
+  writeFileSync(join(dir, "tools.jar"), "user supplied");
+  const matrix = join(dir, "One.matrix");
+  const problems = [
+    `${matrix}:2: line holds control or non-ASCII whitespace U+00A0`,
+    `${matrix}:3: constant 'A={1}B<-Alt' in run 'n=1' ${singleValueProblem}`,
+    `${matrix}:3: constant 'C="a\`b"' in run 'n=1' ${backtickProblem}`,
+    `${matrix}:3: constant 'D=2147483648' in run 'n=1' ${intRangeProblem}`,
+  ];
+  for (const engineName of ["tlc", "everystate"]) {
+    const result = run(dir, "mutate.py", [join(dir, "One.mutations")], engineEnv(dir, engineName));
+    assert.equal(result.status, 2, `${engineName}\n${result.stdout}${result.stderr}`);
+    assert.equal(result.stdout, problems.map((p) => `FAIL ${p}\n`).join(""));
+  }
+  const record = join(dir, "baseline.json");
+  const baseline = run(dir, "baseline.py", ["record", record, matrix]);
+  assert.equal(baseline.status, 1, baseline.stdout + baseline.stderr);
+  assert.equal(baseline.stdout, `FAIL baseline: ${problems.join("\n")}\n`);
+  assert.equal(existsSync(record), false);
+  assert.equal(existsSync(join(dir, "calls")), false);
 });
 
 test("the matrix runner strips trailing spaces and tabs before | in run labels", () => {
