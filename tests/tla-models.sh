@@ -195,3 +195,29 @@ printf 'mutation reorder a sum\ndetects InWindow\n- next < consumed + Window\n+ 
 rejected python3 "$scripts/mutate.py" "$work/tla-missed/BoundedQueue.mutations" | tee "$work/tla.out"
 grep -q "^MISSED reorder a sum$" "$work/tla.out"
 grep -q "^UNCOVERED AllConsumed$" "$work/tla.out"
+
+# Multi-token constant assignments/replacements and non-ASCII check whitespace must stop before either engine runs.
+mkdir "$work/inject"
+cat > "$work/inject/Inject.tla" <<'EOF'
+---- MODULE Inject ----
+CONSTANT N
+VARIABLE x
+Alt == TRUE
+Broken == FALSE
+Spec == x = 0 /\ [][x' = x]_x
+====
+EOF
+printf 'spec Inject.tla\ncheck INVARIANTS Broken\nrun bad | N={1}Broken<-Alt\n' > "$work/inject/Multi.matrix"
+set +e
+bash "$scripts/tlc-matrix.sh" "$work/inject/Multi.matrix" > "$work/inject.out"
+status=$?
+set -e
+[ "$status" -eq 2 ]
+grep -q "is not a single cfg constant value" "$work/inject.out"
+printf 'spec Inject.tla\ncheck INVARIANTS Alt\xc2\xa0Alt\ncheck INVARIANTS Broken\nrun bad | N=1\n' > "$work/inject/Nbsp.matrix"
+set +e
+bash "$scripts/tlc-matrix.sh" "$work/inject/Nbsp.matrix" > "$work/inject.out"
+status=$?
+set -e
+[ "$status" -eq 2 ]
+grep -q "line holds control or non-ASCII whitespace U+00A0" "$work/inject.out"

@@ -913,6 +913,7 @@ function engineEnv(dir, engineName) {
 }
 
 const backslashProblem = "holds a backslash inside a string, which TLC and everystate read differently";
+const singleValueProblem = "is not a single cfg constant value (integer, string, model value, or set of them)";
 
 // Each line can add a statement to the cfg that TLC or everystate reads, hide the statements after it,
 // or give TLC and everystate different models.
@@ -947,6 +948,24 @@ const cfgInjections = [
   ['run bad | N=1 Tag="a\\"b"', `constant 'Tag="a\\"b"' in run 'bad' ${backslashProblem}`],
   ['run bad | N=1 Tag={"a\\qb",Other}', `constant 'Tag={"a\\qb",Other}' in run 'bad' ${backslashProblem}`],
   ['run bad | N=1 Note="a\\"PROPERTIES"', `constant 'Note="a\\"PROPERTIES"' in run 'bad' ${backslashProblem}`],
+  // Multi-token CONSTANTS assignments/replacements can override invariants in both TLC 1.7.4 and everystate 0.4.6
+  // without naming any cfg keyword, and negative integers or non-identifier atoms diverge between engines.
+  ["run bad | N={1}B<-Alt", `constant 'N={1}B<-Alt' in run 'bad' ${singleValueProblem}`],
+  ["run bad | N={1}B=TRUE", `constant 'N={1}B=TRUE' in run 'bad' ${singleValueProblem}`],
+  ['run bad | N="x"B<-Alt', `constant 'N="x"B<-Alt' in run 'bad' ${singleValueProblem}`],
+  ["run bad | N=+B<-Alt", `constant 'N=+B<-Alt' in run 'bad' ${singleValueProblem}`],
+  ["run bad | N=-1", `constant 'N=-1' in run 'bad' ${singleValueProblem}`],
+  ["run bad | N=_1", `constant 'N=_1' in run 'bad' ${singleValueProblem}`],
+  ["run bad | N=WF_x", `constant 'N=WF_x' in run 'bad' ${singleValueProblem}`],
+  ['run bad | N="a""b"', `constant 'N="a""b"' in run 'bad' ${singleValueProblem}`],
+  ["run bad | N={1,}", `constant 'N={1,}' in run 'bad' ${singleValueProblem}`],
+  ["run bad | N={1", `constant 'N={1' in run 'bad' ${singleValueProblem}`],
+  // Control and non-ASCII whitespace can cause TLC 1.7.4's cfg lexer to stop at EOF and drop later checks.
+  ["check INVARIANTS Small\u00a0Other", "line holds control or non-ASCII whitespace U+00A0"],
+  ["check INVARIANTS Small\rOther", "line holds control or non-ASCII whitespace U+000D"],
+  ["check INVARIANTS Small\x0bOther", "line holds control or non-ASCII whitespace U+000B"],
+  ["check INVARIANTS Small\x0cOther", "line holds control or non-ASCII whitespace U+000C"],
+  ["check INVARIANTS Small\u2028Other", "line holds control or non-ASCII whitespace U+2028"],
   ["run bad | N=1 PROPERTIES(**)Bogus(**)CONSTANT(**)FailAt={}",
     "constant name 'PROPERTIES(**)Bogus(**)CONSTANT(**)FailAt' in run 'bad' is not a TLA+ identifier"],
   ["run bad | PROPERTIES=1", "constant name 'PROPERTIES' in run 'bad' is a cfg keyword"],
@@ -1040,6 +1059,23 @@ test("a cfg keyword as a whole value, a whole set element or in a string, and a 
   const calls = readFileSync(join(dir, "calls"), "utf8");
   includes(calls, 'CONSTANTS\n  N = 1\n  Mode = INIT\n  Kinds = {TYPE,{VIEW},CONSTANTS}\n  Tag = "INVARIANT"\n  Note = "a,PROPERTIES"\nSPECIFICATION Spec\n');
   assert.match(calls, /^Reach[a-f0-9]+Negated == ~INIT$/m);
+});
+
+test("CRLF matrix files pass and tab-separated check names normalize to single spaces in MC.cfg", () => {
+  const dir = realpathSync(fixture());
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\n====\n");
+  writeFileSync(
+    join(dir, "One.matrix"),
+    "spec One.tla\r\ncheck\tINVARIANTS\tSmall\tOther # comment\r\nrun n=1 | N=1\r\n",
+  );
+  writeFileSync(join(dir, "tools.jar"), "user supplied");
+  const result = run(dir, "tlc-matrix.sh", [join(dir, "One.matrix")], {
+    JAVA: fakeTlc(dir, 'for last; do :; done\ncat "$(dirname "$last")/MC.cfg" >> "$TASK_TRACE"\necho "Model checking completed. No error has been found."'),
+    TLC_JAR: join(dir, "tools.jar"),
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readFileSync(join(dir, "calls"), "utf8").trimEnd(),
+    "CONSTANTS\n  N = 1\nSPECIFICATION Spec\nINVARIANTS Small Other");
 });
 
 test("the matrix runner strips trailing spaces and tabs before | in run labels", () => {
