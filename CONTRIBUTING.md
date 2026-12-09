@@ -63,7 +63,7 @@ For a credential or download-and-run finding, expand the hold in the portal: its
 
 Dependabot opens weekly update PRs for GitHub Actions, the pinned lint hooks, prek and the isolated-installation `skills` CLI. Updates wait seven days after release and must pass CI before review; they are not merged automatically.
 
-Update the lychee and OSV-Scanner image tags and digests, the Bash 3.2 job's Node image digest, Bash checksum and bison version, the `everystate` job's release version and checksum, and zizmor tool version manually in CI. Lean pins, TLC's version and checksum, and `everystate`'s minimum version also need deliberate updates: run a valid model and a failing property with the new tools before changing their pins.
+Update the lychee and OSV-Scanner image tags and digests, the Bash 3.2 job's Node image digest, Bash checksum and bison version, the `everystate` job's release version and checksum, and zizmor tool version manually in CI. When Dependabot updates the `gitleaks` pre-commit hook in `.pre-commit-config.yaml`, update the release version and SHA-256 checksum in `.github/workflows/gitleaks.yml` in the same pull request so they stay in step. Lean pins, TLC's version and checksum, and `everystate`'s minimum version also need deliberate updates: run a valid model and a failing property with the new tools before changing their pins.
 
 ## License
 

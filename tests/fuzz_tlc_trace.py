@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Check that reducing a generated TLC trace reports exactly the state changes, and that parse() reads the same trace.
 
-Runs under Atheris in CI, or with `--smoke` locally without Atheris.
+Covers ordinary invariant/deadlock behavior traces, temporal counterexample traces (with optional stuttering and lassos),
+and initial-state violation traces. Runs under Atheris in CI, or with `--smoke` locally without Atheris.
 """
 import random
 import sys
@@ -25,23 +26,62 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
     if tlc_trace_agreement is None:
         import tlc_trace_agreement
 
-    lines = ["Error: The behavior up to this point is:"]
-    expected = []
-    expected_changes = []
-    expected_named = set()
-    previous = {}
-
     if not data:
+        lines = ["Error: The behavior up to this point is:"]
         assert tlc_trace.reduce(lines) is None
         assert tlc_trace.parse(lines) is None
         assert tlc_trace_agreement.differences(lines) == ([], [])
         return
 
-    # Byte 0 selects one-variable (no "/\\ ") vs two-variable traces and optional lasso form.
+    # Byte 0 selects one-variable vs two-variable traces, entry marker format, and optional lasso form.
     header = data[0]
     single_var = bool(header & 1)
-    lasso_mode = (header >> 1) & 3
+    entry_mode = (header >> 1) & 3
+    lasso_mode = (header >> 3) & 3
     steps = data[1:]
+
+    if entry_mode == 3:
+        # Initial-state violation: no "State 1:" header, only the initial state's variable assignments.
+        lines = ["Error: Invariant Safe is violated by the initial state:"]
+        if not steps:
+            assert tlc_trace.reduce(lines) is None
+            assert tlc_trace.parse(lines) is None
+            assert tlc_trace_agreement.differences(lines) == ([], [])
+            return
+        byte = steps[0]
+        multiline = bool(byte & 0x40)
+        if single_var:
+            values = {"x": _format_value(byte & 3, multiline)}
+        else:
+            values = {
+                "x": _format_value(byte & 3, multiline),
+                "y": _format_value((byte >> 2) & 3, bool(byte & 0x80)),
+            }
+        prefix = "" if single_var else "/\\ "
+        for name, value in values.items():
+            lines.extend(f"{prefix}{name} = {value}".split("\n"))
+        lines.append("")
+        assert tlc_trace.reduce(lines) is None
+        parsed = tlc_trace.parse(lines)
+        assert parsed is not None and parsed.lasso is None and len(parsed.steps) == 1
+        only = parsed.steps[0]
+        assert only.number == 1 and only.action == "Initial predicate"
+        assert only.values == tuple(values.items())
+        assert [(d.name, d.old, d.new) for d in only.changed] == [(k, None, v) for k, v in values.items()]
+        assert tlc_trace_agreement.differences(lines) == (["initial state"], [])
+        return
+
+    marker = (
+        "Error: The following behavior constitutes a counter-example:"
+        if entry_mode == 2
+        else "Error: The behavior up to this point is:"
+    )
+    lines = [marker]
+    expected = []
+    expected_changes = []
+    expected_named = set()
+    previous = {}
+
     if not steps:
         assert tlc_trace.reduce(lines) is None
         assert tlc_trace.parse(lines) is None
@@ -84,7 +124,7 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
         previous = values
 
     if lasso_mode in (1, 2):
-        target = (header >> 3) % len(steps) + 1
+        target = (header >> 5) % len(steps) + 1
         if lasso_mode == 1:
             lasso = f"Back to state {target}: <Step>"
         else:
@@ -113,11 +153,14 @@ def run_smoke(iterations=500):
     corpus = [
         b"",
         b"\x00",
-        b"\x00\x00\x30\x01",
-        b"\x01\x40\x30\x41",
-        b"\x02\x00\x05\x42",
-        b"\x05\x41\x30\x02",
-        b"\x04\xc0\x30\x85",
+        b"\x00\x00\x30\x01",  # ordinary 2-var with stuttering
+        b"\x01\x40\x30\x41",  # ordinary 1-var multiline with stuttering
+        b"\x04\x00\x05\x42",  # temporal counter-example marker (entry_mode=2)
+        b"\x0c\x00\x30\x02",  # temporal counter-example + bare lasso
+        b"\x14\x41\x30\x02",  # temporal counter-example + located lasso
+        b"\x06\x05",          # initial-state violation, 2-var (entry_mode=3)
+        b"\x07\x42",          # initial-state violation, 1-var multiline
+        b"\x06",              # empty initial-state violation
     ]
     for sample in corpus:
         check_trace(sample, tlc_trace=tlc_trace, tlc_trace_agreement=tlc_trace_agreement)
