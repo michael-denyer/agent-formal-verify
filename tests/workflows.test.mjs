@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -922,14 +923,23 @@ test("publish workflow validates main ancestry, tag version, skips published ver
   const checkStep = jobStep("publish.yml", "verify", "Check the tag matches the package version", pubDoc);
   const skipStep = jobStep("publish.yml", "verify", "Skip a version that is already published", pubDoc);
   const packStep = jobStep("publish.yml", "verify", "Pack tarball", pubDoc);
+  const uploadStep = jobStep("publish.yml", "verify", "Upload verified tarball", pubDoc);
+  const npmSkipStep = jobStep("publish.yml", "npm", "Skip if version was already published", pubDoc);
+  const downloadStep = jobStep("publish.yml", "npm", "Download verified tarball", pubDoc);
   const publishStep = jobStep("publish.yml", "npm", "Publish with provenance", pubDoc);
   assert.equal(checkStep.id, "version");
   assert.equal(skipStep.id, "published");
   assert.equal(skipStep.env?.VERSION, "${{ steps.version.outputs.version }}");
+  assert.equal(pubDoc.jobs.verify.outputs?.version, "${{ steps.version.outputs.version }}");
   assert.equal(packStep.id, "pack");
   assert.equal(packStep.if, "steps.published.outputs.skip != 'true'");
+  assert.equal(uploadStep.with?.["retention-days"], 30);
   assert.equal(pubDoc.jobs.npm.needs, "verify");
   assert.equal(pubDoc.jobs.npm.if, "needs.verify.outputs.skip != 'true'");
+  assert.equal(npmSkipStep.id, "published");
+  assert.equal(npmSkipStep.env?.VERSION, "${{ needs.verify.outputs.version }}");
+  assert.equal(downloadStep.if, "steps.published.outputs.skip != 'true'");
+  assert.equal(publishStep.if, "steps.published.outputs.skip != 'true'");
   assert.equal(publishStep.env?.TARBALL_NAME, "${{ needs.verify.outputs.tarball }}");
   assert.equal(publishStep.env?.TARBALL_SHA256, "${{ needs.verify.outputs.sha256 }}");
   assert.ok(!publishStep["continue-on-error"]);
@@ -949,6 +959,8 @@ test("publish workflow validates main ancestry, tag version, skips published ver
   git("add", "b.txt");
   git("commit", "-q", "-m", "side commit");
   const sideSha = git("rev-parse", "HEAD");
+  // A tag named origin/main shadows the remote-tracking branch if looked up ambiguously.
+  git("tag", "origin/main", sideSha);
 
   const onMain = spawnSync("bash", ["-euo", "pipefail", "-c", ancestryStep.run], {
     cwd: repo, encoding: "utf8",
@@ -962,6 +974,14 @@ test("publish workflow validates main ancestry, tag version, skips published ver
   });
   assert.equal(offMain.status, 1);
   assert.match(offMain.stdout, /::error::.*is not on main/);
+
+  git("update-ref", "-d", "refs/remotes/origin/main");
+  const missingOriginMain = spawnSync("bash", ["-euo", "pipefail", "-c", ancestryStep.run], {
+    cwd: repo, encoding: "utf8",
+    env: { ...gitEnv, GITHUB_SHA: mainSha },
+  });
+  assert.equal(missingOriginMain.status, 1);
+  assert.match(missingOriginMain.stdout, /::error::refs\/remotes\/origin\/main is missing/);
 
   const outFile = join(dir, "github-output");
   writeFileSync(outFile, "");
@@ -986,9 +1006,9 @@ test("publish workflow validates main ancestry, tag version, skips published ver
   exit 0
 fi
 if [ "\${STUB_PUBLISHED:-}" = "1" ]; then printf '%s\\n' "${pkgVersion}"; else exit 1; fi`);
-  const runSkip = (published) => {
+  const runSkip = (step, published) => {
     writeFileSync(outFile, "");
-    const result = spawnSync("bash", ["-euo", "pipefail", "-c", skipStep.run], {
+    const result = spawnSync("bash", ["-euo", "pipefail", "-c", step.run], {
       cwd: root, encoding: "utf8",
       env: {
         ...process.env,
@@ -1001,21 +1021,23 @@ if [ "\${STUB_PUBLISHED:-}" = "1" ]; then printf '%s\\n' "${pkgVersion}"; else e
     return { status: result.status, output: readFileSync(outFile, "utf8").trim(), stdout: result.stdout };
   };
 
-  const already = runSkip(true);
-  assert.equal(already.status, 0);
-  assert.equal(already.output, "skip=true");
-  assert.match(already.stdout, /::notice::agent-formal-verify@/);
+  for (const step of [skipStep, npmSkipStep]) {
+    const already = runSkip(step, true);
+    assert.equal(already.status, 0);
+    assert.equal(already.output, "skip=true");
+    assert.match(already.stdout, /::notice::agent-formal-verify@/);
 
-  const fresh = runSkip(false);
-  assert.equal(fresh.status, 0);
-  assert.equal(fresh.output, "");
+    const fresh = runSkip(step, false);
+    assert.equal(fresh.status, 0);
+    assert.equal(fresh.output, "");
+  }
 
   const distDir = join(dir, "dist");
   mkdirSync(distDir);
   const tarballName = `agent-formal-verify-${pkgVersion}.tgz`;
   const tarballPath = join(distDir, tarballName);
   writeFileSync(tarballPath, "fake tarball bytes\n");
-  const goodSum = execFileSync("sha256sum", [tarballPath], { encoding: "utf8" }).split(/\s+/)[0];
+  const goodSum = createHash("sha256").update(readFileSync(tarballPath)).digest("hex");
 
   const badHash = spawnSync("bash", ["-euo", "pipefail", "-c", publishStep.run], {
     cwd: dir, encoding: "utf8",
