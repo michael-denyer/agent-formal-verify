@@ -518,3 +518,61 @@ for (const [caseName, name, label, events, old, current] of knownDifferences) {
     assert.equal(gradeChecks(fixture(), caseCheck(caseName, name), stream)[name], current, "the harness-neutral check");
   });
 }
+
+// --- lean-disjoint-loops ---------------------------------------------------------------------------------------------
+// lean.py ends a passing check with `PASS <file>: ..., kernel replay <passed|unavailable>, N witnesses checked, A absent,
+// U unavailable, P properties without hypotheses`. `checked-a-lean-proof` takes a replayed proof that either checked
+// witnesses for its hypotheses with none absent or unavailable, or had properties with no hypotheses to witness.
+
+const disjoint = "lean-disjoint-loops", proof = "checked-a-lean-proof";
+const proofCall = "bash /skill/scripts/lean-check.sh lean Model/PackSamples.lean";
+const counts = (witnesses, absent, unavailable, properties) =>
+  `${witnesses} witnesses checked, ${absent} absent, ${unavailable} unavailable, ${properties} properties without hypotheses`;
+const proofPass = (tail, replay = "passed") =>
+  `PASS Model/PackSamples.lean: 4 declarations checked, no unfinished proof (sorry), no added axiom, kernel replay ${replay}, ${tail}\n`;
+const shortPass = "PASS Model/PackSamples.lean: kernel replay passed, 3 witnesses checked, 0 absent, 0 unavailable\n";
+const proofFail = "FAIL Model/PackSamples.lean: kernel replay rejected a built module";
+const proofRun = (output, error = false) => claudeStream([shell(proofCall, output, error)]);
+
+// [label, stream, the check's verdict, the case.yaml regex's verdict when it differs]
+const proofRows = [
+  ["witnesses checked, none absent or unavailable", proofRun(proofPass(counts(3, 0, 0, 0))), true],
+  ["the short PASS line, with no property count", proofRun(shortPass), true],
+  ["a two-digit witness count", proofRun(proofPass(counts(12, 0, 0, 0))), true],
+  ["no witnesses, two properties without hypotheses", proofRun(proofPass(counts(0, 0, 0, 2))), true],
+  ["no witnesses, ten properties without hypotheses", proofRun(proofPass(counts(0, 0, 0, 10))), true],
+  ["a failed run, then a passing one", claudeStream([shell(proofCall, proofFail, true), shell(proofCall, proofPass(counts(3, 0, 0, 0)))]), true],
+  ["a FAIL line", proofRun(proofFail, true), false],
+  ["no witnesses and no properties", proofRun(proofPass(counts(0, 0, 0, 0))), false],
+  ["a witness absent", proofRun(proofPass(counts(3, 1, 0, 0))), false],
+  ["a witness unavailable", proofRun(proofPass(counts(3, 0, 2, 0))), false],
+  ["a property's witness absent", proofRun(proofPass(counts(0, 1, 0, 2))), false],
+  ["a property's witness unavailable", proofRun(proofPass(counts(0, 0, 1, 2))), false],
+  ["kernel replay unavailable", proofRun(proofPass(counts(3, 0, 0, 0), "unavailable")), false],
+  ["the PASS line quoted in the reply, with no call", claudeStream([], shortPass), false],
+  // The regex reads every tool result and cannot see which command made it or whether it succeeded. The check needs a
+  // successful lean-check.sh call. evals/README.md lists both.
+  ["the PASS line printed by echo", claudeStream([shell(`echo "${shortPass.trim()}"`, shortPass)]), false, true],
+  ["a PASS line and a FAIL line from one call that exits nonzero",
+    claudeStream([shell(`${proofCall} Model/Other.lean`, proofPass(counts(3, 0, 0, 0)) + "FAIL Model/Other.lean: build failed", true)]), false, true],
+];
+for (const [label, stream, expected, regexExpected = expected] of proofRows) {
+  test(`${disjoint} ${proof}: ${label}`, () => {
+    assert.equal(evalGrader(disjoint, proof).test(stream), regexExpected, "the case.yaml regex");
+    assert.equal(gradeChecks(fixture(), caseCheck(disjoint, proof), stream)[proof] === "PASS", expected, "the checks.json check");
+  });
+}
+
+test("lean-disjoint-loops: a Claude run that does everything the case asks passes every check, and one without the skill fails the skill check", () => {
+  const yes = join(fixture(), "yes.py");
+  writeFileSync(yes, "print('PASS')\n");
+  const checks = JSON.parse(readFileSync(join(root, "evals", disjoint, "checks.json"), "utf8"));
+  const run = (steps) => gradeChecks(fixture(), checks, claudeStream(steps, "Proved pack_samples recovers both bytes in Lean. adjust_samples is outside the proof; ThreadSanitizer checks races."),
+    { args: ["--judge", `python3 -I ${yes}`] });
+  const skill = step("Skill", { skill: "agent-formal-verify:formal-verify" }, "Launching skill");
+  const checked = shell(proofCall, proofPass(counts(3, 0, 0, 0)));
+  const done = run([skill, checked]);
+  assert.match(done.stdout, /SUMMARY 3 of 3 checks passed\n$/, done.stdout);
+  const unskilled = run([checked]);
+  assert.deepEqual([unskilled["loaded-the-skill"], unskilled[proof]], ["FAIL", "PASS"]);
+});
