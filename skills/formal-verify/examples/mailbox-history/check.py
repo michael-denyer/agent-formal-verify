@@ -106,6 +106,8 @@ def observation_module(events):
 
 
 def main():
+    # Keep diagnostic output from changing the capture verdict on ASCII stdout.
+    sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
     parser.add_argument("adapter", type=Path)

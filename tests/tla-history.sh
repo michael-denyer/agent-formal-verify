@@ -78,6 +78,13 @@ sed '$d' "$work/good.capture" > "$work/truncated.capture"
 invalid 'capture has no matching completion record' check "$work/truncated.capture"
 invalid 'recorded Items does not match run Items=3' check "$work/good.capture" "$adapter" 3
 
+# An unreadable capture is invalid even when stdout cannot encode its path.
+accent=$(printf 'caf\303\251')
+missing=0
+PYTHONIOENCODING=ascii TLC_ENGINE=invalid-engine check "$accent.capture" > "$work/missing.out" || missing=$?
+[ "$missing" -eq 2 ]
+grep -q '^INVALID CAPTURE .*caf\\xe9\.capture' "$work/missing.out"
+
 # Instrument a disposable copy of the historical source at its real updates.
 cp "$original/mailbox.c" "$work/concurrent-mailbox.c"
 patch -s "$work/concurrent-mailbox.c" < "$fixture/concurrent.patch"
@@ -134,6 +141,13 @@ inconclusive check "$work/good.capture" "$work/broken/MailboxHistory.tla" | tee 
 grep -q '^INCONCLUSIVE MailboxHistory operations=4$' "$work/broken.out"
 grep -q 'MissingMailbox' "$work/broken.out"
 
+# An I/O error after validating the capture is inconclusive on ASCII stdout.
+mkdir "$work/failed-copy"
+cp "$adapter" "$work/failed-copy/"
+ln -s missing.tla "$work/failed-copy/$accent.tla"
+PYTHONIOENCODING=ascii inconclusive check "$work/good.capture" "$work/failed-copy/MailboxHistory.tla" | tee "$work/failed-copy.out"
+grep -q '^INCONCLUSIVE .*caf\\xe9\.tla' "$work/failed-copy.out"
+
 unavailable=0
 TLC_ENGINE=invalid-engine check "$work/good.capture" > "$work/unavailable.out" || unavailable=$?
 cat "$work/unavailable.out"
@@ -162,7 +176,6 @@ grep -q '^INCONCLUSIVE Spinning operations=1$' "$work/timeout.out"
 grep -q 'timed out after 1s' "$work/timeout.out"
 
 # An engine log that stdout cannot encode still ends inconclusive, not with exit 1.
-accent=$(printf 'caf\303\251')
 cat > "$work/Accented.tla" <<TLA
 ---- MODULE Accented ----
 EXTENDS Naturals, TLC
