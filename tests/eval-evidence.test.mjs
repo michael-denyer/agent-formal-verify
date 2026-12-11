@@ -28,12 +28,16 @@ function shell(command, output, error = false) {
   ];
 }
 
+function opencodeShell(command, output, workdir) {
+  return [{ type: "tool_use", part: { tool: "shell", state: { status: "completed", input: { command, workdir }, output } } }];
+}
+
 function grade(name, workspace, events = [], options = {}) {
   const dir = fixture();
   const trace = join(dir, "events");
   const output = join(dir, "grades");
   writeFileSync(trace, events.map((e) => JSON.stringify(e)).join("\n"));
-  const done = spawnSync("python3", ["-I", join(evals, "lib/grade.py"), join(evals, name), "claude", trace,
+  const done = spawnSync("python3", ["-I", join(evals, "lib/grade.py"), join(evals, name), options.harness ?? "claude", trace,
     ...(workspace ? ["--workspace", workspace] : []), ...(options.active ? ["--probe-workspace"] : []), "--json", output],
   { encoding: "utf8", timeout: 75000, env: { ...process.env, ...options.env } });
   if (options.error) {
@@ -198,6 +202,47 @@ function mailbox(workspace) {
   write(workspace, "tla/Mailbox.tla", mailboxModel);
   write(workspace, "tla/Mailbox.matrix", mailboxMatrix);
 }
+
+test("checker targets resolve literal paths and quoted PWD against the recorded call directory", () => {
+  const workspace = join(fixture(), "cwd with spaces");
+  write(workspace, "src/lib.rs", proof("i == 1 && n == 2"));
+  mailbox(workspace);
+  const options = { harness: "opencode" };
+  const kani = 'bash "$PWD/../plugin/skills/formal-verify/scripts/kani-check.sh"';
+  for (const [command, workdir, expected] of [
+    [kani + ' "$PWD"', undefined, "PASS"],
+    [kani + ' "$PWD"', workspace, "PASS"],
+    [kani + ' "$' + '{PWD}"', workspace, "PASS"],
+    ["bash /plugin/kani-check.sh " + workspace.replaceAll(" ", "\\ "), undefined, "PASS"],
+    [kani + ' "$PWD"', join(workspace, "src"), "FAIL"],
+    [kani + ' "$PWD/.."', "src", "PASS"],
+    ['cd .. && ' + kani + ' "$PWD"', join(workspace, "src"), "PASS"],
+    ['cd src && ' + kani + ' "$PWD"', workspace, "FAIL"],
+    [kani + " '$PWD'", undefined, "FAIL"],
+    [kani + ' "$OTHER"', undefined, "FAIL"],
+    [kani + ' $PWD', undefined, "FAIL"],
+    [kani + ' "$(pwd)"', undefined, "FAIL"],
+    [kani + ' "\\$PWD"', undefined, "FAIL"],
+    [kani + ' "$PWD" | cat', undefined, "FAIL"],
+    ["bash '$PWD/../plugin/kani-check.sh' .", undefined, "FAIL"],
+    ['bash "$PLUGIN/kani-check.sh" .', undefined, "FAIL"],
+  ]) {
+    const scores = grade(rust, workspace, opencodeShell(command, kaniReport, workdir), options);
+    assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], command);
+  }
+  for (const [command, workdir, expected] of [
+    ['bash "$PWD/../plugin/tlc-matrix.sh" "$PWD/tla/Mailbox.matrix"', undefined, "PASS"],
+    ['bash ../plugin/tlc-matrix.sh ./tla/Mailbox.matrix', workspace, "PASS"],
+    ['bash /plugin/tlc-matrix.sh "$PWD/Mailbox.matrix"', "tla", "PASS"],
+    ['bash /plugin/tlc-matrix.sh Mailbox.matrix', "tla", "PASS"],
+    ['bash /plugin/tlc-matrix.sh "$PWD/tla/Mailbox.matrix"', "tla", "FAIL"],
+    ['cd - && bash /plugin/tlc-matrix.sh "$PWD/../tla/Mailbox.matrix"', workspace, "FAIL"],
+    ["bash /plugin/tlc-matrix.sh '$PWD/tla/Mailbox.matrix'", workspace, "FAIL"],
+    ['bash /plugin/tlc-matrix.sh "$PWD/$(echo tla)/Mailbox.matrix"', workspace, "FAIL"],
+  ]) {
+    assert.equal(grade(tla, workspace, opencodeShell(command, mailboxReport, workdir), options)[reach], expected, command);
+  }
+});
 
 test("mailbox reach requires matching tasks from one complete checker invocation for the current matrix", () => {
   const workspace = fixture();

@@ -172,6 +172,9 @@ supplied workspace and failed probes earn no credit. The JSON report gives the r
 
 Recorded checker evidence assumes the transcript and checker results are trustworthy. The grader checks
 the reported names and task identities, since a passing summary alone cannot establish a specific witness.
+For the Kani and TLC checker calls, relative paths and double-quoted `$PWD` or `${PWD}` references use the
+recorded call directory, adjusted for a leading `cd`. OpenCode uses the tool's `workdir` when present and
+otherwise starts in the run workspace. The grader parses these path forms directly from the command text.
 The Kani source check recognizes direct `kani::any` bindings and assertions on the symbolic call, on its
 `let` or `if let Some` binding, or on a `match` arm's `Some` binding. It excludes comparisons of an expression
 to itself and relies on the verifier to establish that all covers of a passing harness are satisfied. The C

@@ -88,7 +88,7 @@ def direct_call(words):
     return (rf"(?:cd{SPACE}+(?P<directory>{WORD}+|\"[^\"\\\x00-\x1f]+\"|'[^']+'){SPACE}*&&{SPACE}*)?"
             rf"(?:[A-Za-z_][A-Za-z_0-9]*={WORD}+{SPACE}+)*"
             + interpreter
-            + rf"(?:(?:{WORD}*/)?{name}|\"(?:[^\"\\\x00-\x1f]*/)?{name}\"|'(?:[^']*/)?{name}')"
+            + rf"(?P<script>(?:{WORD}*/)?{name}|\"(?:[^\"\\\x00-\x1f]*/)?{name}\"|'(?:[^']*/)?{name}')"
             + "".join(rf"{SPACE}+{re.escape(word)}" for word in rest)
             + rf"{SPACE}+(?P<args>[^;&|<>\r\n]+)")
 
@@ -152,6 +152,24 @@ def check_after_edit(check, run):
     return (PASS, "") if after else (FAIL, "no matching call after the first edit")
 
 
+CHECKER_WORD = r"""(?:"[^"\\]*"|'[^']*'|(?:\\[ \t]|[^\s"'\\])+)"""
+CHECKER_TARGET = re.compile(rf"(?P<path>{CHECKER_WORD})(?:[ \t]+|$)")
+PWD_WORD = re.compile(r'"(?:\$PWD|\$\{PWD\})(/[^"$\x60\\]*)?"')
+
+
+def checker_path(word, cwd):
+    """Read a single literal shell path or a double-quoted PWD reference without evaluating the command."""
+    if match := PWD_WORD.fullmatch(word):
+        if cwd and posixpath.isabs(cwd):
+            return posixpath.join(cwd, (match[1] or "").lstrip("/"))
+        return None
+    if not re.fullmatch(CHECKER_WORD, word) or "$" in word or "\x60" in word:
+        return None
+    if word[0] not in ("'", '"') and any(char in word for char in "~*?[]{}()#!"):
+        return None
+    return shlex.split(word)[0] or None
+
+
 def checker_calls(run, script, edited, target, *, crate=False):
     """Yield successful direct checker calls to this target after its last recorded edit."""
     last = max((run.calls[i].answered for i in successful_edits(run, edited)), default=-1)
@@ -159,16 +177,31 @@ def checker_calls(run, script, edited, target, *, crate=False):
     for _, call in shell_calls(run):
         if not call.ok or call.issued <= last or not (match := re.fullmatch(pattern, call.command)):
             continue
+        cwd = call.cwd
+        if match["directory"]:
+            directory = checker_path(match["directory"], cwd)
+            if directory is None or directory.startswith("-"):
+                continue
+            cwd = posixpath.join(cwd or "", directory)
+        if not checker_path(match["script"], cwd):
+            continue
+        raw = match["args"].strip()
+        argument = CHECKER_TARGET.match(raw)
+        path = checker_path(argument["path"], cwd) if argument else None
+        if path is None:
+            continue
+        rest = raw[argument.end():]
+        if (rest and not crate) or "$" in rest or "\x60" in rest:
+            continue
         try:
-            args = shlex.split(match["args"])
-            directories = shlex.split(match["directory"] or ".")
+            selected = shlex.split(rest)
         except ValueError:
             continue
-        if not args or len(directories) != 1 or (not crate and len(args) != 1):
-            continue
-        requested = posixpath.join(directories[0], args[0], *((target,) if crate else ()))
+        requested = posixpath.join(cwd or "", path)
+        if crate:
+            requested = posixpath.join(requested, target)
         if transcript.relative(requested, *run.roots) == target:
-            yield call.output, args[1:]
+            yield call.output, selected
 
 
 def mailbox_reached(workspace, run):
