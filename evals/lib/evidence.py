@@ -5,6 +5,7 @@
 import re
 import sys
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts"))
@@ -26,6 +27,16 @@ KANI_SUMMARY = re.compile(r"SUMMARY ([1-9][0-9]*) of \1 harnesses passed")
 HARNESS_PASS = re.compile(r"PASS (\S+) unwind=[1-9][0-9]* checks=[1-9][0-9]*")
 COMPLETION_STATUS = re.compile(r"(CHECKER|REACH|MUTATIONS|REPLAY|BASELINE|CONTRACT) "
                                r"(PASS|FAIL|INCOMPLETE|UNAVAILABLE|NOT REQUIRED .+)")
+MUTATION_SUMMARY = re.compile(r"SUMMARY ([1-9][0-9]*) of \1 mutations detected(?: \(everystate [0-9]+\.[0-9]+\.[0-9]+\))?")
+COMMIT_WORD = re.compile(r"\b[0-9a-fA-F]{7,40}\b")
+
+
+@dataclass(frozen=True)
+class CompletionReport:
+    target: str
+    checker: str
+    mutations: tuple[str, ...]
+    replay: tuple[str, ...]
 
 
 def source_path(workspace, relative):
@@ -227,8 +238,8 @@ def kani_passed(output):
     return set(names) if str(len(set(names))) == summary[1] == str(len(names)) else set()
 
 
-def completion_checker(output, *, has_reach):
-    """Extract a checker's own report and the final absolute target of a successful complete.py run."""
+def completion_report(output, *, has_reach):
+    """Extract stage output and the final absolute target of a successful complete.py run."""
     lines = output.strip().splitlines()
     if not lines or not lines[-1].startswith("COMPLETE /"):
         return None
@@ -242,4 +253,21 @@ def completion_checker(output, *, has_reach):
     for _, name, status in stages:
         if status != "PASS" and (name in ("CHECKER", "MUTATIONS") or not status.startswith("NOT REQUIRED ")):
             return None
-    return "\n".join(lines[:stages[0][0]]), lines[-1].removeprefix("COMPLETE ")
+    edges = {name: (i, status) for i, name, status in stages}
+    checker = edges["CHECKER"][0]
+    start = edges["REACH"][0] if has_reach else checker
+    mutations = edges["MUTATIONS"][0]
+    replay, status = edges["REPLAY"]
+    return CompletionReport(lines[-1].removeprefix("COMPLETE "), "\n".join(lines[:checker]),
+                            tuple(lines[start + 1:mutations]), tuple(lines[mutations + 1:replay]) if status == "PASS" else ())
+
+
+def replayed_commit(report, commit):
+    """Check that the same completion detected a mutation labelled with the requested commit."""
+    if report.replay.count(f"REPLAY {commit} DETECTED") != 1 or not report.mutations:
+        return False
+    summary = MUTATION_SUMMARY.fullmatch(report.mutations[-1])
+    labels = [line.removeprefix("DETECTED ").partition(": ")[0]
+              for line in report.mutations[:-1] if line.startswith("DETECTED ") and ": " in line]
+    return bool(summary and str(len(labels)) == summary[1]
+                and any(commit.startswith(word.lower()) for label in labels for word in COMMIT_WORD.findall(label)))

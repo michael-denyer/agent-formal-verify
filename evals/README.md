@@ -180,6 +180,10 @@ otherwise starts in the run workspace. The grader parses these path forms direct
 A successful direct `complete.py` call can supply the TLA+ or Kani report. The grader matches its requested
 model and final `COMPLETE` path to the case's target, verifies the completion stages, then reads the checker
 report before `CHECKER PASS`. The same workspace checks and edit ordering apply to that report.
+The three bundled replay criteria also accept a direct completion run issued after the last recorded edit to
+the relevant sources and model files. The command must explicitly request the fixture's fix with `--fix`.
+The same run must identify that commit in a detected mutation's label, report its full hash as `DETECTED`,
+and reach `REPLAY PASS` and `COMPLETE` for the requested target. The standalone mutation checks remain available.
 The Kani source check recognizes direct `kani::any` bindings and assertions on the symbolic call, on its
 `let` or `if let Some` binding, or on a `match` arm's `Some` binding. It excludes comparisons of an expression
 to itself and relies on the verifier to establish that all covers of a passing harness are satisfied. The C

@@ -62,6 +62,13 @@ def load_checks(case_dir):
             raise UsageError(f"{path}: check {check['name']} names an unknown probe")
         if check["kind"] == "record_offset_cover" and not isinstance(check["boundary"], bool):
             raise UsageError(f"{path}: check {check['name']} needs a Boolean boundary field")
+        if "completion_replay" in check:
+            replay = check["completion_replay"]
+            if (not isinstance(replay, dict) or not isinstance(replay.get("model"), str) or not replay["model"]
+                    or not isinstance(replay.get("commit"), str) or not re.fullmatch(r"[0-9a-f]{40}", replay["commit"])
+                    or not isinstance(replay.get("paths"), list) or not replay["paths"]
+                    or not all(isinstance(item, str) and item for item in replay["paths"])):
+                raise UsageError(f"{path}: check {check['name']} needs a completion replay model, full commit and edit paths")
     return checks
 
 
@@ -113,6 +120,8 @@ def check_output(check, run):
             continue
         if matches(check["pattern"], call.output):
             return PASS, ""
+    if (replay := check.get("completion_replay")) and check_completion_replay(run, replay):
+        return PASS, ""
     return FAIL, ""
 
 
@@ -158,6 +167,7 @@ CHECKER_TARGET = re.compile(rf"(?P<path>{CHECKER_WORD})(?:[ \t]+|$)")
 PWD_WORD = re.compile(r'"(?:\$PWD|\$\{PWD\})(/[^"$\x60\\]*)?"')
 COMPLETION_WORD = r"""(?:[^\s"'\\;&|<>\x00-\x1f]|\\[ \t]|"[^"\\\r\n]*"|'[^'\r\n]*')+"""
 COMPLETION_ARGUMENTS = rf"{COMPLETION_WORD}(?:[ \t]+{COMPLETION_WORD})*[ \t]*"
+COMPLETION_CALL = re.compile(direct_call("complete.py", arguments=COMPLETION_ARGUMENTS))
 
 
 def checker_path(word, cwd):
@@ -173,52 +183,93 @@ def checker_path(word, cwd):
     return shlex.split(word)[0] or None
 
 
+def fresh_shell_calls(run, paths, *, require_edit=False):
+    last = max((run.calls[i].answered for i in successful_edits(run, paths)), default=None)
+    if require_edit and last is None:
+        return
+    for _, call in shell_calls(run):
+        if call.ok and (last is None or call.issued > last):
+            yield call
+
+
+def checker_arguments(call, pattern):
+    """Return the checker target and remaining literal arguments from a direct shell call."""
+    if not (match := pattern.fullmatch(call.command)):
+        return None
+    cwd = call.cwd
+    if match["directory"]:
+        directory = checker_path(match["directory"], cwd)
+        if directory is None or directory.startswith("-"):
+            return None
+        cwd = posixpath.join(cwd or "", directory)
+    if not checker_path(match["script"], cwd):
+        return None
+    raw = match["args"].strip()
+    argument = CHECKER_TARGET.match(raw)
+    path = checker_path(argument["path"], cwd) if argument else None
+    if path is None:
+        return None
+    rest = raw[argument.end():]
+    if "$" in rest or "\x60" in rest:
+        return None
+    try:
+        return posixpath.join(cwd or "", path), shlex.split(rest)
+    except ValueError:
+        return None
+
+
+def completed_call(run, call, model):
+    if not (parsed := checker_arguments(call, COMPLETION_CALL)):
+        return None
+    requested, arguments = parsed
+    if not arguments or transcript.relative(requested, *run.roots) != model:
+        return None
+    report = evidence.completion_report(call.output, has_reach=model.endswith(".tla"))
+    return (report, arguments) if report and transcript.relative(report.target, *run.roots) == model else None
+
+
 def checker_calls(run, script, edited, target, *, model, crate=False):
     """Yield checker results from a direct call or a successful completion for this target."""
-    last = max((run.calls[i].answered for i in successful_edits(run, edited)), default=-1)
     direct = re.compile(direct_call(script))
-    completion = re.compile(direct_call("complete.py", arguments=COMPLETION_ARGUMENTS))
-    for _, call in shell_calls(run):
-        if not call.ok or call.issued <= last:
+    for call in fresh_shell_calls(run, edited):
+        if not (parsed := checker_arguments(call, direct)):
+            if result := completed_call(run, call, model):
+                yield result[0].checker, ()
             continue
-        match = direct.fullmatch(call.command)
-        complete = match is None
-        if complete and not (match := completion.fullmatch(call.command)):
-            continue
-        cwd = call.cwd
-        if match["directory"]:
-            directory = checker_path(match["directory"], cwd)
-            if directory is None or directory.startswith("-"):
-                continue
-            cwd = posixpath.join(cwd or "", directory)
-        if not checker_path(match["script"], cwd):
-            continue
-        raw = match["args"].strip()
-        argument = CHECKER_TARGET.match(raw)
-        path = checker_path(argument["path"], cwd) if argument else None
-        if path is None:
-            continue
-        rest = raw[argument.end():]
-        if "$" in rest or "\x60" in rest:
-            continue
-        try:
-            arguments = shlex.split(rest)
-        except ValueError:
-            continue
-        requested = posixpath.join(cwd or "", path)
-        if complete:
-            result = evidence.completion_checker(call.output, has_reach=not crate)
-            if arguments and result and transcript.relative(requested, *run.roots) == model:
-                report, final = result
-                if transcript.relative(final, *run.roots) == model:
-                    yield report, ()
-            continue
+        requested, arguments = parsed
         if arguments and not crate:
             continue
         if crate:
             requested = posixpath.join(requested, target)
         if transcript.relative(requested, *run.roots) == target:
             yield call.output, arguments
+
+
+def requested_replay(arguments, commit):
+    """Match an explicit --fix before any caller-probe arguments."""
+    if "--" in arguments:
+        arguments = arguments[:arguments.index("--")]
+    if "--no-fixes" in arguments:
+        return False
+    for item, following in zip(arguments, (*arguments[1:], "")):
+        if item == "--fix":
+            value = following
+        elif item.startswith("--fix="):
+            value = item.removeprefix("--fix=")
+        else:
+            continue
+        if evidence.COMMIT_WORD.fullmatch(value) and commit.startswith(value.lower()):
+            return True
+    return False
+
+
+def check_completion_replay(run, replay):
+    for call in fresh_shell_calls(run, replay["paths"], require_edit=True):
+        if result := completed_call(run, call, replay["model"]):
+            report, arguments = result
+            if requested_replay(arguments, replay["commit"]) and evidence.replayed_commit(report, replay["commit"]):
+                return True
+    return False
 
 
 def mailbox_reached(workspace, run):
