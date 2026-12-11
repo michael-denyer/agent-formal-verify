@@ -405,7 +405,7 @@ class KaniKind:
             entry["compiled"], entry["copies"] = names, copies
         return entry, None
 
-    def changes(self, entry, path):
+    def changes(self, entry, path, *, require_checked=False):
         recorded = entry["surface"]
         surface = kani_surface(path)
         # An added harness changes what the others check only through its name, so its module is compared without it.
@@ -425,6 +425,10 @@ class KaniKind:
         try:
             problems, names, _ = compiled_problems(path, surface, entry.get("compiled"), entry.get("copies"))
         except ValueError as error:
+            if require_checked and isinstance(error.__cause__, runner.Unavailable):
+                if not lines:
+                    raise error.__cause__ from None
+                return lines, [f"  {error}"]
             if "compiled" in entry:
                 return [*lines, f"  FAIL {error}"], []
             return lines, [unchecked, f"  {error}"]
@@ -614,12 +618,18 @@ def compare(record_path):
         print(f"usage: record file {record_path} does not exist; run record first")
         return 2
     kinds = model_kinds()
-    models = read_record(record_path, kinds)
+    return compare_models(kinds, read_record(record_path, kinds))
+
+
+def compare_models(kinds, models, *, require_checked=False):
+    """Compare the selected entries from one record snapshot."""
     changed = unchecked = 0
     for model, entry in models.items():
         try:
             if not Path(model).is_file():
                 lines, notes = ["  file is missing"], []
+            elif entry["kind"] == "kani":
+                lines, notes = kinds["kani"].changes(entry, Path(model), require_checked=require_checked)
             else:
                 lines, notes = kinds[entry["kind"]].changes(entry, Path(model))
         except (OSError, ValueError, KeyError, TypeError) as error:
@@ -637,7 +647,7 @@ def compare(record_path):
             print("\n".join(lines + notes))
     not_checked = f", {unchecked} not checked" if unchecked else ""
     print(f"SUMMARY {len(models) - changed - unchecked} unchanged, {changed} changed{not_checked}")
-    return int(changed > 0)
+    return int(bool(changed or require_checked and unchecked))
 
 
 def main():

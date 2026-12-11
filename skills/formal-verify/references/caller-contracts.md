@@ -21,7 +21,9 @@ Keep the `RECORDED` digest from the first command in the lead's pre-edit record,
 
 ## After editing the target
 
-Repeat `check` with the pre-edit digest and the same probe. The first word on stdout and exit code give the result.
+Repeat the check with the pre-edit digest and the same probe as part of the
+[completion check](completion.md). For an individual rerun with `contract.py`,
+the first word on stdout and exit code give the result.
 
 | Exit | Result | Meaning |
 | --- | --- | --- |

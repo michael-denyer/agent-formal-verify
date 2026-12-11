@@ -264,12 +264,12 @@ def tla_runner(spec, mutations, run):
     return Prepared(plan.properties, partial(check_tla, plan, checker), checker.summary_suffix)
 
 
-def lean_runner(model, mutations, run):
+def lean_runner(model, mutations, run, *, require_frozen_properties=False):
     """Target the frozen theorems that Lean finds public in the source, including their namespaces."""
     project = project_root(model, "lakefile.toml", "lakefile.lean")
     if project is None:
         stop(f"{model} is in no Lake project")
-    targets, broken_checks = lean_mutations.prepare(model, project)
+    targets, broken_checks = lean_mutations.prepare(model, project, require_frozen_properties=require_frozen_properties)
     return Prepared(targets, partial(check_lean, broken_checks))
 
 
@@ -321,13 +321,19 @@ def main():
         sys.exit(3)
     if len(sys.argv) != 2:
         stop("usage: mutate.py <Name.mutations>", 2)
-    path = Path(sys.argv[1]).resolve()
+    return check(Path(sys.argv[1]).resolve())
+
+
+def check(path, *, expected_model=None, verdicts=None):
+    """Run the mutations, optionally requiring a specific model and collecting individual verdicts."""
     if not path.is_file():
         stop(f"{path} does not exist")
     models = [path.with_suffix(suffix) for suffix in LANGUAGES]
     model = next((model for model in models if model.is_file()), None)
     if model is None:
         stop(f"no {', '.join(model.name for model in models[:-1])} or {models[-1].name} beside {path}")
+    if expected_model is not None and model.resolve() != expected_model:
+        stop(f"{path} selects {model}, not the requested model {expected_model}")
     language, text = LANGUAGES[model.suffix], model.read_text(encoding="utf-8")
     mutations, errors = [], []
     for label, directives in parse(path):
@@ -340,7 +346,12 @@ def main():
     if errors:
         sys.exit(1)
     with contextlib.ExitStack() as run:
-        prepared = language.runner(model, mutations, run)
+        prepare = language.runner
+        if expected_model is not None and model.suffix == ".lean":
+            prepare = partial(prepare, require_frozen_properties=True)
+        prepared = prepare(model, mutations, run)
+        if expected_model is not None and not prepared.targets:
+            stop(f"{expected_model} has no checked property requiring mutation coverage")
         storage.warn_runtime()
         temp_root = storage.ensure_temp_root()
 
@@ -350,6 +361,8 @@ def main():
                 result = prepared.check(mutation, Path(work))
             if result.verdict is Verdict.ERROR:
                 stop(f"mutation '{mutation.label}' did not reach a verdict:\n{result.detail.strip()}")
+            if verdicts is not None:
+                verdicts.append((mutation.label, result.verdict))
             detected += result.verdict is Verdict.DETECTED
             covered |= result.covers
             print(f"{result.verdict.value} {mutation.label}" + (f": {result.detail}" if result.detail else ""), flush=True)

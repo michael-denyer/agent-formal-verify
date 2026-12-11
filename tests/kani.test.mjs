@@ -33,6 +33,50 @@ function rustMutation(dir, name, label = "guard") {
   return mutations;
 }
 
+test("the Kani completion check needs a satisfied cover in the target's own harnesses", () => {
+  const { dir, name } = kaniFixture("failure");
+  rustMutation(dir, name);
+  const target = join(dir, "src/lib.rs");
+  const complete = () => runKani(dir, "complete.py", [target, "--new", "--no-fixes", "--no-contract", "checker fixture"]);
+  const passing = complete();
+  assert.equal(passing.status, 0, passing.stdout + passing.stderr);
+  includes(passing.stdout, `COMPLETE ${realpathSync(target)}`);
+
+  writeFileSync(join(dir, "baseline.json"), readFileSync(join(logs, "kani-unreachable.json")));
+  const uncovered = complete();
+  assert.equal(uncovered.status, 1, uncovered.stdout);
+  includes(uncovered.stdout, "CHECKER INCOMPLETE");
+
+  const driver = join(dir, "driver.json");
+  writeJson(driver, { ...JSON.parse(readFileSync(driver, "utf8")), harnessSources: { [name]: "src/other.rs" } });
+  const wrongSource = complete();
+  assert.equal(wrongSource.status, 1, wrongSource.stdout);
+  includes(wrongSource.stdout, "Kani compiles no proof harnesses from");
+});
+
+test("the Kani completion check distinguishes unavailable baseline evidence from a changed baseline", () => {
+  const { dir, name } = kaniFixture("failure");
+  rustMutation(dir, name);
+  const target = join(dir, "src/lib.rs"), record = join(dir, "record.json");
+  const source = "// old\n#[cfg(kani)]\nmod proofs {\n  #[kani::proof]\n  #[kani::unwind(3)]\n" +
+    "  fn failure() { kani::cover!(true); }\n}\n";
+  writeFileSync(target, source);
+  const recorded = runKani(dir, "baseline.py", ["record", record, target]);
+  assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
+  excludes(recorded.stdout, "not checked");
+  const digest = recorded.stdout.match(/ ([0-9a-f]{64})\n/)[1];
+  const complete = () => runKani(dir, "complete.py", [target, "--baseline", record, digest, "--no-fixes", "--no-contract", "checker fixture"],
+    { KANI_HOME: join(dir, "missing-kani") });
+  const unavailable = complete();
+  assert.equal(unavailable.status, 3, unavailable.stdout);
+  includes(unavailable.stdout, "BASELINE UNAVAILABLE");
+  excludes(unavailable.stdout, "CHANGED ");
+  writeFileSync(target, source.replace("cover!(true)", "cover!(false)"));
+  const changed = complete();
+  assert.equal(changed.status, 1, changed.stdout);
+  includes(changed.stdout, `CHANGED ${realpathSync(target)}`);
+});
+
 test("Kani setup rejects a missing verifier without installing it", () => {
   const dir = kaniBundle();
   rmSync(join(bundle(dir), "bin/kani-driver"));

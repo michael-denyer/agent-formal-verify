@@ -497,7 +497,7 @@ def statements(action):
     return status, output
 
 
-def check(project, files, freeze, out):
+def check(project, files, freeze, out, *, require_witnesses=False):
     """Check a Lake project, or only the named sources in it, writing each output line to out; return the exit status."""
     if not (Path(project) / "lakefile.toml").is_file() and not (Path(project) / "lakefile.lean").is_file():
         out(f"FAIL {project} has no lakefile")
@@ -510,10 +510,10 @@ def check(project, files, freeze, out):
         return 1
     with tempfile.TemporaryDirectory(prefix="lean-check.", dir=storage.ensure_temp_root()) as temporary:
         storage.warn_runtime()
-        return checked(project, toolchain, files, freeze, out, Path(temporary))
+        return checked(project, toolchain, files, freeze, out, Path(temporary), require_witnesses=require_witnesses)
 
 
-def checked(project, toolchain, files, freeze, out, work):
+def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=False):
     """Build, audit, compare frozen statements, check witnesses and replay, in that order, stopping at the first failure.
 
     An unfinished proof or an added axiom fails the audit but still lets the check compare the frozen statements.
@@ -629,6 +629,13 @@ def checked(project, toolchain, files, freeze, out, work):
             out(line)
     if failed:
         return 1
+    if require_witnesses:
+        if witnesses("absent") or witnesses("unavailable"):
+            out(f"FAIL {scope}: a required hypothesis witness is absent or could not be checked")
+            return 1
+        if not (witnesses("checked") or witnesses("no-hypotheses")):
+            out(f"FAIL {scope}: no public theorem with a witness verdict")
+            return 1
 
     # The build trusts a declaration that a command adds to the environment without a kernel check. leanchecker
     # replays every declaration of the built modules through the kernel and rejects it. Use its exact-module
