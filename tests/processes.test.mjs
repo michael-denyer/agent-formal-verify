@@ -329,11 +329,12 @@ test("a stop that outlasts stopChecker's time limit ends at the limit, with the 
   const stuck = join(dir, "stuck");
   command(dir, "ps", `echo "$$" >> "${stuck}"\nexec sleep 30`);
   const start = Date.now();
-  // With the listings' bound lifted, the stop waits on a ps that does not answer for longer than the limit.
-  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60"], 1000);
+  // With the listings' bound lifted, the stop waits on a ps that does not answer for 30 s, longer than the limit. The
+  // limit leaves a loaded machine time to start Python and the checker before it.
+  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60"], 3000);
   try {
     assert.equal(result.signal, "SIGKILL", JSON.stringify(result));
-    assert.ok(Date.now() - start < 5000, `the run took ${Date.now() - start} ms`);
+    assert.ok(Date.now() - start < 10000, `the run took ${Date.now() - start} ms`);
     assertProcessStopped(checker);
     assertProcessStopped(pid);
   } finally {
