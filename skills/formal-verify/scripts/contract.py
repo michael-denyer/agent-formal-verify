@@ -72,7 +72,7 @@ def load_cases(path):
     return cases, hashlib.sha256(raw).hexdigest()
 
 
-def check(cases, command):
+def check(cases, command, *, evidence=None):
     inputs = render({name: case["input"] for name, case in cases.items()}).encode(
         "utf-8"
     )
@@ -80,6 +80,12 @@ def check(cases, command):
     def observe(process):
         stdout, _ = process.communicate(input=inputs, timeout=PROBE_TIMEOUT)
         return process.returncode, stdout
+
+    def inconclusive(message):
+        if evidence is not None:
+            evidence.update(outcome="inconclusive", reason=message)
+        print(f"INCONCLUSIVE {message}")
+        return 3
 
     try:
         status, stdout = processes.guarded(
@@ -89,14 +95,13 @@ def check(cases, command):
             stdout=subprocess.PIPE,
         )
     except subprocess.TimeoutExpired:
-        print(f"INCONCLUSIVE probe timed out after {PROBE_TIMEOUT}s")
-        return 3
+        return inconclusive(f"probe timed out after {PROBE_TIMEOUT}s")
     except OSError as error:
-        print(f"INCONCLUSIVE could not run probe: {error}")
-        return 3
+        if evidence is not None:
+            evidence["status"] = "unavailable"
+        return inconclusive(f"could not run probe: {error}")
     if status != 0:
-        print(f"INCONCLUSIVE probe exited {status}")
-        return 3
+        return inconclusive(f"probe exited {status}")
 
     observed = read_object(stdout, "probe output") if stdout.strip() else {}
     extra = observed.keys() - cases.keys()
@@ -111,6 +116,12 @@ def check(cases, command):
         for name, case in cases.items()
         if name in observed and render(observed[name]) != render(case["expected"])
     ]
+    if evidence is not None:
+        evidence.update(total=len(cases), matched=len(cases) - len(missing) - len(disagreements),
+                        missing=missing, contradictions=disagreements,
+                        outcome="contradiction" if disagreements else "missing" if missing else "matched")
+        if disagreements or missing:
+            evidence["reason"] = "recorded cases disagreed with the probe or were missing"
     if disagreements:
         print(f"CONTRADICTION {len(disagreements)}/{len(cases)} cases differed")
         for name in disagreements:
@@ -137,22 +148,32 @@ def main():
     if not (record or compare):
         print(f"INVALID usage: {USAGE}")
         return 2
+    return check_record(args[1], args[2] if compare else None, args[4:])
+
+
+def check_record(path, expected, probe, *, evidence=None):
+    """Load the recorded case file, validate its digest and run the reviewed probe."""
     try:
-        cases, digest = load_cases(Path(args[1]))
-        if record:
+        cases, digest = load_cases(Path(path))
+        if expected is None:
             print(f"RECORDED {digest}")
             return 0
-        if not re.fullmatch("[0-9a-f]{64}", args[2]):
+        if not re.fullmatch("[0-9a-f]{64}", expected):
             raise ValueError("check needs the 64-digit digest printed by record")
-        if digest != args[2]:
+        if digest != expected:
             raise ValueError(
-                f"contract file changed since record: expected digest {args[2]}, got {digest}"
+                f"contract file changed since record: expected digest {expected}, got {digest}"
             )
-        return check(cases, args[4:])
+        return check(cases, probe, evidence=evidence)
     except FileNotFoundError:
-        print(f"MISSING contract file {args[1]!r}")
+        message = f"contract file {path!r}"
+        if evidence is not None:
+            evidence.update(outcome="missing", reason=f"missing {message}")
+        print(f"MISSING {message}")
         return 4
     except (OSError, TypeError, ValueError, RecursionError) as error:
+        if evidence is not None:
+            evidence.update(outcome="invalid", reason=str(error))
         print(f"INVALID {error}")
         return 2
 
