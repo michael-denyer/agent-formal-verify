@@ -4,7 +4,7 @@ Use `contract.py` to compare what the implementation returns with independently 
 
 ## Before editing the target
 
-Write a UTF-8 JSON object keyed by case name, each with an `input` and an `expected` value. Use literal JSON values and unique keys. JSON object key order is ignored when comparing values. Numbers with fractional or exponent notation are read as binary floats, so use strings to carry exact decimal values when precision matters.
+Write a UTF-8 JSON object keyed by case name, each with an `input` and an `expected` value. Use literal JSON values and unique keys. The helper parses each value and compares its JSON serialization with sorted object keys, so record each value as the probe's serializer writes it: `2` and `2.0` differ, as do `1` and `true`. Python's `json.dumps` writes the float two as `2.0`; `JSON.stringify` and Go's `encoding/json` write `2`. Numbers with fractional or exponent notation are read as binary floats, so use strings to carry exact decimal values when precision matters.
 
 Write a probe in the target repository that calls the implementation through its normal entry points. Use the target's existing test code or runtime where possible. The probe gets one JSON object on stdin with each case name mapped to its `input`. It writes one JSON object to stdout mapping each case name to the observed value. Send diagnostics to stderr. For a documented exception or side effect, observe it and encode it as a JSON value. Use a nonzero exit when the probe cannot finish.
 
