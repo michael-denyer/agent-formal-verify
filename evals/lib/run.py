@@ -4,7 +4,7 @@
 """Run the end-to-end cases on OpenCode or Pi and grade each run with the harness-neutral checks.
 
     python3 -I evals/lib/run.py --harness opencode|pi --model <provider/model> [--case NAME]... [--runs N]
-        [--out DIR] [--judge CMD]
+        [--out DIR] [--probe-workspace] [--judge CMD [--judge-protocol evidence-first --judge-retry CMD]]
 
 Each run gets its own directory with home/ (the run's HOME), home/cwd (the workspace) and home/plugin (a copy of
 what the npm package ships), so the agent never sees evals/ or a case's files.
@@ -25,6 +25,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grade
+import judging
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 SCAFFOLD_TIMEOUT_SECONDS = 1800
@@ -173,7 +174,7 @@ def launch(command, env, workspace, events, stderr, timeout):
     return None if process.returncode == 0 else f"exited with status {process.returncode}"
 
 
-def run_case(root, name, harness, model, out_dir, judge, real):
+def run_case(root, name, harness, model, out_dir, judge, real, *, probe_workspace=False):
     """Run one case once. Return (run directory, problem or None)."""
     case_dir = root / "evals" / name
     yaml_text = (case_dir / "case.yaml").read_text(encoding="utf8")
@@ -198,7 +199,7 @@ def run_case(root, name, harness, model, out_dir, judge, real):
         command = pi_command(model, prompt, plugin, real)
     problem = launch(command, env, workspace, run_dir / "events.jsonl", run_dir / "stderr.txt", timeout)
     with open(run_dir / "events.jsonl", encoding="utf8", errors="replace") as handle:
-        results, run = grade.grade(case_dir, harness, handle, str(workspace), judge)
+        results, run = grade.grade(case_dir, harness, handle, str(workspace), judge, probe_workspace=probe_workspace)
     print(f"== {name} ({harness}, {model})")
     print("\n".join(grade.report(results, run)))
     (run_dir / "grades.json").write_text(json.dumps(grade.document(harness, results, run), indent=2) + "\n", encoding="utf8")
@@ -220,7 +221,8 @@ def main(argv=None):
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--out")
-    parser.add_argument("--judge")
+    parser.add_argument("--probe-workspace", action="store_true", help="run bounded probes on the agent's workspace code")
+    judging.add_arguments(parser)
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="repository root holding evals/ and the package files")
     parser.add_argument("--real-home", default=real_home(), help="home directory that holds the agent's credentials")
     try:
@@ -230,7 +232,8 @@ def main(argv=None):
     root = Path(args.root)
     try:
         names = case_names(root, args.case)
-    except grade.UsageError as error:
+        judge = judging.from_args(args)
+    except (grade.UsageError, ValueError) as error:
         print(f"run.py: {error}", file=sys.stderr)
         return 2
     prompt_files = pi_prompt_files(args.real_home) if args.harness == "pi" else []
@@ -243,7 +246,8 @@ def main(argv=None):
     status = 0
     for name in names:
         for _ in range(args.runs):
-            run_dir, problem = run_case(root, name, args.harness, args.model, out_dir, args.judge, args.real_home)
+            run_dir, problem = run_case(root, name, args.harness, args.model, out_dir, judge, args.real_home,
+                                        probe_workspace=args.probe_workspace)
             print(f"RUN {run_dir}")
             if problem:
                 print(f"PROBLEM {name}: {problem}", file=sys.stderr)

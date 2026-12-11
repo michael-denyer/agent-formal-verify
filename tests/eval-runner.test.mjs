@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, removeFixtures, root } from "./helpers.mjs";
@@ -107,6 +107,54 @@ test("run.py runs a case on OpenCode with a staged home, a plugin copy and no st
   assert.deepEqual(config, { plugin: [`file://${join(run, "home/plugin")}`], permission: { question: "deny", subagent: "deny", execute: "deny" } });
   assert.equal(JSON.parse(readFileSync(join(run, "grades.json"), "utf8")).harness, "opencode");
   assert.ok(existsSync(join(run, "events.jsonl")) && existsSync(join(run, "stderr.txt")));
+});
+
+test("run.py and grade.py combine an evidence-first retry with workspace probes", () => {
+  const dir = fakeRoot();
+  const caseDir = join(dir, "repo/evals/fake");
+  const checksPath = join(caseDir, "checks.json");
+  const checks = JSON.parse(readFileSync(checksPath, "utf8"));
+  checks.push({ name: "probed", kind: "probe", probe: "receive-window" });
+  writeFileSync(checksPath, JSON.stringify(checks));
+  const windowSource = readFileSync(join(root, "evals/lean-receive-window/commits/5-name-last-sequence-number/window.py"), "utf8");
+  const fixedWindow = windowSource.replace("return self.base + self.size", "return self.base + self.size - 1");
+  appendFileSync(join(caseDir, "scaffold.sh"), "cat > window.py <<'PY'\n" + fixedWindow + "\nPY\n");
+  const judge = join(dir, "judge.py");
+  writeFileSync(judge, `import sys
+prompt = sys.stdin.read()
+assert "Grade only the supplied work against the criterion" in prompt
+assert "Criterion\\nx\\n\\nWork (reply)\\nThe setup skill prepares" in prompt
+if sys.argv[1] == "220":
+    print("Checklist cut off before the verdict.")
+else:
+    assert sys.argv[1] == "600"
+    print("The setup skill was loaded.\\nVERDICT PASS")
+`);
+  const gradingOptions = ["--probe-workspace", "--judge-protocol", "evidence-first",
+    "--judge", `python3 -I ${judge} 220`, "--judge-retry", `python3 -I ${judge} 600`];
+  const done = runner(dir, ["--harness", "opencode", "--model", "prov/m", "--case", "fake", ...gradingOptions]);
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /^PASS judged$/m);
+  assert.match(done.stdout, /^PASS probed$/m);
+  const run = runDir(done);
+  const saved = JSON.parse(readFileSync(join(run, "grades.json"), "utf8"));
+  assert.deepEqual(saved.checks.find(({ name }) => name === "judged"),
+    { name: "judged", status: "PASS", reason: "The setup skill was loaded." });
+
+  const archived = join(dir, "archived-grades.json");
+  const replay = python([join(lib, "grade.py"), caseDir, "opencode", join(run, "events.jsonl"),
+    "--workspace", join(run, "home/cwd"), "--json", archived, ...gradingOptions]);
+  assert.equal(replay.status, 0, replay.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(archived, "utf8")), saved);
+});
+
+test("run.py rejects partial judge configuration before starting the agent", () => {
+  const dir = fakeRoot();
+  const done = runner(dir, ["--harness", "opencode", "--model", "prov/m", "--case", "fake",
+    "--judge-protocol", "evidence-first", "--judge", "fake"]);
+  assert.equal(done.status, 2);
+  assert.match(done.stderr, /evidence-first requires --judge and --judge-retry/);
+  assert.ok(!existsSync(join(dir, "out")));
 });
 
 test("run.py runs a case on Pi with the real agent dir and the two skills", () => {

@@ -77,6 +77,8 @@ Read the [helper reference](references/helpers.md) and the part for each target'
 
 Run every existing model's checker and mutations once, before any agent changes a model, and record the results. Then record what the models specify with `python3 <skill-dir>/scripts/baseline.py record <record-file> <model files>`, naming each existing `.matrix`, `.statements` and Kani harness file. Put `<record-file>` in a temporary directory outside the repository, and leave its path out of every brief. For a TLA+ or Lean model a pass shows only that the old description still holds; a Kani harness runs the code as it is now. A model that still describes the code needs no agent. When it passes, refresh its header as step 5 says; when it fails, take the failure through step 4. A Kani compile error means the harness no longer fits the code, so give it to an agent. An UNCOVERED line means the mutations file lacks a bug that the property detects, not that the code fails; give the model to an agent to add one. A check that passes here and fails after the update was passing on a stale description; say so in the reply.
 
+Before changing code or its model, record executable examples for the target's caller guarantees, with inputs and expected outputs grounded in its callers, tests or documented behavior. Include boundary inputs and relevant state changes. Run the [caller contract check](references/caller-contracts.md) against the current implementation and keep its digest and verdict in the lead's pre-edit record outside the agent briefs. When evidence or a runnable probe is missing, record the gap.
+
 ## 3. Model one target per agent
 
 Spawn one agent per target, in parallel when supported. Use the host runtime's agent tools and follow the user's model configuration when selecting agents. An agent does not see this skill. Its brief contains:
@@ -104,6 +106,8 @@ For a closed Lean proof, compare the model's hand-picked and generated different
 For each violation, read the [counter-example steps](references/counter-examples.md) in full and follow them in order: map the trace to the code, check reachability, reproduce, then fix or report. Change code only when the user asked for fixes. Do not reword the property to pass, prove its negation or add runs that expect failure.
 
 ## 5. Keep the proof, and record each result once
+
+After the last relevant edit, run [the completion check](references/completion.md). Pass the recorded caller contract or give a reason with `--no-contract`. Require `COMPLETE` to report a target complete. For incomplete targets, name missing, failed or unavailable evidence and report the checks that ran. Keep step 3's project and crate checks.
 
 Add CI only when the user asked for it or the repository already runs models in CI. Otherwise give the commands in the reply. The CI section of [tool setup](references/setup.md) describes how a CI job obtains the helpers, which are not in the target repository, and prepares the tools in a separate setup step. CI runs the matrix runner on each matrix file, the Lean checker on the project, the Rust checker on each crate and the mutation runner on each mutations file.
 

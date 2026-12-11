@@ -328,6 +328,23 @@ function leanMutations(model, frozen, baseline, mutations, outcomes, env = {}, l
 
 const noStep = "mutation no step\n- n + 1\n+ n\n";
 
+test("the Lean completion check refuses unfrozen public properties", () => {
+  const model = "def step (n : Nat) : Nat := n + 1\n";
+  const decls = [leanDecl("Step.property", 2), leanDecl("Step.fresh", 3)];
+  const outcomes = [{ text: ":= n\n", analysis: leanAnalysis(decls, [leanError(2)]) }];
+  const standalone = leanMutations(model, ["Step.property"], leanAnalysis(decls), noStep, outcomes);
+  assert.equal(standalone.status, 0, standalone.stdout);
+  const launch = (dir, _script, [mutations], env) => run(dir, "complete.py",
+    [mutations.replace(/\.mutations$/, ".lean"), "--new", "--no-fixes", "--no-contract", "checker fixture"], {
+      ...env, TASK_AUDIT: env.TASK_AUDIT + "\nWITNESS no-hypotheses Step.property\nWITNESS no-hypotheses Step.fresh",
+    });
+  const completion = leanMutations(model, ["Step.property"], leanAnalysis(decls), noStep, outcomes, {}, launch);
+  assert.equal(completion.status, 1, completion.stdout);
+  includes(completion.stdout, "CHECKER PASS");
+  includes(completion.stdout, "public properties missing from the frozen statements: Step.fresh");
+  includes(completion.stdout, "MUTATIONS INCOMPLETE");
+});
+
 test("the Lean mutation runner checks the toolchain once for the whole run", () => {
   const decls = [leanDecl("Step.property", 2)];
   const { calls } = leanMutations("def step (n : Nat) : Nat := n + 1\n", ["Step.property"], leanAnalysis(decls),
