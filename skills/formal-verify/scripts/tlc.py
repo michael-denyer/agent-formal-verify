@@ -837,6 +837,7 @@ class Result:
     trace: tlc_trace.Trace | None = None
     symmetry: str = ""
     kind: str = ""
+    spec: str = ""
 
     @property
     def under_symmetry(self):
@@ -883,7 +884,8 @@ class _Section:
         for reach in reaches:
             run = next((run for run in runs if reach.match in run.label), None)
             if run is None:
-                self.tasks.append(Result(Outcome.NO_RUN, Path(spec).name.removesuffix(".tla"), operator=reach.operator, detail=reach.match))
+                self.tasks.append(Result(Outcome.NO_RUN, Path(spec).name.removesuffix(".tla"), operator=reach.operator,
+                                         detail=reach.match, spec=spec))
             else:
                 self.tasks.append(Task(spec, run, reach=reach))
         if not symmetries:
@@ -1217,7 +1219,7 @@ def run_task(checker, matrix_dir, task, work, source=None, traces=False):
     run_constants = run.constants
     run_checks = tuple(check.line for check in task.checks)
     if not (matrix_dir / spec).is_file():
-        return Result(Outcome.MISSING, name, run.label, detail=spec, constants=run_constants, checks=run_checks)
+        return Result(Outcome.MISSING, name, run.label, operator=operator, detail=spec, constants=run_constants, checks=run_checks)
     directory = Path(tempfile.mkdtemp(prefix="run.", dir=work))
     try:
         _copy_modules(matrix_dir / spec, directory, source)
@@ -1331,7 +1333,7 @@ class Runner:
             self.reached += 1
         elif not task.reach:
             self.unjudged.add(spec)
-        self.report(result)
+        self.report(replace(result, spec=task.spec))
 
     def check_actions(self, unfired):
         """Report whether each action fired, for each spec whose runs all ran and passed; unfired holds (spec, action) exemptions."""
@@ -1345,7 +1347,7 @@ class Runner:
                 continue
             for result in action_verdicts(self.tlc, self.matrix_dir, list(runs.values()), exempt.get(spec, set()), self.work):
                 self.never_fired += result.kind == "action"
-                self.report(result)
+                self.report(replace(result, spec=str(spec)))
 
 
 REPORT_REMEDY = "set it to a file in an existing directory that you can write to, or unset it to write no report"
@@ -1402,27 +1404,49 @@ def main():
     if not 2 <= len(sys.argv) <= 3:
         print("usage: tlc-matrix.sh <matrix-file> [label-substring]")
         return 2
-    matrix, only = sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else ""
+    return check_matrix(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else "")
+
+
+def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None):
+    """Run the matrix, optionally sending its typed results to an observer."""
     if not Path(matrix).is_file():
-        print(f"FAIL {matrix} does not exist")
+        message = f"{matrix} does not exist"
+        if evidence is not None:
+            evidence["reason"] = message
+        print(f"FAIL {message}")
         return 1
     try:
         plan = MatrixPlan(matrix)
     except MatrixError as error:
+        if evidence is not None:
+            evidence["reason"] = str(error)
         print("\n".join(f"FAIL {problem}" for problem in error.problems))
         return 2
+    if planned is not None:
+        planned(plan)
     checker = engine()
+    if evidence is not None:
+        evidence["engine"] = checker.label
     report_path = validate_report_path(os.environ.get("TLC_HTML_REPORT", ""))
+
+    def emit(result):
+        if observed is not None:
+            observed(result)
+        print("\n".join(render(result, timed=True)), flush=True)
+
     with tempfile.TemporaryDirectory(dir=storage.ensure_temp_root()) as work:
         print(f"ENGINE {checker.label}", flush=True)
-        matrix_runner = Runner(checker, Path(matrix).resolve().parent, only, lambda result: print("\n".join(render(result, timed=True)), flush=True), Path(work),
+        matrix_runner = Runner(checker, Path(matrix).resolve().parent, only, emit, Path(work),
                                keep_results=report_path is not None)
         for task in plan:
             matrix_runner.check(task)
         matrix_runner.check_actions(plan.unfired)
     if matrix_runner.runs_total == 0:
         matching = f"matching '{only}' " if only else ""
-        print(f"FAIL no run {matching}in {matrix}")
+        message = f"no run {matching}in {matrix}"
+        if evidence is not None:
+            evidence["reason"] = message
+        print(f"FAIL {message}")
         return 1
     summary = f"SUMMARY {matrix_runner.passed} of {matrix_runner.runs_total} runs passed"
     if matrix_runner.reach_total:
@@ -1438,8 +1462,13 @@ def main():
             tlc_report.write_html(report_path, Path(matrix).name, matrix_runner.results, summary_line, only=only, engine=checker.label)
         except OSError as error:
             # A failed run's status wins over a report that could not be written.
-            print(f"UNAVAILABLE TLC_HTML_REPORT={str(report_path)!r} could not be written: {error}; {REPORT_REMEDY}")
+            message = f"UNAVAILABLE TLC_HTML_REPORT={str(report_path)!r} could not be written: {error}; {REPORT_REMEDY}"
+            if evidence is not None:
+                evidence["reason"] = message
+            print(message)
             return 1 if matrix_runner.failed else 3
+    if matrix_runner.failed and evidence is not None:
+        evidence["reason"] = "one or more matrix checks did not pass"
     return int(matrix_runner.failed)
 
 

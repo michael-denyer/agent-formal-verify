@@ -37,15 +37,25 @@ test("the Kani completion check needs a satisfied cover in the target's own harn
   const { dir, name } = kaniFixture("failure");
   rustMutation(dir, name);
   const target = join(dir, "src/lib.rs");
-  const complete = () => runKani(dir, "complete.py", [target, "--new", "--no-fixes", "--no-contract", "checker fixture"]);
+  const complete = (...args) => runKani(dir, "complete.py", [target, "--new", "--no-fixes", "--no-contract", "checker fixture", ...args]);
   const passing = complete();
   assert.equal(passing.status, 0, passing.stdout + passing.stderr);
   includes(passing.stdout, `COMPLETE ${realpathSync(target)}`);
+  const passingJson = complete("--json");
+  assert.equal(passingJson.status, 0, passingJson.stdout + passingJson.stderr);
+  const [passed] = JSON.parse(passingJson.stdout).checks.checker.harnesses;
+  assert.deepEqual([passed.name, passed.status, passed.unwind], [name, "pass", 3]);
+  assert.deepEqual(passed.covers.map(({ status }) => status), ["satisfied"]);
 
   writeFileSync(join(dir, "baseline.json"), readFileSync(join(logs, "kani-unreachable.json")));
   const uncovered = complete();
   assert.equal(uncovered.status, 1, uncovered.stdout);
   includes(uncovered.stdout, "CHECKER INCOMPLETE");
+  const uncoveredJson = complete("--json");
+  assert.equal(uncoveredJson.status, 1, uncoveredJson.stdout + uncoveredJson.stderr);
+  const [refuted] = JSON.parse(uncoveredJson.stdout).checks.checker.harnesses;
+  assert.equal(refuted.status, "refuted");
+  assert.deepEqual(refuted.covers.map(({ status }) => status), ["unreachable"]);
 
   const driver = join(dir, "driver.json");
   writeJson(driver, { ...JSON.parse(readFileSync(driver, "utf8")), harnessSources: { [name]: "src/other.rs" } });
