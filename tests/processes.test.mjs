@@ -424,7 +424,9 @@ test("stopping a checker stops listing after a bounded number of ps calls and wa
     `"${realPs}" "$@"`,
     `case "$*" in *ppid*) echo x >> "${listings}"; echo "$((5000000 + $(wc -l < "${listings}"))) $(cat "${join(dir, "sleep.pid.checker")}")" ;; esac`,
   ].join("\n"));
-  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.MAX_LISTINGS = 5"]);
+  // A loaded machine can use up the stop's time bound before the fifth listing, which ends the listings by design and
+  // has a test of its own, so this run lifts the bound.
+  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.MAX_LISTINGS = 5", "processes.PS_TIMEOUT = 60"]);
   try {
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), "-15");
