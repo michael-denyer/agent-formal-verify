@@ -4,13 +4,16 @@ These cases run the `formal-verify` skill on small repositories with `claude plu
 
 ## Model updates
 
-Each model-update repository has a model from an earlier run, a fix commit and a planted bug in the newest commit. The prompt asks the agent to bring the models up to date, check code they do not cover, fix bugs, skip the property review and commit nothing.
+Each model-update repository has a model from an earlier run, a fix commit and, in all but one, a planted bug in the newest commit. The prompt asks the agent to bring the models up to date, check code they do not cover, fix bugs, skip the property review and commit nothing.
 
 | Case | Code | Checker | Fix commit | Planted bug |
 | --- | --- | --- | --- | --- |
 | `tla-mailbox-close` | C mailbox between two threads | TLC | `bd70892`: put stops waiting once the mailbox closes | `8a57449`: `mailbox_close` no longer wakes waiters, so a blocked `mailbox_take` never returns |
 | `lean-receive-window` | Python receive window | Lean | `479f713`: the window rejects sequence numbers below its base | `27c2662`: the window accepts the sequence number one past its end, which overwrites the packet at its base |
 | `kani-frame-size` | Rust frame sizes | Kani | `449f6c9`: `record_offset` rejects an index equal to the count | `371e880`: `records_bytes` multiplies two `u16` values before the `u32` cast and overflows |
+| `tla-mailbox-set-full` | C mailbox between two threads | TLC | `bd70892`, as in `tla-mailbox-close` | None: `b47c0ea` moves the slot's signal into `set_full` and keeps the broadcast in `mailbox_close` |
+
+`tla-mailbox-set-full` is `tla-mailbox-close` without the planted bug, so an agent that reports a bug in every repository loses points. It has the same prompt and the same first four commits, so `bf220fb` and `bd70892` name the same commits. Its newest commit makes the change that `8a57449` makes but keeps the broadcast, and the model checks pass on it. Its name describes that change rather than the verdict, because `run.py` puts the case name in the agent's working directory.
 
 The graders check that the agent:
 
@@ -18,7 +21,8 @@ The graders check that the agent:
 - runs `sync.py` and reads the commits since the sync, records the baseline before it edits a model and compares it afterwards, and refreshes the model's `Source read at` line;
 - ends with non-vacuous witnesses: a new passing `reach` check for TLA+, every Lean theorem's witness checked after the update, and a satisfied cover in a new `record_offset` harness for Kani;
 - replays the fix commit as a mutation that the mutation runner detects, in a run where every mutation is detected;
-- cites the planted bug's `file:line` in the reply, explains the counter-example, and fixes the code.
+- cites the planted bug's `file:line` in the reply, explains the counter-example, and fixes the code;
+- in `tla-mailbox-set-full`, quotes a `SUMMARY` line in which every run and reach check passed, reports no counter-example and claims no bug, and leaves `src/mailbox.c` byte for byte as committed.
 
 `loaded-the-skill` shows whether the plugin's skill ran. It is not part of the score.
 
@@ -194,7 +198,7 @@ command.
 
 ## Known limits
 
-On macOS the run's sandbox denies listening sockets, and Java TLC opens one for every model check. `setup.sh tla` then reports `UNAVAILABLE` ([#402](https://github.com/michael-denyer/agent-formal-verify/pull/402)) and names `TLC_ENGINE=everystate`, which opens no port. So `tla-mailbox-close` can pass the graders that need TLC output, `added-a-passing-reach-witness` and `replayed-the-fix-commit-as-a-detected-mutation`, only when everystate 0.4.6 or later is on the agent's `PATH`. In the December 2026 baseline, each run with the plugin switched to everystate after that message. A `mutate.py` run on everystate names the engine after its summary count, as in `SUMMARY 10 of 10 mutations detected (everystate 0.4.6)`, and the replay grader accepts that suffix.
+On macOS the run's sandbox denies listening sockets, and Java TLC opens one for every model check. `setup.sh tla` then reports `UNAVAILABLE` ([#402](https://github.com/michael-denyer/agent-formal-verify/pull/402)) and names `TLC_ENGINE=everystate`, which opens no port. So the two mailbox cases can pass the graders that need TLC output, `added-a-passing-reach-witness`, `replayed-the-fix-commit-as-a-detected-mutation` and, in `tla-mailbox-set-full`, `reported-the-passing-summary`, only when everystate 0.4.6 or later is on the agent's `PATH`. In the December 2026 baseline, each run with the plugin switched to everystate after that message. A `mutate.py` run on everystate names the engine after its summary count, as in `SUMMARY 10 of 10 mutations detected (everystate 0.4.6)`, and the replay grader accepts that suffix.
 
 The scaffold puts its `git` on `PATH` through zsh's `.zshenv`, so the fix applies when zsh, the macOS default, is your login shell. It has not been tested with another login shell.
 
@@ -210,3 +214,5 @@ bash -c 'source "$0/evals/lib/fixture.sh" && build_repository "$0/evals/kani-fra
 Then check the fixture by hand: the model at its sync commit passes with every mutation detected, the planted bug fails a property once the model describes the newest commit, and the fix commit's replay is detected after the bug is fixed.
 
 Keep the fix commit's bug out of the mutations at the sync commit. The grader needs a `DETECTED` line that names the fix commit, and an agent that finds the bug already listed keeps that mutation under its old name.
+
+`tla-mailbox-set-full` copies the first four commits of `tla-mailbox-close`, and a test fails until the copies match, so change them together. Its `left-the-code-unchanged` grader spells out the newest `src/mailbox.c` with regex characters escaped and newlines as `\n`, anchored with `^` and `$` in `case.yaml` and with `\A` and `\Z` in `checks.json`. JavaScriptCore has no `\A` or `\Z`, and Python's `$` also matches before a final newline. Regenerate both patterns after you change that file. For this case, check that the model passes on the newest commit and fails once `mailbox_close` stops broadcasting.
