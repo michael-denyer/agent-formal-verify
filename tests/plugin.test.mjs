@@ -267,6 +267,17 @@ test("each engine's helper references and brief fit in one inline tool result", 
   }
 });
 
+// A lead that never opens the fuzz notes must still run each search they list, and put their path in the rows a test
+// calls so that the modelling agent reads them.
+test("step 1 names each fuzz and property test search in the fuzz notes, and the notes' path", () => {
+  const notes = read("skills/formal-verify/references/rust-fuzz.md").match(/^In a Rust project, search for ((?:`[^`]*`|[^.`])*)\./m);
+  assert.ok(notes, "rust-fuzz.md has no sentence that starts 'In a Rust project, search for'");
+  const step = read("skills/formal-verify/SKILL.md").match(/^## 1\. [\s\S]*?^## 2\. /m);
+  assert.ok(step, "SKILL.md has no step 1 section");
+  const wanted = [...notes[1].match(/`[^`]+`/g), "`<skill-dir>/references/rust-fuzz.md`"];
+  assert.deepEqual(wanted.filter((term) => !step[0].includes(term)), []);
+});
+
 const trackedSkillFiles = execFileSync("git", ["ls-files", "skills"], { cwd: root, encoding: "utf8" }).split("\n").filter(Boolean);
 
 test("skills use names and descriptions that every Agent Skills runtime accepts", async () => {
