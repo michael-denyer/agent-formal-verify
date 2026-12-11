@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+`scripts/complete.py` reruns a target's checker, mutations, and any required reach checks, fix replays, baseline comparison and caller contract probe (#504). Lean completion requires a pin that ships `leanchecker`. With a pin such as Lean 4.20.0, the helper prints `INCOMPLETE <target>` and exits 3 when the other checks succeed, or exits 1 when a check fails.
+
 `scripts/contract.py` records a digest of caller expectations and checks observations from a probe against those expectations (#503). A check exits 0 for `PASS` when all cases match, 1 for `CONTRADICTION` when a value differs, 2 for `INVALID` input or a changed contract file, 3 for `INCONCLUSIVE` when the probe cannot run to completion, and 4 for `MISSING` when the cases file or observations are absent.
 
 The byte-search stub in the Kani solver guide now ships as a runnable example, `examples/kani-memchr`, whose companion harness checks `memchr_stub` on every byte needle and every slice of length zero through three (#497). It compares membership with `contains`, asserts that a returned index is in bounds, holds the needle and has no earlier match, and covers a match on the final byte only and a duplicate match. Its three mutations each fail one of those assertions. On slices this short the real `memchr` takes its byte-by-byte loop, so the companion checks the stub against the contract of `memchr`, not its word-at-a-time path. The guide now compares a stub with the real function on symbolic inputs where the solver finishes, and on a short concrete input where the real operation is costly.

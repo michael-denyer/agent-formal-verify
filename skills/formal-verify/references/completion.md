@@ -43,8 +43,9 @@ theorem the audit identifies to have a checked witness or a
 `WITNESS no-hypotheses` verdict. Freeze every public property so the mutation
 runner can require coverage for it. The no-hypotheses verdict covers a theorem with no explicit
 proposition binders. Read the theorem's types and definitions for implicit
-preconditions. A missing Lean kernel replayer still prints its separate
-unavailability message, as it does in the ordinary checker.
+preconditions. Lean completion also requires kernel replay with a pin that
+ships `leanchecker`. Lean 4.20.0, the oldest pin the standalone checker
+supports, ships no `leanchecker` and leaves completion unavailable.
 
 For any existing target, use the digest from the pre-edit baseline. If a
 specification correction or move was accepted under the skill's baseline
@@ -78,9 +79,10 @@ incomplete. Use `--no-contract 'reason'` when no caller contract applies, and
 report an evidence gap when one applies but could not be recorded or rerun.
 Each completion command requires one of these options.
 
-The final line is `COMPLETE <target>` on success (exit 0). An incomplete check
-exits 1, or 3 if a required tool is unavailable and there was no independent
-failure. An invalid invocation exits 2. Report the individual failure or
+The final line is `COMPLETE <target>` on success (exit 0) and
+`INCOMPLETE <target>` on a failed or unavailable check. A failure gives exit 1.
+If a required tool is unavailable and no check failed, the exit is 3.
+An invalid invocation exits 2. Report the individual failure or
 unavailability lines alongside the evidence that was obtained. Keep using the
 standalone helpers for initial checks, targeted diagnosis and CI.
 

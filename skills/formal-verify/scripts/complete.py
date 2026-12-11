@@ -103,7 +103,8 @@ def check_target(model, evidence, planned):
         project = mutate.project_root(model, "lakefile.toml", "lakefile.lean")
         if project is None:
             return fail(f"{model} is in no Lake project", evidence)
-        return lean.check(str(project), [str(model)], False, print, require_witnesses=True, evidence=evidence)
+        return lean.check(str(project), [str(model)], False, print,
+                          require_witnesses=True, require_replay=True, evidence=evidence)
     crate = mutate.project_root(model, "Cargo.toml")
     if crate is None:
         return fail(f"{model} is in no Rust crate", evidence)

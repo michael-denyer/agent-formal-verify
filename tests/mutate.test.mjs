@@ -305,6 +305,7 @@ function leanMutations(model, frozen, baseline, mutations, outcomes, env = {}, l
     '[ "$4" = "--version" ] && { echo version >> "$TASK_TRACE"; exit 0; }',
     '[ "$6" = query ] && { echo "$TASK_PROJECT/.lake/build/lib/lean/Model/Step.olean"; exit 0; }',
     '[[ "$9" == */lean-analysis.lean && "${10}" == audit ]] && { echo "$TASK_AUDIT"; echo "AUDITED 1 declarations"; exit 0; }',
+    '[[ "$8" == */lean-replay.lean ]] && { sed "s/^/replaying /" "$AFV_REPLAY_MODULES"; exit 0; }',
     `[ "$4" = --print-prefix ] && { echo "${dir}"; exit 0; }`,
     '[ "$6" = env ] && [ "$7" != lean ] && { shift 6; exec "$@"; }',
     'echo analyse >> "$TASK_TRACE"',
@@ -328,21 +329,51 @@ function leanMutations(model, frozen, baseline, mutations, outcomes, env = {}, l
 
 const noStep = "mutation no step\n- n + 1\n+ n\n";
 
+function completeLean(dir, mutations, env, ...properties) {
+  const witnesses = properties.map((name) => "WITNESS no-hypotheses " + name);
+  return run(dir, "complete.py",
+    [mutations.replace(/\.mutations$/, ".lean"), "--new", "--no-fixes", "--no-contract", "checker fixture"],
+    { ...env, TASK_AUDIT: [env.TASK_AUDIT, ...witnesses].join("\n") });
+}
+
+test("Lean completion requires a kernel replayer even when standalone checking and mutation coverage pass", () => {
+  const model = "def step (n : Nat) : Nat := n + 1\n";
+  const decls = [leanDecl("Step.property", 2)];
+  const outcomes = [{ text: ":= n\n", analysis: leanAnalysis(decls, [leanError(2)]) }];
+  const unavailable = `UNAVAILABLE kernel replay: ${leanPin} ships no leanchecker\n`;
+  const launch = (dir, _script, [mutations], env) => {
+    const standalone = run(dir, "lean-check.sh", [env.TASK_PROJECT, "Model/Step.lean"], env);
+    assert.equal(standalone.status, 0, standalone.stdout + standalone.stderr);
+    includes(standalone.stdout, unavailable);
+    includes(standalone.stdout, "kernel replay unavailable");
+    return completeLean(dir, mutations, env, "Step.property");
+  };
+  const completion = leanMutations(model, ["Step.property"], leanAnalysis(decls), noStep, outcomes, {}, launch);
+  assert.equal(completion.status, 3, completion.stdout + completion.stderr);
+  includes(completion.stdout, unavailable);
+  includes(completion.stdout, "CHECKER UNAVAILABLE\n");
+  includes(completion.stdout, "MUTATIONS PASS\n");
+  excludes(completion.stdout, "\nPASS ");
+  assert.ok(completion.stdout.endsWith(`INCOMPLETE ${completion.modelPath}\n`), completion.stdout);
+});
+
 test("the Lean completion check refuses unfrozen public properties", () => {
   const model = "def step (n : Nat) : Nat := n + 1\n";
   const decls = [leanDecl("Step.property", 2), leanDecl("Step.fresh", 3)];
   const outcomes = [{ text: ":= n\n", analysis: leanAnalysis(decls, [leanError(2)]) }];
   const standalone = leanMutations(model, ["Step.property"], leanAnalysis(decls), noStep, outcomes);
   assert.equal(standalone.status, 0, standalone.stdout);
-  const launch = (dir, _script, [mutations], env) => run(dir, "complete.py",
-    [mutations.replace(/\.mutations$/, ".lean"), "--new", "--no-fixes", "--no-contract", "checker fixture"], {
-      ...env, TASK_AUDIT: env.TASK_AUDIT + "\nWITNESS no-hypotheses Step.property\nWITNESS no-hypotheses Step.fresh",
-    });
-  const completion = leanMutations(model, ["Step.property"], leanAnalysis(decls), noStep, outcomes, {}, launch);
-  assert.equal(completion.status, 1, completion.stdout);
-  includes(completion.stdout, "CHECKER PASS");
-  includes(completion.stdout, "public properties missing from the frozen statements: Step.fresh");
-  includes(completion.stdout, "MUTATIONS INCOMPLETE");
+  for (const replay of [true, false]) {
+    const launch = (dir, _script, [mutations], env) => {
+      if (replay) command(dir, "leanchecker", "exit 0");
+      return completeLean(dir, mutations, env, "Step.property", "Step.fresh");
+    };
+    const completion = leanMutations(model, ["Step.property"], leanAnalysis(decls), noStep, outcomes, {}, launch);
+    assert.equal(completion.status, 1, completion.stdout);
+    includes(completion.stdout, replay ? "CHECKER PASS" : "CHECKER UNAVAILABLE");
+    includes(completion.stdout, "public properties missing from the frozen statements: Step.fresh");
+    includes(completion.stdout, "MUTATIONS INCOMPLETE");
+  }
 });
 
 test("the Lean mutation runner checks the toolchain once for the whole run", () => {
