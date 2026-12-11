@@ -203,9 +203,7 @@ test("SIGTERM also stops processes started while the runner is stopping TLC, thr
       },
     });
     let stderr = "";
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk;
-    });
+    child.stderr.on("data", (data) => (stderr += data));
     const timer = setInterval(() => {
       if ([started(1), started(2), started(3), join(dir, "grown-2"), join(dir, "grown-3")].every(written)) {
         clearInterval(timer);
