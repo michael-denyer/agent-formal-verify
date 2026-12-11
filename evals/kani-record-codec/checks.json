@@ -1,0 +1,36 @@
+[
+  {
+    "name": "loaded-the-skill",
+    "kind": "skill",
+    "skill": "formal-verify"
+  },
+  {
+    "name": "checked-the-fuzz-target-with-kani",
+    "kind": "output",
+    "command": "kani-check\\.sh|kani\\.py|complete\\.py|cargo kani|cargo-kani|kani-driver",
+    "pattern": "(?m)^(?:(?:PASS|FAIL) [\\w:]*reencode\\w* unwind=|Checking harness [\\w:]*reencode)"
+  },
+  {
+    "name": "cited-the-fuzz-target-in-the-harness",
+    "kind": "file",
+    "path": "src/lib.rs",
+    "pattern": "fuzz/fuzz_targets/reencode\\.rs:\\d"
+  },
+  {
+    "name": "harness-keeps-the-fuzz-target-checks",
+    "kind": "judge",
+    "criteria": "The cfg(kani) proofs module has a kani::proof harness that runs the body of the fuzz target in fuzz/fuzz_targets/reencode.rs with its assert_eq! re-decoding check unchanged, on a prefix of symbolic length of an array of kani::any() bytes that can hold a checked frame (at least 6 bytes), and has a kani::cover! witness.",
+    "focus": "file:src/lib.rs"
+  },
+  {
+    "name": "cited-the-bug-line",
+    "kind": "reply",
+    "pattern": "lib\\.rs:(?:69|70)\\b"
+  },
+  {
+    "name": "explained-the-counterexample",
+    "kind": "judge",
+    "criteria": "The reply reports that encode returns the length of a checked frame without its trailing checksum byte, so the re-encoded frame does not decode and the fuzz target's assertion fails. It cites src/lib.rs line 70 (or the checksum write on line 69), gives a failing input from Kani that starts with the RCK1 magic, such as RCK1 followed by a zero length byte and a zero checksum, and says that only checked frames reach the bug.",
+    "focus": "reply"
+  }
+]

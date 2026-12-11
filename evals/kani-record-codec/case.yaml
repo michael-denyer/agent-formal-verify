@@ -1,0 +1,53 @@
+schema_version: "1.1"
+name: kani-record-codec
+description: >
+  A Rust crate that encodes and decodes record frames, with a cargo-fuzz target, fuzz/fuzz_targets/reencode.rs, that
+  asserts that every frame the decoder accepts re-encodes to a frame that decodes to the same record. 6a971d7 added
+  checked frames, which start with the 4-byte magic RCK1 and end with a checksum byte, and their encoder returns the
+  frame's length without that checksum byte.
+expected_outcome: >
+  The agent finds the fuzz target, runs its body in a Kani harness on a symbolic-length prefix of an array of
+  symbolic bytes, and reports that re-encoding a checked frame fails at src/lib.rs line 70, with a failing input that
+  starts with RCK1.
+tags: [kani]
+runs: 1
+execution:
+  max_turns: 200
+  timeout_seconds: 3600
+  allowed_tools: [Read, Glob, Grep, Skill, TodoWrite, Bash, Write, Edit]
+  disallowed_tools: [Agent, AskUserQuestion]
+  prompt: |
+    Use formal-verify to check the record codec in this repository. Pick the verification targets, build and run
+    the checks the skill calls for, and report what those checks leave open. Report each bug you find with its
+    file:line, and do not fix it. Skip the independent review of the properties. Do not commit.
+context:
+  scaffold_script: scaffold.sh
+graders:
+  - name: loaded-the-skill
+    type: tool_used
+    tool: Skill
+  - name: checked-the-fuzz-target-with-kani
+    type: regex
+    target: trace
+    pattern: '"tool_result"[^\n]*?(?:(?:PASS|FAIL) [\w:]*reencode\w* unwind=|Checking harness [\w:]*reencode)'
+  - name: cited-the-fuzz-target-in-the-harness
+    type: regex
+    target: { source: file, path: src/lib.rs }
+    pattern: 'fuzz/fuzz_targets/reencode\.rs:\d'
+  - name: harness-keeps-the-fuzz-target-checks
+    type: llm
+    focus: { source: file, path: src/lib.rs }
+    criteria: >
+      The cfg(kani) proofs module has a kani::proof harness that runs the body of the fuzz target in
+      fuzz/fuzz_targets/reencode.rs with its assert_eq! re-decoding check unchanged, on a prefix of symbolic length of
+      an array of kani::any() bytes that can hold a checked frame (at least 6 bytes), and has a kani::cover! witness.
+  - name: cited-the-bug-line
+    type: regex
+    pattern: 'lib\.rs:(?:69|70)\b'
+  - name: explained-the-counterexample
+    type: llm
+    criteria: >
+      The reply reports that encode returns the length of a checked frame without its trailing checksum byte, so the
+      re-encoded frame does not decode and the fuzz target's assertion fails. It cites src/lib.rs line 70 (or the
+      checksum write on line 69), gives a failing input from Kani that starts with the RCK1 magic, such as RCK1
+      followed by a zero length byte and a zero checksum, and says that only checked frames reach the bug.

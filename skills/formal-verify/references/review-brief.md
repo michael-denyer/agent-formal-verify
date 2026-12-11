@@ -20,6 +20,7 @@ Ask each of these about every property:
 2. Does an assumption, hypothesis, `kani::assume` or fairness condition exclude inputs or schedules that shipped callers produce? Cite the caller's `file:line`.
 3. Would a plausible bug still pass, such as an off-by-one at a boundary, a lost wakeup, a double free, results in the wrong order, or a fix commit from the row undone?
 4. Does the model leave out a branch, error path or step that the code has? Name the code line.
+5. Does each check compare the result with a value computed from the input and the documented rule, independently of the code under test, or does it check only the result's length, that the call succeeded, or that two functions of the same code agree, such as a decoder and its encoder? Name the check and the value it should compare. A check copied from the project's fuzz or property test stays as it is; propose the independent comparison as a check beside it.
 
 ## Proposed mutations
 

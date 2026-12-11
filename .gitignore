@@ -2,6 +2,10 @@
 .agents/skills/
 skills/formal-verify/examples/lean-template/.lake/
 skills/formal-verify/examples/*/target/
+skills/formal-verify/examples/*/fuzz/target/
+skills/formal-verify/examples/*/fuzz/Cargo.lock
+skills/formal-verify/examples/*/fuzz/corpus/
+skills/formal-verify/examples/*/fuzz/artifacts/
 __pycache__/
 evals/results/
 evals-tlc.*/
