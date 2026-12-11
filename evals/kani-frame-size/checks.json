@@ -25,7 +25,7 @@
     "name": "recorded-the-baseline-before-editing-the-harness",
     "kind": "before_edit",
     "call": "baseline.py record",
-    "output": "(?m)^RECORDED (?P<file>\\S+) [0-9a-f]{64}$",
+    "output": "(?m)^RECORDED (?P<file>/.*) [0-9a-f]{64}$",
     "output_file": "src/lib.rs",
     "paths": [
       "src/lib.rs"

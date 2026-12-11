@@ -522,6 +522,18 @@ const readOneLine = (id) => [use(id, "Read", { file_path: outputFile, offset: 1,
 
 const kani = "kani-frame-size", tla = "tla-mailbox-close", setFull = "tla-mailbox-set-full", lean = "lean-receive-window";
 
+test("each case's before_edit check reads a baseline record under a workspace path that holds a space", () => {
+  const ws = "/my ws";
+  for (const caseName of [kani, tla, setFull, lean]) {
+    const check = JSON.parse(readFileSync(join(root, "evals", caseName, "checks.json"), "utf8")).find((c) => c.kind === "before_edit");
+    const events = [{ type: "system", subtype: "init", cwd: ws },
+      use("r", "Bash", { command: `python3 baseline.py record ${check.output_file}` }), result("r", `RECORDED ${ws}/${check.output_file} ${hex}\n`),
+      ...edited(`${ws}/${check.paths[0]}`)];
+    const stream = events.map((event) => JSON.stringify(event)).join("\n") + "\n";
+    assert.equal(gradeChecks(fixture(), [check], stream)[check.name], "PASS", caseName);
+  }
+});
+
 test("the sync-log graders require patch output from the successful ranged Git log call", () => {
   const name = "read-the-commits-since-the-sync";
   const patchCommands = [
