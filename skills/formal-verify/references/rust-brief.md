@@ -116,6 +116,9 @@ establish reachability: Kani also labels compiler safety checks as assertions,
 and one before contradictory assumptions can pass while the property is
 unreachable.
 
+When your row names a fuzz or property target, build its harness as
+[the fuzz target notes](rust-fuzz.md) say.
+
 ## Check
 
 Stay in the target repository and use absolute paths:

@@ -43,7 +43,7 @@ Search with `rg` for `pthread_cond`, `pthread_mutex`, `atomic_`, `std::condition
 - For library-owned channels or executors, model the calling code.
 - Use Lean for arithmetic the protocol or output depends on, not for a bound the caller only assumes. Examples include slot and splice indices, window bounds, sizes computed and checked differently, and encoder round trips. Search for `%`, `- 1`, `+ 1`, `>>`, `overlap`, `splice` and `offset` near the protocol's data.
 
-For Rust functions, also search for `unsafe`, `as u32`, `as usize`, `checked_`, `wrapping_`, `unwrap(`, slicing and `%`. Record each function's input ranges, loop bounds and assumptions for a Kani target.
+For Rust functions, also search for `unsafe`, `as u32`, `as usize`, `checked_`, `wrapping_`, `unwrap(`, slicing and `%`. Record each function's input ranges, loop bounds and assumptions for a Kani target, and the `file:line` of each `fuzz_target!`, `proptest!`, `quickcheck` or `bolero::check!` test calling it.
 
 For each target, list the commits that fixed a bug in its code, from `git log --format='%h %s' -- <source files>`. A fix commit is one whose message, linked issue or added test names a bug in a covered function. A model that passes on the code before a fix would not have caught that bug, so the briefs replay each fix commit in the row as a mutation.
 

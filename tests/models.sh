@@ -408,6 +408,14 @@ sed -i.orig 's|state.next < state.consumed + window|state.next <= state.consumed
 rejected bash "$scripts/kani-check.sh" "$work/kani" proofs::claim_keeps_invariant | tee "$work/kani.out"
 grep -q '^FAIL proofs::claim_keeps_invariant' "$work/kani.out"
 grep -q 'Concrete playback unit test' "$work/kani.out"
+# The harness runs the fuzz target's body unchanged, one indentation level deeper.
+sed -n '/^fuzz_target!/,/^});$/p' "$examples/kani-fuzz/fuzz/fuzz_targets/varint.rs" | sed '1d;$d;s/^/    /' > "$work/fuzz-body"
+sed -n '/^        if let Some((value, used)) = decode(data) {$/,/^        }$/p' "$examples/kani-fuzz/src/lib.rs" | diff "$work/fuzz-body" -
+bash "$scripts/kani-check.sh" "$examples/kani-fuzz"
+python3 "$scripts/mutate.py" "$examples/kani-fuzz/src/lib.mutations" | tee "$work/kani-fuzz.out"
+grep -qF 'DETECTED decode shifts each byte by eight bits: assertion Failure: assertion failed: decode(&out[..written]) == Some((value, written)) at src/lib.rs:' "$work/kani-fuzz.out"
+grep -qF 'DETECTED encode writes 0x80 as one byte: assertion Failure: assertion failed: decode(&out[..written]) == Some((value, written)) at src/lib.rs:' "$work/kani-fuzz.out"
+grep -qx 'SUMMARY 3 of 3 mutations detected' "$work/kani-fuzz.out"
 bash "$ROOT/tests/rust-mutations.sh"
 python3 "$ROOT/tests/baseline-models.py"
 
