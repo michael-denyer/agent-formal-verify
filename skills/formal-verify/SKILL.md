@@ -21,6 +21,8 @@ A protocol that depends on arithmetic such as `slot = item mod window` needs bot
 
 Use only the tool the user names. When the table gives another tool for part of the target, report what the named tool leaves unchecked instead of adding that tool.
 
+For a request to compare a recorded protocol run with its TLA+ model, follow [trace conformance](references/trace-conformance.md). Give the history verdict alongside any separate model-check result.
+
 ## 1. Pick the targets
 
 When the repository has models from an earlier run, start with them. Find every model, wherever it lives: `.tla` specs with their `.matrix` and `.mutations` files, Lean models with their `.mutations` and `.statements` files, and Kani harness files. Each is a row in the table this step writes.

@@ -1,0 +1,10 @@
+items 2
+issued 1 put 1
+observed 1 put 1
+issued 2 take
+observed 2 take 1
+issued 3 put 2
+observed 3 put 2
+issued 4 take
+observed 4 take 2
+done 4
