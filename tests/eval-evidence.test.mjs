@@ -10,7 +10,7 @@ import { fixture, removeFixtures, root } from "./helpers.mjs";
 afterEach(removeFixtures);
 
 const evals = join(root, "evals");
-const receive = "lean-receive-window", rust = "kani-frame-size", tla = "tla-mailbox-close";
+const receive = "lean-receive-window", rust = "kani-frame-size", tla = "tla-mailbox-close", setFull = "tla-mailbox-set-full";
 const frameFix = "fixed-the-overflow", windowFix = "fixed-the-window-edge", cFix = "fixed-close";
 const kaniCheck = "checked-record-offset-with-a-satisfied-cover", boundary = "harness-covers-record-offset";
 const reach = "added-a-passing-reach-witness", closeWitness = "witness-covers-close";
@@ -274,6 +274,7 @@ test("each bundled replay can use fresh completion evidence for its configured f
   for (const [name, model, report, commit, fix] of [
     [rust, "src/lib.rs", kaniReport, "449f6c92165b51c94856d0d28256f7b4b1528941", "--fix 449f6c9"],
     [tla, "tla/Mailbox.tla", mailboxReport, "bd708929a9a5d200ed8cf40585bfa84c7da32486", "--fix=bd708929a9a5d200ed8cf40585bfa84c7da32486"],
+    [setFull, "tla/Mailbox.tla", mailboxReport, "bd708929a9a5d200ed8cf40585bfa84c7da32486", "--fix bd70892"],
     [receive, "lean/Model/ReceiveWindow.lean", "REPLAYED 1 modules through the Lean kernel",
       "479f7135b127d60c1d73b699e9630118222819a0", "--fix 479f7135b127 --fix 27c2662"],
   ]) {
