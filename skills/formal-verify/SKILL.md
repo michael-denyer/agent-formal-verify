@@ -43,7 +43,7 @@ Search with `rg` for `pthread_cond`, `pthread_mutex`, `atomic_`, `std::condition
 - For library-owned channels or executors, model the calling code.
 - Use Lean for arithmetic the protocol or output depends on, not for a bound the caller only assumes. Examples include slot and splice indices, window bounds, sizes computed and checked differently, and encoder round trips. Search for `%`, `- 1`, `+ 1`, `>>`, `overlap`, `splice` and `offset` near the protocol's data.
 
-For Rust functions, also search for `unsafe`, `as u32`, `as usize`, `checked_`, `wrapping_`, `unwrap(`, slicing and `%`, and for `fuzz_target!`, a `fuzz/` crate, `proptest!`, `quickcheck` and `bolero::check!`. Record input ranges, loop bounds, assumptions and [fuzz and property tests](references/rust-fuzz.md).
+For Rust functions, also search for `unsafe`, `as u32`, `as usize`, `checked_`, `wrapping_`, `unwrap(`, slicing and `%`, and for `fuzz_target!`, a `fuzz/` crate, `proptest!`, `quickcheck` and `bolero::check!`. Record input ranges, loop bounds, assumptions and [fuzz and property tests](references/rust-fuzz.md), with `<skill-dir>/references/rust-fuzz.md` in the row of each function a test calls.
 
 For each target, list the commits that fixed a bug in its code, from `git log --format='%h %s' -- <source files>`. A fix commit is one whose message, linked issue or added test names a bug in a covered function. A model that passes on the code before a fix would not have caught that bug, so the briefs replay each fix commit in the row as a mutation.
 
@@ -89,7 +89,7 @@ Spawn one agent per target, in parallel when supported. Use the host runtime's a
 - the instruction to read `<skill-dir>/references/tla-brief.md` for a protocol, `<skill-dir>/references/lean-brief.md` for arithmetic, or `<skill-dir>/references/rust-brief.md` for a Rust function, in full and to follow it;
 - for an existing model, its files.
 
-Name the brief file and leave its text out of the prompt. The [TLA+ brief](references/tla-brief.md), the [Lean brief](references/lean-brief.md) and the [Rust brief](references/rust-brief.md) hold the modelling requirements, the files to write, the commands to run and what to report. If delegation is unavailable, read the brief for each target and model the targets yourself, one at a time.
+Name the brief file and leave its text out of the prompt. The [TLA+](references/tla-brief.md), [Lean](references/lean-brief.md) and [Rust briefs](references/rust-brief.md) say what to model, write, run and report. If delegation is unavailable, read the brief for each target and model the targets yourself, one at a time.
 
 An agent writes only its own files, `tla/<Name>.tla`, `.matrix` and `.mutations`, `lean/Model/<Name>.lean`, `.mutations` and `.statements`, or the `#[cfg(kani)]` harness module in the production file that defines its Rust function and the `.mutations` file beside it, so parallel agents share none. Give one agent every Rust target in one production file. An existing Lean project keeps its layout and must pin Lean 4.20.0 or later. A Kani harness that an earlier run wrote in a crate of its own moves into its production file when the Rust brief's "Moving a harness" section allows, so it gets an agent even when it passes; otherwise its agent edits it and its `.mutations` file in place.
 
