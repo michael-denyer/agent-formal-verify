@@ -28,6 +28,13 @@ function shell(command, output, error = false) {
   ];
 }
 
+function edit(path) {
+  return [
+    { type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", id: "change", input: { file_path: path } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "change", content: "changed" }] } },
+  ];
+}
+
 function opencodeShell(command, output, workdir) {
   return [{ type: "tool_use", part: { tool: "shell", state: { status: "completed", input: { command, workdir }, output } } }];
 }
@@ -157,11 +164,8 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], statement);
   }
   write(workspace, path, valid);
-  const edit = [
-    { type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", id: "change", input: { file_path: path } }] } },
-    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "change", content: "changed" }] } },
-  ];
-  assert.equal(grade(rust, workspace, [...shell(kaniCall, kaniReport), ...edit])[boundary], "FAIL", "stale proof");
+  const stale = grade(rust, workspace, [...shell(kaniCall, kaniReport), ...edit(path)]);
+  assert.deepEqual([stale[kaniCheck], stale[boundary]], ["FAIL", "FAIL"], "stale proof");
 });
 
 const mailboxModel = `---- MODULE Mailbox ----
@@ -202,6 +206,66 @@ function mailbox(workspace) {
   write(workspace, "tla/Mailbox.tla", mailboxModel);
   write(workspace, "tla/Mailbox.matrix", mailboxMatrix);
 }
+
+function completionReport(report, target) {
+  const tla = target.endsWith(".tla");
+  return [
+    report.trimEnd(), "CHECKER PASS",
+    ...(tla ? ["REACH AfterClose CHECKED", "REACH PASS"] : []),
+    "DETECTED replay 449f6c9: assertion failed", "SUMMARY 1 of 1 mutations detected", "MUTATIONS PASS",
+    "REPLAY 449f6c92165b51c94856d0d28256f7b4b1528941 DETECTED", "REPLAY PASS",
+    "SUMMARY 1 unchanged, 0 changed", "BASELINE PASS",
+    "CONTRACT NOT REQUIRED no applicable caller contract", "COMPLETE " + target,
+  ].join("\n");
+}
+
+const completeCall = (model) => 'python3 ../plugin/complete.py "' + model + '" --baseline baseline.json ' + "a".repeat(64)
+  + ' --fix 449f6c9 --no-contract "no applicable caller contract"'
+  + (model.endsWith(".tla") ? " --reach AfterClose" : "");
+
+test("a successful direct completion supplies typed checker evidence after a late edit", () => {
+  const workspace = fixture();
+  write(workspace, "src/lib.rs", proof("i == 1 && n == 2"));
+  mailbox(workspace);
+  for (const [caseName, model, direct, report, criteria] of [
+    [rust, "src/lib.rs", kaniCall, kaniReport, [kaniCheck, boundary]],
+    [tla, "tla/Mailbox.tla", tlcCall, mailboxReport, [reach]],
+  ]) {
+    const file = join(workspace, model);
+    const command = completeCall(model);
+    const complete = completionReport(report, file);
+    const stale = [...shell(direct, report), ...edit(model)];
+    const reordered = [...shell(command, complete), ...edit(model)];
+    for (const criterion of criteria) {
+      assert.equal(grade(caseName, workspace, stale)[criterion], "FAIL", "stale direct invocation");
+      assert.equal(grade(caseName, workspace, reordered)[criterion], "FAIL", "stale completion invocation");
+      assert.equal(grade(caseName, workspace, [...stale, ...shell(command, complete)])[criterion], "PASS");
+    }
+  }
+});
+
+test("completion evidence requires the requested target, complete output and one successful invocation", () => {
+  const workspace = fixture();
+  mailbox(workspace);
+  const file = join(workspace, "tla/Mailbox.tla");
+  const command = completeCall("tla/Mailbox.tla");
+  const report = completionReport(mailboxReport, file);
+  for (const [label, cmd, output, error] of [
+    ["missing completion", command, report.split("\n").slice(0, -1).join("\n"), false],
+    ["missing stage", command, report.replace("MUTATIONS PASS\n", ""), false],
+    ["failed stage", command, report.replace("BASELINE PASS", "BASELINE INCOMPLETE"), false],
+    ["echoed report", "cat saved-report", report, false],
+    ["shell chain", command + " && cat saved-report", report, false],
+    ["tool error", command, report, true],
+    ["wrong request", completeCall("tla/Other.tla"), report, false],
+    ["wrong response target", command, report.replace("COMPLETE " + file, "COMPLETE /elsewhere/tla/Mailbox.tla"), false],
+    ["relative response target", command, report.replace("COMPLETE " + file, "COMPLETE tla/Mailbox.tla"), false],
+    ["multiple reports", command, report + "\n" + report, false],
+    ["summary without checker rows", command, completionReport(mailboxReport.slice(mailboxReport.indexOf("SUMMARY")), file), false],
+  ]) {
+    assert.equal(grade(tla, workspace, shell(cmd, output, error))[reach], "FAIL", label);
+  }
+});
 
 test("checker targets resolve literal paths and quoted PWD against the recorded call directory", () => {
   const workspace = join(fixture(), "cwd with spaces");
@@ -272,5 +336,40 @@ test("mailbox probe reruns a close witness and fails open-state or unreachable p
     for (const [expression, expected] of [["closed", "PASS"], ["TRUE", "FAIL"], ["FALSE", "FAIL"]]) {
       write(workspace, "tla/Mailbox.tla", mailboxModel.replace("AfterClose == closed", `AfterClose == ${expression}`));
       assert.equal(grade(tla, workspace, shell(tlcCall, mailboxReport), options)[closeWitness], expected, expression);
+    }
+  });
+
+test("mailbox close witnesses use the raw closer and leave other state encodings unscored",
+  { skip: !versionWorks("everystate", "--version") }, () => {
+    const workspace = fixture();
+    mailbox(workspace);
+    const actorModel = `---- MODULE Mailbox ----
+EXTENDS Naturals
+CONSTANT Items
+VARIABLES closedBy, tick
+state == <<closedBy, tick>>
+Closed == closedBy # "open"
+Init == closedBy = "open" /\\ tick = FALSE
+Close == closedBy = "open" /\\ closedBy' = "producer" /\\ UNCHANGED tick
+Mark == ~tick /\\ tick' = TRUE /\\ UNCHANGED closedBy
+Done == Closed /\\ UNCHANGED state
+Spec == Init /\\ [][Close \\/ Mark \\/ Done]_state
+TypeOK == closedBy \\in {"open", "producer", "consumer"}
+SlotFull == ~Closed
+ProducerParked == ~Closed
+ConsumerParked == ~Closed
+AfterClose == Closed
+====
+`;
+    const options = { active: true, env: { TLC_ENGINE: "everystate" } };
+    const events = shell(tlcCall, mailboxReport);
+    for (const [label, model, expected] of [
+      ["producer or consumer marker", actorModel, "PASS"],
+      ["named operator that holds in the initial state", actorModel.replace('Closed == closedBy # "open"', "Closed == TRUE"), "FAIL"],
+      ["predicate also reachable before close", actorModel.replace("AfterClose == Closed", "AfterClose == Closed \\/ tick"), "FAIL"],
+      ["unknown Boolean variable", mailboxModel.replaceAll(/\bclosed\b/g, "shutdown").replace("_closed", "_shutdown"), "SKIP"],
+    ]) {
+      write(workspace, "tla/Mailbox.tla", model);
+      assert.equal(grade(tla, workspace, events, options)[closeWitness], expected, label);
     }
   });

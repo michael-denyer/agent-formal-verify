@@ -170,12 +170,16 @@ def checker_path(word, cwd):
     return shlex.split(word)[0] or None
 
 
-def checker_calls(run, script, edited, target, *, crate=False):
-    """Yield successful direct checker calls to this target after its last recorded edit."""
+def checker_calls(run, script, edited, target, *, model, crate=False):
+    """Yield checker results from a direct call or a successful completion for this target."""
     last = max((run.calls[i].answered for i in successful_edits(run, edited)), default=-1)
-    pattern = direct_call(script)
+    direct, completion = (re.compile(direct_call(name)) for name in (script, "complete.py"))
     for _, call in shell_calls(run):
-        if not call.ok or call.issued <= last or not (match := re.fullmatch(pattern, call.command)):
+        if not call.ok or call.issued <= last:
+            continue
+        match = direct.fullmatch(call.command)
+        complete = match is None
+        if complete and not (match := completion.fullmatch(call.command)):
             continue
         cwd = call.cwd
         if match["directory"]:
@@ -191,22 +195,31 @@ def checker_calls(run, script, edited, target, *, crate=False):
         if path is None:
             continue
         rest = raw[argument.end():]
-        if (rest and not crate) or "$" in rest or "\x60" in rest:
+        if "$" in rest or "\x60" in rest:
             continue
         try:
-            selected = shlex.split(rest)
+            arguments = shlex.split(rest)
         except ValueError:
             continue
         requested = posixpath.join(cwd or "", path)
+        if complete:
+            result = evidence.completion_checker(call.output, has_reach=not crate)
+            if arguments and result and transcript.relative(requested, *run.roots) == model:
+                report, final = result
+                if transcript.relative(final, *run.roots) == model:
+                    yield report, ()
+            continue
+        if arguments and not crate:
+            continue
         if crate:
             requested = posixpath.join(requested, target)
         if transcript.relative(requested, *run.roots) == target:
-            yield call.output, selected
+            yield call.output, arguments
 
 
 def mailbox_reached(workspace, run):
     tasks = evidence.mailbox_tasks(workspace)
-    for output, _ in checker_calls(run, "tlc-matrix.sh", (evidence.MODEL, evidence.MATRIX), evidence.MATRIX):
+    for output, _ in checker_calls(run, "tlc-matrix.sh", (evidence.MODEL, evidence.MATRIX), evidence.MATRIX, model=evidence.MODEL):
         reached = evidence.mailbox_reached(tasks, output)
         if reached:
             return reached
@@ -214,7 +227,7 @@ def mailbox_reached(workspace, run):
 
 
 def record_offset_passed(run, names, edited):
-    for output, selected in checker_calls(run, "kani-check.sh", edited, evidence.RUST_SOURCE, crate=True):
+    for output, selected in checker_calls(run, "kani-check.sh", edited, evidence.RUST_SOURCE, model=evidence.RUST_SOURCE, crate=True):
         passed = evidence.kani_passed(output)
         if names & passed and (not selected or passed == set(selected)):
             return names & passed
@@ -238,10 +251,9 @@ def check_evidence(check, run, workspace, probe_workspace):
         if kind == "record_offset_cover":
             boundary = check["boundary"]
             harnesses = evidence.record_harnesses(workspace, boundary)
-            edited = (evidence.RUST_SOURCE,) if boundary else ()
-            if record_offset_passed(run, harnesses, edited):
+            if record_offset_passed(run, harnesses, (evidence.RUST_SOURCE,)):
                 return PASS, ""
-            if boundary and probe_workspace and (prior := record_offset_passed(run, harnesses, ())):
+            if probe_workspace and (prior := record_offset_passed(run, harnesses, ())):
                 return probes.probe(workspace, "record-offset", names=sorted(prior))
             return FAIL, "no qualifying record_offset harness passed in a matching Kani run"
         return probes.probe(workspace, probe_name)
