@@ -483,18 +483,27 @@ def main():
     check.add_argument("crate")
     check.add_argument("harnesses", nargs="*")
     arguments = parser.parse_args()
-    kani = Kani()
     if arguments.command == "ready":
+        kani = Kani()
         print(f"READY Kani {kani.version}")
         storage.report()
         return 0
-    crate, selected = Path(arguments.crate).resolve(), arguments.harnesses
+    return check_crate(Path(arguments.crate).resolve(), arguments.harnesses)
+
+
+def check_crate(crate, selected=(), *, source=None):
+    """Check a crate's harnesses, optionally restricting discovery to one source file."""
+    kani = Kani()
     temp_root = storage.ensure_temp_root()
     storage.warn_runtime()
     with tempfile.TemporaryDirectory(prefix="formal-kani-", dir=temp_root) as temporary:
         work = Path(temporary)
         try:
             bounds = discover(crate, work, kani)
+            if source is not None:
+                bounds = {name: harness for name, harness in bounds.items() if harness.source == source}
+                if not bounds:
+                    raise CheckError(f"Kani compiles no proof harnesses from {source}")
             names = list(dict.fromkeys(selected)) if selected else sorted(bounds)
             unknown = set(names) - set(bounds)
             if unknown:

@@ -140,8 +140,10 @@ function leanFixture(log, { status = 0, audit = audited, files = [] } = {}) {
     '[ -z "$TASK_DELAY" ] || sleep "$TASK_DELAY"',
     `cat "${resolve(logs, log)}" >&2; exit ${status}`,
   ].join("\n"));
-  const check = (args = files, output = audit, extra = {}) => run(dir, "lean-check.sh", [project, ...args], { LEAN_PATH: join(project, lib), TASK_AUDIT: output, TASK_BUILT: join(dir, "built"), TASK_PROJECT: project, ...extra });
-  return { dir, project, check, result: check() };
+  const environment = (output) => ({ LEAN_PATH: join(project, lib), TASK_AUDIT: output, TASK_BUILT: join(dir, "built"), TASK_PROJECT: project });
+  const check = (args = files, output = audit, extra = {}) => run(dir, "lean-check.sh", [project, ...args], { ...environment(output), ...extra });
+  const complete = (output) => run(dir, "complete.py", [join(project, "Model.lean"), "--new", "--no-fixes"], environment(output));
+  return { dir, project, check, complete, result: check() };
 }
 
 test("the Lean checker prints multi-line search output whole and ignores error text in output", () => {
@@ -549,6 +551,17 @@ test("the Lean checker passes properties without a checked witness and counts ea
   assert.equal(result.status, 0, result.stdout);
   for (const line of lines) includes(result.stdout, line + "\n");
   includes(result.stdout, "kernel replay unavailable, 1 witnesses checked, 1 absent, 1 unavailable, 1 properties without hypotheses\n");
+});
+
+test("the Lean completion check requires a witness verdict from the target's audit", () => {
+  const { complete } = leanFixture("lake-search.log");
+  for (const verdict of ["checked", "no-hypotheses", "absent", "unavailable", "failed", ""]) {
+    const result = complete(`${verdict ? `WITNESS ${verdict} Model.step\n` : ""}${audited}`);
+    const passing = verdict === "checked" || verdict === "no-hypotheses";
+    includes(result.stdout, passing ? "CHECKER PASS" : "CHECKER INCOMPLETE");
+    assert.equal(result.status, 1, result.stdout);
+    includes(result.stdout, "MUTATIONS INCOMPLETE");
+  }
 });
 
 const statement = (name, kind = "theorem", typeExpr = "type", valueExpr = null, module = "Model") =>
