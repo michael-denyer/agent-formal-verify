@@ -345,6 +345,33 @@ test("stopping a checker also kills a process it started that ignores SIGTERM", 
   }
 });
 
+test("stopping a checker suspends each process a listing finds before the next listing", () => {
+  const dir = fixture();
+  const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
+  const listings = join(dir, "listings");
+  const state = join(dir, "state-at-listing-2");
+  // At the second listing, records the state of the checker's child, which the first listing found. A suspended
+  // process shows T; the stop may still be delivering the signal, so it waits up to 5 seconds for one.
+  command(dir, "ps", [
+    `"${realPs}" "$@"`,
+    `case "$*" in *ppid*) ;; *) exit ;; esac`,
+    `echo x >> "${listings}"`,
+    `[ $(($(wc -l < "${listings}"))) -eq 2 ] || exit 0`,
+    `for i in $(seq 250); do s=$("${realPs}" -o stat= -p "$(cat "${join(dir, "sleep.pid")}")"); case "$s" in T*) break ;; esac; sleep 0.02; done`,
+    `echo "$s" > "${state}"`,
+  ].join("\n"));
+  // A loaded machine can use up the stop's time bound before the second listing, which has a test of its own.
+  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60"]);
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), "-15");
+    assert.ok(existsSync(state), `the stop never made a second listing: ${result.stderr}`);
+    assert.match(readFileSync(state, "utf8"), /^\s*T/, "the process the first listing found ran on until the second");
+  } finally {
+    killAll(pid, checker);
+  }
+});
+
 for (const [scenario, where] of [
   ["wait", "while the stop waits for the checker to exit"],
   ["first-listing", "during the stop's first ps listing"],
