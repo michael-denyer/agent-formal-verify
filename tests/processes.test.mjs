@@ -351,13 +351,16 @@ test("stopping a checker suspends each process a listing finds before the next l
   const listings = join(dir, "listings");
   const state = join(dir, "state-at-listing-2");
   // At the second listing, records the state of the checker's child, which the first listing found. A suspended
-  // process shows T; the stop may still be delivering the signal, so it waits up to 5 seconds for one.
+  // process shows T; the stop may still be delivering the signal, so it waits up to 3 seconds for one.
   command(dir, "ps", [
     `"${realPs}" "$@"`,
     `case "$*" in *ppid*) ;; *) exit ;; esac`,
     `echo x >> "${listings}"`,
     `[ $(($(wc -l < "${listings}"))) -eq 2 ] || exit 0`,
-    `for i in $(seq 250); do s=$("${realPs}" -o stat= -p "$(cat "${join(dir, "sleep.pid")}")"); case "$s" in T*) break ;; esac; sleep 0.02; done`,
+    `child=$(cat "${join(dir, "sleep.pid")}")`,
+    "SECONDS=0",
+    `s=$("${realPs}" -o stat= -p "$child")`,
+    `until case "$s" in T*) ;; *) [ "$SECONDS" -ge 3 ] ;; esac; do sleep 0.02; s=$("${realPs}" -o stat= -p "$child"); done`,
     `echo "$s" > "${state}"`,
   ].join("\n"));
   // A loaded machine can use up the stop's time bound before the second listing, which has a test of its own.
