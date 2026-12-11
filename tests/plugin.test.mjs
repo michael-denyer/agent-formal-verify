@@ -267,9 +267,10 @@ test("each engine's helper references and brief fit in one inline tool result", 
   }
 });
 
-// A lead that never opens the fuzz notes must still search for every target they name.
+// A lead that never opens the fuzz notes must still run each search they list.
 test("step 1 names each fuzz and property test search in the fuzz notes", () => {
-  const terms = read("skills/formal-verify/references/rust-fuzz.md").match(/^In a Rust project, search for ([^.]*)\./m)[1].match(/`[^`]+`/g);
+  const [, searches] = read("skills/formal-verify/references/rust-fuzz.md").match(/^In a Rust project, search for ([^.]*)\./m);
+  const terms = searches.match(/`[^`]+`/g);
   const step = read("skills/formal-verify/SKILL.md").match(/^## 1\. [\s\S]*?^## 2\. /m)[0];
   assert.deepEqual(terms.filter((term) => !step.includes(term)), []);
 });
