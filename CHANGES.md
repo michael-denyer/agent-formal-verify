@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A Lean mutation that edits the text of any theorem now reaches no verdict when a proof or check fails, not only when the edited theorem fails. A mutation that deleted a private helper lemma, or weakened its statement, broke the property proofs that used it while every definition stayed the same, and those proofs counted as detected and covered.
+
 `scripts/contract.py` records a digest of caller expectations and checks observations from a probe against those expectations (#503). A check exits 0 for `PASS` when all cases match, 1 for `CONTRADICTION` when a value differs, 2 for `INVALID` input or a changed contract file, 3 for `INCONCLUSIVE` when the probe cannot run to completion, and 4 for `MISSING` when the cases file or observations are absent.
 
 When the Python runners stop a checker, each `ps` call that checks which of the signalled processes still run now has its own five-second limit, `SURVIVOR_PS_TIMEOUT` in `processes.py`, apart from the five-second limit that the stop's `ps` listings share, `PS_TIMEOUT` (#533). Both stay at five seconds, so a stop behaves as before. A test that raises the listings' limit for a loaded machine, as three stop tests do, no longer raises the limit on those checks too. In the new test, the listings' limit is 60 s and the first check stalls for 20 s: the stop waited out the stall before this change, and now ends in 2.3 s with the check's limit at 2 s.

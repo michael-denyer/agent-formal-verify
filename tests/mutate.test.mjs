@@ -494,6 +494,22 @@ for (const replacement of ["absurd h (Nat.lt_irrefl n)", ""]) {
   });
 }
 
+for (const replacement of ["", "private theorem helper (n : Nat) : n <= step n := Nat.le_succ n"]) {
+  test(`a Lean mutation that ${replacement ? "weakens" : "deletes"} a helper lemma reaches no verdict when another proof fails`, () => {
+    const helper = "private theorem helper (n : Nat) : step n = n + 1 := rfl";
+    const model = `def step (n : Nat) : Nat := n + 1\n${helper}\ntheorem property : step 3 = 4 := helper 3\n`;
+    const original = [leanDecl("helper", 2, { private: true }), leanDecl("property", 3)];
+    const mutant = [...(replacement ? [leanDecl("helper", 2, { private: true, type: "weaker" })] : []), leanDecl("property", 3)];
+    const result = leanMutations(model, ["property"], leanAnalysis(original),
+      `mutation edit the helper\n- ${helper}\n${replacement ? `+ ${replacement}\n` : ""}`,
+      [{ text: replacement ? "Nat.le_succ n" : "n + 1\n\ntheorem", analysis: leanAnalysis(mutant, [leanError(3)]) }]);
+    assert.equal(result.status, 1, result.stdout);
+    includes(result.stdout, "FAIL mutation 'edit the helper' did not reach a verdict:\n"
+      + "theorem property: the mutation edits theorem helper");
+    excludes(result.stdout, "DETECTED");
+  });
+}
+
 test("Lean proof sensitivity reports its limit even when every recorded proof breaks", () => {
   const model = "def step (n : Nat) : Nat := n + 1\n"
     + "theorem vacuous (n : Nat) (_h : n < 0) : n < step n := by simp [step]\n";
