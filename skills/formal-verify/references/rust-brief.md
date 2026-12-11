@@ -179,6 +179,9 @@ actually fails on the expected assertion. Kani cannot generate playback for
 every failure, including unwinding failures; report that limitation explicitly.
 Never disable unwinding checks to obtain a pass.
 
+Report the condition each counter-example meets as a Rust boolean expression
+over the harness's inputs, taken from the failing inputs, not from a fix.
+
 ## Report
 
 Report each property, input bounds, integer widths, unwind bound, assumptions,
