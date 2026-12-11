@@ -39,6 +39,56 @@ function status(outcome, code, ...evidence) {
   if (code !== 0) assert.doesNotMatch(outcome.stdout, /^COMPLETE /m);
 }
 
+function report(outcome, code) {
+  assert.equal(outcome.status, code, outcome.stdout + outcome.stderr);
+  assert.equal(outcome.stdout.trim().split("\n").length, 1);
+  const parsed = JSON.parse(outcome.stdout);
+  assert.equal(parsed.schema_version, 1);
+  return parsed;
+}
+
+test("completion JSON records the named spec's runs and reach, with diagnostics on stderr", () => {
+  const { dir, model, matrix, complete } = queue();
+  const args = ["--json", "--new", "--no-fixes", "--reach", "Full", ...noContract];
+  const result = complete(args);
+  const payload = report(result, 0);
+  includes(result.stderr, "CHECKER PASS", `COMPLETE ${model}`);
+  assert.equal(payload.target, model);
+  assert.equal(payload.language, "tla");
+  assert.equal(payload.status, "complete");
+  const { checker, reach, mutations, replay, baseline, contract } = payload.checks;
+  assert.match(checker.engine, /everystate/i);
+  assert.deepEqual(checker.runs.map(({ spec, run, status }) => [spec, run, status]), [[model, "n=4", "pass"]]);
+  assert.deepEqual(reach.required, [{ operator: "Full", status: "witness" }]);
+  assert.equal(mutations.results[0].outcome, "detected");
+  assert.deepEqual(mutations.uncovered, []);
+  for (const skipped of [replay, baseline, contract]) assert.equal(skipped.status, "not_required");
+
+  writeFileSync(join(dir, "Other.tla"), spec("Other"));
+  writeFileSync(matrix, section("One") + section("Other", "reach Full | n=4\n"));
+  const other = report(complete(args), 1);
+  assert.equal(other.status, "incomplete");
+  assert.equal(other.checks.reach.required[0].status, "missing");
+  assert.equal(other.checks.checker.reaches[0].spec, join(dir, "Other.tla"));
+  assert.equal(other.checks.checker.reaches[0].status, "witness");
+
+  writeFileSync(matrix, section("One", "reach Full | n=4\n"));
+  const unavailable = report(complete(args, { TLC_ENGINE: "missing-engine" }), 3);
+  assert.equal(unavailable.status, "unavailable");
+  assert.equal(unavailable.checks.checker.status, "unavailable");
+  assert.match(unavailable.checks.checker.reason, /TLC_ENGINE/);
+  assert.deepEqual(unavailable.checks.checker.runs, []);
+  assert.equal(unavailable.checks.reach.required[0].status, "unavailable");
+  assert.deepEqual(unavailable.checks.mutations.results, []);
+  assert.equal(unavailable.checks.mutations.uncovered, undefined);
+
+  rmSync(model);
+  const missing = report(complete(args), 1);
+  assert.equal(missing.checks.checker.status, "not_checked");
+  assert.match(missing.checks.checker.reason, /target .* is missing/);
+  assert.equal(missing.checks.mutations.status, "not_checked");
+});
+
 test("completion checks the requested spec's reach, with a scoped opt-out", () => {
   const { dir, model, matrix, complete } = queue();
   const args = ["--new", "--no-fixes", ...noContract];
@@ -90,6 +140,8 @@ test("completion needs a fresh detection for the specific historical fix", () =>
   status(complete(args), 1, "MUTATIONS PASS", `replay ${hash}: no detected mutation`);
   writeFileSync(mutations, mutation(`change value (${hash.slice(0, 8)})`));
   status(complete(args), 0, `REPLAY ${hash} DETECTED`, `COMPLETE ${model}`);
+  const replay = report(complete([...args, "--json"]), 0).checks.replay;
+  assert.deepEqual(replay.fixes, [{ commit: hash, status: "detected", mutations: [`change value (${hash.slice(0, 8)})`] }]);
   status(complete(args, { TLC_ENGINE: "missing-engine" }), 3, "CHECKER UNAVAILABLE", `REPLAY ${hash} NOT CHECKED`);
   writeFileSync(mutations, mutation(`change value (${hash})`).replace("x = 2 \\* BUG", "x = 3"));
   const missed = complete(args);
@@ -119,6 +171,9 @@ test("completion compares the target against the saved baseline digest", () => {
   status(complete([...args.slice(0, -2), wrong, capture(wrong, other)]), 1, `no entry for ${matrix}`);
   writeFileSync(matrix, section("One", "reach Full | n=4\n").replace("N=4", "N=5"));
   status(complete(args), 1, `CHANGED ${matrix}`);
+  const baseline = report(complete([...args, "--json"]), 1).checks.baseline;
+  assert.equal(baseline.status, "fail");
+  assert.equal(baseline.outcome, "changed");
   capture(record, matrix);
   status(complete(args), 1, "differs from the target inventory");
 });
@@ -136,6 +191,12 @@ test("completion reruns a caller contract with the reviewed argument vector", ()
   const probe = "import json,sys; assert json.load(sys.stdin)['sample'] == sys.argv[2]; print(json.dumps({'sample':sys.argv[2]}))";
   status(complete([...contract, "--", "python3", "-c", probe, "--", value]), 0,
     "PASS 1/1 recorded cases matched", "CONTRACT PASS", `COMPLETE ${model}`);
+  const matched = report(complete([...contract, "--json", "--", "python3", "-c", probe, "--", value]), 0).checks.contract;
+  assert.equal(matched.matched, 1);
+  assert.equal(matched.outcome, "matched");
+  const unavailable = report(complete([...contract, "--json", "--", join(dir, "no-probe")]), 1).checks.contract;
+  assert.equal(unavailable.status, "unavailable");
+  assert.equal(unavailable.outcome, "inconclusive");
   status(complete([...plain, ...noContract]), 0, "CONTRACT NOT REQUIRED");
   const omitted = complete(plain);
   status(omitted, 2);

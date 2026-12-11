@@ -83,3 +83,41 @@ exits 1, or 3 if a required tool is unavailable and there was no independent
 failure. An invalid invocation exits 2. Report the individual failure or
 unavailability lines alongside the evidence that was obtained. Keep using the
 standalone helpers for initial checks, targeted diagnosis and CI.
+
+## JSON results
+
+Use `--json` to capture a concise result for a script or a review with limited
+context. The helper writes one JSON object to stdout and sends the normal
+diagnostics to stderr. The exit codes are the same as in text mode.
+
+```sh
+python3 <skill-dir>/scripts/complete.py tla/Queue.tla --json --new --no-fixes \
+  --reach Full --no-contract "$no_contract_reason" > verification.json
+```
+
+The object has `schema_version: 1`, the absolute `target`, its `language`
+(`tla`, `lean` or `kani`), a top-level `status` (`complete`, `incomplete`
+or `unavailable`), and `checks`. Start with the status and any failing or
+unavailable check, then use its reason and individual results to report the
+evidence obtained. Invalid command syntax exits 2 before producing a report.
+
+Each check has a `status` of `pass`, `fail`, `unavailable`, `not_required`
+or `not_checked`. Fields for work the checker did not reach are omitted.
+
+- `checker` identifies the engine when it starts. For TLA+ it lists ordinary
+  `runs`, `reaches` and `actions` with their actual outcomes and spec paths.
+  For Lean, `proof` covers the build and declaration audit, `statements`
+  records the frozen comparison, and `witnesses` lists theorem verdicts.
+  `kernel_replay` reports replay separately, including when it was unavailable.
+  For Kani, `harnesses` gives each harness verdict, unwind bound and any cover
+  verdicts returned by Kani.
+- `reach` gives the requested TLA+ operators and whether the target spec
+  witnessed each one. The requirement also depends on the matrix check
+  passing, even when an individual reach was witnessed.
+- `mutations.results` lists observed `detected`, `missed` or `error`
+  outcomes. `mutations.uncovered` appears once coverage is checked.
+  `replay.fixes` gives the outcome for each required fix commit and lists
+  its detecting mutations when found.
+- `baseline` and `contract` give the comparison outcomes and record digests
+  when requested. A caller probe that could not start leaves completion
+  incomplete and reports the caller check as unavailable.

@@ -127,9 +127,17 @@ class Prepared:
     summary_suffix: str = ""
 
 
+class Stopped(SystemExit):
+    """A mutation suite that stopped before yielding all its verdicts."""
+
+    def __init__(self, message, status):
+        super().__init__(status)
+        self.reason = message
+
+
 def stop(message, status=1):
     print(f"FAIL {message}")
-    sys.exit(status)
+    raise Stopped(message, status)
 
 
 def parse(path):
@@ -244,7 +252,7 @@ def tla_runner(spec, mutations, run):
         plan = tlc.MatrixPlan(matrix).mutations_for(spec)
     except tlc.MatrixError as error:
         print("\n".join(f"FAIL {problem}" for problem in error.problems))
-        sys.exit(2)
+        raise Stopped(str(error), 2) from None
     except ValueError as error:
         stop(str(error))
     for mutation in mutations:
@@ -324,8 +332,8 @@ def main():
     return check(Path(sys.argv[1]).resolve())
 
 
-def check(path, *, expected_model=None, verdicts=None):
-    """Run the mutations, optionally requiring a specific model and collecting individual verdicts."""
+def check(path, *, expected_model=None, observed=None, evidence=None):
+    """Run the mutations, optionally requiring a specific model and reporting individual results."""
     if not path.is_file():
         stop(f"{path} does not exist")
     models = [path.with_suffix(suffix) for suffix in LANGUAGES]
@@ -344,7 +352,7 @@ def check(path, *, expected_model=None, verdicts=None):
     for error in errors:
         print(f"FAIL {error}")
     if errors:
-        sys.exit(1)
+        raise Stopped("\n".join(map(str, errors)), 1)
     with contextlib.ExitStack() as run:
         prepare = language.runner
         if expected_model is not None and model.suffix == ".lean":
@@ -359,14 +367,18 @@ def check(path, *, expected_model=None, verdicts=None):
         for mutation in mutations:
             with tempfile.TemporaryDirectory(dir=temp_root) as work:
                 result = prepared.check(mutation, Path(work))
+            if observed is not None:
+                observed(mutation, result)
             if result.verdict is Verdict.ERROR:
                 stop(f"mutation '{mutation.label}' did not reach a verdict:\n{result.detail.strip()}")
-            if verdicts is not None:
-                verdicts.append((mutation.label, result.verdict))
             detected += result.verdict is Verdict.DETECTED
             covered |= result.covers
             print(f"{result.verdict.value} {mutation.label}" + (f": {result.detail}" if result.detail else ""), flush=True)
     uncovered = sorted(prepared.targets - covered)
+    if evidence is not None:
+        evidence["uncovered"] = uncovered
+        if detected != len(mutations) or uncovered:
+            evidence["reason"] = "mutation detection or property coverage is incomplete"
     for name in uncovered:
         print(f"UNCOVERED {name}")
     if model.suffix == ".lean":

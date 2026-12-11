@@ -621,7 +621,7 @@ def compare(record_path):
     return compare_models(kinds, read_record(record_path, kinds))
 
 
-def compare_models(kinds, models, *, require_checked=False):
+def compare_models(kinds, models, *, require_checked=False, observed=None):
     """Compare the selected entries from one record snapshot."""
     changed = unchecked = 0
     for model, entry in models.items():
@@ -637,12 +637,14 @@ def compare_models(kinds, models, *, require_checked=False):
         changed += bool(lines)
         unchecked += bool(notes) and not lines
         if lines:
-            status = "CHANGED"
+            status = "changed"
         elif notes:
-            status = "NOT CHECKED"
+            status = "not_checked"
         else:
-            status = "UNCHANGED"
-        print(f"{status} {model}")
+            status = "unchanged"
+        if observed is not None:
+            observed(status, [line.strip() for line in lines + notes])
+        print(f"{status.upper().replace('_', ' ')} {model}")
         if lines or notes:
             print("\n".join(lines + notes))
     not_checked = f", {unchecked} not checked" if unchecked else ""
