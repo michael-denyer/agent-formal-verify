@@ -305,7 +305,7 @@ test("stopping a checker that exits just after the runner checks it sends no sig
   assert.equal(result.stdout.trim(), "0 []");
 });
 
-function stopChecker(dir, checker, settings = []) {
+function stopChecker(dir, checker, settings = [], timeout = 10000) {
   const script = [
     "import os, subprocess, sys, time",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
@@ -323,14 +323,38 @@ function stopChecker(dir, checker, settings = []) {
   const result = spawnSync("python3", ["-B", "-c", script, pidFile], {
     cwd: root,
     encoding: "utf8",
-    timeout: 10000,
+    timeout,
+    // The stop holds SIGTERM back until it ends, so only SIGKILL ends a stop at the limit.
+    killSignal: "SIGKILL",
     env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` },
   });
-  return { result, pid: Number(readFileSync(pidFile, "utf8")), checker: Number(readFileSync(`${pidFile}.checker`, "utf8")) };
+  const stopped = { result, pid: Number(readFileSync(pidFile, "utf8")), checker: Number(readFileSync(`${pidFile}.checker`, "utf8")) };
+  // A stop killed at the limit can leave the checker suspended and its child running.
+  if (result.signal === "SIGKILL") killAll(stopped.pid, stopped.checker);
+  return stopped;
 }
 
+test("a stop that outlasts stopChecker's time limit ends at the limit, with the processes it suspended", () => {
+  const dir = fixture();
+  const stuck = join(dir, "stuck");
+  command(dir, "ps", `echo "$$" >> "${stuck}"\nexec sleep 30`);
+  const start = Date.now();
+  // With the listings' bound lifted, the stop waits on a ps that does not answer for 30 s, longer than the limit. The
+  // limit leaves a loaded machine time to start Python and the checker before it.
+  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60"], 3000);
+  try {
+    assert.equal(result.signal, "SIGKILL", JSON.stringify(result));
+    assert.ok(Date.now() - start < 10000, `the run took ${Date.now() - start} ms`);
+    assertProcessStopped(checker);
+    assertProcessStopped(pid);
+  } finally {
+    killAll(pid, checker, ...readFileSync(stuck, "utf8").split("\n").filter(Boolean).map(Number));
+  }
+});
+
 function killAll(...pids) {
-  for (const pid of pids) {
+  // A pid file read before its pid is written gives 0, and a kill of pid 0 reaches this test's whole process group.
+  for (const pid of pids.filter((pid) => pid > 0)) {
     try {
       process.kill(pid, "SIGKILL");
     } catch {
