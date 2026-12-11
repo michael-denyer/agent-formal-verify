@@ -193,7 +193,7 @@ function gradeStreams(dir, checks, streams) {
   });
   const script = "import json, sys; sys.path.insert(0, sys.argv[1]); import grade; " +
     "print(json.dumps(['\\n'.join(grade.report(*grade.grade(sys.argv[2], 'claude', open(f, encoding='utf8')))) for f in sys.argv[3:]]))";
-  const done = python(["-c", script, lib, caseDir, ...files]);
+  const done = python(["-B", "-c", script, lib, caseDir, ...files]);
   assert.equal(done.status, 0, done.stderr);
   return JSON.parse(done.stdout).map(verdicts);
 }
