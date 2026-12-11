@@ -311,6 +311,8 @@ function stopChecker(dir, checker, settings = [], timeout = 10000) {
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
     "import processes",
     ...settings,
+    // A group of its own lets a kill at the limit reach every process the stop started, such as a ps that hangs.
+    "os.setpgrp()",
     // A process the checker started keeps any pipe it inherits open, and spawnSync waits for the pipes to close.
     `checker = subprocess.Popen(['bash', '-c', ${JSON.stringify(checker)}, 'checker', sys.argv[1]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)`,
     "open(sys.argv[1] + '.checker', 'w').write(str(checker.pid))",
@@ -328,10 +330,16 @@ function stopChecker(dir, checker, settings = [], timeout = 10000) {
     killSignal: "SIGKILL",
     env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` },
   });
-  const stopped = { result, pid: Number(readFileSync(pidFile, "utf8")), checker: Number(readFileSync(`${pidFile}.checker`, "utf8")) };
-  // A stop killed at the limit can leave the checker suspended and its child running.
-  if (result.signal === "SIGKILL") killAll(stopped.pid, stopped.checker);
-  return stopped;
+  // A run killed at the limit can leave the checker, its child and the stop's ps calls running, and can end before the
+  // pid files below are written.
+  if (result.signal === "SIGKILL") {
+    try {
+      process.kill(-result.pid, "SIGKILL");
+    } catch {
+      // The group is already empty.
+    }
+  }
+  return { result, pid: Number(readFileSync(pidFile, "utf8")), checker: Number(readFileSync(`${pidFile}.checker`, "utf8")) };
 }
 
 test("a stop that outlasts stopChecker's time limit ends at the limit, with the processes it suspended", () => {
@@ -342,13 +350,26 @@ test("a stop that outlasts stopChecker's time limit ends at the limit, with the 
   // With the listings' bound lifted, the stop waits on a ps that does not answer for 30 s, longer than the limit. The
   // limit leaves a loaded machine time to start Python and the checker before it.
   const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60"], 3000);
+  const stuckPids = readFileSync(stuck, "utf8").split("\n").filter(Boolean).map(Number);
   try {
     assert.equal(result.signal, "SIGKILL", JSON.stringify(result));
     assert.ok(Date.now() - start < 10000, `the run took ${Date.now() - start} ms`);
     assertProcessStopped(checker);
     assertProcessStopped(pid);
+    for (const ps of stuckPids) assertProcessStopped(ps);
   } finally {
-    killAll(pid, checker, ...readFileSync(stuck, "utf8").split("\n").filter(Boolean).map(Number));
+    killAll(pid, checker, ...stuckPids);
+  }
+});
+
+test("a run that stopChecker's time limit ends before the checker records its child leaves nothing running", () => {
+  const dir = fixture();
+  const checkerFile = join(dir, "sleep.pid.checker");
+  try {
+    assert.throws(() => stopChecker(dir, "exec sleep 30", [], 3000), { code: "ENOENT" });
+    assertProcessStopped(Number(readFileSync(checkerFile, "utf8")));
+  } finally {
+    killAll(Number(readFileSync(checkerFile, "utf8")));
   }
 });
 
