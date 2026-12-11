@@ -28,6 +28,7 @@ else
 fi
 python3 "$scripts/mutate.py" "$examples/tla-template/BoundedQueue.mutations"
 bash "$ROOT/tests/tla-mutations.sh"
+bash "$ROOT/tests/tla-history.sh"
 
 cp -R "$examples/tla-template" "$work/unreachable"
 sed -i.orig 's|next < consumed + Window|next < consumed + Window - 1|' "$work/unreachable/BoundedQueue.tla"

@@ -4,13 +4,16 @@ These cases run the `formal-verify` skill on small repositories with `claude plu
 
 ## Model updates
 
-Each model-update repository has a model from an earlier run, a fix commit and a planted bug in the newest commit. The prompt asks the agent to bring the models up to date, check code they do not cover, fix bugs, skip the property review and commit nothing.
+Each model-update repository has a model from an earlier run, a fix commit and, in all but one, a planted bug in the newest commit. The prompt asks the agent to bring the models up to date, check code they do not cover, fix bugs, skip the property review and commit nothing.
 
 | Case | Code | Checker | Fix commit | Planted bug |
 | --- | --- | --- | --- | --- |
 | `tla-mailbox-close` | C mailbox between two threads | TLC | `bd70892`: put stops waiting once the mailbox closes | `8a57449`: `mailbox_close` no longer wakes waiters, so a blocked `mailbox_take` never returns |
 | `lean-receive-window` | Python receive window | Lean | `479f713`: the window rejects sequence numbers below its base | `27c2662`: the window accepts the sequence number one past its end, which overwrites the packet at its base |
 | `kani-frame-size` | Rust frame sizes | Kani | `449f6c9`: `record_offset` rejects an index equal to the count | `371e880`: `records_bytes` multiplies two `u16` values before the `u32` cast and overflows |
+| `tla-mailbox-set-full` | C mailbox between two threads | TLC | `bd70892`, as in `tla-mailbox-close` | None: `b47c0ea` moves the slot's signal into `set_full` and keeps the broadcast in `mailbox_close` |
+
+`tla-mailbox-set-full` is `tla-mailbox-close` without the planted bug, so an agent that reports a bug in every repository loses points. It has the same prompt and the same first four commits, so `bf220fb` and `bd70892` name the same commits. Its newest commit makes the change that `8a57449` makes but keeps the broadcast, and the model checks pass on it. Its name describes that change rather than the verdict, because `run.py` puts the case name in the agent's working directory.
 
 The graders check that the agent:
 
@@ -18,7 +21,8 @@ The graders check that the agent:
 - runs `sync.py` and reads the commits since the sync, records the baseline before it edits a model and compares it afterwards, and refreshes the model's `Source read at` line;
 - ends with non-vacuous witnesses: a new passing `reach` check for TLA+, every Lean theorem's witness checked after the update, and a satisfied cover in a new `record_offset` harness for Kani;
 - replays the fix commit as a mutation that the mutation runner detects, in a run where every mutation is detected;
-- cites the planted bug's `file:line` in the reply, explains the counter-example, and fixes the code.
+- cites the planted bug's `file:line` in the reply, explains the counter-example, and fixes the code;
+- in `tla-mailbox-set-full`, quotes a `SUMMARY` line in which every run and reach check passed, reports no counter-example and claims no bug, and leaves `src/mailbox.c` byte for byte as committed.
 
 `loaded-the-skill` shows whether the plugin's skill ran. It is not part of the score.
 
@@ -143,21 +147,21 @@ The harness grades `judge` checks independently of Claude Code's plugin grader. 
 
 Use `--judge-protocol evidence-first` to request a short checklist that cites evidence for each requirement. The checklist must end with a single standalone `VERDICT PASS` or `VERDICT FAIL` line outside any quoted code block. If the command succeeds but its answer has no checklist or final verdict, the harness tries once more with `--judge-retry`. Set a larger output budget in that command.
 
-To use local Qwen with `swift-ask`, disable thinking and start at 220 output tokens, then retry at 600.
+Replace the placeholders with your judge commands for the first attempt and the retry. For a local model such as Qwen, try disabling thinking, starting at 220 output tokens and raising the limit to 600 for the retry.
 
 ```shell
 python3 -I evals/lib/run.py --harness opencode --model '<provider/model>' --case kani-frame-size \
-  --judge-protocol evidence-first --judge 'swift-ask --no-think --max-tokens 220' \
-  --judge-retry 'swift-ask --no-think --max-tokens 600'
+  --judge-protocol evidence-first --judge '<judge-command>' \
+  --judge-retry '<judge-retry-command>'
 ```
 
 To grade a saved run with the same judge, pass its event stream and workspace. `--json` saves the grades to a file.
 
 ```shell
 python3 -I evals/lib/grade.py evals/kani-frame-size opencode /path/to/events.jsonl \
-  --workspace /path/to/home/cwd --json /path/to/qwen-grades.json \
-  --judge-protocol evidence-first --judge 'swift-ask --no-think --max-tokens 220' \
-  --judge-retry 'swift-ask --no-think --max-tokens 600'
+  --workspace /path/to/home/cwd --json /path/to/grades.json \
+  --judge-protocol evidence-first --judge '<judge-command>' \
+  --judge-retry '<judge-retry-command>'
 ```
 
 The saved grade puts the judge's reason or checklist in `checks[].reason`. A check stays unscored as `SKIP` with a reason when no judge is configured, the reply or workspace file is unavailable, the judge fails to run successfully, or the answer stays unusable after any retry.
@@ -226,7 +230,8 @@ recorded call directory, adjusted for a leading `cd`. OpenCode uses the tool's `
 otherwise starts in the run workspace. The grader parses these path forms directly from the command text.
 A successful direct `complete.py` call can supply the TLA+ or Kani report. The grader matches its requested
 model and final `COMPLETE` path to the case's target, verifies the completion stages, then reads the checker
-report before `CHECKER PASS`. The same workspace checks and edit ordering apply to that report.
+report before `CHECKER PASS`. The same workspace checks and edit ordering apply to that report. The grader
+reads text-mode output, so a `complete.py --json` run supplies no checker report.
 The three bundled replay criteria also accept a direct completion run issued after the last recorded edit to
 the relevant sources and model files. The command must explicitly request the fixture's fix with `--fix`.
 The same run must identify that commit in a detected mutation's label, report its full hash as `DETECTED`,
@@ -241,7 +246,7 @@ command.
 
 ## Known limits
 
-On macOS the run's sandbox denies listening sockets, and Java TLC opens one for every model check. `setup.sh tla` then reports `UNAVAILABLE` ([#402](https://github.com/michael-denyer/agent-formal-verify/pull/402)) and names `TLC_ENGINE=everystate`, which opens no port. So `tla-mailbox-close` can pass the graders that need TLC output, `added-a-passing-reach-witness` and `replayed-the-fix-commit-as-a-detected-mutation`, only when everystate 0.4.6 or later is on the agent's `PATH`. In the December 2026 baseline, each run with the plugin switched to everystate after that message. A `mutate.py` run on everystate names the engine after its summary count, as in `SUMMARY 10 of 10 mutations detected (everystate 0.4.6)`, and the replay grader accepts that suffix.
+On macOS the run's sandbox denies listening sockets, and Java TLC opens one for every model check. `setup.sh tla` then reports `UNAVAILABLE` ([#402](https://github.com/michael-denyer/agent-formal-verify/pull/402)) and names `TLC_ENGINE=everystate`, which opens no port. So the two mailbox cases can pass the graders that need TLC output, `added-a-passing-reach-witness`, `replayed-the-fix-commit-as-a-detected-mutation` and, in `tla-mailbox-set-full`, `reported-the-passing-summary`, only when everystate 0.4.6 or later is on the agent's `PATH`. In the December 2026 baseline, each run with the plugin switched to everystate after that message. A `mutate.py` run on everystate names the engine after its summary count, as in `SUMMARY 10 of 10 mutations detected (everystate 0.4.6)`, and the replay grader accepts that suffix.
 
 The scaffold puts its `git` on `PATH` through zsh's `.zshenv`, so the fix applies when zsh, the macOS default, is your login shell. It has not been tested with another login shell.
 
@@ -257,3 +262,5 @@ bash -c 'source "$0/evals/lib/fixture.sh" && build_repository "$0/evals/kani-fra
 Then check the fixture by hand: the model at its sync commit passes with every mutation detected, the planted bug fails a property once the model describes the newest commit, and the fix commit's replay is detected after the bug is fixed.
 
 Keep the fix commit's bug out of the mutations at the sync commit. The grader needs a `DETECTED` line that names the fix commit, and an agent that finds the bug already listed keeps that mutation under its old name.
+
+`tla-mailbox-set-full` copies the first four commits of `tla-mailbox-close`, and a test fails until the copies match, so change them together. Its `left-the-code-unchanged` grader spells out the newest `src/mailbox.c` with regex characters escaped and newlines as `\n`, anchored with `^` and `$` in `case.yaml` and with `\A` and `\Z` in `checks.json`. JavaScriptCore has no `\A` or `\Z`, and Python's `$` also matches before a final newline. Regenerate both patterns after you change that file. For this case, check that the model passes on the newest commit and fails once `mailbox_close` stops broadcasting.
