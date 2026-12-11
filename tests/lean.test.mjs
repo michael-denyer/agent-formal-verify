@@ -140,8 +140,11 @@ function leanFixture(log, { status = 0, audit = audited, files = [] } = {}) {
     '[ -z "$TASK_DELAY" ] || sleep "$TASK_DELAY"',
     `cat "${resolve(logs, log)}" >&2; exit ${status}`,
   ].join("\n"));
-  const check = (args = files, output = audit, extra = {}) => run(dir, "lean-check.sh", [project, ...args], { LEAN_PATH: join(project, lib), TASK_AUDIT: output, TASK_BUILT: join(dir, "built"), TASK_PROJECT: project, ...extra });
-  return { dir, project, check, result: check() };
+  const environment = (output) => ({ LEAN_PATH: join(project, lib), TASK_AUDIT: output, TASK_BUILT: join(dir, "built"), TASK_PROJECT: project });
+  const check = (args = files, output = audit, extra = {}) => run(dir, "lean-check.sh", [project, ...args], { ...environment(output), ...extra });
+  const complete = (output, ...args) => run(dir, "complete.py",
+    [join(project, "Model.lean"), "--new", "--no-fixes", "--no-contract", "checker fixture", ...args], environment(output));
+  return { dir, project, check, complete, result: check() };
 }
 
 test("the Lean checker prints multi-line search output whole and ignores error text in output", () => {
@@ -167,9 +170,14 @@ test("the Lean checker fails a declaration that the audit finds resting on a dec
 
 test("the Lean checker fails when the audit reports no declarations", () => {
   for (const audit of ["error: unknown constant", "AUDITED 0 declarations"]) {
-    const { result } = leanFixture("lake-search.log", { audit });
+    const { result, complete } = leanFixture("lake-search.log", { audit });
     assert.equal(result.status, 1);
     includes(result.stdout, "the axiom audit did not run or found no declarations:\nmodule Model\nmodule Model.Sub\n" + audit);
+    const structured = complete(audit, "--json");
+    assert.equal(structured.status, 1, structured.stdout + structured.stderr);
+    const { proof } = JSON.parse(structured.stdout).checks.checker;
+    assert.equal(proof.audit_exit, 0);
+    assert.equal(proof.audit_status, "fail");
   }
 });
 
@@ -549,6 +557,37 @@ test("the Lean checker passes properties without a checked witness and counts ea
   assert.equal(result.status, 0, result.stdout);
   for (const line of lines) includes(result.stdout, line + "\n");
   includes(result.stdout, "kernel replay unavailable, 1 witnesses checked, 1 absent, 1 unavailable, 1 properties without hypotheses\n");
+});
+
+test("the Lean completion check requires a witness verdict from the target's audit", () => {
+  const { complete } = leanFixture("lake-search.log");
+  for (const verdict of ["checked", "no-hypotheses", "absent", "unavailable", "failed", ""]) {
+    const result = complete(`${verdict ? `WITNESS ${verdict} Model.step\n` : ""}${audited}`);
+    const passing = verdict === "checked" || verdict === "no-hypotheses";
+    includes(result.stdout, passing ? "CHECKER PASS" : "CHECKER INCOMPLETE");
+    assert.equal(result.status, 1, result.stdout);
+    includes(result.stdout, "MUTATIONS INCOMPLETE");
+  }
+});
+
+test("Lean completion JSON distinguishes a built proof from its witnesses and kernel replay", () => {
+  const { complete } = leanFixture("lake-search.log");
+  const evidence = (audit) => {
+    const result = complete(`${audit}\n${audited}`, "--json");
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    return JSON.parse(result.stdout).checks.checker;
+  };
+  const checked = evidence("WITNESS checked Model.step");
+  assert.equal(checked.status, "pass");
+  assert.equal(checked.proof.status, "pass");
+  assert.equal(checked.statements, "not_checked");
+  assert.equal(checked.kernel_replay, "unavailable");
+  assert.deepEqual(checked.witnesses, [{ theorem: "Model.step", status: "checked" }]);
+  const absent = evidence("WITNESS absent Model.«step: claim»: no hypothesis witness");
+  assert.equal(absent.status, "fail");
+  assert.equal(absent.proof.status, "pass");
+  assert.equal(absent.kernel_replay, undefined);
+  assert.deepEqual(absent.witnesses, [{ theorem: "Model.«step: claim»", status: "absent", reason: "no hypothesis witness" }]);
 });
 
 const statement = (name, kind = "theorem", typeExpr = "type", valueExpr = null, module = "Model") =>

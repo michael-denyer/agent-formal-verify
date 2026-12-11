@@ -105,9 +105,9 @@ For a closed Lean proof, compare the model's printed differential vectors with t
 
 For each violation, read the [counter-example steps](references/counter-examples.md) in full and follow them in order: map the trace to the code, check reachability, reproduce, then fix or report. Change code only when the user asked for fixes. Do not reword the property to pass, prove its negation or add runs that expect failure.
 
-After the last code or model edit, rerun the same caller contract cases against the current implementation using the pre-edit digest. Investigate any contradiction before reporting the caller guarantee as preserved. Report invalid, missing or inconclusive checks with the reason and the remaining gap.
-
 ## 5. Keep the proof, and record each result once
+
+After the last relevant edit, run [the completion check](references/completion.md). Pass the recorded caller contract or give a reason with `--no-contract`. Require `COMPLETE` to report a target complete. For incomplete targets, name missing, failed or unavailable evidence and report the checks that ran. Keep step 3's project and crate checks.
 
 Add CI only when the user asked for it or the repository already runs models in CI. Otherwise give the commands in the reply. The CI section of [tool setup](references/setup.md) describes how a CI job obtains the helpers, which are not in the target repository, and prepares the tools in a separate setup step. CI runs the matrix runner on each matrix file, the Lean checker on the project, the Rust checker on each crate and the mutation runner on each mutations file.
 
