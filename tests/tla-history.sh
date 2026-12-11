@@ -1,0 +1,117 @@
+#!/bin/bash
+# Copyright (c) 2026 Michael Denyer
+# SPDX-License-Identifier: GPL-3.0-only
+# Use the active TLA+ engine to check one history captured from the C mailbox.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+scripts=$ROOT/skills/formal-verify/scripts
+fixture=$ROOT/tests/fixtures/mailbox-history
+mailbox=$ROOT/evals/tla-mailbox-close/commits
+original=$mailbox/1-add-mailbox/src
+model=$mailbox/2-model-mailbox/tla
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# shellcheck source=tests/lib.sh
+source "$ROOT/tests/lib.sh"
+
+# The ordinary matrix still explores its own actions, parking and liveness.
+bash "$scripts/tlc-matrix.sh" "$model/Mailbox.matrix" | tee "$work/mailbox.out"
+grep -q '^PASS Mailbox actions: every action .* lists fired in some run' "$work/mailbox.out"
+grep -q '^SUMMARY 3 of 3 runs passed, 3 of 3 reach checks passed' "$work/mailbox.out"
+
+cp "$model/Mailbox.tla" "$fixture/MailboxHistory.tla" "$work/"
+adapter=$work/MailboxHistory.tla
+checker=$scripts/trace-check.py
+compile() {
+  "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -pthread -I"$original" "$fixture/driver.c" "$1" -o "$2"
+}
+check() {
+  python3 "$fixture/check.py" "$1" "${2:-$adapter}" "$checker" "${3:-2}"
+}
+
+compile "$original/mailbox.c" "$work/original"
+"$work/original" > "$work/good.capture"
+check "$work/good.capture" | tee "$work/match.out"
+grep -q '^Operation 4 (id 4): take() returned 2$' "$work/match.out"
+grep -q '^MATCH MailboxHistory operations=4 ' "$work/match.out"
+
+# Change only the return after the second value has been taken.
+sed 's/return value;/return value == 2 ? 1 : value;/' "$original/mailbox.c" > "$work/mailbox.c"
+compile "$work/mailbox.c" "$work/mutant"
+"$work/mutant" > "$work/wrong.capture"
+rejected check "$work/wrong.capture" | tee "$work/mismatch.out"
+grep -q '^Operation 4 (id 4): take() returned 1$' "$work/mismatch.out"
+grep -q '^MISMATCH MailboxHistory operations=4$' "$work/mismatch.out"
+grep -q '^First incompatible operation: 4$' "$work/mismatch.out"
+
+# An incomplete capture fails before any engine starts.
+invalid() {
+  local expected=$1 status=0
+  shift
+  check "$@" > "$work/invalid.out" || status=$?
+  cat "$work/invalid.out"
+  [ "$status" -eq 2 ]
+  [ "$(cat "$work/invalid.out")" = "INVALID CAPTURE $expected" ]
+}
+sed '/^observed 4 /d' "$work/good.capture" > "$work/drop.capture"
+invalid 'missing observation for issued operation 4' "$work/drop.capture"
+sed 's/^observed 4 /observed 2 /' "$work/good.capture" > "$work/duplicate.capture"
+invalid 'duplicate observed identifier 2' "$work/duplicate.capture"
+sed '$d' "$work/good.capture" > "$work/truncated.capture"
+invalid 'capture has no matching completion record' "$work/truncated.capture"
+invalid 'recorded Items does not match run Items=3' "$work/good.capture" "$adapter" 3
+
+mkdir "$work/broken"
+sed 's/INSTANCE Mailbox/INSTANCE MissingMailbox/' "$adapter" > "$work/broken/MailboxHistory.tla"
+rejected check "$work/good.capture" "$work/broken/MailboxHistory.tla" | tee "$work/broken.out"
+grep -q '^INCONCLUSIVE MailboxHistory operations=4$' "$work/broken.out"
+grep -q 'MissingMailbox' "$work/broken.out"
+
+unavailable=0
+TLC_ENGINE=invalid-engine check "$work/good.capture" > "$work/unavailable.out" || unavailable=$?
+cat "$work/unavailable.out"
+[ "$unavailable" -eq 3 ]
+grep -q '^INCONCLUSIVE MailboxHistory operations=4$' "$work/unavailable.out"
+grep -q '^UNAVAILABLE TLC_ENGINE=' "$work/unavailable.out"
+
+# The CLI rejects a constant that would write control characters to the CFG.
+injected=0
+python3 "$checker" "$adapter" 4 $'Items="2\nCONSTRAINT Extra"' > "$work/injected.out" 2>&1 || injected=$?
+[ "$injected" -eq 2 ]
+grep -q 'contains a control character or non-printable whitespace' "$work/injected.out"
+
+# This synthetic adapter keeps searching without consuming an event.
+cat > "$work/Spinning.tla" <<'TLA'
+---- MODULE Spinning ----
+EXTENDS Naturals
+CONSTANT TraceLength
+VARIABLE n
+Spec == n = 0 /\ [][n' = n + 1]_n
+TraceConsumed == n < 0 /\ TraceLength = 1
+====
+TLA
+TLC_TIMEOUT=1 rejected python3 "$checker" "$work/Spinning.tla" 1 | tee "$work/timeout.out"
+grep -q '^INCONCLUSIVE Spinning operations=1$' "$work/timeout.out"
+grep -q 'timed out after 1s' "$work/timeout.out"
+
+# Each observation is possible at its index on one branch, but accepting both
+# would require switching between histories after taking the initial choice.
+cat > "$work/Branches.tla" <<'TLA'
+---- MODULE Branches ----
+EXTENDS Naturals, Sequences
+CONSTANT TraceLength
+VARIABLES choice, cursor
+History == <<1, 1>>
+Possible == IF choice THEN <<1, 2>> ELSE <<2, 1>>
+Init == choice \in BOOLEAN /\ cursor = 0
+Next == /\ cursor < TraceLength
+        /\ History[cursor + 1] = Possible[cursor + 1]
+        /\ cursor' = cursor + 1
+        /\ UNCHANGED choice
+Spec == Init /\ [][Next]_<<choice, cursor>>
+TraceConsumed == cursor = TraceLength
+====
+TLA
+rejected python3 "$checker" "$work/Branches.tla" 2 | tee "$work/branches.out"
+grep -q '^MISMATCH Branches operations=2$' "$work/branches.out"
+grep -q '^First incompatible operation: 2$' "$work/branches.out"

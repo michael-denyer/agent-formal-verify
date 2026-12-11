@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Michael Denyer
+# SPDX-License-Identifier: GPL-3.0-only
+"""Check whether an adapter admits a complete, validated history.
+
+The target owns capture validation, observation data and the adapter. Place its
+TLA+ modules beside the adapter. The adapter exports Spec and TraceConsumed,
+binds TraceLength, and consumes at most TraceLength events from the same history.
+The cutoff must leave earlier transitions intact. Pass the length of the full
+history after validation.
+"""
+import argparse
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+import runner
+import storage
+import tlc
+
+PREFIX_CHECK_LIMIT = 8
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("adapter", type=Path, help="TLA+ adapter for the validated history")
+    parser.add_argument("count", type=int, help="number of operations in the validated history")
+    parser.add_argument("constants", nargs="*", metavar="Name=Value", help="the capture's model bindings")
+    args = parser.parse_args()
+    if args.adapter.suffix != ".tla" or tlc.operator_problem(args.adapter.stem):
+        parser.error("adapter must be a .tla file with a TLA+ module name")
+    if not 1 <= args.count <= tlc.CFG_INT_MAX:
+        parser.error(f"count must be between 1 and {tlc.CFG_INT_MAX}")
+    bindings = {}
+    for raw in args.constants:
+        if not raw.isprintable():
+            parser.error(f"constant {raw!r} contains a control character or non-printable whitespace")
+        name, _, value = raw.partition("=")
+        if problem := tlc.name_problem(name) or tlc.value_problem(value):
+            parser.error(f"constant {raw!r} {problem}")
+        if name == "TraceLength" or name in bindings:
+            parser.error(f"constant {name} is reserved or repeated")
+        bindings[name] = value
+    return args.adapter, args.count, tuple(bindings.items())
+
+
+def diagnostic(result):
+    print(result.detail, *result.lines, sep="\n")
+
+
+def first_incompatible(check, count):
+    # An exhaustive rejection of the full history is already known. A witness
+    # for an earlier prefix makes every shorter prefix reachable too.
+    possible, rejected = 0, count
+    for _ in range(PREFIX_CHECK_LIMIT):
+        if rejected - possible <= 1:
+            break
+        prefix = (possible + rejected) // 2
+        try:
+            result = check(prefix)
+        except (OSError, runner.Unavailable) as error:
+            print(f"Prefix {prefix} could not be checked. {error}")
+            break
+        if result.outcome is tlc.Outcome.WITNESS:
+            possible = prefix
+        elif result.outcome is tlc.Outcome.UNREACHED:
+            rejected = prefix
+        else:
+            print(f"Prefix {prefix} could not be checked.")
+            diagnostic(result)
+            break
+    if rejected - possible == 1:
+        print(f"First incompatible operation: {rejected}")
+    else:
+        print(f"First incompatible operation is between {possible + 1} and {rejected}; diagnostic search incomplete")
+
+
+def main():
+    adapter, count, bindings = arguments()
+    label = f"{adapter.stem} operations={count}"
+    try:
+        if not adapter.is_file():
+            print(f"INCONCLUSIVE {label}\nAdapter does not exist: {adapter}")
+            return 1
+        checker = tlc.engine()
+        print(f"ENGINE {checker.label}", flush=True)
+        with tempfile.TemporaryDirectory(dir=storage.ensure_temp_root()) as scratch:
+            work = Path(scratch)
+            snapshot = work / "snapshot"
+            snapshot.mkdir()
+            # Freeze the adapter, model and observations across the full and prefix runs.
+            for module in adapter.parent.glob("*.tla"):
+                shutil.copyfile(module, snapshot / module.name)
+
+            def check(length):
+                run = tlc.Run(f"operations={length}", (*bindings, ("TraceLength", str(length))))
+                task = tlc.Task(adapter.name, run, reach=tlc.Reach("TraceConsumed", ""))
+                return tlc.run_task(checker, snapshot, task, work)
+
+            result = check(count)
+            if result.outcome is tlc.Outcome.WITNESS:
+                print(f"MATCH {label} ({result.detail})")
+                return 0
+            if result.outcome is tlc.Outcome.UNREACHED:
+                print(f"MISMATCH {label}")
+                first_incompatible(check, count)
+                return 1
+            print(f"INCONCLUSIVE {label}")
+            diagnostic(result)
+    except runner.Unavailable as error:
+        print(f"INCONCLUSIVE {label}\n{error}")
+        return 3
+    except (OSError, storage.TempDirError) as error:
+        print(f"INCONCLUSIVE {label}\n{error}")
+    return 1
+
+
+if __name__ == "__main__":
+    runner.run(main)
