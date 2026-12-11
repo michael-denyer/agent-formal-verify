@@ -4,7 +4,7 @@
 """Run the end-to-end cases on OpenCode or Pi and grade each run with the harness-neutral checks.
 
     python3 -I evals/lib/run.py --harness opencode|pi --model <provider/model> [--case NAME]... [--runs N]
-        [--out DIR] [--probe-workspace] [--judge CMD]
+        [--out DIR] [--probe-workspace] [--judge CMD [--judge-protocol evidence-first --judge-retry CMD]]
 
 Each run gets its own directory with home/ (the run's HOME), home/cwd (the workspace) and home/plugin (a copy of
 what the npm package ships), so the agent never sees evals/ or a case's files.
@@ -25,6 +25,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grade
+import judging
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 SCAFFOLD_TIMEOUT_SECONDS = 1800
@@ -221,7 +222,7 @@ def main(argv=None):
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--out")
     parser.add_argument("--probe-workspace", action="store_true", help="run bounded probes on the agent's workspace code")
-    parser.add_argument("--judge")
+    judging.add_arguments(parser)
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="repository root holding evals/ and the package files")
     parser.add_argument("--real-home", default=real_home(), help="home directory that holds the agent's credentials")
     try:
@@ -231,7 +232,8 @@ def main(argv=None):
     root = Path(args.root)
     try:
         names = case_names(root, args.case)
-    except grade.UsageError as error:
+        judge = judging.from_args(args)
+    except (grade.UsageError, ValueError) as error:
         print(f"run.py: {error}", file=sys.stderr)
         return 2
     prompt_files = pi_prompt_files(args.real_home) if args.harness == "pi" else []
@@ -244,7 +246,7 @@ def main(argv=None):
     status = 0
     for name in names:
         for _ in range(args.runs):
-            run_dir, problem = run_case(root, name, args.harness, args.model, out_dir, args.judge, args.real_home,
+            run_dir, problem = run_case(root, name, args.harness, args.model, out_dir, judge, args.real_home,
                                         probe_workspace=args.probe_workspace)
             print(f"RUN {run_dir}")
             if problem:
