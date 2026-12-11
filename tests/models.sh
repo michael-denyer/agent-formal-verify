@@ -39,8 +39,8 @@ grep -q '^PASS .* kernel replay passed, 2 witnesses checked, 0 absent, 0 unavail
 grep -q 'VECTORS 9 hand-picked, 1000 generated$' "$work/vectors.out"
 # The generated vectors print from the built model, apart from the check. A pinned first line and a line at the
 # top of u16 show that the draws are seeded and reach the full width.
-printf 'import Model.BoundedQueue\ndef main : IO Unit := BoundedQueue.printVectors BoundedQueue.generated\n' |
-  elan run "$(cat "$work/lean/lean-toolchain")" lake --dir "$work/lean" env lean --stdin --run > "$work/generated.out"
+printf 'import Model.BoundedQueue\ndef main : IO Unit := BoundedQueue.printVectors BoundedQueue.generated\n' > "$work/PrintVectors.lean"
+elan run "$(cat "$work/lean/lean-toolchain")" lake --dir "$work/lean" env lean --run "$work/PrintVectors.lean" > "$work/generated.out"
 [ "$(sed -n '$=' "$work/generated.out")" = 1000 ]
 [ "$(grep -c '^VECTOR w=[0-9]* input=[0-9]*,[0-9]* claim=[^ ]* consume=[^ ]*$' "$work/generated.out")" = 1000 ]
 [ "$(sed -n 1p "$work/generated.out")" = 'VECTOR w=1524 input=492,8938 claim=some(493,8938) consume=none' ]
@@ -54,8 +54,8 @@ cp "$fixture/Model/InFlight.lean" "$work/in-flight/Model/"
 bash "$scripts/lean-check.sh" "$work/in-flight" | tee "$work/in-flight.out"
 grep -q 'VECTORS 7 hand-picked, 1000 generated$' "$work/in-flight.out"
 for set in vectors generated; do
-  printf 'import Model.InFlight\ndef main : IO Unit := InFlight.printVectors InFlight.%s\n' "$set" |
-    elan run "$(cat "$work/in-flight/lean-toolchain")" lake --dir "$work/in-flight" env lean --stdin --run > "$work/$set.vectors"
+  printf 'import Model.InFlight\ndef main : IO Unit := InFlight.printVectors InFlight.%s\n' "$set" > "$work/PrintInFlight.lean"
+  elan run "$(cat "$work/in-flight/lean-toolchain")" lake --dir "$work/in-flight" env lean --run "$work/PrintInFlight.lean" > "$work/$set.vectors"
 done
 compare_in_flight() {
   VECTORS="$work/$1.vectors" python3 -B -m unittest discover -s "$fixture" -p test_in_flight.py 2>&1
@@ -437,6 +437,15 @@ sed -i.orig 's|state.next < state.consumed + window|state.next <= state.consumed
 rejected bash "$scripts/kani-check.sh" "$work/kani" proofs::claim_keeps_invariant | tee "$work/kani.out"
 grep -q '^FAIL proofs::claim_keeps_invariant' "$work/kani.out"
 grep -q 'Concrete playback unit test' "$work/kani.out"
+# The harness runs the fuzz target's body unchanged, one indentation level deeper.
+sed -n '/^fuzz_target!/,/^});$/p' "$examples/kani-fuzz/fuzz/fuzz_targets/varint.rs" | sed '1d;$d;s/^/    /' > "$work/fuzz-body"
+grep -q 'assert_eq!' "$work/fuzz-body"
+sed -n '/^        if let Some((value, used)) = decode(data) {$/,/^        }$/p' "$examples/kani-fuzz/src/lib.rs" | diff "$work/fuzz-body" -
+bash "$scripts/kani-check.sh" "$examples/kani-fuzz"
+python3 "$scripts/mutate.py" "$examples/kani-fuzz/src/lib.mutations" | tee "$work/kani-fuzz.out"
+grep -qF 'DETECTED decode shifts each byte by eight bits: assertion Failure: assertion failed: decode(&out[..written]) == Some((value, written)) at src/lib.rs:' "$work/kani-fuzz.out"
+grep -qF 'DETECTED encode writes 0x80 as one byte: assertion Failure: assertion failed: decode(&out[..written]) == Some((value, written)) at src/lib.rs:' "$work/kani-fuzz.out"
+grep -qx 'SUMMARY 3 of 3 mutations detected' "$work/kani-fuzz.out"
 bash "$ROOT/tests/rust-mutations.sh"
 python3 "$ROOT/tests/baseline-models.py"
 

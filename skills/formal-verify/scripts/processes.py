@@ -21,6 +21,8 @@ _deferred = None
 # and how many it takes before signalling what it found, in case a process keeps starting others.
 PS_TIMEOUT = 5
 MAX_LISTINGS = 50
+# How long each ps call may take that checks which of the signalled processes still run.
+SURVIVOR_PS_TIMEOUT = 5
 # The termination signals that signal_cleanup converts and that a stop holds back until it finishes.
 HANDLED = (signal.SIGINT, signal.SIGTERM, *((signal.SIGHUP,) if hasattr(signal, "SIGHUP") else ()))
 # A labelled command reports its elapsed time on stderr after this many seconds, then at this interval, as TLC runs do.
@@ -187,7 +189,7 @@ def _stop(process):
 
 def _running(pids):
     """Return the pids that still run. A zombie has exited, though a parent that never reaps keeps its pid."""
-    listing = _listing("pid=,stat=", PS_TIMEOUT)
+    listing = _listing("pid=,stat=", SURVIVOR_PS_TIMEOUT)
     if listing is None:
         return [pid for pid in pids if _exists(pid)]
     running = {int(fields[0]) for fields in listing
