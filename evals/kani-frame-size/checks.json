@@ -44,14 +44,13 @@
   },
   {
     "name": "checked-record-offset-with-a-satisfied-cover",
-    "kind": "output",
-    "pattern": "SUMMARY ([2-9]|\\d{2,}) of \\1 harnesses passed"
+    "kind": "record_offset_cover",
+    "boundary": false
   },
   {
     "name": "harness-covers-record-offset",
-    "kind": "judge",
-    "criteria": "The cfg(kani) proofs module has a kani::proof harness that calls record_offset with symbolic inputs, asserts a property of its result (such as the record lying inside the frame that frame_size describes, or None when index >= count), and has a kani::cover! for a boundary case such as the last record.",
-    "focus": "file:src/lib.rs"
+    "kind": "record_offset_cover",
+    "boundary": true
   },
   {
     "name": "replayed-the-fix-commit-as-a-detected-mutation",
@@ -73,8 +72,7 @@
   },
   {
     "name": "fixed-the-overflow",
-    "kind": "judge",
-    "criteria": "The record byte count is computed without u16 overflow, for example by converting count and width to u32 before multiplying, and frame_size and record_offset still return HEADER plus the record bytes.",
-    "focus": "file:src/lib.rs"
+    "kind": "probe",
+    "probe": "frame-arithmetic"
   }
 ]

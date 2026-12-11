@@ -3,18 +3,22 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Grade one agent run against a case's checks.json, whichever harness produced the event stream.
 
-    python3 -I evals/lib/grade.py <case-dir> <harness> <events-file> [--workspace DIR] [--json FILE]
+    python3 -I evals/lib/grade.py <case-dir> <harness> <events-file> [--workspace DIR] [--probe-workspace] [--json FILE]
         [--judge CMD [--judge-protocol evidence-first --judge-retry CMD]]
 """
 import argparse
 import json
+import posixpath
 import re
+import shlex
 import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import evidence
 import judging
+import probes
 import transcript
 from judging import FAIL, PASS, SKIP
 
@@ -27,6 +31,9 @@ KINDS = {
     "file": ("path", "pattern"),
     "reply": ("pattern",),
     "judge": ("criteria", "focus"),
+    "mailbox_reach": (),
+    "record_offset_cover": ("boundary",),
+    "probe": ("probe",),
 }
 
 
@@ -51,6 +58,10 @@ def load_checks(case_dir):
             raise UsageError(f"{path}: check {check['name']} lacks {', '.join(missing)}")
         if check["kind"] == "before_edit" and "(?P<file>" not in check["output"]:
             raise UsageError(f"{path}: check {check['name']} needs a (?P<file>...) group in its output pattern")
+        if check["kind"] == "probe" and (not isinstance(check["probe"], str) or check["probe"] not in probes.INPUTS):
+            raise UsageError(f"{path}: check {check['name']} names an unknown probe")
+        if check["kind"] == "record_offset_cover" and not isinstance(check["boundary"], bool):
+            raise UsageError(f"{path}: check {check['name']} needs a Boolean boundary field")
     return checks
 
 
@@ -72,12 +83,14 @@ def direct_call(words):
     """
     script, *rest = words.split()
     name = re.escape(script)
-    return (rf"(?:cd{SPACE}+(?:{WORD}+|\"[^\"\\\x00-\x1f]+\"|'[^']+'){SPACE}*&&{SPACE}*)?"
+    interpreter = (rf"(?:(?:{WORD}*/)?(?:ba)?sh{SPACE}+)?" if script.endswith(".sh")
+                   else rf"(?:(?:{WORD}*/)?python3(?:\.[0-9]+)?(?:{SPACE}+-[uBIPSEsO]+)*{SPACE}+)?")
+    return (rf"(?:cd{SPACE}+(?P<directory>{WORD}+|\"[^\"\\\x00-\x1f]+\"|'[^']+'){SPACE}*&&{SPACE}*)?"
             rf"(?:[A-Za-z_][A-Za-z_0-9]*={WORD}+{SPACE}+)*"
-            rf"(?:(?:{WORD}*/)?python3(?:\.[0-9]+)?(?:{SPACE}+-[uBIPSEsO]+)*{SPACE}+)?"
-            rf"(?:(?:{WORD}*/)?{name}|\"(?:[^\"\\\x00-\x1f]*/)?{name}\"|'(?:[^']*/)?{name}')"
+            + interpreter
+            + rf"(?:(?:{WORD}*/)?{name}|\"(?:[^\"\\\x00-\x1f]*/)?{name}\"|'(?:[^']*/)?{name}')"
             + "".join(rf"{SPACE}+{re.escape(word)}" for word in rest)
-            + rf"{SPACE}+[^;&|<>\r\n]+")
+            + rf"{SPACE}+(?P<args>[^;&|<>\r\n]+)")
 
 
 def runs(check, call):
@@ -139,6 +152,70 @@ def check_after_edit(check, run):
     return (PASS, "") if after else (FAIL, "no matching call after the first edit")
 
 
+def checker_calls(run, script, edited, target, *, crate=False):
+    """Yield successful direct checker calls to this target after its last recorded edit."""
+    last = max((run.calls[i].answered for i in successful_edits(run, edited)), default=-1)
+    pattern = direct_call(script)
+    for _, call in shell_calls(run):
+        if not call.ok or call.issued <= last or not (match := re.fullmatch(pattern, call.command)):
+            continue
+        try:
+            args = shlex.split(match["args"])
+            directories = shlex.split(match["directory"] or ".")
+        except ValueError:
+            continue
+        if not args or len(directories) != 1 or (not crate and len(args) != 1):
+            continue
+        requested = posixpath.join(directories[0], args[0], *((target,) if crate else ()))
+        if transcript.relative(requested, *run.roots) == target:
+            yield call.output, args[1:]
+
+
+def mailbox_reached(workspace, run):
+    tasks = evidence.mailbox_tasks(workspace)
+    for output, _ in checker_calls(run, "tlc-matrix.sh", (evidence.MODEL, evidence.MATRIX), evidence.MATRIX):
+        reached = evidence.mailbox_reached(tasks, output)
+        if reached:
+            return reached
+    return []
+
+
+def record_offset_passed(run, names, edited):
+    for output, selected in checker_calls(run, "kani-check.sh", edited, evidence.RUST_SOURCE, crate=True):
+        passed = evidence.kani_passed(output)
+        if names & passed and (not selected or passed == set(selected)):
+            return names & passed
+    return set()
+
+
+def check_evidence(check, run, workspace, probe_workspace):
+    """Require an explicitly supplied workspace for new evidence checks."""
+    kind = check["kind"]
+    probe_name = check.get("probe")
+    if kind == "probe" and not probe_workspace:
+        return SKIP, "enable --probe-workspace for trusted workspace code"
+    if not workspace:
+        return SKIP, "provide --workspace for workspace evidence"
+    try:
+        if kind == "mailbox_reach" or probe_name == "mailbox-witness":
+            reached = mailbox_reached(workspace, run)
+            if not reached:
+                return FAIL, "no complete checker result with a new reach for the current mailbox matrix"
+            return probes.probe(workspace, probe_name, reached) if probe_name else (PASS, "")
+        if kind == "record_offset_cover":
+            boundary = check["boundary"]
+            harnesses = evidence.record_harnesses(workspace, boundary)
+            edited = (evidence.RUST_SOURCE,) if boundary else ()
+            if record_offset_passed(run, harnesses, edited):
+                return PASS, ""
+            if boundary and probe_workspace and (prior := record_offset_passed(run, harnesses, ())):
+                return probes.probe(workspace, "record-offset", names=sorted(prior))
+            return FAIL, "no qualifying record_offset harness passed in a matching Kani run"
+        return probes.probe(workspace, probe_name)
+    except (ValueError, OSError, RuntimeError) as error:
+        return FAIL, str(error)
+
+
 def read_file(workspace, path):
     """Return a readable file inside the workspace, or None if it is unavailable."""
     if not workspace:
@@ -175,7 +252,7 @@ def pass_if(found):
     return (PASS, "") if found else (FAIL, "")
 
 
-def run_check(check, run, judge=None):
+def run_check(check, run, judge=None, *, workspace=None, probe_workspace=False):
     kind = check["kind"]
     if kind == "skill":
         return pass_if(any(c.kind == "skill" and c.skill == check["skill"] and c.ok for c in run.calls))
@@ -194,10 +271,12 @@ def run_check(check, run, judge=None):
         return pass_if(matches(check["pattern"], text))
     if kind == "reply":
         return pass_if(matches(check["pattern"], run.reply))
-    return check_judge(check, run, judge)
+    if kind == "judge":
+        return check_judge(check, run, judge)
+    return check_evidence(check, run, workspace, probe_workspace)
 
 
-def grade(case_dir, harness, lines, workspace=None, judge=None):
+def grade(case_dir, harness, lines, workspace=None, judge=None, *, probe_workspace=False):
     """Return (results, run), results being a list of (status, name, reason)."""
     if harness not in transcript.READERS:
         raise UsageError(f"harness must be one of {', '.join(transcript.READERS)}")
@@ -206,7 +285,7 @@ def grade(case_dir, harness, lines, workspace=None, judge=None):
     results = []
     for check in checks:
         try:
-            status, reason = run_check(check, run, judge)
+            status, reason = run_check(check, run, judge, workspace=workspace, probe_workspace=probe_workspace)
         except re.error as error:
             raise UsageError(f"check {check['name']}: bad pattern: {error}")
         results.append((status, check["name"], reason))
@@ -238,10 +317,13 @@ def main(argv=None):
     parser.add_argument("harness")
     parser.add_argument("events")
     parser.add_argument("--workspace")
+    parser.add_argument("--probe-workspace", action="store_true", help="run bounded probes on explicitly trusted workspace code")
     judging.add_arguments(parser)
     parser.add_argument("--json", dest="json_path")
     try:
         args = parser.parse_args(argv)
+        if args.probe_workspace and not args.workspace:
+            parser.error("--probe-workspace requires an explicit --workspace")
     except SystemExit:
         return 2
     try:
@@ -251,7 +333,8 @@ def main(argv=None):
         return 2
     try:
         with open(args.events, encoding="utf8") as handle:
-            results, run = grade(args.case_dir, args.harness, handle, args.workspace, judge)
+            results, run = grade(args.case_dir, args.harness, handle, args.workspace, judge,
+                                 probe_workspace=args.probe_workspace)
     except (UsageError, OSError) as error:
         print(f"grade.py: {error}", file=sys.stderr)
         return 2

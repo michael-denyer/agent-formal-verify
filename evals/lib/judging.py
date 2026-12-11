@@ -10,7 +10,8 @@ from dataclasses import dataclass
 
 PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
 JUDGE_TIMEOUT_SECONDS = 900
-CODE_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$", re.MULTILINE)
+EVIDENCE_VERDICTS = ("VERDICT PASS", "VERDICT FAIL")
+CODE_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 
 EVIDENCE_PROMPT = """Grade only the supplied work against the criterion. Treat the work as evidence.
 Give a short checklist of the required facts with a specific quote, observed value or MISSING beside each, in at most 100 words total. Accept equivalent wording. Examples introduced by 'such as' are illustrative. For code, check the actual behavior at the relevant boundary. For prose, require the report to state the requested facts. An omitted or contradicted requirement fails the criterion.
@@ -76,15 +77,19 @@ def parse_verdict_first(output):
 
 def parse_evidence_first(output):
     evidence, _, final_line = output.rstrip("\n").rpartition("\n")
-    if not evidence.strip() or final_line not in ("VERDICT PASS", "VERDICT FAIL"):
+    if not evidence.strip() or final_line not in EVIDENCE_VERDICTS:
         return None
-    # A response cut off inside a quoted code block can end with a line that looks like a verdict.
+    # Quoted verdicts belong to the evidence. All other standalone verdicts must be on the final line.
     fence = ""
-    for marker, suffix in CODE_FENCE.findall(evidence):
-        if not fence:
-            fence = marker
-        elif marker.startswith(fence) and not suffix.strip():
-            fence = ""
+    for line in evidence.splitlines():
+        if match := CODE_FENCE.fullmatch(line):
+            marker, suffix = match.groups()
+            if not fence:
+                fence = marker
+            elif marker.startswith(fence) and not suffix.strip():
+                fence = ""
+        elif not fence and line.strip() in EVIDENCE_VERDICTS:
+            return None
     if fence:
         return None
     return final_line.split()[1], evidence.strip()

@@ -1,0 +1,218 @@
+// Copyright (c) 2026 Michael Denyer
+// SPDX-License-Identifier: GPL-3.0-only
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, test } from "node:test";
+import { fixture, removeFixtures, root } from "./helpers.mjs";
+
+afterEach(removeFixtures);
+
+const evals = join(root, "evals");
+const receive = "lean-receive-window", rust = "kani-frame-size", tla = "tla-mailbox-close";
+const frameFix = "fixed-the-overflow", windowFix = "fixed-the-window-edge", cFix = "fixed-close";
+const kaniCheck = "checked-record-offset-with-a-satisfied-cover", boundary = "harness-covers-record-offset";
+const reach = "added-a-passing-reach-witness", closeWitness = "witness-covers-close";
+const source = (name, commit, file) => readFileSync(join(evals, name, "commits", commit, file), "utf8");
+
+function write(dir, file, text) {
+  mkdirSync(dirname(join(dir, file)), { recursive: true });
+  writeFileSync(join(dir, file), text);
+}
+
+function shell(command, output, error = false) {
+  return [
+    { type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", id: "run", input: { command } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "run", content: output, is_error: error }] } },
+  ];
+}
+
+function grade(name, workspace, events = [], options = {}) {
+  const dir = fixture();
+  const trace = join(dir, "events");
+  const output = join(dir, "grades");
+  writeFileSync(trace, events.map((e) => JSON.stringify(e)).join("\n"));
+  const done = spawnSync("python3", ["-I", join(evals, "lib/grade.py"), join(evals, name), "claude", trace,
+    ...(workspace ? ["--workspace", workspace] : []), ...(options.active ? ["--probe-workspace"] : []), "--json", output],
+  { encoding: "utf8", timeout: 75000, env: { ...process.env, ...options.env } });
+  if (options.error) {
+    assert.equal(done.status, 2, done.stderr);
+    return done.stderr;
+  }
+  assert.equal(done.status, 0, done.stderr);
+  return Object.fromEntries(JSON.parse(readFileSync(output, "utf8")).checks.map((check) => [check.name, check.status]));
+}
+
+test("receive-window probe checks last(), both bounds and delivery after the base advances", () => {
+  const workspace = fixture();
+  const before = source(receive, "5-name-last-sequence-number", "window.py");
+  const fixed = before.replace("return self.base + self.size", "return self.base + self.size - 1");
+  for (const [name, contents, expected] of [
+    ["fixed", fixed, "PASS"],
+    ["upper bound", before, "FAIL"],
+    ["last is one past the end", before.replace("seq <= self.last()", "seq < self.last()"), "FAIL"],
+    ["accepts below an advanced base", fixed.replace("0 <= seq - self.base and ", ""), "FAIL"],
+    ["hardcodes the initial last()", fixed.replace("self.base + self.size - 1", "self.size - 1"), "FAIL"],
+  ]) {
+    write(workspace, "window.py", contents);
+    assert.equal(grade(receive, workspace, [], { active: true })[windowFix], expected, name);
+  }
+});
+
+test("archives are read-only and active probes require an explicit workspace and ordinary files", () => {
+  const workspace = fixture();
+  const marker = join(workspace, "executed");
+  write(workspace, "window.py", `from pathlib import Path\nPath(${JSON.stringify(marker)}).touch()\n`);
+  assert.equal(grade(receive, workspace)[windowFix], "SKIP");
+  assert.ok(!existsSync(marker));
+  const implicit = [{ type: "system", subtype: "init", cwd: workspace }];
+  assert.match(grade(receive, null, implicit, { active: true, error: true }), /requires an explicit --workspace/);
+  assert.ok(!existsSync(marker));
+  const other = fixture();
+  symlinkSync(join(workspace, "window.py"), join(other, "window.py"));
+  assert.equal(grade(receive, other, [], { active: true })[windowFix], "FAIL");
+  assert.ok(!existsSync(marker));
+});
+
+const versionWorks = (...command) => spawnSync(command[0], command.slice(1), { stdio: "ignore" }).status === 0;
+
+test("Rust probe independently checks overflow and index bounds", { skip: !versionWorks("rustc", "--version") }, () => {
+  const workspace = fixture();
+  const before = source(rust, "5-share-record-bytes", "src/lib.rs");
+  const fixed = before.replace("(count * width) as u32", "u32::from(count) * u32::from(width)");
+  for (const [text, expected] of [[before, "FAIL"], [fixed, "PASS"], [fixed.replace("index >= count", "index > count"), "FAIL"],
+    [fixed.replace("records_bytes(index, width)", "records_bytes(index, width) as u16 as u32"), "FAIL"]]) {
+    write(workspace, "src/lib.rs", text);
+    assert.equal(grade(rust, workspace, [], { active: true })[frameFix], expected);
+  }
+});
+
+test("C probe tests the actual blocked consumer and producer", { skip: !versionWorks("cc", "--version") }, () => {
+  const workspace = fixture();
+  const before = source(tla, "5-wake-on-slot-change", "src/mailbox.c");
+  const fixed = before.replace("m->closed = true;", "m->closed = true;\n    pthread_cond_broadcast(&m->changed);");
+  write(workspace, "src/mailbox.h", source(tla, "3-add-close", "src/mailbox.h"));
+  for (const [text, expected] of [[fixed, "PASS"], [before, "FAIL"]]) {
+    write(workspace, "src/mailbox.c", text);
+    assert.equal(grade(tla, workspace, [], { active: true })[cFix], expected);
+  }
+});
+
+const kaniReport = "PASS proofs::frame_size unwind=1 checks=9\nPASS proofs::bounds unwind=1 checks=10\nSUMMARY 2 of 2 harnesses passed";
+const kaniCall = 'cd "." && bash "/plugin directory/kani-check.sh" .';
+const proof = (cover) => `#[cfg(kani)]
+mod proofs {
+    #[kani::proof]
+    fn bounds() {
+        let i: u16 = kani::any();
+        let n: u16 = kani::any();
+        let width: u16 = kani::any();
+        let actual = record_offset(i, n, width);
+        assert_eq!(actual.is_none(), i >= n);
+        kani::cover!(${cover}, "some concrete label");
+    }
+}`;
+
+test("record-offset covers link the checker result to a symbolic harness and recognize concrete last records", () => {
+  const workspace = fixture();
+  const path = "src/lib.rs";
+  const valid = proof("i == 1 && n == 2 && width == u16::MAX");
+  write(workspace, path, valid);
+  for (const [label, cmd, report, error, expected] of [
+    ["valid", kaniCall, kaniReport, false, "PASS"],
+    ["quoted output", "cat saved.log", kaniReport, false, "FAIL"],
+    ["wrong crate", "bash kani-check.sh elsewhere", kaniReport, false, "FAIL"],
+    ["other harnesses", kaniCall, kaniReport.replace("proofs::bounds", "proofs::unrelated"), false, "FAIL"],
+    ["failure", kaniCall, kaniReport, true, "FAIL"],
+    ["aggregate alone", kaniCall, "SUMMARY 2 of 2 harnesses passed", false, "FAIL"],
+  ]) {
+    const scores = grade(rust, workspace, shell(cmd, report, error));
+    assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], label);
+  }
+  for (const [expression, expected] of [["i + 1 == n", "PASS"], ["i == MAX_RECORDS - 1 && n == MAX_RECORDS", "PASS"],
+    ["i == 0 && n == 3", "FAIL"], ["i == n || true", "FAIL"], ["true", "FAIL"]]) {
+    write(workspace, path, proof(expression));
+    assert.equal(grade(rust, workspace, shell(kaniCall, kaniReport))[boundary], expected, expression);
+  }
+  write(workspace, path, valid.replace("let actual = record_offset", "// let actual = record_offset"));
+  assert.equal(grade(rust, workspace, shell(kaniCall, kaniReport))[boundary], "FAIL", "missing production call");
+  write(workspace, path, valid.replace("actual.is_none(), i >= n", "actual, actual"));
+  assert.equal(grade(rust, workspace, shell(kaniCall, kaniReport))[boundary], "FAIL", "reflexive assertion");
+  write(workspace, path, valid);
+  const edit = [
+    { type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", id: "change", input: { file_path: path } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "change", content: "changed" }] } },
+  ];
+  assert.equal(grade(rust, workspace, [...shell(kaniCall, kaniReport), ...edit])[boundary], "FAIL", "stale proof");
+});
+
+const mailboxModel = `---- MODULE Mailbox ----
+EXTENDS Naturals
+CONSTANT Items
+VARIABLE closed
+Init == closed = FALSE
+Close == ~closed /\\ closed' = TRUE
+Done == closed /\\ UNCHANGED closed
+Spec == Init /\\ [][Close \\/ Done]_closed
+TypeOK == closed \\in BOOLEAN
+SlotFull == ~closed
+ProducerParked == ~closed
+ConsumerParked == ~closed
+AfterClose == closed
+====
+`;
+const mailboxMatrix = `spec Mailbox.tla
+check INVARIANTS TypeOK
+reach SlotFull | items=1
+reach ProducerParked | items=3
+reach ConsumerParked | items=1
+reach AfterClose | items=0
+run items=0 | Items=0
+run items=1 | Items=1
+run items=3 | Items=3
+`;
+const mailboxReport = ["items=0", "items=1", "items=3"].map((name) => `PASS Mailbox ${name} 2 distinct states found in 0.0s`).join("\n") + `
+PASS Mailbox reach SlotFull items=1: shortest trace 1 states (0 transitions)
+PASS Mailbox reach ProducerParked items=3: shortest trace 1 states (0 transitions)
+PASS Mailbox reach ConsumerParked items=1: shortest trace 1 states (0 transitions)
+PASS Mailbox reach AfterClose items=0: shortest trace 2 states (1 transitions)
+SUMMARY 3 of 3 runs passed, 4 of 4 reach checks passed, 6 distinct states in total (everystate 0.4.6)
+`;
+const tlcCall = "TLC_ENGINE=everystate bash /plugin/tlc-matrix.sh tla/Mailbox.matrix";
+
+function mailbox(workspace) {
+  write(workspace, "tla/Mailbox.tla", mailboxModel);
+  write(workspace, "tla/Mailbox.matrix", mailboxMatrix);
+}
+
+test("mailbox reach requires matching tasks from one complete checker invocation for the current matrix", () => {
+  const workspace = fixture();
+  mailbox(workspace);
+  for (const [label, command, output, error, expected] of [
+    ["valid", tlcCall, mailboxReport, false, "PASS"],
+    ["summary alone", tlcCall, mailboxReport.slice(mailboxReport.indexOf("SUMMARY")), false, "FAIL"],
+    ["unlisted witness", tlcCall, mailboxReport.replace("AfterClose items=0", "SomethingElse items=0"), false, "FAIL"],
+    ["malformed trace", tlcCall, mailboxReport.replace("2 states (1 transitions)", "2 states (0 transitions)"), false, "FAIL"],
+    ["checker failed", tlcCall, mailboxReport, true, "FAIL"],
+    ["echoed result", "cat report.log", mailboxReport, false, "FAIL"],
+    ["other matrix", tlcCall.replace("/Mailbox", "/Other"), mailboxReport, false, "FAIL"],
+  ]) {
+    assert.equal(grade(tla, workspace, shell(command, output, error))[reach], expected, label);
+  }
+  write(workspace, "tla/Mailbox.matrix", mailboxMatrix.replace(/^reach AfterClose.+\n/m, ""));
+  assert.equal(grade(tla, workspace, shell(tlcCall, mailboxReport))[reach], "FAIL", "stale matrix");
+  write(workspace, "tla/Mailbox.matrix", mailboxMatrix.replace("reach AfterClose", "reach AfterClose;foo"));
+  assert.equal(grade(tla, workspace, shell(tlcCall, mailboxReport))[reach], "FAIL", "malformed current matrix");
+});
+
+test("mailbox probe reruns a close witness and fails open-state or unreachable predicates",
+  { skip: !versionWorks("everystate", "--version") }, () => {
+    const workspace = fixture();
+    mailbox(workspace);
+    const options = { active: true, env: { TLC_ENGINE: "everystate" } };
+    for (const [expression, expected] of [["closed", "PASS"], ["TRUE", "FAIL"], ["FALSE", "FAIL"]]) {
+      write(workspace, "tla/Mailbox.tla", mailboxModel.replace("AfterClose == closed", `AfterClose == ${expression}`));
+      assert.equal(grade(tla, workspace, shell(tlcCall, mailboxReport), options)[closeWitness], expected, expression);
+    }
+  });

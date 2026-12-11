@@ -118,7 +118,7 @@ Patterns are Python `re` patterns run with no flags, so `^` anchors at the start
 
 The harness grades `judge` checks independently of Claude Code's plugin grader. Both `run.py` and `grade.py` take `--judge 'CMD'`. The command receives a prompt on stdin and writes its answer to stdout. By default it gives `PASS` or `FAIL` as its first word, followed by a brief reason.
 
-Use `--judge-protocol evidence-first` to request a short checklist that cites evidence for each requirement. The checklist must end with a standalone `VERDICT PASS` or `VERDICT FAIL` line. If the command succeeds but its answer has no checklist or final verdict, the harness tries once more with `--judge-retry`. Set a larger output budget in that command.
+Use `--judge-protocol evidence-first` to request a short checklist that cites evidence for each requirement. The checklist must end with a single standalone `VERDICT PASS` or `VERDICT FAIL` line outside any quoted code block. If the command succeeds but its answer has no checklist or final verdict, the harness tries once more with `--judge-retry`. Set a larger output budget in that command.
 
 To use local Qwen with `swift-ask`, disable thinking and start at 220 output tokens, then retry at 600.
 
@@ -158,6 +158,50 @@ The saved grade puts the judge's reason or checklist in `checks[].reason`. A che
 - OpenCode runs with `permission` set to deny `question` and `subagent`, to mirror the Claude case's disallowed `AskUserQuestion` and `Agent`, and `execute`, whose code can create automations that outlive the run. `opencode debug agents --standalone` lists all three as `deny` for the build agent. With `execute` denied, a run asked to call it reported the tool missing (OpenCode 2.4.4, December 2026). Earlier runs had used `execute` only to search OpenCode's tools. The Pi command disables no tool; its default tools are `read`, `bash`, `edit` and `write`.
 - OpenCode runs with `OPENCODE_DISABLE_CLAUDE_CODE` set, its config directory inside the run's home and its auth, data, cache and state directories in your own. Its credentials live in the `opencode.db` of your data directory, so each run's project and session are stored there too. Every event in `events.jsonl` names the run's `sessionID`. `opencode session list`, run in the run's `home/cwd`, lists that session, and `opencode session delete <sessionID>` is OpenCode's command to delete one.
 - Pi runs with your `~/.pi/agent`, which holds its credentials and its `settings.json`, and with no extensions, skills, prompt templates or context files besides the plugin's two skills. The settings there apply to the run. Pi also adds `SYSTEM.md` and `APPEND_SYSTEM.md` from that directory to the system prompt whatever flags it gets, so `run.py` stops before a Pi run while either exists.
+
+### Executable evidence
+
+Pass `--workspace` when regrading to check mailbox and record-offset witnesses against the saved workspace.
+`run.py` already knows the workspace it created. Both CLIs leave executable probes disabled by default.
+Use `--probe-workspace` on `run.py` or on `grade.py` with an explicit `--workspace` to grade the fixes and
+recheck witnesses in a workspace whose code you trust:
+
+```shell
+python3 -I evals/lib/grade.py evals/kani-frame-size opencode /path/to/events.jsonl \
+  --workspace /path/to/home/cwd --probe-workspace
+```
+
+The probes copy a fixed list of regular files into a private temporary directory, with a separate working
+directory and home and explicit timeouts. They execute Python or native code with your OS permissions, so
+enable them only for trusted workspaces. The grader never executes commands from the transcript. A disabled
+probe, missing explicit workspace or unavailable executable is `SKIP`. Missing or malformed evidence in a
+supplied workspace and failed probes earn no credit. The JSON report gives the reason for each verdict.
+
+- **Receive window.** The probe checks both ends of the half-open interval at sizes 1, 2, 3, 4, 8 and 17 and
+  advances the base through the public delivery API. It checks that rejected packets cannot overwrite accepted
+  packets, and that `last()` returns the highest accepted sequence number when the helper remains.
+- **Rust frame.** The direct `kani-check.sh` report must name a passing harness that calls `record_offset`
+  with symbolic inputs, asserts on its result and has a cover. The boundary check recognizes simple equalities
+  for the last valid or first invalid record, including concrete index/count pairs. It needs a pass after the
+  last recorded source edit, or a fresh Kani pass with probes enabled and a prior pass for the same harness.
+  The arithmetic probe compiles the submitted Rust file with overflow checks and tests the frame and offset
+  APIs at zero, the record count limit, overflowing products and index boundaries.
+- **Mailbox.** A successful direct `tlc-matrix.sh` report after the last recorded model or matrix edit must
+  match the current matrix's runs and reaches and show a new reach alongside the original three witnesses.
+  With probes enabled, the grader reruns the declared reach. The witness starts in an open mailbox and ends
+  in a closed state, and the grader checks that the same predicate cannot hold in any open state of that
+  run. The model uses the fixture's `closed` Boolean. The C probe closes one mailbox with a consumer blocked
+  on an empty slot and another with a producer blocked on a full slot. It checks their return values and
+  that a buffered value remains available to take after close.
+
+Recorded checker evidence assumes the transcript and checker results are trustworthy. The grader checks
+the reported names and task identities, since a passing summary alone cannot establish a specific witness.
+The Kani source check recognizes direct `kani::any` bindings and assertions in the harness body, and relies
+on the verifier to establish that all covers of a passing harness are satisfied. The C probe targets the
+fixture's pthread condition-variable implementation and one-producer, one-consumer contract. Rust and C
+need `rustc` and `cc` on `PATH`. The TLA+ probe uses `TLC_ENGINE` if set, then everystate on `PATH`, then TLC.
+Explanations in replies still use `--judge`. The `case.yaml` graders apply to the separate `claude plugin eval`
+command.
 
 ## Known limits
 
