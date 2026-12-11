@@ -34,6 +34,16 @@ compile() {
 check() {
   python3 "$example/check.py" "$1" "${2:-$adapter}" "$checker" "${3:-2}"
 }
+# Runs a check that must end without a verdict, with exit 4 rather than a mismatch's 1, and prints its output.
+inconclusive() {
+  local out status=0
+  out=$("$@") || status=$?
+  printf '%s\n' "$out"
+  if [ "$status" -ne 4 ]; then
+    echo "FAIL ${BASH_SOURCE[0]##*/}:${BASH_LINENO[0]}: a check that must be inconclusive exited $status, not 4: $*" >&2
+    exit 1
+  fi
+}
 
 compile "$fixture/driver.c" "$original/mailbox.c" -o "$work/original"
 "$work/original" > "$work/good.capture"
@@ -120,7 +130,7 @@ invalid 'duplicate wait for operation 1' check_concurrent "$work/duplicate-wait.
 
 mkdir "$work/broken"
 sed 's/INSTANCE Mailbox/INSTANCE MissingMailbox/' "$adapter" > "$work/broken/MailboxHistory.tla"
-rejected check "$work/good.capture" "$work/broken/MailboxHistory.tla" | tee "$work/broken.out"
+inconclusive check "$work/good.capture" "$work/broken/MailboxHistory.tla" | tee "$work/broken.out"
 grep -q '^INCONCLUSIVE MailboxHistory operations=4$' "$work/broken.out"
 grep -q 'MissingMailbox' "$work/broken.out"
 
@@ -147,9 +157,39 @@ Spec == n = 0 /\ [][n' = n + 1]_n
 TraceConsumed == n < 0 /\ TraceLength = 1
 ====
 TLA
-TLC_TIMEOUT=1 rejected python3 "$checker" "$work/Spinning.tla" 1 | tee "$work/timeout.out"
+TLC_TIMEOUT=1 inconclusive python3 "$checker" "$work/Spinning.tla" 1 | tee "$work/timeout.out"
 grep -q '^INCONCLUSIVE Spinning operations=1$' "$work/timeout.out"
 grep -q 'timed out after 1s' "$work/timeout.out"
+
+# An engine log that stdout cannot encode still ends inconclusive, not with exit 1.
+accent=$(printf 'caf\303\251')
+cat > "$work/Accented.tla" <<TLA
+---- MODULE Accented ----
+EXTENDS Naturals, TLC
+CONSTANT TraceLength
+VARIABLE cursor
+Spec == cursor = 0 /\ [][Assert(FALSE, "$accent") /\ cursor' = cursor]_cursor
+TraceConsumed == cursor = TraceLength
+====
+TLA
+PYTHONIOENCODING=ascii inconclusive python3 "$checker" "$work/Accented.tla" 1 | tee "$work/accented.out"
+grep -q '^INCONCLUSIVE Accented operations=1$' "$work/accented.out"
+grep -qF 'caf\xe9' "$work/accented.out"
+
+# Past PREFIX_CHECK_LIMIT bisection steps, the report gives a range that holds the rejected operation.
+cat > "$work/Counter.tla" <<'TLA'
+---- MODULE Counter ----
+EXTENDS Naturals
+CONSTANTS Bad, TraceLength
+VARIABLE cursor
+Next == cursor < TraceLength /\ cursor + 1 # Bad /\ cursor' = cursor + 1
+Spec == cursor = 0 /\ [][Next]_cursor
+TraceConsumed == cursor = TraceLength
+====
+TLA
+rejected python3 "$checker" "$work/Counter.tla" 1000 Bad=700 | tee "$work/range.out"
+grep -q '^MISMATCH Counter operations=1000$' "$work/range.out"
+grep -q '^First incompatible operation is between 699 and 702; diagnostic search incomplete$' "$work/range.out"
 
 # Each observation is possible at its index on one branch, but accepting both
 # would require switching between histories after taking the initial choice.
@@ -187,7 +227,7 @@ Spec == Init /\ [][Next]_cursor
 TraceConsumed == cursor = TraceLength
 ====
 TLA
-rejected python3 "$checker" "$work/InitialState.tla" 1 InitEnabled=FALSE Observed=2 | tee "$work/no-initial.out"
+inconclusive python3 "$checker" "$work/InitialState.tla" 1 InitEnabled=FALSE Observed=2 | tee "$work/no-initial.out"
 grep -q '^INCONCLUSIVE InitialState operations=1$' "$work/no-initial.out"
 grep -q '^The adapter has no model witness for the empty prefix\.$' "$work/no-initial.out"
 if grep -Eq '^(MISMATCH|First incompatible operation)' "$work/no-initial.out"; then exit 1; fi
