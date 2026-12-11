@@ -299,7 +299,7 @@ class LeanKind:
         return model_entry(self.name, lean_surface(path)), None
 
     def changes(self, entry, path):
-        return differences(entry["surface"], lean_surface(path), ()), []
+        return differences(entry["surface"], lean_surface(path), ()), [], False
 
     def valid(self, entry):
         return True
@@ -318,7 +318,7 @@ class TlaKind:
 
     def changes(self, entry, path):
         # Symmetry merges states and unfired accepts a dead action, so an added line of either narrows what is checked.
-        return differences(entry["surface"], tla_surface(path), ("symmetry", "unfired")), []
+        return differences(entry["surface"], tla_surface(path), ("symmetry", "unfired")), [], False
 
     def valid(self, entry):
         return True
@@ -428,17 +428,18 @@ class KaniKind:
             if require_checked and isinstance(error.__cause__, runner.Unavailable):
                 if not lines:
                     raise error.__cause__ from None
-                return lines, [f"  {error}"]
+                return lines, [f"  {error}"], False
             if "compiled" in entry:
-                return [*lines, f"  FAIL {error}"], []
-            return lines, [unchecked, f"  {error}"]
+                # The text summary has always counted this error, even when the surface comparison found no changes.
+                return [*lines, f"  FAIL {error}"], [], not lines
+            return lines, [unchecked, f"  {error}"], False
         if names is None or "compiled" in entry and not entry.get("partial"):
-            return lines + problems, []
+            return lines + problems, [], False
         # Name each recorded harness that Kani does not compile now; a harness behind a feature that is not a
         # default never compiles, so this cannot count as a change.
         recorded_harnesses = {item for item in recorded if item.startswith("harness ") and item in surface}
         missing = sorted(recorded_harnesses - set(names) - set(entry.get("compiled", ())))
-        return lines + problems, [unchecked, *(f"  not compiled now {item}" for item in missing)]
+        return lines + problems, [unchecked, *(f"  not compiled now {item}" for item in missing)], False
 
     def valid(self, entry):
         compiled, copies = entry.get("compiled", []), entry.get("copies", {})
@@ -621,28 +622,35 @@ def compare(record_path):
     return compare_models(kinds, read_record(record_path, kinds))
 
 
-def compare_models(kinds, models, *, require_checked=False):
+def compare_models(kinds, models, *, require_checked=False, observed=None):
     """Compare the selected entries from one record snapshot."""
     changed = unchecked = 0
     for model, entry in models.items():
+        outcome = None
         try:
             if not Path(model).is_file():
                 lines, notes = ["  file is missing"], []
+                outcome = "missing"
             elif entry["kind"] == "kani":
-                lines, notes = kinds["kani"].changes(entry, Path(model), require_checked=require_checked)
+                lines, notes, comparison_error = kinds["kani"].changes(entry, Path(model), require_checked=require_checked)
+                if comparison_error:
+                    outcome = "error"
             else:
-                lines, notes = kinds[entry["kind"]].changes(entry, Path(model))
+                lines, notes, _ = kinds[entry["kind"]].changes(entry, Path(model))
         except (OSError, ValueError, KeyError, TypeError) as error:
             lines, notes = [f"  FAIL {error}"], []
+            outcome = "error"
         changed += bool(lines)
         unchecked += bool(notes) and not lines
         if lines:
-            status = "CHANGED"
+            status = "changed"
         elif notes:
-            status = "NOT CHECKED"
+            status = "not_checked"
         else:
-            status = "UNCHANGED"
-        print(f"{status} {model}")
+            status = "unchanged"
+        if observed is not None:
+            observed(outcome or status, [line.strip() for line in lines + notes])
+        print(f"{status.upper().replace('_', ' ')} {model}")
         if lines or notes:
             print("\n".join(lines + notes))
     not_checked = f", {unchecked} not checked" if unchecked else ""

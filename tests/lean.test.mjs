@@ -142,8 +142,8 @@ function leanFixture(log, { status = 0, audit = audited, files = [] } = {}) {
   ].join("\n"));
   const environment = (output) => ({ LEAN_PATH: join(project, lib), TASK_AUDIT: output, TASK_BUILT: join(dir, "built"), TASK_PROJECT: project });
   const check = (args = files, output = audit, extra = {}) => run(dir, "lean-check.sh", [project, ...args], { ...environment(output), ...extra });
-  const complete = (output) => run(dir, "complete.py",
-    [join(project, "Model.lean"), "--new", "--no-fixes", "--no-contract", "checker fixture"], environment(output));
+  const complete = (output, ...args) => run(dir, "complete.py",
+    [join(project, "Model.lean"), "--new", "--no-fixes", "--no-contract", "checker fixture", ...args], environment(output));
   return { dir, project, check, complete, result: check() };
 }
 
@@ -170,9 +170,14 @@ test("the Lean checker fails a declaration that the audit finds resting on a dec
 
 test("the Lean checker fails when the audit reports no declarations", () => {
   for (const audit of ["error: unknown constant", "AUDITED 0 declarations"]) {
-    const { result } = leanFixture("lake-search.log", { audit });
+    const { result, complete } = leanFixture("lake-search.log", { audit });
     assert.equal(result.status, 1);
     includes(result.stdout, "the axiom audit did not run or found no declarations:\nmodule Model\nmodule Model.Sub\n" + audit);
+    const structured = complete(audit, "--json");
+    assert.equal(structured.status, 1, structured.stdout + structured.stderr);
+    const { proof } = JSON.parse(structured.stdout).checks.checker;
+    assert.equal(proof.audit_exit, 0);
+    assert.equal(proof.audit_status, "fail");
   }
 });
 
@@ -563,6 +568,26 @@ test("the Lean completion check requires a witness verdict from the target's aud
     assert.equal(result.status, 1, result.stdout);
     includes(result.stdout, "MUTATIONS INCOMPLETE");
   }
+});
+
+test("Lean completion JSON distinguishes a built proof from its witnesses and kernel replay", () => {
+  const { complete } = leanFixture("lake-search.log");
+  const evidence = (audit) => {
+    const result = complete(`${audit}\n${audited}`, "--json");
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    return JSON.parse(result.stdout).checks.checker;
+  };
+  const checked = evidence("WITNESS checked Model.step");
+  assert.equal(checked.status, "pass");
+  assert.equal(checked.proof.status, "pass");
+  assert.equal(checked.statements, "not_checked");
+  assert.equal(checked.kernel_replay, "unavailable");
+  assert.deepEqual(checked.witnesses, [{ theorem: "Model.step", status: "checked" }]);
+  const absent = evidence("WITNESS absent Model.«step: claim»: no hypothesis witness");
+  assert.equal(absent.status, "fail");
+  assert.equal(absent.proof.status, "pass");
+  assert.equal(absent.kernel_replay, undefined);
+  assert.deepEqual(absent.witnesses, [{ theorem: "Model.«step: claim»", status: "absent", reason: "no hypothesis witness" }]);
 });
 
 const statement = (name, kind = "theorem", typeExpr = "type", valueExpr = null, module = "Model") =>
