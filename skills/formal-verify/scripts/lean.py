@@ -500,7 +500,7 @@ def statements(action):
     return status, output
 
 
-def check(project, files, freeze, out, *, require_witnesses=False, evidence=None):
+def check(project, files, freeze, out, *, require_witnesses=False, require_replay=False, evidence=None):
     """Check a Lake project, or only the named sources in it, writing each output line to out; return the exit status."""
     if not (Path(project) / "lakefile.toml").is_file() and not (Path(project) / "lakefile.lean").is_file():
         out(f"FAIL {project} has no lakefile")
@@ -518,10 +518,10 @@ def check(project, files, freeze, out, *, require_witnesses=False, evidence=None
     with tempfile.TemporaryDirectory(prefix="lean-check.", dir=storage.ensure_temp_root()) as temporary:
         storage.warn_runtime()
         return checked(project, toolchain, files, freeze, out, Path(temporary),
-                       require_witnesses=require_witnesses, evidence=evidence)
+                       require_witnesses=require_witnesses, require_replay=require_replay, evidence=evidence)
 
 
-def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=False, evidence=None):
+def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=False, require_replay=False, evidence=None):
     """Build, audit, compare frozen statements, check witnesses and replay, in that order, stopping at the first failure.
 
     An unfinished proof or an added axiom fails the audit but still lets the check compare the frozen statements.
@@ -725,9 +725,16 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
             return 1
         out(f"REPLAYED {sum(line.startswith('replaying ') for line in lines(output))} modules through the Lean kernel")
     else:
+        reason = f"{toolchain} ships no leanchecker"
         if evidence is not None:
             evidence["kernel_replay"] = "unavailable"
-        out(f"UNAVAILABLE kernel replay: {toolchain} ships no leanchecker")
+        out(f"UNAVAILABLE kernel replay: {reason}")
+        if require_replay:
+            if evidence is not None:
+                evidence["reason"] = reason
+            out("the build, declaration audit and witness checks passed without kernel replay; pin a toolchain that "
+                "ships leanchecker, such as leanprover/lean4:v4.35.0, re-freeze and rerun the completion check")
+            return 3
     declared = "\n".join(line.split(" ")[1] for line in audit if line.startswith("AUDITED "))
     out(f"PASS {scope}: {declared} declarations checked, no unfinished proof (sorry), no added axiom, kernel replay "
         f"{replay}, {witnesses('checked')} witnesses checked, {witnesses('absent')} absent, "

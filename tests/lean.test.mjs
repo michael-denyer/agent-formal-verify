@@ -560,7 +560,8 @@ test("the Lean checker passes properties without a checked witness and counts ea
 });
 
 test("the Lean completion check requires a witness verdict from the target's audit", () => {
-  const { complete } = leanFixture("lake-search.log");
+  const { dir, complete } = leanFixture("lake-search.log");
+  command(dir, "leanchecker", "exit 0");
   for (const verdict of ["checked", "no-hypotheses", "absent", "unavailable", "failed", ""]) {
     const result = complete(`${verdict ? `WITNESS ${verdict} Model.step\n` : ""}${audited}`);
     const passing = verdict === "checked" || verdict === "no-hypotheses";
@@ -578,7 +579,7 @@ test("Lean completion JSON distinguishes a built proof from its witnesses and ke
     return JSON.parse(result.stdout).checks.checker;
   };
   const checked = evidence("WITNESS checked Model.step");
-  assert.equal(checked.status, "pass");
+  assert.equal(checked.status, "unavailable");
   assert.equal(checked.proof.status, "pass");
   assert.equal(checked.statements, "not_checked");
   assert.equal(checked.kernel_replay, "unavailable");

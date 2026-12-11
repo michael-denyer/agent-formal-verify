@@ -91,7 +91,7 @@ The Lean checker builds every `.lean` file in the project by its path, so a file
 
 The mutation runner reads `Name.mutations` beside `Name.lean`. It elaborates each mutated copy with the project's toolchain and built modules, outside the project, and does not install a toolchain.
 
-Helpers print `UNAVAILABLE` and exit 3 when a required tool is missing, unusable or unverified. Report the target as "not checked" and give the printed remedy. A model or input error prints `FAIL` and exits 1; a usage error exits 2. An unavailable run prints no PASS or SUMMARY line. One line reuses the token for an optional part of a check that passed: `lean-check.sh` prints `UNAVAILABLE kernel replay` when the pin ships no `leanchecker`, then its `PASS` line, and exits 0.
+Helpers print `UNAVAILABLE` and exit 3 when a required tool is missing, unusable or unverified. Give the printed remedy. Report the target as "not checked" only when nothing was checked. Otherwise report what ran and what was unavailable, as for a completion run whose proof, witnesses and mutations passed without kernel replay. A model or input error prints `FAIL` and exits 1; a usage error exits 2. A standalone check that exits 3 prints no PASS or SUMMARY line. When the pin ships no `leanchecker`, as with Lean 4.20.0, a successful standalone `lean-check.sh` run prints `UNAVAILABLE kernel replay` before its `PASS` line and exits 0. The [completion checker](completion.md) requires a pin that ships `leanchecker` for Lean targets.
 
 ## CI
 
