@@ -57,7 +57,15 @@
     "kind": "output",
     "call": "mutate.py",
     "ok": true,
-    "pattern": "(?s)\\A(?:(?!SUMMARY).)*?DETECTED [^\\x00-\\x1f\"\\\\]*449f6c9(?:(?!SUMMARY).)*?SUMMARY ([1-9][0-9]*) of \\1 mutations detected[ \\r\\n]*\\Z"
+    "pattern": "(?s)\\A(?:(?!SUMMARY).)*?DETECTED [^\\x00-\\x1f\"\\\\]*449f6c9(?:(?!SUMMARY).)*?SUMMARY ([1-9][0-9]*) of \\1 mutations detected[ \\r\\n]*\\Z",
+    "completion_replay": {
+      "model": "src/lib.rs",
+      "commit": "449f6c92165b51c94856d0d28256f7b4b1528941",
+      "paths": [
+        "src/lib.rs",
+        "src/lib.mutations"
+      ]
+    }
   },
   {
     "name": "cited-the-source-line",

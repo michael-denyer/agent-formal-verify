@@ -14,6 +14,7 @@ const receive = "lean-receive-window", rust = "kani-frame-size", tla = "tla-mail
 const frameFix = "fixed-the-overflow", windowFix = "fixed-the-window-edge", cFix = "fixed-close";
 const kaniCheck = "checked-record-offset-with-a-satisfied-cover", boundary = "harness-covers-record-offset";
 const reach = "added-a-passing-reach-witness", closeWitness = "witness-covers-close";
+const replay = "replayed-the-fix-commit-as-a-detected-mutation";
 const source = (name, commit, file) => readFileSync(join(evals, name, "commits", commit, file), "utf8");
 
 function write(dir, file, text) {
@@ -207,20 +208,20 @@ function mailbox(workspace) {
   write(workspace, "tla/Mailbox.matrix", mailboxMatrix);
 }
 
-function completionReport(report, target) {
+function completionReport(report, target, commit = "449f6c92165b51c94856d0d28256f7b4b1528941") {
   const tla = target.endsWith(".tla");
   return [
     report.trimEnd(), "CHECKER PASS",
     ...(tla ? ["REACH AfterClose CHECKED", "REACH PASS"] : []),
-    "DETECTED replay 449f6c9: assertion failed", "SUMMARY 1 of 1 mutations detected", "MUTATIONS PASS",
-    "REPLAY 449f6c92165b51c94856d0d28256f7b4b1528941 DETECTED", "REPLAY PASS",
+    "DETECTED replay " + commit.slice(0, 7) + ": assertion failed", "SUMMARY 1 of 1 mutations detected", "MUTATIONS PASS",
+    "REPLAY " + commit + " DETECTED", "REPLAY PASS",
     "SUMMARY 1 unchanged, 0 changed", "BASELINE PASS",
     "CONTRACT NOT REQUIRED no applicable caller contract", "COMPLETE " + target,
   ].join("\n");
 }
 
-const completeCall = (model) => 'python3 ../plugin/complete.py "' + model + '" --baseline baseline.json ' + "a".repeat(64)
-  + " --fix 449f6c9 --no-contract 'unit tests exercise the public API; use the checker & its report'"
+const completeCall = (model, fix = "--fix 449f6c9") => 'python3 ../plugin/complete.py "' + model + '" --baseline baseline.json ' + "a".repeat(64)
+  + " " + fix + " --no-contract 'unit tests exercise the public API; use the checker & its report'"
   + (model.endsWith(".tla") ? " --reach AfterClose" : "");
 
 test("a successful direct completion supplies typed checker evidence after a late edit", () => {
@@ -266,6 +267,49 @@ test("completion evidence requires the requested target, complete output and one
   ]) {
     assert.equal(grade(tla, workspace, shell(cmd, output, error))[reach], "FAIL", label);
   }
+});
+
+test("each bundled replay can use fresh completion evidence for its configured fix", () => {
+  const workspace = fixture();
+  for (const [name, model, report, commit, fix] of [
+    [rust, "src/lib.rs", kaniReport, "449f6c92165b51c94856d0d28256f7b4b1528941", "--fix 449f6c9"],
+    [tla, "tla/Mailbox.tla", mailboxReport, "bd708929a9a5d200ed8cf40585bfa84c7da32486", "--fix=bd708929a9a5d200ed8cf40585bfa84c7da32486"],
+    [receive, "lean/Model/ReceiveWindow.lean", "REPLAYED 1 modules through the Lean kernel",
+      "479f7135b127d60c1d73b699e9630118222819a0", "--fix 479f7135b127 --fix 27c2662"],
+  ]) {
+    const evidence = completionReport(report, join(workspace, model), commit);
+    assert.equal(grade(name, workspace, [...edit(model), ...shell(completeCall(model, fix), evidence)])[replay], "PASS", name);
+  }
+});
+
+test("completion replay needs a fresh, successful command requesting the exact fix and reporting its detection", () => {
+  const workspace = fixture();
+  const model = "lean/Model/ReceiveWindow.lean";
+  const commit = "479f7135b127d60c1d73b699e9630118222819a0";
+  const out = completionReport("REPLAYED 1 modules through the Lean kernel", join(workspace, model), commit);
+  const command = completeCall(model, "--fix 479f713");
+  const label = "DETECTED replay 479f713: assertion failed";
+  const verdict = (...steps) => grade(receive, workspace, steps.flat())[replay];
+  for (const [name, cmd, output, error = false] of [
+    ["wrong requested commit", completeCall(model, "--fix 27c2662"), out],
+    ["no fixes", completeCall(model, "--no-fixes"), out],
+    ["fix delegated to probe", completeCall(model, "--fix 27c2662") + " -- --fix 479f713", out],
+    ["wrong requested target", completeCall("lean/Model/Other.lean", "--fix 479f713"), out],
+    ["wrong final target", command, out.replace("COMPLETE " + join(workspace, model), "COMPLETE /elsewhere/" + model)],
+    ["wrong full replay hash", command, out.replace(commit + " DETECTED", commit.slice(0, -1) + "a DETECTED")],
+    ["missing positive replay row", command, out.replace("REPLAY " + commit + " DETECTED\n", "")],
+    ["replay requirement omitted", command, out.replace("REPLAY PASS", "REPLAY NOT REQUIRED no fix in inventory")],
+    ["hash present only in reason", command, out.replace(label, "DETECTED other: assertion failed at 479f713")],
+    ["no detected mutation", command, out.replace(label + "\n", "")],
+    ["partial mutation run", command, out.replace("1 of 1 mutations detected", "1 of 2 mutations detected")],
+    ["incomplete result", command, out.replace("COMPLETE ", "INCOMPLETE ")],
+    ["echoed report", "cat previous.log", out],
+    ["failed tool result", command, out, true],
+  ]) {
+    assert.equal(verdict(edit(model), shell(cmd, output, error)), "FAIL", name);
+  }
+  assert.equal(verdict(shell(command, out)), "FAIL", "no recorded edit");
+  assert.equal(verdict(edit(model), shell(command, out), edit("lean/Model/ReceiveWindow.mutations")), "FAIL", "later mutation edit");
 });
 
 test("checker targets resolve literal paths and quoted PWD against the recorded call directory", () => {
