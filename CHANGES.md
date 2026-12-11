@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-A matrix constant that holds an integer of more than 4,300 digits, such as `N=` followed by 4,301 nines, now gets the `holds an integer outside TLC's 32-bit range` rejection and exit status 2. On Python 3.11 and later it raised `ValueError` from `int()` and ended `tlc-matrix.sh`, `mutate.py` and `baseline.py` with a traceback. A long run of leading zeros, such as `N=` followed by 5,000 zeros and a `1`, now passes validation as the value 1, as a shorter zero-padded integer always did. No engine has run a value that long.
-
 The byte-search stub in the Kani solver guide now ships as a runnable example, `examples/kani-memchr`, whose companion harness checks `memchr_stub` on every byte needle and every slice of length zero through three (#497). It compares membership with `contains`, asserts that a returned index is in bounds, holds the needle and has no earlier match, and covers a match on the final byte only and a duplicate match. Its three mutations each fail one of those assertions. On slices this short the real `memchr` takes its byte-by-byte loop, so the companion checks the stub against the contract of `memchr`, not its word-at-a-time path. The guide now compares a stub with the real function on symbolic inputs where the solver finishes, and on a short concrete input where the real operation is costly.
+
+A matrix constant that holds an integer of more than 4,300 digits, such as `N=` followed by 4,301 nines, now gets the `holds an integer outside TLC's 32-bit range` rejection and exit status 2. On Python 3.11 and later it raised `ValueError` from `int()` and ended `tlc-matrix.sh`, `mutate.py` and `baseline.py` with a traceback. A long run of leading zeros, such as `N=` followed by 5,000 zeros and a `1`, now passes validation as the value 1, as a shorter zero-padded integer always did. No engine has run a value that long.
 
 ## 0.4.29 - Stricter TLA+ matrix cfg validation and hardened CI
 
