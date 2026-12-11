@@ -1,0 +1,4 @@
+Signal slot changes from one helper
+
+put and take now fill and empty the slot through one helper, set_full,
+which signals the waiting thread on every change.
