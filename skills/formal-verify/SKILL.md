@@ -101,7 +101,7 @@ When the user chose the review, spawn one reviewer per model once these checks p
 
 ## 4. Read the counter-example back into the code
 
-For a closed Lean proof, compare the model's printed differential vectors with the production function in the repository's native test framework. Report the agreement count and integer widths. Claim that the proof describes the code only after this comparison agrees, or state beside the verdict that the vectors were not run.
+For a closed Lean proof, compare the model's hand-picked and generated differential vectors with the production function in the repository's native test framework. Report the agreement count of each and the integer widths. Claim that the proof describes the code only after this comparison agrees, or state beside the verdict that the vectors were not run.
 
 For each violation, read the [counter-example steps](references/counter-examples.md) in full and follow them in order: map the trace to the code, check reachability, reproduce, then fix or report. Change code only when the user asked for fixes. Do not reword the property to pass, prove its negation or add runs that expect failure.
 
