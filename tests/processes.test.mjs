@@ -345,32 +345,44 @@ test("stopping a checker also kills a process it started that ignores SIGTERM", 
   }
 });
 
-test("stopping a checker suspends each process a listing finds before the next listing", () => {
+test("stopping a checker suspends it, and each process a listing finds, before the next listing", () => {
   const dir = fixture();
   const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
   const listings = join(dir, "listings");
-  const state = join(dir, "state-at-listing-2");
-  // At the second listing, records the state of the checker's child, which the first listing found. A suspended
-  // process shows T; the stop may still be delivering the signal, so it waits up to 3 seconds for one.
+  const states = join(dir, "states");
+  const pidFile = join(dir, "sleep.pid");
+  // The first listing hides the checker's third child, as if it started after it. Each listing records the state of
+  // what the stop must have suspended by then: the checker at the first, the two children the first found at the
+  // second, and the third child at the third. A suspended process shows T; the stop may still be delivering the
+  // signal, so each listing waits up to 2 seconds for it.
   command(dir, "ps", [
-    `"${realPs}" "$@"`,
-    `case "$*" in *ppid*) ;; *) exit ;; esac`,
+    `case "$*" in *ppid*) ;; *) exec "${realPs}" "$@" ;; esac`,
     `echo x >> "${listings}"`,
-    `[ $(($(wc -l < "${listings}"))) -eq 2 ] || exit 0`,
-    `child=$(cat "${join(dir, "sleep.pid")}")`,
+    `n=$(($(wc -l < "${listings}")))`,
+    "hidden=",
+    `[ "$n" -eq 1 ] && hidden=$(cat "${pidFile}")`,
+    `"${realPs}" "$@" | awk -v hidden="$hidden" '$1 != hidden'`,
+    `case "$n" in 1) pids=$(cat "${pidFile}.checker") ;; 2) pids="$(cat "${pidFile}.a") $(cat "${pidFile}.b")" ;; 3) pids=$(cat "${pidFile}") ;; *) pids= ;; esac`,
     "SECONDS=0",
-    `until s=$("${realPs}" -o stat= -p "$child"); [[ $s == T* || $SECONDS -ge 3 ]]; do sleep 0.02; done`,
-    `echo "$s" > "${state}"`,
+    "for p in $pids; do",
+    `  until s=$("${realPs}" -o stat= -p "$p"); [[ $s == T* || $SECONDS -ge 2 ]]; do sleep 0.02; done`,
+    `  echo "$n $p $s" >> "${states}"`,
+    "done",
   ].join("\n"));
-  // On a loaded machine the stop's time bound, which has a test of its own, can end the listings before the second.
-  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60"]);
+  // On a loaded machine the stop's time bound, which has a test of its own, can end the listings before the third.
+  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1.a"; sleep 30 & echo "$!" > "$1.b"; sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60"]);
+  const [a, b] = ["a", "b"].map((name) => Number(readFileSync(`${pidFile}.${name}`, "utf8")));
   try {
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), "-15");
-    assert.ok(existsSync(state), `the stop never made a second listing: ${result.stderr}`);
-    assert.match(readFileSync(state, "utf8"), /^\s*T/, "the process the first listing found ran on until the second");
+    const recorded = existsSync(states) ? readFileSync(states, "utf8").trim().split("\n").map((line) => line.trim().split(/\s+/)) : [];
+    const state = (listing, process) => recorded.find(([n, p]) => n === listing && Number(p) === process)?.[2] ?? "not recorded";
+    const running = [["1", checker, "the checker"], ["2", a, "a child the first listing found"], ["2", b, "another child the first listing found"], ["3", pid, "the child the first listing hid"]]
+      .filter(([listing, process]) => !state(listing, process).startsWith("T"))
+      .map(([listing, process, who]) => `${who}, at listing ${listing}: ${state(listing, process)}`);
+    assert.deepEqual(running, [], result.stderr);
   } finally {
-    killAll(pid, checker);
+    killAll(pid, checker, a, b);
   }
 });
 
