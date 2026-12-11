@@ -343,7 +343,8 @@ test("a stop that outlasts stopChecker's time limit ends at the limit, with the 
 });
 
 function killAll(...pids) {
-  for (const pid of pids) {
+  // A pid file read before its pid is written gives 0, and a kill of pid 0 reaches this test's whole process group.
+  for (const pid of pids.filter((pid) => pid > 0)) {
     try {
       process.kill(pid, "SIGKILL");
     } catch {
