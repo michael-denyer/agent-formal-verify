@@ -179,6 +179,7 @@ test("SIGTERM also stops processes started while the runner is stopping TLC, thr
   }
   const started = (generation) => join(dir, `started-${generation}`);
   const written = (file) => existsSync(file) && readFileSync(file, "utf8").endsWith("\n");
+  const generations = ["started-1", "started-2", "started-3", "grown-2", "grown-3"];
   const tlc = join(scripts, "tlc.py");
   // A loaded machine can use up the stop's time bound on its listings, which ends them early by design and has a test
   // of its own, so this run lifts the bound.
@@ -205,7 +206,7 @@ test("SIGTERM also stops processes started while the runner is stopping TLC, thr
     let stderr = "";
     child.stderr.on("data", (data) => (stderr += data));
     const timer = setInterval(() => {
-      if ([started(1), started(2), started(3), join(dir, "grown-2"), join(dir, "grown-3")].every(written)) {
+      if (generations.every((name) => written(join(dir, name)))) {
         clearInterval(timer);
         // The runner needs a moment after it starts TLC to reach the code that stops it on a signal; see #152.
         setTimeout(() => child.kill("SIGTERM"), 200);
@@ -221,6 +222,7 @@ test("SIGTERM also stops processes started while the runner is stopping TLC, thr
     return existsSync(file) ? readFileSync(file, "utf8").split("\n").map((line) => line.trim().split(/\s+/)[0]) : [];
   };
   try {
+    assert.deepEqual(generations.filter((name) => !written(join(dir, name))), [], "these generations never started, so SIGTERM was never sent");
     assert.equal(code.signalName, "SIGTERM", JSON.stringify(code));
     const last = readFileSync(started(3), "utf8").trim();
     assert.ok(!listed(1).includes(last) && listed(3).includes(last), `a later listing must find the third generation, which the first missed: ${code.stderr}`);
