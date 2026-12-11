@@ -162,7 +162,7 @@
       "kind": "definition",
       "type": "Nat → Nat → Nat",
       "typeHash": "38c2e4f77aaaa41a6187fae55a8a0f25630d41bdfa97dfc410f8a456ca28f9a9",
-      "valueHash": "60357069314727011f3e710e91329dae49bfd75c06099a0dc5abb305da116e90"
+      "valueHash": "11b8d95ff60f8448fafc57456bff2aaba4989a018583d3195485bc9fd7d3a0a7"
     },
     {
       "name": "BoundedQueue.generated",

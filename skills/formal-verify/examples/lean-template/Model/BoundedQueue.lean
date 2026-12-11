@@ -111,9 +111,12 @@ def splitMix (i : Nat) : UInt64 :=
   z ^^^ (z >>> 31)
 
 /-- Return a number below `2 ^ bits` from outputs `i` and `i + 1`: a bit length from 0 to `bits`, then a value
-of that length, so that small, middle and full-width values all occur. -/
+of that length, so that small, middle and full-width values all occur. One draw in eight takes the largest value
+of its length, so each width's top value, such as 65535 for `u16`, occurs too. -/
 def draw (bits i : Nat) : Nat :=
-  (splitMix (i + 1)).toNat % 2 ^ ((splitMix i).toNat % (bits + 1))
+  let a := (splitMix i).toNat
+  let length := a % (bits + 1)
+  if a / (bits + 1) % 8 = 0 then 2 ^ length - 1 else (splitMix (i + 1)).toNat % 2 ^ length
 
 /-- Inputs drawn over the full width of the code's types, assumed `u16` here. Restrict a draw only by a
 precondition the code itself checks, not by the model's invariant, which the comparison tests. -/

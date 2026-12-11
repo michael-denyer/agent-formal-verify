@@ -26,9 +26,11 @@ def splitMix (i : Nat) : UInt64 :=
   z ^^^ (z >>> 31)
 
 /-- Return a number below `2 ^ bits` from outputs `i` and `i + 1`: a bit length from 0 to `bits`, then a value
-of that length. -/
+of that length, or in one draw of eight the largest value of that length. -/
 def draw (bits i : Nat) : Nat :=
-  (splitMix (i + 1)).toNat % 2 ^ ((splitMix i).toNat % (bits + 1))
+  let a := (splitMix i).toNat
+  let length := a % (bits + 1)
+  if a / (bits + 1) % 8 = 0 then 2 ^ length - 1 else (splitMix (i + 1)).toNat % 2 ^ length
 
 /-- Both counters drawn over the full width of `u16`. -/
 def generated : List (Nat × Nat) :=

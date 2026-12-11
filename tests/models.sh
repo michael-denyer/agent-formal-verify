@@ -37,14 +37,14 @@ grep -q '^WITNESS checked BoundedQueue.claim_keeps_invariant$' "$work/vectors.ou
 grep -q '^WITNESS checked BoundedQueue.consume_keeps_invariant$' "$work/vectors.out"
 grep -q '^PASS .* kernel replay passed, 2 witnesses checked, 0 absent, 0 unavailable, 1 properties without hypotheses$' "$work/vectors.out"
 grep -q 'VECTORS 9 hand-picked, 1000 generated$' "$work/vectors.out"
-# The generated vectors print from the built model, apart from the check. A pinned first line and a line near the
+# The generated vectors print from the built model, apart from the check. A pinned first line and a line at the
 # top of u16 show that the draws are seeded and reach the full width.
 printf 'import Model.BoundedQueue\ndef main : IO Unit := BoundedQueue.printVectors BoundedQueue.generated\n' |
   elan run "$(cat "$work/lean/lean-toolchain")" lake --dir "$work/lean" env lean --stdin --run > "$work/generated.out"
 [ "$(sed -n '$=' "$work/generated.out")" = 1000 ]
 [ "$(grep -c '^VECTOR w=[0-9]* input=[0-9]*,[0-9]* claim=[^ ]* consume=[^ ]*$' "$work/generated.out")" = 1000 ]
 [ "$(sed -n 1p "$work/generated.out")" = 'VECTOR w=1524 input=492,8938 claim=some(493,8938) consume=none' ]
-[ "$(sed -n 236p "$work/generated.out")" = 'VECTOR w=747 input=3140,65310 claim=some(3141,65310) consume=none' ]
+[ "$(sed -n 79p "$work/generated.out")" = 'VECTOR w=2249 input=61125,65535 claim=some(61126,65535) consume=none' ]
 
 # A transcription that reads wrapping u16 counters as Nat agrees with the code on the hand-picked vectors, which
 # assume consumed ≤ next as the transcription does, and disagrees on the generated ones.
