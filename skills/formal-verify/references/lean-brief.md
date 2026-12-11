@@ -73,7 +73,7 @@ Report only after reading the output of both commands. If either exits 3 with `U
 - the file paths, both commands, the checker's PASS or FAIL line and the mutation runner's output;
 - each fix commit from the row and the verdict of its mutation;
 - the states required by the reach guard and the search bound;
-- for each counter-example, concrete inputs to the code's function, the source line of the failing arithmetic, a unit test with those inputs and whether it fails on the production code, whether shipped callers can pass those inputs, and the proposed fix;
+- for each counter-example, concrete inputs to the code's function, the source line of the failing arithmetic, a unit test with those inputs and whether it fails on the production code, whether shipped callers can pass those inputs, the condition those inputs meet as a decidable `Prop` over the model's inputs, taken from the failing inputs, not from a fix, and the proposed fix;
 - the `.statements` path and any reason for re-freezing;
 - for a closed proof, its assumptions, including integer widths, bounds and each theorem hypothesis;
 - each theorem's WITNESS status, with `absent` and `unavailable` reported as non-vacuity not checked;
