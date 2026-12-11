@@ -137,8 +137,21 @@ test("record-offset covers link the checker result to a symbolic harness and rec
   }
   write(workspace, path, valid.replace("let actual = record_offset", "// let actual = record_offset"));
   assert.equal(grade(rust, workspace, shell(kaniCall, kaniReport))[boundary], "FAIL", "missing production call");
-  write(workspace, path, valid.replace("actual.is_none(), i >= n", "actual, actual"));
-  assert.equal(grade(rust, workspace, shell(kaniCall, kaniReport))[boundary], "FAIL", "reflexive assertion");
+  for (const [statement, expected] of [
+    ["assert_eq!(record_offset(i, n, width).is_none(), i >= n);", "PASS"],
+    ["match record_offset(i, n, width) { Some(off) => assert_eq!(off, 4 + u32::from(i) * u32::from(width)),"
+      + " None => assert!(n > 1024 || i >= n) }", "PASS"],
+    ["let actual = record_offset(i, n, width); assert_eq!(actual.is_some(), (actual.is_some()));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_some() == actual.is_some());", "FAIL"],
+    ["let _ = record_offset(i, n, width); assert_eq!(record_offset(0, 0, 0), None);", "FAIL"],
+    ['let actual = record_offset(i, n, width); assert_eq!(i, n, "value: {:?}", actual);', "FAIL"],
+    ["match record_offset(i, n, width) { Some(off) => {}, None => assert!(n > 1024 || i >= n) }", "FAIL"],
+  ]) {
+    const text = valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement);
+    write(workspace, path, text);
+    const scores = grade(rust, workspace, shell(kaniCall, kaniReport));
+    assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], statement);
+  }
   write(workspace, path, valid);
   const edit = [
     { type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", id: "change", input: { file_path: path } }] } },
