@@ -72,8 +72,9 @@ python3 <skill-dir>/scripts/complete.py tla/Queue.tla --new --no-fixes \
   -- python3 -B -X "pycache_prefix=$probe_cache" probe.py
 ```
 
-Put the probe command and its arguments after `--`. The helper passes them
-as separate arguments and prints the caller checker's verdict. A contradiction,
+Put every `complete.py` option, including `--json`, before `--`. Put the probe
+command and its arguments after `--`. The helper passes them as separate
+arguments and prints the caller checker's verdict. A contradiction,
 invalid input, missing evidence or inconclusive probe leaves the target
 incomplete. Use `--no-contract 'reason'` when no caller contract applies, and
 report an evidence gap when one applies but could not be recorded or rerun.
@@ -120,7 +121,8 @@ or `not_checked`. Fields for work the checker did not reach are omitted.
   outcomes. `mutations.uncovered` appears once coverage is checked.
   `replay.fixes` gives the outcome for each required fix commit and lists
   its detecting mutations when found.
-- `baseline` and `contract` give the comparison outcomes and record digests
-  when requested. A baseline `error` means the comparison could not finish.
+- `baseline` and `contract` give the comparison outcomes, absolute record paths
+  and digests when requested. A baseline `error` means the comparison could
+  not finish.
   A caller probe that could not start leaves completion incomplete and reports
   the caller check as unavailable.
