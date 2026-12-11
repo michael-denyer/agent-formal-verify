@@ -65,6 +65,7 @@ Prepare TLC, Lean and Kani with `/agent-formal-verify:setup` first. Each case's 
 For TLC installed through `TLC_CACHE` or `TLC_JAR`, prepare a fresh eval directory before running the suite.
 Claude Code removes those variables from the scaffold environment, so exporting them alone is insufficient.
 Ensure that `java` on `PATH` runs the installed JDK; the scaffold inherits `PATH`.
+On macOS the TLC scaffold keeps that JDK available to zsh login shells through a `.zprofile` in the run's home.
 From the repository root, with your setup variables still exported:
 
 ```shell
@@ -112,11 +113,35 @@ python3 -I evals/lib/grade.py evals/kani-frame-size opencode /path/to/events.jso
 
 `--workspace` is the run's workspace, which the file checks read. Claude and Pi streams name their own working directory for relative paths, and OpenCode's names none.
 
-"Preserved" means the same harness and the same model before and after a change to the skills. The suite measures whether the agent still does what the case asks, not whether OpenCode or Pi match Claude. Compare `SUMMARY` and `USAGE` between two runs of one harness, and run each side more than once, since one run of an agent varies.
+"Preserved" means the same harness and the same model before and after a change to the skills. Compare `SUMMARY` and `USAGE` between runs. Use [Repeated comparisons](#repeated-comparisons) to run each side more than once.
 
 Patterns are Python `re` patterns run with no flags, so `^` anchors at the start of the whole text, which is one call's output for an `output` check and the assistant's last text for a `reply` check; use `(?m)` or `(?s)` where a pattern needs them. Checks are in `checks.json`, not under a `graders/` folder, because `claude plugin eval` discovers `graders/*.md` there. A check is `skill`, `command`, `output`, `before_edit`, `after_edit`, `file`, `reply` or `judge`. An `output` check matches the output of one shell call and can require that the call succeeded. A check with `call` counts only a direct call of that script, in the old graders' grammar: an optional `cd DIR &&`, `NAME=value` settings and `python3` with flags, then the script, then arguments with no `;`, `&`, `|`, `<`, `>` or line break. A pipe, a redirect, a saved log or a second command does not count. A `before_edit` check needs a successful direct call whose output's `file` group is the absolute path of `output_file` in the workspace, and that call must return before any successful edit of its paths is issued, with at least one such edit after it. Calls are ordered by when they were issued and when their results came back: event positions for Claude and Pi, the tool's start and end times for OpenCode. If any OpenCode tool part lacks those times, every call takes its place in the order of the parts instead. An `after_edit` check needs a matching successful call issued after the first successful edit was issued. A Pi read of `skills/<name>/SKILL.md` counts as loading that skill. An OpenCode `patch` counts as an edit of each file that its `*** Update File:`, `*** Add File:`, `*** Delete File:` and `*** Move to:` lines name. A relative path starts from the workspace, and a Pi path loses one leading `@`, as the harness's own tools treat it. A path that starts with `~` is not expanded, because the grader does not know the run's home.
 
 `tests/eval-harness.test.mjs` grades a set of Claude streams with both the `case.yaml` regex and the `checks.json` check of the same name. They agree on every stream except the known differences below, which the test pins.
+
+### Repeated comparisons
+
+Use `compare.py` to run the same cases and grading options across models. Omit `--case` to run every case. Repeat `--model` and `--case` to select multiple models or cases. See [Judge checks](#judge-checks) to configure the judge commands.
+
+```shell
+python3 -I evals/lib/compare.py --harness opencode --runs 3 --out evals/results/comparison \
+  --model 'provider/first-model' --model 'provider/second-model' \
+  --case tla-mailbox-close --case kani-frame-size --probe-workspace \
+  --judge-protocol evidence-first --judge '<judge-command>' \
+  --judge-retry '<judge-retry-command>'
+```
+
+The report gives each repeat's substantive passes out of all substantive criteria, including skipped criteria in the denominator. Skill checks have their own verdicts. Failed launches, agent errors, truncated final responses and timeouts keep their logs and any partial grades. They receive no comparison score, as do completed runs with no passed or failed substantive criteria. The summary counts available skip verdicts across every attempt. It gives the score range over scored repeats and the count of all-pass repeats out of the full plan. The command returns 1 if any run fails, times out or has no score. It can return 0 when scored runs miss criteria.
+
+Read `comparison.json` under the output directory for the planned model and case lists, grading options, per-repeat results and summary. Each repeat records the exact model, case, repeat number and absolute paths to its available artifacts. The report updates as each repeat finishes. Run one model and one case per invocation to distribute the work, using a fresh `--out` directory for each. This command combines the per-repeat results across those directories.
+
+```shell
+jq -s '[.[] as $report | $report.runs[] | . + {harness: $report.harness}]' evals/results/shard-*/comparison.json
+```
+
+Add `--local-qwen` to select `splash/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M` in OpenCode. The runner sets up `splash` as an OpenCode provider alias. Use any OpenAI-compatible server that listens at `http://127.0.0.1:8000/v1` and serves the model ID `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M` with tool calling enabled.
+
+Use the flag on its own to run only Qwen or alongside `--model` to include other models. `run.py` accepts the same flag in place of `--model`. The local provider config, session data and state stay inside the run's staged home, with OpenCode's package cache shared as usual.
 
 ### Judge checks
 

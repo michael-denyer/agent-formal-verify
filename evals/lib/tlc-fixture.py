@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Stage the pinned TLC for an eval home, or prepare a suite before the CLI strips environment overrides."""
+"""Stage TLC and its Java lookup for an eval home, or prepare a suite with the pinned jar."""
 import hashlib
 import importlib
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -39,6 +40,23 @@ def copy_jar(source, destination):
     (destination / filename).write_bytes(data)
 
 
+def preserve_java(home):
+    # On macOS, /etc/zprofile runs path_helper, which puts /usr/bin/java ahead of an inherited JDK on PATH.
+    if sys.platform != "darwin" or not (java := shutil.which("java")):
+        return
+    java_bin = Path(java).absolute().parent
+    if java_bin == Path("/usr/bin"):
+        return
+    profile = home / ".zprofile"
+    line = f'export PATH="$HOME/.local/bin":{shlex.quote(str(java_bin))}:"$PATH"\n'
+    try:
+        with profile.open("x", encoding="utf8") as handle:
+            handle.write(line)
+    except FileExistsError:
+        if profile.is_symlink() or not profile.is_file() or profile.read_text(encoding="utf8") != line:
+            raise ValueError(f"refusing to replace {profile}") from None
+
+
 def prepare():
     source = source_jar(Path.home()).resolve()
     stage = Path(tempfile.mkdtemp(prefix="evals-tlc.", dir=root))
@@ -63,7 +81,9 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["prepare"]:
             prepare()
         elif len(sys.argv) == 4 and sys.argv[1] == "provide":
-            copy_jar(source_jar(Path(sys.argv[2])), Path(sys.argv[3]) / ".cache/tla")
+            home = Path(sys.argv[3])
+            copy_jar(source_jar(Path(sys.argv[2])), home / ".cache/tla")
+            preserve_java(home)
         else:
             raise ValueError("usage: tlc-fixture.py prepare | provide <operator-home> <run-home>")
     except (OSError, ValueError) as error:
