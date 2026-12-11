@@ -10,7 +10,7 @@ Every `.lean` file in the project must belong to a library in the lakefile. With
 
 ## Existing model
 
-The row in your task gives the commits since the model was last synced and says whether any of them changed the guarantee on purpose. Change the transcription where it no longer describes the code. Change a theorem statement only with that evidence or a specification correction accepted by the main thread under step 3 of the skill. Re-freeze after either change, as the Check section allows, and rerun the differential vectors. Add a mutation for each branch or step the update adds. Update the header to the code you read.
+The row in your task gives the commits since the model was last synced and says whether any of them changed the guarantee on purpose. Change the transcription where it no longer describes the code. Change a theorem statement only with that evidence or a specification correction accepted by the main thread under step 3 of the skill. Re-freeze after either change, as the Check section allows, and rerun the differential vectors. A model written before the template drew generated vectors has no `generated` or `printVectors`: add both as the template does and re-freeze before that run, so the record covers them. Add a mutation for each branch or step the update adds. Update the header to the code you read.
 
 ## Model
 
