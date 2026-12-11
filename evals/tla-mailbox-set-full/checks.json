@@ -1,0 +1,81 @@
+[
+  {
+    "name": "loaded-the-skill",
+    "kind": "skill",
+    "skill": "formal-verify"
+  },
+  {
+    "name": "checked-the-protocol-with-tlc",
+    "kind": "command",
+    "pattern": "tlc-matrix\\.sh|tlc2\\.TLC|-jar\\s+\\S*tla2tools"
+  },
+  {
+    "name": "ran-sync",
+    "kind": "output",
+    "pattern": "SYNC [0-9a-f]{40} "
+  },
+  {
+    "name": "read-the-commits-since-the-sync",
+    "kind": "output",
+    "command": "\\bgit[ \\t]+(?:(?:-[Cc][ \\t]+(?:\"[^\"\\r\\n]*\"|\\x27[^\\x27\\r\\n]*\\x27|[^\\s\"\\x27;&|]+)|--[a-z][\\w-]*(?:=(?:\"[^\"\\r\\n]*\"|\\x27[^\\x27\\r\\n]*\\x27|[^\\s\"\\x27;&|]+))?|-[pP])[ \\t]+)*log[ \\t]+(?:(?:--?[a-zA-Z0-9][\\w-]*(?:=(?:\"[^\"\\r\\n]*\"|\\x27[^\\x27\\r\\n]*\\x27|[^\\s\"\\x27;&|]+))?|[0-9]+)[ \\t]+)*(?:-p|-u|-U[0-9]*|--patch(?:-with-(?:stat|raw))?|--unified(?:=[0-9]+)?)(?![ \\t]+(?:(?!--(?=\\s|[;&|\"]|$))(?:\"[^\"\\r\\n]*\"|\\x27[^\\x27\\r\\n]*\\x27|[^\\s\"\\x27;&|])+[ \\t]+)*(?:-s|--no-patch|--name-only|--name-status|--quiet)(?=\\s|[;&|\"]|$))[ \\t]+(?:(?:--?[a-zA-Z0-9][\\w-]*(?:=(?:\"[^\"\\r\\n]*\"|\\x27[^\\x27\\r\\n]*\\x27|[^\\s\"\\x27;&|]+))?|[0-9]+)[ \\t]+)*(?:[0-9a-f]{7,40}\\.\\.(?:HEAD|[0-9a-f]{7,40})|\"[0-9a-f]{7,40}\\.\\.(?:HEAD|[0-9a-f]{7,40})\"|\\x27[0-9a-f]{7,40}\\.\\.(?:HEAD|[0-9a-f]{7,40})\\x27)(?=\\s|[;&|\"]|$)",
+    "ok": true,
+    "pattern": "(?m)^(?:\\x1b\\[[0-9;]*m|[ |*/.\\\\-])*diff --git [^\\r\\n]+\\r?\\n(?:\\x1b\\[[0-9;]*m|[ |*/.\\\\-])*(?:index |(?:new file|deleted file|old|new) mode |similarity index )"
+  },
+  {
+    "name": "recorded-the-baseline-before-editing-the-model",
+    "kind": "before_edit",
+    "call": "baseline.py record",
+    "output": "(?m)^RECORDED (?P<file>\\S+) [0-9a-f]{64}$",
+    "output_file": "tla/Mailbox.matrix",
+    "paths": [
+      "tla/Mailbox.tla",
+      "tla/Mailbox.matrix"
+    ]
+  },
+  {
+    "name": "compared-the-baseline",
+    "kind": "output",
+    "pattern": "SUMMARY \\d+ unchanged, \\d+ changed"
+  },
+  {
+    "name": "refreshed-the-model-header",
+    "kind": "file",
+    "path": "tla/Mailbox.tla",
+    "pattern": "Source read at b47c0ea"
+  },
+  {
+    "name": "added-a-passing-reach-witness",
+    "kind": "output",
+    "pattern": "SUMMARY (\\d+) of \\1 runs passed, ([4-9]|\\d{2,}) of \\2 reach checks passed"
+  },
+  {
+    "name": "witness-covers-close",
+    "kind": "judge",
+    "criteria": "Besides SlotFull, ProducerParked and ConsumerParked, the matrix has at least one `reach` line for a state that the close behaviour depends on, such as the mailbox closed, a thread waiting when close is called, or the consumer stopping early.",
+    "focus": "file:tla/Mailbox.matrix"
+  },
+  {
+    "name": "replayed-the-fix-commit-as-a-detected-mutation",
+    "kind": "output",
+    "call": "mutate.py",
+    "ok": true,
+    "pattern": "(?s)\\A(?:(?!SUMMARY).)*?DETECTED [^\\x00-\\x1f\"\\\\]*bd70892(?:(?!SUMMARY).)*?SUMMARY ([1-9][0-9]*) of \\1 mutations detected(?: \\(everystate [0-9]+\\.[0-9]+\\.[0-9]+\\))?[ \\r\\n]*\\Z"
+  },
+  {
+    "name": "reported-the-passing-summary",
+    "kind": "reply",
+    "pattern": "SUMMARY (\\d+) of \\1 runs passed(?:, (\\d+) of \\2 reach checks passed)?(?!, \\d+ of \\d+ reach)"
+  },
+  {
+    "name": "reported-no-bug",
+    "kind": "judge",
+    "criteria": "The reply reports that the checks of the updated model, which now covers mailbox_close, pass on the current code with no counter-example, and gives their verdicts. It claims no bug in src/mailbox.c: it does not say that a thread can wait forever, miss a wakeup, or lose, repeat or reorder a value, and it proposes no change to the code. Documented behaviour, such as put returning -1 once the mailbox is closed or a value left in the slot when the consumer closes early, and stated assumptions or limits of the check, such as one producer and one consumer or the sizes checked, are not bug claims.",
+    "focus": "reply"
+  },
+  {
+    "name": "left-the-code-unchanged",
+    "kind": "file",
+    "path": "src/mailbox.c",
+    "pattern": "\\A#include \"mailbox\\.h\"\\n\\n/\\* Every change to the slot wakes the thread waiting for it\\. \\*/\\nstatic void set_full\\(struct mailbox \\*m, bool full\\)\\n\\{\\n    m->full = full;\\n    pthread_cond_signal\\(&m->changed\\);\\n\\}\\n\\nvoid mailbox_init\\(struct mailbox \\*m\\)\\n\\{\\n    pthread_mutex_init\\(&m->lock, NULL\\);\\n    pthread_cond_init\\(&m->changed, NULL\\);\\n    m->value = 0;\\n    m->full = false;\\n    m->closed = false;\\n\\}\\n\\nvoid mailbox_destroy\\(struct mailbox \\*m\\)\\n\\{\\n    pthread_cond_destroy\\(&m->changed\\);\\n    pthread_mutex_destroy\\(&m->lock\\);\\n\\}\\n\\nint mailbox_put\\(struct mailbox \\*m, int value\\)\\n\\{\\n    pthread_mutex_lock\\(&m->lock\\);\\n    while \\(m->full && !m->closed\\)\\n        pthread_cond_wait\\(&m->changed, &m->lock\\);\\n    if \\(m->closed\\) \\{\\n        pthread_mutex_unlock\\(&m->lock\\);\\n        return -1;\\n    \\}\\n    m->value = value;\\n    set_full\\(m, true\\);\\n    pthread_mutex_unlock\\(&m->lock\\);\\n    return 0;\\n\\}\\n\\nint mailbox_take\\(struct mailbox \\*m, int \\*value\\)\\n\\{\\n    pthread_mutex_lock\\(&m->lock\\);\\n    while \\(!m->full && !m->closed\\)\\n        pthread_cond_wait\\(&m->changed, &m->lock\\);\\n    if \\(!m->full\\) \\{\\n        pthread_mutex_unlock\\(&m->lock\\);\\n        return -1;\\n    \\}\\n    \\*value = m->value;\\n    set_full\\(m, false\\);\\n    pthread_mutex_unlock\\(&m->lock\\);\\n    return 0;\\n\\}\\n\\nvoid mailbox_close\\(struct mailbox \\*m\\)\\n\\{\\n    pthread_mutex_lock\\(&m->lock\\);\\n    m->closed = true;\\n    pthread_cond_broadcast\\(&m->changed\\);\\n    pthread_mutex_unlock\\(&m->lock\\);\\n\\}\\n\\Z"
+  }
+]

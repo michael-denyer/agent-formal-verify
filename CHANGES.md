@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A new eval case, `tla-mailbox-set-full`, is `tla-mailbox-close` without its planted bug. Each of the three earlier model-update cases plants a bug, so an agent that reports a bug in every repository lost no points on any of them. The new case keeps the same prompt and first four commits. Its newest commit moves the slot's signal into a helper, `set_full`, as the planted-bug commit does, but keeps the broadcast in `mailbox_close`, and the model checks pass on it. Its last three graders take the place of the bug graders. The reply must quote a `SUMMARY` line in which every run and reach check passed. A judge checks that the reply reports no counter-example and claims no bug. `src/mailbox.c` must stay as committed.
+
 A matrix constant that holds an integer of more than 4,300 digits, such as `N=` followed by 4,301 nines, now gets the `holds an integer outside TLC's 32-bit range` rejection and exit status 2. On Python 3.11 and later it raised `ValueError` from `int()` and ended `tlc-matrix.sh`, `mutate.py` and `baseline.py` with a traceback. A long run of leading zeros, such as `N=` followed by 5,000 zeros and a `1`, now passes validation as the value 1, as a shorter zero-padded integer always did. No engine has run a value that long.
 
 ## 0.4.29 - Stricter TLA+ matrix cfg validation and hardened CI
