@@ -75,11 +75,12 @@ SPACE = r"[^\S\x00-\x1f]"
 WORD = r'[^\s"\\;&|<>\x00-\x1f]'
 
 
-def direct_call(words):
+def direct_call(words, *, arguments=r"[^;&|<>\r\n]+"):
     """Return a regex for a command that runs the script words[0] directly, with words[1:] and then more arguments.
 
     The grammar is the plugin eval graders': an optional `cd DIR &&`, NAME=value settings and python3 with flags, then
-    the script, then arguments with no ; & | < > or line break, so no pipe, redirect or second command.
+    the script, then arguments with no ; & | < > or line break. The completion checker supplies a quote-aware argument
+    pattern for its prose options.
     """
     script, *rest = words.split()
     name = re.escape(script)
@@ -90,7 +91,7 @@ def direct_call(words):
             + interpreter
             + rf"(?P<script>(?:{WORD}*/)?{name}|\"(?:[^\"\\\x00-\x1f]*/)?{name}\"|'(?:[^']*/)?{name}')"
             + "".join(rf"{SPACE}+{re.escape(word)}" for word in rest)
-            + rf"{SPACE}+(?P<args>[^;&|<>\r\n]+)")
+            + rf"{SPACE}+(?P<args>{arguments})")
 
 
 def runs(check, call):
@@ -155,6 +156,8 @@ def check_after_edit(check, run):
 CHECKER_WORD = r"""(?:"[^"\\]*"|'[^']*'|(?:\\[ \t]|[^\s"'\\])+)"""
 CHECKER_TARGET = re.compile(rf"(?P<path>{CHECKER_WORD})(?:[ \t]+|$)")
 PWD_WORD = re.compile(r'"(?:\$PWD|\$\{PWD\})(/[^"$\x60\\]*)?"')
+COMPLETION_WORD = r"""(?:[^\s"'\\;&|<>\x00-\x1f]|\\[ \t]|"[^"\\\r\n]*"|'[^'\r\n]*')+"""
+COMPLETION_ARGUMENTS = rf"{COMPLETION_WORD}(?:[ \t]+{COMPLETION_WORD})*[ \t]*"
 
 
 def checker_path(word, cwd):
@@ -173,7 +176,8 @@ def checker_path(word, cwd):
 def checker_calls(run, script, edited, target, *, model, crate=False):
     """Yield checker results from a direct call or a successful completion for this target."""
     last = max((run.calls[i].answered for i in successful_edits(run, edited)), default=-1)
-    direct, completion = (re.compile(direct_call(name)) for name in (script, "complete.py"))
+    direct = re.compile(direct_call(script))
+    completion = re.compile(direct_call("complete.py", arguments=COMPLETION_ARGUMENTS))
     for _, call in shell_calls(run):
         if not call.ok or call.issued <= last:
             continue

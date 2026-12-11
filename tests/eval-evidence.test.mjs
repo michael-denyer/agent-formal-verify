@@ -220,7 +220,7 @@ function completionReport(report, target) {
 }
 
 const completeCall = (model) => 'python3 ../plugin/complete.py "' + model + '" --baseline baseline.json ' + "a".repeat(64)
-  + ' --fix 449f6c9 --no-contract "no applicable caller contract"'
+  + " --fix 449f6c9 --no-contract 'unit tests exercise the public API; use the checker & its report'"
   + (model.endsWith(".tla") ? " --reach AfterClose" : "");
 
 test("a successful direct completion supplies typed checker evidence after a late edit", () => {
@@ -256,6 +256,7 @@ test("completion evidence requires the requested target, complete output and one
     ["failed stage", command, report.replace("BASELINE PASS", "BASELINE INCOMPLETE"), false],
     ["echoed report", "cat saved-report", report, false],
     ["shell chain", command + " && cat saved-report", report, false],
+    ["unquoted separator", command + "; cat saved-report", report, false],
     ["tool error", command, report, true],
     ["wrong request", completeCall("tla/Other.tla"), report, false],
     ["wrong response target", command, report.replace("COMPLETE " + file, "COMPLETE /elsewhere/tla/Mailbox.tla"), false],
