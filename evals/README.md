@@ -172,9 +172,10 @@ supplied workspace and failed probes earn no credit. The JSON report gives the r
 
 Recorded checker evidence assumes the transcript and checker results are trustworthy. The grader checks
 the reported names and task identities, since a passing summary alone cannot establish a specific witness.
-The Kani source check recognizes direct `kani::any` bindings and assertions in the harness body, and relies
-on the verifier to establish that all covers of a passing harness are satisfied. The C probe targets the
-fixture's pthread condition-variable implementation and one-producer, one-consumer contract. Rust and C
+The Kani source check recognizes direct `kani::any` bindings and assertions on the symbolic call, on its
+`let` or `if let Some` binding, or on a `match` arm's `Some` binding. It excludes comparisons of an expression
+to itself and relies on the verifier to establish that all covers of a passing harness are satisfied. The C
+probe targets the fixture's pthread condition-variable implementation and one-producer, one-consumer contract. Rust and C
 need `rustc` and `cc` on `PATH`. The TLA+ probe uses `TLC_ENGINE` if set, then everystate on `PATH`, then TLC.
 Explanations in replies still use `--judge`. The `case.yaml` graders apply to the separate `claude plugin eval`
 command.

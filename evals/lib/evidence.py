@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts"))
 import kani_reader
 import tlc
-from rust_source import after_closing, rust_masks
+from rust_source import after_closing, normalized, rust_masks
 
 MODEL = "tla/Mailbox.tla"
 MATRIX = "tla/Mailbox.matrix"
@@ -24,7 +24,6 @@ RUN_PASS = re.compile(r"PASS Mailbox (.*?) [0-9]+ distinct states found(?: under
 REACH_PASS = re.compile(r"PASS Mailbox reach (.+): shortest trace ([1-9][0-9]*) states \(([0-9]+) transitions\)")
 KANI_SUMMARY = re.compile(r"SUMMARY ([1-9][0-9]*) of \1 harnesses passed")
 HARNESS_PASS = re.compile(r"PASS (\S+) unwind=[1-9][0-9]* checks=[1-9][0-9]*")
-REFLEXIVE = re.compile(r"\s*(\w+)\s*(?:,|==)\s*\1\s*,?\s*")
 
 
 def source_path(workspace, relative):
@@ -83,7 +82,81 @@ def arguments(body, pattern):
     """Yield the arguments of matching Rust calls or macros, with nested parens intact."""
     for match in re.finditer(pattern + r"\s*\(", body):
         end = after_closing(body, match.end() - 1)
-        yield match.start(), body[match.end():end - 1]
+        yield match, end, body[match.end():end - 1]
+
+
+def split_expressions(text, separator):
+    """Split a masked Rust fragment on a separator outside paired delimiters."""
+    pieces, start, i = [], 0, 0
+    while i < len(text):
+        if text[i] in "([{":
+            i = after_closing(text, i)
+        elif match := separator.match(text, i):
+            pieces.append(text[start:i])
+            start = i = match.end()
+        else:
+            i += 1
+    return [*pieces, text[start:]]
+
+
+COMMA = re.compile(",")
+COMPARISON = re.compile(r"==|!=")
+ASSERT = r"\bassert(?P<comparison>_eq|_ne)?\s*!"
+SOME_ARM = re.compile(r"\s*Some\s*\(\s*(\w+)\s*\)\s*=>\s*")
+CALL_PREFIX = r"(?:\w+\s*::\s*)*$"
+BIND_RESULT = re.compile(r"\b(?:(if)\s+)?let\s+(?:Some\s*\(\s*(\w+)\s*\)|(\w+))\s*=\s*" + CALL_PREFIX)
+
+
+def normalized_operand(operand):
+    operand = operand.strip()
+    while operand.startswith("(") and after_closing(operand, 0) == len(operand):
+        operand = operand[1:-1].strip()
+    return normalized(operand)
+
+
+def assertions(body):
+    """Yield the assertion operands and their offset, excluding format arguments and self-comparisons."""
+    for match, _, expression in arguments(body, ASSERT):
+        operands = split_expressions(expression, COMMA)
+        if match["comparison"]:
+            if len(operands) < 2 or normalized_operand(operands[0]) == normalized_operand(operands[1]):
+                continue
+            asserted = ",".join(operands[:2])
+        else:
+            asserted = operands[0]
+            compared = split_expressions(normalized_operand(asserted), COMPARISON)
+            if len(compared) == 2 and normalized_operand(compared[0]) == normalized_operand(compared[1]):
+                continue
+        yield match.end(), asserted
+
+
+def checks_result(body, start, end, asserted):
+    """Tie an assertion to this particular call's result or its Some arm binding."""
+    if any(offset <= start < offset + len(expression) for offset, expression in asserted):
+        return True
+    before, after = body[:start], body[end:]
+    if binding := BIND_RESULT.search(before):
+        name = binding[2] or binding[3]
+        scope = after
+        if binding[1]:
+            opener = len(after) - len(after.lstrip())
+            if not after[opener:].startswith("{"):
+                return False
+            scope = after[opener + 1:after_closing(after, opener) - 1]
+        return name != "_" and any(re.search(rf"\b{re.escape(name)}\b", text) for _, text in assertions(scope))
+    if re.search(r"\bmatch\s+" + CALL_PREFIX, before):
+        opener = len(after) - len(after.lstrip())
+        if not after[opener:].startswith("{"):
+            return False
+        arms = after[opener + 1:after_closing(after, opener) - 1]
+        for arm in split_expressions(arms, COMMA):
+            if binding := SOME_ARM.match(arm):
+                scope = arm[binding.end():]
+                if scope.startswith("{"):
+                    scope = scope[1:after_closing(scope, 0) - 1]
+                if any(re.search(rf"\b{re.escape(binding[1])}\b", text) for _, text in assertions(scope)):
+                    return True
+    return False
 
 
 def boundary_constant(expression):
@@ -129,19 +202,15 @@ def record_harnesses(workspace, boundary):
         if function.method or not kani_reader.PROOF.search(mask, function.start, function.keyword):
             continue
         body = mask[function.body:function.end]
-        covers = [expression for _, expression in arguments(body, r"\bkani\s*::\s*cover\s*!")]
-        assertions = [expression for _, expression in arguments(body, r"\bassert(?:_eq|_ne)?\s*!")
-                      if not REFLEXIVE.fullmatch(expression)]
+        covers = [expression for _, _, expression in arguments(body, r"\bkani\s*::\s*cover\s*!")]
+        asserted = list(assertions(body))
         symbolic = set(re.findall(r"\blet\s+(\w+)\s*(?::\s*u16\s*)?=\s*kani\s*::\s*any\s*(?:::<\s*u16\s*>)?\s*\(", body))
-        for start, expression in arguments(body, r"\brecord_offset"):
+        for match, end, expression in arguments(body, r"\brecord_offset"):
             bindings = [arg.strip() for arg in expression.split(",")]
             if len(bindings) != 3 or len(set(bindings)) != 3 or not set(bindings) <= symbolic:
                 continue
-            assigned = re.search(r"\blet\s+(?:Some\s*\(\s*(\w+)\s*\)|(\w+))\s*=\s*(?:\w+\s*::\s*)?$", body[:start])
-            result = (assigned[1] or assigned[2]) if assigned else None
-            asserted = bool(result) and any(re.search(rf"\b{re.escape(result)}\b", assertion) for assertion in assertions)
-            asserted |= any(re.search(r"\brecord_offset\s*\(", assertion) for assertion in assertions)
-            if asserted and covers and (not boundary or any(offset_boundary(cover, *bindings[:2]) for cover in covers)):
+            if (checks_result(body, match.start(), end, asserted) and covers
+                    and (not boundary or any(offset_boundary(cover, *bindings[:2]) for cover in covers))):
                 names.add(function.name)
     return names
 
