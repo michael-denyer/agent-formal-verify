@@ -410,6 +410,7 @@ grep -q '^FAIL proofs::claim_keeps_invariant' "$work/kani.out"
 grep -q 'Concrete playback unit test' "$work/kani.out"
 # The harness runs the fuzz target's body unchanged, one indentation level deeper.
 sed -n '/^fuzz_target!/,/^});$/p' "$examples/kani-fuzz/fuzz/fuzz_targets/varint.rs" | sed '1d;$d;s/^/    /' > "$work/fuzz-body"
+grep -q 'assert_eq!' "$work/fuzz-body"
 sed -n '/^        if let Some((value, used)) = decode(data) {$/,/^        }$/p' "$examples/kani-fuzz/src/lib.rs" | diff "$work/fuzz-body" -
 bash "$scripts/kani-check.sh" "$examples/kani-fuzz"
 python3 "$scripts/mutate.py" "$examples/kani-fuzz/src/lib.mutations" | tee "$work/kani-fuzz.out"

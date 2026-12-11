@@ -26,7 +26,7 @@ Concrete bytes leave a branch behind a magic value or a checksum unreached. Make
 
 Name the harness after the target, such as `fuzz_varint` for `fuzz/fuzz_targets/varint.rs`. Cite the target's `file:line` in the header among the source files, with the array's length: the harness checks inputs up to that length only, far shorter than a fuzzer's.
 
-For a `proptest!`, `quickcheck` or `bolero::check!` target, copy the body the same way, give each generated value `kani::any()`, and turn the strategy's ranges into `kani::assume` calls that the header lists as caller constraints. Whether those crates' own Kani support runs under Kani 0.68.0 has not been checked.
+For a `proptest!`, `quickcheck` or `bolero::check!` target, copy the body the same way, give each generated value `kani::any()`, and turn the strategy's ranges into `kani::assume` calls that the header lists as caller constraints. Such a body can report a failure by returning it instead of panicking, so a copy left unchanged passes vacuously or does not compile. Make each verdict an assertion: assert a returned `bool`, assert that a returned `TestResult` is not a failure, write `prop_assert!` and `prop_assert_eq!` as `assert!` and `assert_eq!`, and write `prop_assume!` as `kani::assume`. Name each of these edits in the header. A `Vec` or `String` input, or a typed fuzz input built through `Arbitrary`, has no `kani::any()`: build it from a fixed-size array of symbolic length as above, or report the target as not converted, with the reason. Whether those crates' own Kani support runs under Kani 0.68.0 has not been checked.
 
 ## What checks the copy
 
