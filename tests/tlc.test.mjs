@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { assertProcessStopped, command, disconnectProgress, excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, root, run, scripts, untimed } from "./helpers.mjs";
@@ -992,6 +992,16 @@ test("the matrix runner exits 2 before any run on a name or constant that could 
       assert.equal(result.stdout, `FAIL ${matrix}:2: ${problem}\n`);
       assert.equal(existsSync(join(dir, "calls")), false, `${engineName}: ${line}`);
     }
+  }
+});
+
+test("a dangling .tla link beside the spec, such as an Emacs lock file, does not stop the run", () => {
+  const { dir } = matrixFixture(["spec a/One.tla", "run n=1 | N=1"]);
+  symlinkSync("user@host.123:1700000000", join(dir, "a/.#One.tla"));
+  for (const engineName of ["tlc", "everystate"]) {
+    const result = run(dir, "tlc-matrix.sh", [join(dir, "checks.matrix")], engineEnv(dir, engineName));
+    assert.equal(result.status, 0, `${engineName}: ${result.stdout}${result.stderr}`);
+    assert.match(result.stdout, /^PASS One n=1 4 distinct states found/m);
   }
 });
 
