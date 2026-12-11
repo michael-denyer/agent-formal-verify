@@ -96,6 +96,8 @@ def report_rejection(check, count, label):
 
 
 def main():
+    # An engine log stdout cannot encode would otherwise raise, and a traceback exits 1, the MISMATCH status.
+    sys.stdout.reconfigure(errors="backslashreplace")
     adapter, count, bindings = arguments()
     label = f"{adapter.stem} operations={count}"
     try:

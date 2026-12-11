@@ -104,6 +104,36 @@ TLC_TIMEOUT=1 inconclusive python3 "$checker" "$work/Spinning.tla" 1 | tee "$wor
 grep -q '^INCONCLUSIVE Spinning operations=1$' "$work/timeout.out"
 grep -q 'timed out after 1s' "$work/timeout.out"
 
+# An engine log that stdout cannot encode still ends inconclusive, not with exit 1.
+accent=$(printf 'caf\303\251')
+cat > "$work/Accented.tla" <<TLA
+---- MODULE Accented ----
+EXTENDS Naturals, TLC
+CONSTANT TraceLength
+VARIABLE cursor
+Spec == cursor = 0 /\ [][Assert(FALSE, "$accent") /\ cursor' = cursor]_cursor
+TraceConsumed == cursor = TraceLength
+====
+TLA
+PYTHONIOENCODING=ascii inconclusive python3 "$checker" "$work/Accented.tla" 1 | tee "$work/accented.out"
+grep -q '^INCONCLUSIVE Accented operations=1$' "$work/accented.out"
+grep -qF 'caf\xe9' "$work/accented.out"
+
+# Past PREFIX_CHECK_LIMIT bisection steps, the report gives a range that holds the rejected operation.
+cat > "$work/Counter.tla" <<'TLA'
+---- MODULE Counter ----
+EXTENDS Naturals
+CONSTANTS Bad, TraceLength
+VARIABLE cursor
+Next == cursor < TraceLength /\ cursor + 1 # Bad /\ cursor' = cursor + 1
+Spec == cursor = 0 /\ [][Next]_cursor
+TraceConsumed == cursor = TraceLength
+====
+TLA
+rejected python3 "$checker" "$work/Counter.tla" 1000 Bad=700 | tee "$work/range.out"
+grep -q '^MISMATCH Counter operations=1000$' "$work/range.out"
+grep -q '^First incompatible operation is between 699 and 702; diagnostic search incomplete$' "$work/range.out"
+
 # Each observation is possible at its index on one branch, but accepting both
 # would require switching between histories after taking the initial choice.
 cat > "$work/Branches.tla" <<'TLA'
