@@ -28,6 +28,10 @@ INPUTS = {
     "mailbox-witness": (evidence.MODEL, evidence.MATRIX),
     "record-offset": (evidence.RUST_SOURCE,),
 }
+MAILBOX_CLOSE_ENCODINGS = (
+    ("closed", "FALSE", ("TRUE",), "~closed"),
+    ("closedBy", '"open"', ('"producer"', '"consumer"'), 'closedBy = "open"'),
+)
 
 
 class ProbeUnavailable(ValueError):
@@ -111,6 +115,8 @@ def probe(workspace, name, reached=(), names=()):
                 status = invoke(work, env, argv, 60)
                 if status == 3:
                     raise ProbeUnavailable("the selected TLA+ engine is unavailable")
+                if status == 4:
+                    raise ProbeUnavailable('unsupported mailbox close state in the trace: expected closed or closedBy ("open", "producer", "consumer")')
                 return ("PASS", "") if status == 0 else ("FAIL", "no checked, reachable close-only witness")
             for command in commands:
                 timeout = 5 if command[0] == str(work / "check") else 15
@@ -136,22 +142,31 @@ def check_close_witness(labels):
     head, terminator, tail = source.rpartition("\n====")
     if not terminator:
         return 1
+    witnessed = supported = False
     for task in evidence.mailbox_tasks(work):
         if not task.reach or evidence.reach_label(task) not in labels:
             continue
         reached = tlc.run_task(checker, matrix_dir, task, work, traces=True)
-        if reached.outcome is not tlc.Outcome.WITNESS or not reached.trace or len(reached.trace.steps) < 2:
+        if reached.outcome is not tlc.Outcome.WITNESS or not reached.trace or not reached.trace.steps:
             continue
-        first, last = reached.trace.steps[0], reached.trace.steps[-1]
-        if dict(first.values).get("closed") != "FALSE" or dict(last.values).get("closed") != "TRUE":
-            continue
-        guard = f"EvalWitnessWhileOpen{uuid.uuid4().hex}"
-        guarded = replace(task, reach=replace(task.reach, operator=guard))
-        guarded_source = f"{head}\n{guard} == {task.reach.operator} /\\ ~closed{terminator}{tail}"
-        result = tlc.run_task(checker, matrix_dir, guarded, work, source=guarded_source)
-        if result.outcome is tlc.Outcome.UNREACHED:
-            return 0
-    return 1
+        witnessed = True
+        first = dict(reached.trace.steps[0].values)
+        last = dict(reached.trace.steps[-1].values)
+        for variable, open_value, close_values, open_predicate in MAILBOX_CLOSE_ENCODINGS:
+            start, end = first.get(variable), last.get(variable)
+            known = (open_value, *close_values)
+            if start not in known or end not in known:
+                continue
+            supported = True
+            if start != open_value or end not in close_values:
+                continue
+            guard = f"EvalWitnessWhileOpen{uuid.uuid4().hex}"
+            guarded = replace(task, reach=replace(task.reach, operator=guard))
+            guarded_source = f"{head}\n{guard} == {task.reach.operator} /\\ ({open_predicate}){terminator}{tail}"
+            result = tlc.run_task(checker, matrix_dir, guarded, work, source=guarded_source)
+            if result.outcome is tlc.Outcome.UNREACHED:
+                return 0
+    return 4 if witnessed and not supported else 1
 
 
 def recheck_record_offset(names):
