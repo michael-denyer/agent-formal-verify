@@ -1,7 +1,7 @@
 #!/bin/bash
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-# Real Kani regressions for crate copies with local dependencies.
+# Real Kani regressions for harnesses and mutation builds.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 scripts=$ROOT/skills/formal-verify/scripts
@@ -315,3 +315,12 @@ assert expected == {"library", "binary", "extra_binary"}, expected
 assert set(kani.discover(crate, work / "codegen", verifier)) == expected
 print("ok: codegen discovery preserves standard harnesses across targets and dependencies")
 PY
+
+# Check the exact companion harness and stub shipped with the solver guide.
+p=$ROOT/skills/formal-verify/examples/kani-memchr
+bash "$scripts/kani-check.sh" "$p" proofs::memchr_first_match
+python3 "$scripts/mutate.py" "$p/src/lib.mutations" | tee "$work/memchr"
+grep -Eq '^DETECTED skip the final byte: assertion Failure: "stub agrees with slice membership" at [^;]+$' "$work/memchr"
+grep -Eq '^DETECTED return zero for every hit: assertion Failure: "returned byte equals the needle" at [^;]+$' "$work/memchr"
+grep -Eq '^DETECTED return the last match: assertion Failure: "no earlier byte matches" at [^;]+$' "$work/memchr"
+grep -qx 'SUMMARY 3 of 3 mutations detected' "$work/memchr"
