@@ -19,7 +19,7 @@ Formatting can show up in `most unwound:` as `memchr_naive` or `do_count_chars`.
 
 A stub of a standard-library function is an accepted assumption. Name it in the harness header with the property it leaves to the standard library, for example "assumes `String::from_utf8` accepts these bytes; UTF-8 validation is left to the standard library".
 
-For each stub that avoids a timeout or an unwinding failure, keep a companion harness that calls the real function on a short concrete input. For a branch the stub removes, choose an input that reaches it, add a cover, and assert the outcome. Keep any independently required stub for an unsupported construct, such as `RandomState::new`, and record that assumption in the companion's header.
+For each stub that avoids a timeout or an unwinding failure, keep a companion harness that calls the real function. Compare against it on symbolic inputs when the solver can finish within useful bounds. For a costly real operation, use a short concrete input. For a branch the stub removes, choose an input that reaches it, add a cover, and assert the outcome. Keep any independently required stub for an unsupported construct, such as `RandomState::new`, and record that assumption in the companion's header.
 
 When a stub's loop shows up under the replaced function's name, the `crate code` label comes from the stub's source path.
 
@@ -31,18 +31,6 @@ Each of these stubs passed with Kani 0.68.0. `-Z stubbing` is already on in the 
 // The harness assumes these bytes are valid UTF-8.
 fn from_utf8_stub(bytes: Vec<u8>) -> Result<String, std::string::FromUtf8Error> {
     Ok(unsafe { String::from_utf8_unchecked(bytes) })
-}
-
-// A plain byte loop with memchr's contract.
-fn memchr_stub(x: u8, text: &[u8]) -> Option<usize> {
-    let mut i = 0;
-    while i < text.len() {
-        if text[i] == x {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
 }
 
 // The property does not read the message.
@@ -81,7 +69,7 @@ fn name_concrete() {
 }
 ```
 
-These attributes attach the other stubs to their harnesses.
+These attributes attach [the byte-search stub](../examples/kani-memchr/src/lib.rs) and the fixed-key stub to their harnesses.
 
 ```rust
 #[kani::proof]
@@ -99,13 +87,26 @@ fn keys_counted() {
 }
 ```
 
-The UTF-8 stub always returns `Ok`, so an assertion on its error branch can pass without checking that branch. The companion calls real UTF-8 validation and formatting, covers the error branch, and asserts the resulting message.
+The caller must establish valid UTF-8 before using `from_utf8_stub`. Here `name_length` constrains its input to ASCII and checks the returned name's length. This property ignores the error text, so `format_stub` can return an empty string for this harness. The UTF-8 stub always returns `Ok`, which leaves the error branch unreachable. The concrete companion calls real UTF-8 validation and formatting, covers the error branch, and asserts the resulting message.
 
 The `RandomState` stub fixes one seed, so anything that depends on the seed, such as iteration order, is checked for that seed only; say so in the header. Its `transmute` relies on the private layout of `RandomState`, two `u64` keys, and stops compiling if that changes.
 
 The UTF-8 and `RandomState` stubs use `unsafe`. Safe code cannot build a `RandomState` with fixed keys, and builds a `FromUtf8Error` only by calling the function the stub replaces. In a crate that forbids `unsafe`, forbid it outside Kani only, with `#![cfg_attr(not(kani), forbid(unsafe_code))]`, so the stubs compile in the harness module. The `memchr` stub is a plain loop and needs no `unsafe`.
 
 A stub removes the loops, not the size of what they work on. The `RandomState` stub let a `HashMap` harness with one symbolic key pass, and one with two symbolic keys still did not finish within 180 s. Give the length or the count a concrete value, or a small symbolic range, when a stub is not enough.
+
+## Check the byte-search stub
+
+The [unstubbed companion](../examples/kani-memchr/src/lib.rs) checks every byte needle and slice of length zero through three at unwind six. It compares whether `memchr_stub` returns `Some` with Rust's public `data.contains(&needle)`. That comparison checks membership. On slices this short, `contains` reaches only the byte-by-byte loop in `core::slice::memchr`, which works as the stub does. The word-at-a-time path starts at 16 bytes on 64-bit targets, so the companion checks the stub against the contract of `memchr`, not against that path. Separate assertions check that each returned index is in bounds, contains the needle and follows a prefix with no match. Together these checks establish the first-match result on the bounded inputs. Two covers show that a final-byte-only match and a duplicate match are both reachable.
+
+Run the companion and its [three deliberate defects](../examples/kani-memchr/src/lib.mutations) with the shipped helpers:
+
+```sh
+bash <skill-dir>/scripts/kani-check.sh <skill-dir>/examples/kani-memchr proofs::memchr_first_match
+python3 <skill-dir>/scripts/mutate.py <skill-dir>/examples/kani-memchr/src/lib.mutations
+```
+
+Expect the original to pass and the three defects to fail the membership, byte equality and no-earlier-match assertions, respectively. A timeout, unsupported operation or failed unwinding check leaves the comparison inconclusive.
 
 ## Keep the end of the input
 
