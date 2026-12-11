@@ -9,6 +9,9 @@ binds TraceLength, and consumes at most TraceLength events from the same history
 The cutoff must leave initial states and earlier transitions intact. At
 TraceLength = 0, TraceConsumed must hold in an initial state. Pass the length
 of the full history after validation.
+
+Exits 0 on MATCH, 1 on MISMATCH, 2 on a usage error, 3 when the engine is
+unavailable and 4 on any other INCONCLUSIVE result.
 """
 import argparse
 import shutil
@@ -22,6 +25,7 @@ import storage
 import tlc
 
 PREFIX_CHECK_LIMIT = 8
+INCONCLUSIVE = 4
 
 
 def arguments():
@@ -82,12 +86,13 @@ def report_rejection(check, count, label):
             else:
                 print("Could not check the empty prefix.")
                 diagnostic(empty)
-            return
+            return INCONCLUSIVE
     print(f"MISMATCH {label}")
     if rejected - possible == 1:
         print(f"First incompatible operation: {rejected}")
     else:
         print(f"First incompatible operation is between {possible + 1} and {rejected}; diagnostic search incomplete")
+    return 1
 
 
 def main():
@@ -96,7 +101,7 @@ def main():
     try:
         if not adapter.is_file():
             print(f"INCONCLUSIVE {label}\nAdapter does not exist: {adapter}")
-            return 1
+            return INCONCLUSIVE
         checker = tlc.engine()
         print(f"ENGINE {checker.label}", flush=True)
         with tempfile.TemporaryDirectory(dir=storage.ensure_temp_root()) as scratch:
@@ -117,8 +122,7 @@ def main():
                 print(f"MATCH {label} ({result.detail})")
                 return 0
             if result.outcome is tlc.Outcome.UNREACHED:
-                report_rejection(check, count, label)
-                return 1
+                return report_rejection(check, count, label)
             print(f"INCONCLUSIVE {label}")
             diagnostic(result)
     except runner.Unavailable as error:
@@ -126,7 +130,7 @@ def main():
         return 3
     except (OSError, storage.TempDirError) as error:
         print(f"INCONCLUSIVE {label}\n{error}")
-    return 1
+    return INCONCLUSIVE
 
 
 if __name__ == "__main__":

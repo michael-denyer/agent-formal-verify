@@ -99,7 +99,7 @@ def main():
             return subprocess.run(command, check=False).returncode
     except OSError as error:
         print(f"INCONCLUSIVE {error}")
-        return 1
+        return 4
 
 
 if __name__ == "__main__":

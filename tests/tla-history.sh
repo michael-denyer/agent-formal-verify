@@ -28,6 +28,16 @@ compile() {
 check() {
   python3 "$fixture/check.py" "$1" "${2:-$adapter}" "$checker" "${3:-2}"
 }
+# Runs a check that must end without a verdict, with exit 4 rather than a mismatch's 1, and prints its output.
+inconclusive() {
+  local out status=0
+  out=$("$@") || status=$?
+  printf '%s\n' "$out"
+  if [ "$status" -ne 4 ]; then
+    echo "FAIL ${BASH_SOURCE[0]##*/}:${BASH_LINENO[0]}: a check that must be inconclusive exited $status, not 4: $*" >&2
+    exit 1
+  fi
+}
 
 compile "$original/mailbox.c" "$work/original"
 "$work/original" > "$work/good.capture"
@@ -63,7 +73,7 @@ invalid 'recorded Items does not match run Items=3' "$work/good.capture" "$adapt
 
 mkdir "$work/broken"
 sed 's/INSTANCE Mailbox/INSTANCE MissingMailbox/' "$adapter" > "$work/broken/MailboxHistory.tla"
-rejected check "$work/good.capture" "$work/broken/MailboxHistory.tla" | tee "$work/broken.out"
+inconclusive check "$work/good.capture" "$work/broken/MailboxHistory.tla" | tee "$work/broken.out"
 grep -q '^INCONCLUSIVE MailboxHistory operations=4$' "$work/broken.out"
 grep -q 'MissingMailbox' "$work/broken.out"
 
@@ -90,7 +100,7 @@ Spec == n = 0 /\ [][n' = n + 1]_n
 TraceConsumed == n < 0 /\ TraceLength = 1
 ====
 TLA
-TLC_TIMEOUT=1 rejected python3 "$checker" "$work/Spinning.tla" 1 | tee "$work/timeout.out"
+TLC_TIMEOUT=1 inconclusive python3 "$checker" "$work/Spinning.tla" 1 | tee "$work/timeout.out"
 grep -q '^INCONCLUSIVE Spinning operations=1$' "$work/timeout.out"
 grep -q 'timed out after 1s' "$work/timeout.out"
 
@@ -130,7 +140,7 @@ Spec == Init /\ [][Next]_cursor
 TraceConsumed == cursor = TraceLength
 ====
 TLA
-rejected python3 "$checker" "$work/InitialState.tla" 1 InitEnabled=FALSE Observed=2 | tee "$work/no-initial.out"
+inconclusive python3 "$checker" "$work/InitialState.tla" 1 InitEnabled=FALSE Observed=2 | tee "$work/no-initial.out"
 grep -q '^INCONCLUSIVE InitialState operations=1$' "$work/no-initial.out"
 grep -q '^The adapter has no model witness for the empty prefix\.$' "$work/no-initial.out"
 if grep -Eq '^(MISMATCH|First incompatible operation)' "$work/no-initial.out"; then exit 1; fi
