@@ -324,3 +324,47 @@ grep -Eq '^DETECTED skip the final byte: assertion Failure: "stub agrees with sl
 grep -Eq '^DETECTED return zero for every hit: assertion Failure: "returned byte equals the needle" at [^;]+$' "$work/memchr"
 grep -Eq '^DETECTED return the last match: assertion Failure: "no earlier byte matches" at [^;]+$' "$work/memchr"
 grep -qx 'SUMMARY 3 of 3 mutations detected' "$work/memchr"
+
+# One bug, two fixes. Before the fix, `claim` accepted a claim on a full window
+# (`<=` for `<`). Both fixes keep claim_keeps_invariant, but the second also
+# refuses a claim with one slot left. A harness that compares the fixed `claim`
+# with the pre-fix one wherever the window is not full passes on the exact fix
+# and fails on the broad one.
+p=$work/fix-scope
+cp -R "$ROOT/skills/formal-verify/examples/kani-template" "$p"
+cat >> "$p/src/lib.rs" <<'EOF'
+
+#[cfg(kani)]
+mod fix_scope {
+    use super::*;
+
+    fn claim_before_fix(window: u16, state: State) -> Option<State> {
+        if state.next <= state.consumed + window {
+            Some(State { next: state.next + 1, ..state })
+        } else {
+            None
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn claim_changes_only_full_window() {
+        let window: u16 = kani::any();
+        let state = State { next: kani::any(), consumed: kani::any() };
+        kani::assume(window > 0 && window <= 2);
+        kani::assume(state.next <= 6 && state.consumed <= 6);
+        kani::assume(invariant(window, state));
+        kani::assume(!(state.next == state.consumed + window));
+        kani::cover!(state.next + 1 == state.consumed + window, "one slot left");
+        let fields = |result: Option<State>| result.map(|s| (s.next, s.consumed));
+        assert_eq!(fields(claim(window, state)), fields(claim_before_fix(window, state)), "fix changes only a full window");
+    }
+}
+EOF
+bash "$scripts/kani-check.sh" "$p" fix_scope::claim_changes_only_full_window
+sed -i.orig 's|if state.next < state.consumed + window {|if state.next + 1 < state.consumed + window {|' "$p/src/lib.rs"
+grep -qF 'if state.next + 1 < state.consumed + window {' "$p/src/lib.rs"
+bash "$scripts/kani-check.sh" "$p" proofs::claim_keeps_invariant
+rejected bash "$scripts/kani-check.sh" "$p" fix_scope::claim_changes_only_full_window > "$work/fix-scope.out"
+grep -Eq '^FAIL fix_scope::claim_changes_only_full_window .*: assertion Failure: "fix changes only a full window" at [^;]+$' "$work/fix-scope.out"
+echo 'ok: comparing a fix with the pre-fix function finds a valid input that only an over-broad fix changes'
