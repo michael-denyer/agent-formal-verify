@@ -27,7 +27,7 @@ Each engine has a part of its own: [TLA+](tla-helpers.md), [Lean](lean-helpers.m
     - An indented `file is missing`: the recorded file no longer exists.
     - An indented `FAIL <reason>`: the helper could not read the file or ask Kani, which `compare` needs for a harness file that `record` checked against Kani, or Kani compiles a harness from the file at a line where the record reads no harness of that name. The reason names the problem.
   - `FAIL baseline: <reason>` exits 1, and a `usage:` line exits 2. `record` fails this way for a file it cannot read, such as a Kani form the record cannot read or a harness that Kani compiles where the record reads none, where `compare` prints an indented `FAIL` under `CHANGED`. Both fail this way for an unsupported or malformed record file.
-- **Caller contract helper ([`scripts/contract.py`](../scripts/contract.py))**: records a digest of caller expectations before an edit and checks the observations returned by a probe against those expectations. See [caller contract checks](caller-contracts.md) for the probe format and results.
+- **[`contract.py`](../scripts/contract.py)** checks [caller expectations](caller-contracts.md) against probe results.
 
 ## Find process protocols
 
