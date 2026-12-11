@@ -128,14 +128,16 @@ def _is_witness(name, theorem_names):
 class OriginalChecks:
     """Attribute errors using the original source and the two frontend analyses."""
 
-    def __init__(self, path, frozen, original):
+    def __init__(self, path, frozen, original, *, require_frozen_properties=False):
         self._path = path
         if original["errors"]:
             raise AnalysisError(f"FAIL unmutated Lean model does not elaborate: {original['errors'][0]['data']}")
         theorems = [decl for decl in original["declarations"] if decl["theorem"]]
         names = {decl["name"] for decl in theorems}
-        self.targets = {"theorem " + decl["name"] for decl in theorems
-                        if not decl["private"] and decl["name"] in frozen and not _is_witness(decl["name"], names)}
+        properties = {decl["name"] for decl in theorems if not decl["private"] and not _is_witness(decl["name"], names)}
+        if require_frozen_properties and (unfrozen := sorted(properties - frozen)):
+            raise AnalysisError(f"FAIL {path}: public properties missing from the frozen statements: {', '.join(unfrozen)}")
+        self.targets = {"theorem " + name for name in properties & frozen}
         self._theorems = {(decl["name"], decl["type"]) for decl in theorems}
         self._commands = original["commands"]
 
@@ -179,12 +181,13 @@ class OriginalChecks:
         return failed
 
 
-def prepare(model, project):
+def prepare(model, project, *, require_frozen_properties=False):
     """Elaborate the original once and return its coverage targets and a check for each mutant."""
     record = _checked_record(model, project)
     pin = record["toolchain"]
     frozen = {entry["name"] for entry in record["declarations"] if entry["kind"] == "theorem"}
-    original = OriginalChecks(model, frozen, _analyze(model, project, pin, "unmutated model"))
+    original = OriginalChecks(model, frozen, _analyze(model, project, pin, "unmutated model"),
+                              require_frozen_properties=require_frozen_properties)
 
     def check(mutation, work):
         copy = work / model.name

@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Michael Denyer
+// SPDX-License-Identifier: GPL-3.0-only
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const skill = join(root, "skills", "formal-verify");
+const script = join(skill, "scripts", "contract.py");
+const example = join(skill, "examples", "receive-window-contract");
+const run = (cwd, ...args) => spawnSync("python3", [script, ...args], { cwd, encoding: "utf8" });
+
+function fixture(t) {
+  const cwd = mkdtempSync(join(tmpdir(), "formal-contract-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  return cwd;
+}
+
+function outcome(result, status, pattern) {
+  assert.ifError(result.error);
+  assert.equal(result.status, status, result.stdout + result.stderr);
+  assert.match(result.stdout, pattern);
+  return result.stdout;
+}
+
+function record(cwd) {
+  return outcome(run(cwd, "record", "cases.json"), 0, /^RECORDED [\da-f]{64}\n$/).trim().split(" ")[1];
+}
+
+function check(cwd, digest, probeCode) {
+  return run(cwd, "check", "cases.json", digest, "--", "python3", "-c", probeCode);
+}
+
+test("the receive-window contract catches either upper-edge regression after the base moves", (t) => {
+  const cwd = fixture(t);
+  for (const file of ["cases.json", "probe.py"]) copyFileSync(join(example, file), join(cwd, file));
+  const digest = record(cwd);
+  const buggy = readFileSync(join(root, "evals", "lean-receive-window", "commits", "5-name-last-sequence-number", "window.py"), "utf8");
+  const sourcePath = join(cwd, "window.py");
+  const stamp = new Date("2026-01-01T00:00:00Z");
+  const writeWindow = (source) => {
+    writeFileSync(sourcePath, source);
+    utimesSync(sourcePath, stamp, stamp);
+  };
+  writeWindow(buggy);
+  const cached = spawnSync("python3", ["-E", "-c", "import window"], { cwd, encoding: "utf8" });
+  assert.equal(cached.status, 0, cached.stderr);
+  const probeCache = mkdtempSync(join(cwd, "pycache-"));
+  const checkWindow = (...options) => run(cwd, "check", "cases.json", digest, "--", "python3", "-B", ...options, "probe.py");
+  const freshSource = ["-X", `pycache_prefix=${probeCache}`];
+
+  const inclusive = outcome(checkWindow(...freshSource), 1, /^CONTRADICTION 3\/3 cases differed/);
+  assert.match(inclusive, /'slid_window': expected .*true, false, false.*"last": 9.*observed .*true, true, false.*"last": 10/);
+
+  // The stale .pyc still matches both the source size and timestamp after this edit.
+  const exclusiveOnly = buggy.replace("seq <= self.last()", "seq <  self.last()");
+  assert.equal(exclusiveOnly.length, buggy.length);
+  writeWindow(exclusiveOnly);
+  const stale = outcome(checkWindow("-E"), 1, /^CONTRADICTION 3\/3 cases differed/);
+  assert.equal(stale, inclusive);
+  const exclusive = outcome(checkWindow(...freshSource), 1, /^CONTRADICTION 3\/3 cases differed/);
+  assert.match(exclusive, /'slid_window': expected .*true, false, false.*"last": 9.*observed .*true, false, false.*"last": 10/);
+
+  const fixed = buggy.replace("return self.base + self.size\n", "return self.base + self.size - 1\n");
+  writeWindow(fixed);
+  outcome(checkWindow(...freshSource), 0, /^PASS 3\/3 recorded cases matched/);
+});
+
+test("a probe receives inputs only and an edited expectation cannot pass with the pre-edit digest", (t) => {
+  const cwd = fixture(t);
+  writeFileSync(join(cwd, "cases.json"), JSON.stringify({ sample: { input: { first: 1, second: 2 }, expected: 1 } }));
+  const digest = record(cwd);
+  const probe = "import json, sys; inputs = json.load(sys.stdin); assert inputs == {'sample': {'first': 1, 'second': 2}}; print('{\"sample\": 1}')";
+  outcome(check(cwd, digest, probe), 0, /^PASS 1\/1 recorded cases matched/);
+
+  writeFileSync(join(cwd, "cases.json"), JSON.stringify({ sample: { input: { first: 1, second: 2 }, expected: 2 } }));
+  const changed = check(cwd, digest, "import sys; sys.exit('probe ran after digest mismatch')");
+  outcome(changed, 2, /^INVALID contract file changed since record/);
+  assert.equal(changed.stderr, "");
+});
+
+test("missing, malformed and inconclusive checks have distinct results", (t) => {
+  const cwd = fixture(t);
+  outcome(run(cwd, "record", "cases.json"), 4, /^MISSING contract file/);
+  writeFileSync(join(cwd, "cases.json"), '{"sample": {"input": 0, "expected": 1, "expected": 2}}');
+  outcome(run(cwd, "record", "cases.json"), 2, /^INVALID .*duplicate .*'expected'/);
+  writeFileSync(join(cwd, "cases.json"), '{"sample": {"input": 0, "expected": true}}');
+  const digest = record(cwd);
+
+  outcome(check(cwd, digest, "print('{}')"), 4, /^MISSING observations for 'sample'/);
+  outcome(check(cwd, digest, "print('diagnostics go to stderr')"), 2, /^INVALID probe output/);
+  outcome(check(cwd, digest, "print('{\"typo\": true}')"), 2, /^INVALID probe returned unknown cases/);
+  outcome(check(cwd, digest, "print('{\"sample\": true}'); raise SystemExit(1)"), 3, /^INCONCLUSIVE probe exited 1/);
+  const binaryOutput = "import sys; sys.stdout.buffer.write(bytes([255]))";
+  outcome(check(cwd, digest, binaryOutput), 2, /^INVALID probe output/);
+  outcome(check(cwd, digest, `${binaryOutput}; raise SystemExit(1)`), 3, /^INCONCLUSIVE probe exited 1/);
+  outcome(check(cwd, digest, "print('{\"sample\": 1}')"), 1, /^CONTRADICTION 1\/1 cases differed/);
+});

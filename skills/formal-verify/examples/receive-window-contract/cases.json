@@ -1,0 +1,14 @@
+{
+  "fresh_window": {
+    "input": {"size": 4, "advance": 0, "sequences": [-1, 0, 1, 2, 3, 4, 5]},
+    "expected": {"delivered": [], "accepts": [false, true, true, true, true, false, false], "last": 3}
+  },
+  "slid_window": {
+    "input": {"size": 4, "advance": 6, "sequences": [4, 5, 6, 7, 8, 9, 10, 11]},
+    "expected": {"delivered": [0, 1, 2, 3, 4, 5], "accepts": [false, false, true, true, true, true, false, false], "last": 9}
+  },
+  "one_slot_slid": {
+    "input": {"size": 1, "advance": 3, "sequences": [1, 2, 3, 4, 5]},
+    "expected": {"delivered": [0, 1, 2], "accepts": [false, false, true, false, false], "last": 3}
+  }
+}
