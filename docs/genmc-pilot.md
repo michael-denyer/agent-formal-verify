@@ -30,7 +30,15 @@ timeout --verbose --signal=TERM --kill-after=1 0.001 \
 
 Both builds used GenMC v0.20.0 at commit `fab5bba7d9efaf76990227c2f59d62c11c7ea2a3`. [GenMC v0.20.0 build instructions](https://github.com/MPI-SWS/genmc/blob/v0.20.0/README.md#building-from-source)
 
-Use a new scratch directory for the checkout, build and installation. The following commands are common to the two routes.
+Use a new scratch directory for the checkout, build and installation. On Ubuntu, install the prerequisites before cloning GenMC. The `curl` package is for downloading the real-target header later.
+
+```sh
+sudo apt-get update
+sudo apt-get install --no-install-recommends ca-certificates curl git cmake ninja-build gcc-14 g++-14 libffi-dev \
+  clang-19=1:19.1.1-1ubuntu1~24.04.2 llvm-19=1:19.1.1-1ubuntu1~24.04.2 llvm-19-dev=1:19.1.1-1ubuntu1~24.04.2
+```
+
+Clone and check the source pin on either platform.
 
 ```sh
 git -c advice.detachedHead=false clone --depth 1 --branch v0.20.0 https://github.com/MPI-SWS/genmc genmc
@@ -39,12 +47,9 @@ test "$(git -C genmc rev-parse HEAD)" = fab5bba7d9efaf76990227c2f59d62c11c7ea2a3
 
 ### Ubuntu
 
-Ubuntu 24.04.5 LTS on aarch64 in a clean VMPal guest with six virtual CPUs and 8 GiB of RAM. Ubuntu packages supplied LLVM and Clang 19.1.1, GCC 14.2.0, CMake 3.28.3 and Ninja 1.11.1. Package installation after updating the index took 32.7 seconds. Configuring and building GenMC with four jobs took about 90 seconds. No source or installation patches were needed.
+Ubuntu 24.04.5 LTS on aarch64 in a clean VMPal guest with six virtual CPUs and 8 GiB of RAM. Ubuntu packages supplied LLVM and Clang 19.1.1, GCC 14.2.0, CMake 3.28.3 and Ninja 1.11.1. Installing the build prerequisites after updating the index took 32.7 seconds. Configuring and building GenMC with four jobs took about 90 seconds. No source or installation patches were needed.
 
 ```sh
-sudo apt-get update
-sudo apt-get install --no-install-recommends ca-certificates git cmake ninja-build gcc-14 g++-14 libffi-dev \
-  clang-19=1:19.1.1-1ubuntu1~24.04.2 llvm-19=1:19.1.1-1ubuntu1~24.04.2 llvm-19-dev=1:19.1.1-1ubuntu1~24.04.2
 cmake -S genmc -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
   -DCMAKE_PREFIX_PATH=/usr/lib/llvm-19 -DCMAKE_INSTALL_PREFIX="$PWD/install"
