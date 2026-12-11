@@ -105,7 +105,7 @@ TLC explores thread interleavings for the model sizes in the check matrix. Lean 
 
 In a repository that already has models, the agent starts by reading changes to the code each model covers, following renames and moves. It starts from the model's `Source read at` commit if that commit is an ancestor of the current revision. Otherwise it uses the last commit that touched the model files, or compares the model with the source in full if neither commit is available. It updates stale models and proposes retirement only after finding the commit that deleted the covered code. The report gives each model's status alongside its verdict.
 
-A helper that cannot run a tool prints `UNAVAILABLE` and exits 3. Report that target as "not checked" with the remedy, never as a pass or a model failure. Failed checks exit 1 and usage errors exit 2.
+A helper that cannot run a tool prints `UNAVAILABLE` and exits 3. Report that target as "not checked" with the remedy, never as a pass or a model failure. Failed checks exit 1 and usage errors exit 2. The history checker, `trace-check.py`, also exits 4 when it cannot reach a verdict for another reason, such as a timeout.
 
 **Checking the properties.** Before editing an existing model, the agent records its specification. After modelling, it reruns the checkers and mutations itself, compares the recorded guarantees, and reads the diff for changes the record cannot see, such as a removed Rust assertion. It reverts unsupported changes. A caller, test or checked witness can justify correcting a specification even when production code is unchanged. The agent records the evidence and the old and new guarantees.
 

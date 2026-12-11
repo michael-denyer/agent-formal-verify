@@ -29,4 +29,6 @@ python3 <skill-dir>/scripts/trace-check.py /path/to/History.tla 4 Items=2
 - `MISMATCH` means the search exhausted the reachable states of the adapter for a valid history with no witness. If the checker locates a first incompatible operation, map its position back to the invocation ID and the source event. If a prefix check was inconclusive, give the reported range. Inspect capture integrity, the mapping and the model before attributing a defect to the code.
 - `INCONCLUSIVE` means the checker could not establish conformance. Include its diagnostic, for example a timeout, unavailable engine, adapter error, or a failure to reach an initial state. Invalid capture or ambiguous ordering likewise gives no conformance verdict.
 
+The helper exits 0 on `MATCH`, 1 on `MISMATCH` and 2 on a usage error. An `INCONCLUSIVE` result exits 3, with an `UNAVAILABLE` line, when the engine cannot run, and 4 for any other reason.
+
 Report the verdict, operation count, engine and version, implementation and model revisions, run bounds and mapping. Include the ordinary model-check result as its own entry using the [evidence meanings](evidence.md).
