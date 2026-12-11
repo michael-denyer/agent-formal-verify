@@ -6,8 +6,9 @@
 The target owns capture validation, observation data and the adapter. Place its
 TLA+ modules beside the adapter. The adapter exports Spec and TraceConsumed,
 binds TraceLength, and consumes at most TraceLength events from the same history.
-The cutoff must leave earlier transitions intact. Pass the length of the full
-history after validation.
+The cutoff must leave initial states and earlier transitions intact. At
+TraceLength = 0, TraceConsumed must hold in an initial state. Pass the length
+of the full history after validation.
 """
 import argparse
 import shutil
@@ -50,7 +51,7 @@ def diagnostic(result):
     print(result.detail, *result.lines, sep="\n")
 
 
-def first_incompatible(check, count):
+def report_rejection(check, count, label):
     # An exhaustive rejection of the full history is already known. A witness
     # for an earlier prefix makes every shorter prefix reachable too.
     possible, rejected = 0, count
@@ -71,6 +72,18 @@ def first_incompatible(check, count):
             print(f"Prefix {prefix} could not be checked.")
             diagnostic(result)
             break
+    if possible == 0:
+        # No successful nonempty prefix has established that the model can start.
+        empty = check(0)
+        if empty.outcome is not tlc.Outcome.WITNESS:
+            print(f"INCONCLUSIVE {label}")
+            if empty.outcome is tlc.Outcome.UNREACHED:
+                print("The adapter has no model witness for the empty prefix.")
+            else:
+                print("Could not check the empty prefix.")
+                diagnostic(empty)
+            return
+    print(f"MISMATCH {label}")
     if rejected - possible == 1:
         print(f"First incompatible operation: {rejected}")
     else:
@@ -104,8 +117,7 @@ def main():
                 print(f"MATCH {label} ({result.detail})")
                 return 0
             if result.outcome is tlc.Outcome.UNREACHED:
-                print(f"MISMATCH {label}")
-                first_incompatible(check, count)
+                report_rejection(check, count, label)
                 return 1
             print(f"INCONCLUSIVE {label}")
             diagnostic(result)

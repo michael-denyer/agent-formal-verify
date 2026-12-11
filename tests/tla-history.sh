@@ -115,3 +115,26 @@ TLA
 rejected python3 "$checker" "$work/Branches.tla" 2 | tee "$work/branches.out"
 grep -q '^MISMATCH Branches operations=2$' "$work/branches.out"
 grep -q '^First incompatible operation: 2$' "$work/branches.out"
+
+# The first event can be rejected only if the model admits the empty prefix.
+cat > "$work/InitialState.tla" <<'TLA'
+---- MODULE InitialState ----
+EXTENDS Naturals
+CONSTANTS InitEnabled, Observed, TraceLength
+VARIABLE cursor
+Init == cursor \in (IF InitEnabled THEN {0} ELSE {})
+Next == /\ cursor < TraceLength
+        /\ Observed = 1
+        /\ cursor' = cursor + 1
+Spec == Init /\ [][Next]_cursor
+TraceConsumed == cursor = TraceLength
+====
+TLA
+rejected python3 "$checker" "$work/InitialState.tla" 1 InitEnabled=FALSE Observed=2 | tee "$work/no-initial.out"
+grep -q '^INCONCLUSIVE InitialState operations=1$' "$work/no-initial.out"
+grep -q '^The adapter has no model witness for the empty prefix\.$' "$work/no-initial.out"
+if grep -Eq '^(MISMATCH|First incompatible operation)' "$work/no-initial.out"; then exit 1; fi
+
+rejected python3 "$checker" "$work/InitialState.tla" 1 InitEnabled=TRUE Observed=2 | tee "$work/first-event.out"
+grep -q '^MISMATCH InitialState operations=1$' "$work/first-event.out"
+grep -q '^First incompatible operation: 1$' "$work/first-event.out"
