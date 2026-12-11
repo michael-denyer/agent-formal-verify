@@ -39,8 +39,8 @@ grep -q '^PASS .* kernel replay passed, 2 witnesses checked, 0 absent, 0 unavail
 grep -q 'VECTORS 9 hand-picked, 1000 generated$' "$work/vectors.out"
 # The generated vectors print from the built model, apart from the check. A pinned first line and a line at the
 # top of u16 show that the draws are seeded and reach the full width.
-printf 'import Model.BoundedQueue\ndef main : IO Unit := BoundedQueue.printVectors BoundedQueue.generated\n' |
-  elan run "$(cat "$work/lean/lean-toolchain")" lake --dir "$work/lean" env lean --stdin --run > "$work/generated.out"
+printf 'import Model.BoundedQueue\ndef main : IO Unit := BoundedQueue.printVectors BoundedQueue.generated\n' > "$work/PrintVectors.lean"
+elan run "$(cat "$work/lean/lean-toolchain")" lake --dir "$work/lean" env lean --run "$work/PrintVectors.lean" > "$work/generated.out"
 [ "$(sed -n '$=' "$work/generated.out")" = 1000 ]
 [ "$(grep -c '^VECTOR w=[0-9]* input=[0-9]*,[0-9]* claim=[^ ]* consume=[^ ]*$' "$work/generated.out")" = 1000 ]
 [ "$(sed -n 1p "$work/generated.out")" = 'VECTOR w=1524 input=492,8938 claim=some(493,8938) consume=none' ]
@@ -54,8 +54,8 @@ cp "$fixture/Model/InFlight.lean" "$work/in-flight/Model/"
 bash "$scripts/lean-check.sh" "$work/in-flight" | tee "$work/in-flight.out"
 grep -q 'VECTORS 7 hand-picked, 1000 generated$' "$work/in-flight.out"
 for set in vectors generated; do
-  printf 'import Model.InFlight\ndef main : IO Unit := InFlight.printVectors InFlight.%s\n' "$set" |
-    elan run "$(cat "$work/in-flight/lean-toolchain")" lake --dir "$work/in-flight" env lean --stdin --run > "$work/$set.vectors"
+  printf 'import Model.InFlight\ndef main : IO Unit := InFlight.printVectors InFlight.%s\n' "$set" > "$work/PrintInFlight.lean"
+  elan run "$(cat "$work/in-flight/lean-toolchain")" lake --dir "$work/in-flight" env lean --run "$work/PrintInFlight.lean" > "$work/$set.vectors"
 done
 compare_in_flight() {
   VECTORS="$work/$1.vectors" python3 -B -m unittest discover -s "$fixture" -p test_in_flight.py 2>&1
