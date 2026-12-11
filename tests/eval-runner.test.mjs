@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, removeFixtures, root } from "./helpers.mjs";
@@ -55,12 +55,44 @@ function fakeRoot() {
   // leaves the file growing.
   for (const [name, canned] of [["opencode", "opencode.jsonl"], ["pi", "pi.jsonl"]]) {
     const body = `case "$*" in *HANG*) while :; do echo tick >> ticks.txt; sleep 0.1; done & echo $! > child.pid; wait;; esac
+case "$*" in
+  *stub/exit*) echo "agent failed" >&2; exit 7;;
+  *stub/empty*) echo "no events"; exit 0;;
+esac
 python3 -I -c 'import os; print(os.path.samestat(os.fstat(0), os.stat(os.devnull)))' > stdin-is-devnull.txt
 printf '%s\\n' "$@" > argv.txt
 env | grep -E '^(HOME|XDG_|OPENCODE_)' | sort > env.txt
 compgen -e | sort > env-names.txt
 echo beta > notes.txt
-cat ${join(harnessFixtures, canned)}
+case "$*" in
+  *stub/flaky*)
+    if [ -f "${join(dir, "first-repeat")}" ]; then echo alpha > notes.txt; else touch "${join(dir, "first-repeat")}"; fi
+    ;;
+  *stub/pi-recover*)
+    echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error"}}'
+    echo '{"type":"auto_retry_start"}'
+    ;;
+esac
+cat "${join(harnessFixtures, canned)}"
+case "$*" in
+  *stub/error-event*) echo '{"type":"error","error":{"name":"ProviderError"}}';;
+  *stub/opencode-length*) echo '{"type":"step_finish","part":{"type":"step-finish","reason":"length"}}';;
+  *stub/opencode-tool-*)
+    echo '{"type":"step_finish","part":{"type":"step-finish","reason":"tool-calls"}}'
+    if [[ "$*" == *stub/opencode-tool-start* ]]; then echo '{"type":"step_start"}'; fi
+    ;;
+  *stub/pi-recover*)
+    echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"The setup skill prepares tools."}]}}'
+    echo '{"type":"auto_retry_end","success":true}'
+    ;;
+  *stub/pi-error*) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error"}}';;
+  *stub/pi-aborted*) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}}';;
+  *stub/pi-length*) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}';;
+  *stub/pi-tool-*)
+    echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}'
+    if [[ "$*" == *stub/pi-tool-start* ]]; then echo '{"type":"message_start","message":{"role":"assistant"}}'; fi
+    ;;
+esac
 `;
     const path = join(dir, "bin", name);
     writeFileSync(path, "#!/bin/bash\n" + body);
@@ -69,8 +101,8 @@ cat ${join(harnessFixtures, canned)}
   return dir;
 }
 
-function runner(dir, args, extra = {}) {
-  return python([join(lib, "run.py"), "--root", join(dir, "repo"), "--real-home", join(dir, "real"), "--out", join(dir, "out"), ...args], {
+function runner(dir, args, extra = {}, script = "run.py") {
+  return python([join(lib, script), "--root", join(dir, "repo"), "--real-home", join(dir, "real"), "--out", join(dir, "out"), ...args], {
     env: { ...process.env, ...extra, PATH: `${join(dir, "bin")}:${process.env.PATH}` }, timeout: 60000,
   });
 }
@@ -107,6 +139,63 @@ test("run.py runs a case on OpenCode with a staged home, a plugin copy and no st
   assert.deepEqual(config, { plugin: [`file://${join(run, "home/plugin")}`], permission: { question: "deny", subagent: "deny", execute: "deny" } });
   assert.equal(JSON.parse(readFileSync(join(run, "grades.json"), "utf8")).harness, "opencode");
   assert.ok(existsSync(join(run, "events.jsonl")) && existsSync(join(run, "stderr.txt")));
+});
+
+test("run.py, grade.py and compare.py combine an evidence-first retry with workspace probes", () => {
+  const dir = fakeRoot();
+  const caseDir = join(dir, "repo/evals/fake");
+  const checksPath = join(caseDir, "checks.json");
+  const checks = JSON.parse(readFileSync(checksPath, "utf8"));
+  checks.push({ name: "probed", kind: "probe", probe: "receive-window" });
+  writeFileSync(checksPath, JSON.stringify(checks));
+  const windowSource = readFileSync(join(root, "evals/lean-receive-window/commits/5-name-last-sequence-number/window.py"), "utf8");
+  const fixedWindow = windowSource.replace("return self.base + self.size", "return self.base + self.size - 1");
+  appendFileSync(join(caseDir, "scaffold.sh"), "cat > window.py <<'PY'\n" + fixedWindow + "\nPY\n");
+  const judge = join(dir, "judge.py");
+  writeFileSync(judge, `import sys
+prompt = sys.stdin.read()
+assert "Grade only the supplied work against the criterion" in prompt
+assert "Criterion\\nx\\n\\nWork (reply)\\nThe setup skill prepares" in prompt
+if sys.argv[1] == "220":
+    print("Checklist cut off before the verdict.")
+else:
+    assert sys.argv[1] == "600"
+    print("The setup skill was loaded.\\nVERDICT PASS")
+`);
+  const gradingOptions = ["--probe-workspace", "--judge-protocol", "evidence-first",
+    "--judge", `python3 -I ${judge} 220`, "--judge-retry", `python3 -I ${judge} 600`];
+  const done = runner(dir, ["--harness", "opencode", "--model", "prov/m", "--case", "fake", ...gradingOptions]);
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /^PASS judged$/m);
+  assert.match(done.stdout, /^PASS probed$/m);
+  const run = runDir(done);
+  const saved = JSON.parse(readFileSync(join(run, "grades.json"), "utf8"));
+  assert.deepEqual(saved.checks.find(({ name }) => name === "judged"),
+    { name: "judged", status: "PASS", reason: "The setup skill was loaded." });
+
+  const archived = join(dir, "archived-grades.json");
+  const replay = python([join(lib, "grade.py"), caseDir, "opencode", join(run, "events.jsonl"),
+    "--workspace", join(run, "home/cwd"), "--json", archived, ...gradingOptions]);
+  assert.equal(replay.status, 0, replay.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(archived, "utf8")), saved);
+
+  const compared = compare(dir, ["--model", "prov/m", "--case", "fake", ...gradingOptions]);
+  assert.equal(compared.status, 0, compared.stderr);
+  const report = comparison(dir);
+  assert.equal(report.judge_protocol, "evidence-first");
+  assert.equal(report.probe_workspace, true);
+  assert.deepEqual(report.runs[0].score, { passed: 4, failed: 0, skipped: 0 });
+  assert.equal(report.summary[0].all_pass_runs, 1);
+  assert.deepEqual(JSON.parse(readFileSync(report.runs[0].grades, "utf8")), saved);
+});
+
+test("run.py rejects partial judge configuration before starting the agent", () => {
+  const dir = fakeRoot();
+  const done = runner(dir, ["--harness", "opencode", "--model", "prov/m", "--case", "fake",
+    "--judge-protocol", "evidence-first", "--judge", "fake"]);
+  assert.equal(done.status, 2);
+  assert.match(done.stderr, /evidence-first requires --judge and --judge-retry/);
+  assert.ok(!existsSync(join(dir, "out")));
 });
 
 test("run.py runs a case on Pi with the real agent dir and the two skills", () => {
@@ -182,4 +271,147 @@ test("run.py runs every case --runs times, each in its own directory", () => {
   const done = runner(dir, ["--harness", "opencode", "--model", "prov/m", "--case", "fake", "--runs", "2"]);
   assert.equal(done.status, 0, done.stderr);
   assert.equal(new Set(done.stdout.match(/^RUN .+$/gm)).size, 2);
+});
+
+function compare(dir, args) {
+  return runner(dir, ["--harness", "opencode", ...args], {}, "compare.py");
+}
+const comparison = (dir) => JSON.parse(readFileSync(join(dir, "out/comparison.json"), "utf8"));
+
+test("compare.py reports exact repeat membership, score spread, skips and the skill verdict", () => {
+  const dir = fakeRoot();
+  const done = compare(dir, ["--model", "stub/steady", "--model", "stub/flaky", "--case", "fake", "--runs", "2"]);
+  assert.equal(done.status, 0, done.stderr);
+  const report = comparison(dir);
+  assert.deepEqual(report.models, ["stub/steady", "stub/flaky"]);
+  assert.deepEqual(report.cases, ["fake"]);
+  assert.equal(report.repeats, 2);
+  assert.deepEqual(report.runs.map((r) => [r.model, r.case, r.repeat, r.score]), [
+    ["stub/steady", "fake", 1, { passed: 2, failed: 0, skipped: 1 }],
+    ["stub/steady", "fake", 2, { passed: 2, failed: 0, skipped: 1 }],
+    ["stub/flaky", "fake", 1, { passed: 2, failed: 0, skipped: 1 }],
+    ["stub/flaky", "fake", 2, { passed: 1, failed: 1, skipped: 1 }],
+  ]);
+  assert.equal(new Set(report.runs.map((r) => r.run_dir)).size, 4);
+  for (const run of report.runs) {
+    assert.equal(run.criteria_total, 3);
+    assert.equal(run.status, "completed");
+    assert.deepEqual(run.skill_checks, [{ name: "loaded-setup", skill: "setup", status: "PASS" }]);
+    assert.equal(run.workspace, join(run.run_dir, "home/cwd"));
+    for (const artifact of [run.events, run.stderr, run.scaffold_log, run.grades]) assert.ok(existsSync(artifact));
+  }
+  assert.deepEqual(report.summary.map((s) => [
+    s.model, s.score_min, s.score_max, s.passed_criteria, s.scored_criteria_total, s.skipped_criteria, s.all_pass_runs,
+  ]), [
+    ["stub/steady", 2, 2, 4, 6, 2, 0], ["stub/flaky", 1, 2, 3, 6, 2, 0],
+  ]);
+  assert.match(done.stdout, /stub\/flaky \| fake: 3\/6 substantive checks passed, 2 substantive skips across all attempts.*score range 1–2\/3/);
+  const original = readFileSync(join(dir, "out/comparison.json"), "utf8");
+  assert.equal(compare(dir, ["--model", "stub/steady", "--case", "fake"]).status, 2);
+  assert.equal(readFileSync(join(dir, "out/comparison.json"), "utf8"), original);
+});
+
+test("compare.py retains failed and unscored attempts, including an OpenCode error on exit zero", () => {
+  const dir = fakeRoot();
+  const done = compare(dir, ["--model", "stub/error-event", "--model", "stub/exit", "--model", "stub/empty",
+    "--model", "stub/opencode-length", "--case", "fake"]);
+  assert.equal(done.status, 1, done.stderr);
+  const { runs, summary } = comparison(dir);
+  assert.deepEqual(runs.map((r) => [r.status, r.score]), [["failed", null], ["failed", null], ["unscored", null], ["unscored", null]]);
+  assert.match(runs[0].problem, /OpenCode reported an error event/);
+  assert.match(readFileSync(runs[0].events, "utf8"), /ProviderError/);
+  assert.equal(runs[0].skill_checks[0].status, "PASS");
+  assert.match(runs[1].problem, /exited with status 7/);
+  assert.match(runs[2].problem, /no finished model request/);
+  assert.match(runs[3].problem, /OpenCode truncated the final model response/);
+  assert.ok(runs.every((r) => existsSync(r.grades)));
+  assert.deepEqual(summary.map((s) => [s.scored_runs, s.failed_runs, s.unscored_runs, s.score_min]), [
+    [0, 1, 0, null], [0, 1, 0, null], [0, 0, 1, null], [0, 0, 1, null],
+  ]);
+});
+
+test("compare.py uses Pi's final assistant stop reason after possible retries", () => {
+  const dir = fakeRoot();
+  const done = compare(dir, ["--harness", "pi", "--case", "fake", "--model", "stub/pi-recover",
+    "--model", "stub/pi-error", "--model", "stub/pi-aborted", "--model", "stub/pi-length"]);
+  assert.equal(done.status, 1, done.stderr);
+  const { runs } = comparison(dir);
+  assert.deepEqual(runs.map((r) => [r.status, r.score]), [
+    ["completed", { passed: 2, failed: 0, skipped: 1 }], ["failed", null], ["failed", null], ["unscored", null],
+  ]);
+  assert.match(runs[1].problem, /final stop reason of error/);
+  assert.match(runs[2].problem, /final stop reason of aborted/);
+  assert.match(runs[3].problem, /Pi truncated the final model response/);
+});
+
+test("compare.py leaves pending tool continuations unscored on both harnesses", () => {
+  for (const harness of ["opencode", "pi"]) {
+    const dir = fakeRoot();
+    const done = compare(dir, ["--harness", harness, "--case", "fake",
+      "--model", `stub/${harness}-tool-end`, "--model", `stub/${harness}-tool-start`]);
+    assert.equal(done.status, 1, done.stderr);
+    const { runs } = comparison(dir);
+    assert.deepEqual(runs.map((r) => [r.status, r.score]), [["unscored", null], ["unscored", null]]);
+    assert.match(runs[0].problem, /did not finish the model response after a tool call/);
+    assert.match(runs[1].problem, /ended with an unfinished model request/);
+  }
+});
+
+test("compare.py records scaffold failure, timeout and a completed run with all substantive checks skipped", () => {
+  const dir = fakeRoot();
+  const unavailable = join(dir, "repo/evals/fake/checks.json");
+  writeFileSync(unavailable, JSON.stringify([{ name: "judged", kind: "judge", criteria: "x", focus: "reply" }]));
+  const broken = join(dir, "repo/evals/broken");
+  mkdirSync(broken);
+  writeFileSync(join(broken, "case.yaml"), fakeCase("Do the work.", 60));
+  writeFileSync(join(broken, "scaffold.sh"), "exit 8\n");
+  writeFileSync(join(broken, "checks.json"), readFileSync(unavailable));
+  const done = compare(dir, ["--model", "stub/steady", "--case", "fake", "--case", "slow", "--case", "broken"]);
+  assert.equal(done.status, 1, done.stderr);
+  const { runs, summary } = comparison(dir);
+  assert.deepEqual(runs.map((r) => [r.case, r.status, r.score]), [
+    ["fake", "unscored", null], ["slow", "timeout", null], ["broken", "failed", null],
+  ]);
+  assert.equal(runs[0].checks_skipped, 1);
+  assert.equal(summary[0].skipped_criteria, 1);
+  assert.match(done.stdout, /stub\/steady \| fake: 0\/0 substantive checks passed, 1 substantive skips across all attempts/);
+  assert.equal(runs[1].problem, "timed out after 1 seconds");
+  assert.match(runs[2].problem, /scaffold.sh exited with status 8/);
+  assert.equal(runs[2].grades, null);
+  assert.equal(runs[2].events, null);
+  assert.ok(existsSync(runs[2].scaffold_log));
+  assert.deepEqual(summary.map((s) => [s.failed_runs, s.timed_out_runs, s.unscored_runs]), [[0, 0, 1], [0, 1, 0], [1, 0, 0]]);
+});
+
+test("compare.py uses an explicit local provider and leaves other model configs alone", () => {
+  const dir = fakeRoot();
+  const done = compare(dir, ["--model", "stub/steady", "--local-qwen", "--case", "fake"]);
+  assert.equal(done.status, 0, done.stderr);
+  const { models, runs, local_qwen_url } = comparison(dir);
+  const modelId = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M";
+  assert.deepEqual(models, ["stub/steady", `splash/${modelId}`]);
+  assert.equal(local_qwen_url, "http://127.0.0.1:8000/v1");
+  const [remote, local] = runs.map((r) => readFileSync(join(r.workspace, "env.txt"), "utf8"));
+  assert.match(remote, new RegExp(`^XDG_DATA_HOME=${join(dir, "real/.local/share")}$`, "m"));
+  assert.match(local, new RegExp(`^XDG_DATA_HOME=${join(runs[1].run_dir, "home/.local/share")}$`, "m"));
+  assert.match(local, new RegExp(`^XDG_STATE_HOME=${join(runs[1].run_dir, "home/.local/state")}$`, "m"));
+  const [remoteConfig, localConfig] = [remote, local].map((env) => JSON.parse(env.match(/^OPENCODE_CONFIG_CONTENT=(.*)$/m)[1]));
+  assert.ok(!("provider" in remoteConfig));
+  assert.deepEqual(localConfig.permission, remoteConfig.permission);
+  assert.deepEqual(localConfig.provider, { splash: {
+    name: "Local Qwen 4", npm: "@ai-sdk/openai-compatible", options: { baseURL: local_qwen_url },
+    models: { [modelId]: { name: "Qwen 4", limit: { context: 131072, output: 8192 }, tool_call: true } },
+  } });
+  assert.deepEqual(readFileSync(join(runs[1].workspace, "argv.txt"), "utf8").split("\n").slice(5, 7), ["--model", `splash/${modelId}`]);
+});
+
+test("compare.py validates the selection before starting a run", () => {
+  const dir = fakeRoot();
+  for (const args of [
+    [], ["--model", "stub/steady", "--case", "unknown"], ["--model", "stub/steady", "--runs", "0"],
+    ["--harness", "pi", "--local-qwen"], ["--model", "stub/steady", "--judge-protocol", "evidence-first"],
+  ]) {
+    assert.equal(compare(dir, args).status, 2);
+  }
+  assert.ok(!existsSync(join(dir, "out")));
 });

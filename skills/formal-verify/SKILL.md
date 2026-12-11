@@ -101,13 +101,13 @@ When the user chose the review, spawn one reviewer per model once these checks p
 
 ## 4. Read the counter-example back into the code
 
-For a closed Lean proof, compare the model's printed differential vectors with the production function in the repository's native test framework. Report the agreement count and integer widths. Claim that the proof describes the code only after this comparison agrees, or state beside the verdict that the vectors were not run.
+For a closed Lean proof, compare the model's hand-picked and generated differential vectors with the production function in the repository's native test framework. Report the agreement count of each and the integer widths. Claim that the proof describes the code only after this comparison agrees, or state beside the verdict that the vectors were not run.
 
 For each violation, read the [counter-example steps](references/counter-examples.md) in full and follow them in order: map the trace to the code, check reachability, reproduce, then fix or report. Change code only when the user asked for fixes. Do not reword the property to pass, prove its negation or add runs that expect failure.
 
-After the last code or model edit, rerun the same caller contract cases against the current implementation using the pre-edit digest. Investigate any contradiction before reporting the caller guarantee as preserved. Report invalid, missing or inconclusive checks with the reason and the remaining gap.
-
 ## 5. Keep the proof, and record each result once
+
+After the last relevant edit, run [the completion check](references/completion.md). Pass the recorded caller contract or give a reason with `--no-contract`. Require `COMPLETE` to report a target complete. For incomplete targets, name missing, failed or unavailable evidence and report the checks that ran. Keep step 3's project and crate checks.
 
 Add CI only when the user asked for it or the repository already runs models in CI. Otherwise give the commands in the reply. The CI section of [tool setup](references/setup.md) describes how a CI job obtains the helpers, which are not in the target repository, and prepares the tools in a separate setup step. CI runs the matrix runner on each matrix file, the Lean checker on the project, the Rust checker on each crate and the mutation runner on each mutations file.
 
@@ -134,7 +134,7 @@ A passing TLA+ or Lean model establishes its stated properties under its assumpt
 
 Write the reply, and any pull request or document, for a reader who knows the code and has used none of these tools.
 
-1. Start with what was found, in the code's terms. For each bug, say what goes wrong for a caller or user, the code events in order with `file:line`, whether the shipped settings can reach it, how to reproduce it, and the fix, with a PR link when one was opened, or the proposed fix with the verdict of its check on a temporary copy.
+1. Start with what was found, in the code's terms. For each bug, say what goes wrong for a caller or user, the code events in order with `file:line`, whether the shipped settings can reach it, how to reproduce it, and the fix, with a PR link when one was opened, or the proposed fix with the verdicts of its checks on a temporary copy. Say whether the fix changes results outside the counter-example.
 2. Give a table with one row per target: what was checked, as a sentence about the code, and the verdict. Label each counter-example `reproduced`, `reachable at shipped settings`, or `model-only`. State each property as what it guarantees, such as "the bar never shows 100% before the work finishes". Add the model's name for it in backticks only so the reader can find it. For a model from an earlier run, add whether it was unchanged or updated, or is proposed for retirement, with its sync commit and the commits read for it. For each model, say whether its properties were reviewed, how many of the reviewer's mutations were detected and missed, and the reviewer's open questions.
 3. Read [evidence meanings](references/evidence.md) and state the matching meaning where each kind of evidence first appears.
 4. Give a term of any tool its meaning beside it: an invariant is always true, a liveness property says something eventually happens, fairness assumes a thread that can run does run, an axiom is taken without proof, and `sorry` marks an unfinished proof.

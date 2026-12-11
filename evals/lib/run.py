@@ -3,12 +3,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Run the end-to-end cases on OpenCode or Pi and grade each run with the harness-neutral checks.
 
-    python3 -I evals/lib/run.py --harness opencode|pi --model <provider/model> [--case NAME]... [--runs N]
-        [--out DIR] [--judge CMD]
+    python3 -I evals/lib/run.py --harness opencode|pi (--model <provider/model> | --local-qwen)
+        [--case NAME]... [--runs N]
+        [--out DIR] [--probe-workspace] [--judge CMD [--judge-protocol evidence-first --judge-retry CMD]]
 
 Each run gets its own directory with home/ (the run's HOME), home/cwd (the workspace) and home/plugin (a copy of
 what the npm package ships), so the agent never sees evals/ or a case's files.
 """
+from __future__ import annotations
+
 import argparse
 import json
 import os
@@ -19,12 +22,16 @@ import signal
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path
+from typing import Literal
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grade
+import judging
+import transcript
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 SCAFFOLD_TIMEOUT_SECONDS = 1800
@@ -32,6 +39,17 @@ HARNESSES = ("opencode", "pi")
 # OpenCode's permission actions for its subagent and question tools, confirmed with `opencode debug agents`, and for
 # execute, whose code can create automations that outlive the run. Denying execute takes it out of the agent's tools.
 OPENCODE_DENIED = {"question": "deny", "subagent": "deny", "execute": "deny"}
+LOCAL_QWEN_ID = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+LOCAL_QWEN_MODEL = f"splash/{LOCAL_QWEN_ID}"
+LOCAL_QWEN_URL = "http://127.0.0.1:8000/v1"
+
+
+@dataclass(frozen=True)
+class CaseResult:
+    directory: Path
+    status: Literal["completed", "failed", "timeout", "unscored"]
+    problem: str | None = None
+    grades: dict | None = None
 
 
 def execution_block(yaml_text):
@@ -131,14 +149,27 @@ def opencode_command(model, prompt):
     return ["opencode", "run", "--standalone", "--format", "json", "--auto", "--model", model, prompt]
 
 
-def opencode_env(env, home, plugin, real):
+def opencode_env(env, home, plugin, real, *, local_qwen=False):
+    config = {"plugin": [f"file://{plugin}"], "permission": OPENCODE_DENIED}
+    data_home = home if local_qwen else Path(real)
+    if local_qwen:
+        config["provider"] = {
+            "splash": {
+                "npm": "@ai-sdk/openai-compatible",
+                "name": "Local Qwen 4",
+                "options": {"baseURL": LOCAL_QWEN_URL},
+                "models": {
+                    LOCAL_QWEN_ID: {"name": "Qwen 4", "limit": {"context": 131072, "output": 8192}, "tool_call": True},
+                },
+            },
+        }
     env.update({
         "XDG_CONFIG_HOME": str(home / ".config"),
-        "XDG_DATA_HOME": str(Path(real) / ".local/share"),
+        "XDG_DATA_HOME": str(data_home / ".local/share"),
         "XDG_CACHE_HOME": str(Path(real) / ".cache"),
-        "XDG_STATE_HOME": str(Path(real) / ".local/state"),
+        "XDG_STATE_HOME": str(data_home / ".local/state"),
         "OPENCODE_DISABLE_CLAUDE_CODE": "1",
-        "OPENCODE_CONFIG_CONTENT": json.dumps({"plugin": [f"file://{plugin}"], "permission": OPENCODE_DENIED}),
+        "OPENCODE_CONFIG_CONTENT": json.dumps(config),
     })
     return env
 
@@ -157,52 +188,115 @@ def pi_command(model, prompt, plugin, real):
 
 
 def launch(command, env, workspace, events, stderr, timeout):
-    """Run the agent with no stdin and a hard timeout. Return a problem description, or None when it exited normally."""
+    """Run the agent with no stdin and a hard timeout. Return (status, problem)."""
     with open(events, "wb") as out, open(stderr, "wb") as err:
         try:
             process = subprocess.Popen(command, cwd=workspace, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                        start_new_session=True)
         except OSError as error:
-            return f"could not start {command[0]}: {error}"
+            return "failed", f"could not start {command[0]}: {error}"
         try:
             process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
-            return f"timed out after {timeout} seconds"
-    return None if process.returncode == 0 else f"exited with status {process.returncode}"
+            return "timeout", f"timed out after {timeout} seconds"
+    if process.returncode != 0:
+        return "failed", f"exited with status {process.returncode}"
+    return "completed", None
 
 
-def run_case(root, name, harness, model, out_dir, judge, real):
-    """Run one case once. Return (run directory, problem or None)."""
-    case_dir = root / "evals" / name
+def stream_status(harness, lines):
+    """Recognize harness errors and missing or truncated final model requests."""
+    finished = False
+    pending = False
+    finish_reason = None
+    for event in transcript.events(lines):
+        kind = event.get("type")
+        if harness == "opencode":
+            if kind == "error":
+                return "failed", "OpenCode reported an error event"
+            if kind == "step_start":
+                pending = True
+            elif kind == "step_finish":
+                part = event.get("part")
+                finish_reason = part.get("reason") if isinstance(part, dict) else None
+                finished = True
+                pending = False
+        elif kind in ("message_start", "message_end"):
+            message = event.get("message")
+            if isinstance(message, dict) and message.get("role") == "assistant":
+                pending = kind == "message_start"
+                if not pending:
+                    finish_reason = message.get("stopReason")
+                    finished = True
+    if pending:
+        return "unscored", "event stream ended with an unfinished model request"
+    if not finished:
+        return "unscored", "event stream contains no finished model request"
+    display_name = "OpenCode" if harness == "opencode" else "Pi"
+    if finish_reason in ("error", "aborted"):
+        return "failed", f"{display_name} reported a final stop reason of {finish_reason}"
+    if finish_reason == "length":
+        return "unscored", f"{display_name} truncated the final model response at its output limit"
+    if finish_reason in ("tool-calls", "toolUse"):
+        return "unscored", f"{display_name} did not finish the model response after a tool call"
+    return "completed", None
+
+
+def prepare_case(root, case_dir, run_dir):
     yaml_text = (case_dir / "case.yaml").read_text(encoding="utf8")
     prompt, timeout = case_prompt(yaml_text).rstrip("\n"), case_timeout(yaml_text)
-    run_dir = Path(tempfile.mkdtemp(prefix=f"{name}-{harness}-", dir=out_dir))
     home, workspace, plugin = run_dir / "home", run_dir / "home/cwd", run_dir / "home/plugin"
     workspace.mkdir(parents=True)
     (home / ".local/bin").mkdir(parents=True)
     copy_package(root, plugin)
-    env = agent_env(home)
-    with open(run_dir / "scaffold.log", "wb") as log:
-        try:
-            scaffold = subprocess.run(["bash", str(case_dir / "scaffold.sh")], check=False, cwd=workspace, env=env, stdin=subprocess.DEVNULL,
-                                      stdout=log, stderr=subprocess.STDOUT, timeout=SCAFFOLD_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            return run_dir, f"scaffold.sh timed out; see {run_dir / 'scaffold.log'}"
+    return prompt, timeout, home, workspace, plugin, agent_env(home)
+
+
+def run_case(root, name, harness, model, out_dir, judge, real, *, probe_workspace=False, local_qwen=False):
+    """Run and grade one case, preserving the directory and any partial grades when it fails."""
+    case_dir = root / "evals" / name
+    run_dir = Path(tempfile.mkdtemp(prefix=f"{name}-{harness}-", dir=out_dir))
+    scaffold_log = run_dir / "scaffold.log"
+    try:
+        prompt, timeout, home, workspace, plugin, env = prepare_case(root, case_dir, run_dir)
+        with open(scaffold_log, "wb") as log:
+            scaffold = subprocess.run(["bash", str(case_dir / "scaffold.sh")], check=False, cwd=workspace, env=env,
+                                      stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                      timeout=SCAFFOLD_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return CaseResult(run_dir, "timeout", f"scaffold.sh timed out; see {scaffold_log}")
+    except (OSError, ValueError) as error:
+        return CaseResult(run_dir, "failed", f"could not prepare case: {error}")
     if scaffold.returncode != 0:
-        return run_dir, f"scaffold.sh exited with status {scaffold.returncode}; see {run_dir / 'scaffold.log'}"
+        return CaseResult(run_dir, "failed", f"scaffold.sh exited with status {scaffold.returncode}; see {scaffold_log}")
     if harness == "opencode":
-        command, env = opencode_command(model, prompt), opencode_env(env, home, plugin, real)
+        command = opencode_command(model, prompt)
+        opencode_env(env, home, plugin, real, local_qwen=local_qwen)
     else:
         command = pi_command(model, prompt, plugin, real)
-    problem = launch(command, env, workspace, run_dir / "events.jsonl", run_dir / "stderr.txt", timeout)
-    with open(run_dir / "events.jsonl", encoding="utf8", errors="replace") as handle:
-        results, run = grade.grade(case_dir, harness, handle, str(workspace), judge)
+    events = run_dir / "events.jsonl"
+    try:
+        status, problem = launch(command, env, workspace, events, run_dir / "stderr.txt", timeout)
+    except OSError as error:
+        return CaseResult(run_dir, "failed", f"could not capture agent output: {error}")
+    try:
+        with events.open(encoding="utf8", errors="replace") as handle:
+            if status == "completed":
+                status, problem = stream_status(harness, handle)
+                handle.seek(0)
+            results, run = grade.grade(case_dir, harness, handle, str(workspace), judge, probe_workspace=probe_workspace)
+        grades = grade.document(harness, results, run)
+        (run_dir / "grades.json").write_text(json.dumps(grades, indent=2) + "\n", encoding="utf8")
+    except (grade.UsageError, OSError, ValueError, TypeError, AttributeError) as error:
+        detail = f"could not grade run: {error}"
+        if problem:
+            return CaseResult(run_dir, status, f"{problem}; {detail}")
+        return CaseResult(run_dir, "unscored", detail)
     print(f"== {name} ({harness}, {model})")
     print("\n".join(grade.report(results, run)))
-    (run_dir / "grades.json").write_text(json.dumps(grade.document(harness, results, run), indent=2) + "\n", encoding="utf8")
-    return run_dir, problem
+    return CaseResult(run_dir, status, problem, grades)
 
 
 def case_names(root, wanted):
@@ -213,40 +307,55 @@ def case_names(root, wanted):
     return wanted or available
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+def add_arguments(parser):
     parser.add_argument("--harness", required=True, choices=HARNESSES)
-    parser.add_argument("--model", required=True)
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--runs", type=int, default=1)
-    parser.add_argument("--out")
-    parser.add_argument("--judge")
+    parser.add_argument("--probe-workspace", action="store_true", help="run bounded probes on the agent's workspace code")
+    judging.add_arguments(parser)
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="repository root holding evals/ and the package files")
     parser.add_argument("--real-home", default=real_home(), help="home directory that holds the agent's credentials")
+
+
+def validate_options(args):
+    if args.runs < 1:
+        raise ValueError("--runs must be a positive integer")
+    if args.local_qwen and args.harness != "opencode":
+        raise ValueError("--local-qwen requires --harness opencode")
+    if args.harness == "pi" and (files := pi_prompt_files(args.real_home)):
+        raise ValueError(f"Pi would add {' and '.join(files)} to every run's system prompt; move them aside first")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    add_arguments(parser)
+    model = parser.add_mutually_exclusive_group(required=True)
+    model.add_argument("--model")
+    model.add_argument("--local-qwen", action="store_true", help="use the local Qwen 4 provider on port 8000")
+    parser.add_argument("--out")
     try:
         args = parser.parse_args(argv)
-    except SystemExit:
-        return 2
+    except SystemExit as error:
+        return error.code
     root = Path(args.root)
     try:
+        validate_options(args)
         names = case_names(root, args.case)
-    except grade.UsageError as error:
+        judge = judging.from_args(args)
+    except (grade.UsageError, ValueError) as error:
         print(f"run.py: {error}", file=sys.stderr)
         return 2
-    prompt_files = pi_prompt_files(args.real_home) if args.harness == "pi" else []
-    if prompt_files:
-        print(f"run.py: Pi would add {' and '.join(prompt_files)} to every run's system prompt; move them aside first",
-              file=sys.stderr)
-        return 2
-    out_dir =Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="afv-harness-"))
+    out_dir = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="afv-harness-"))
     out_dir.mkdir(parents=True, exist_ok=True)
+    selected_model = LOCAL_QWEN_MODEL if args.local_qwen else args.model
     status = 0
     for name in names:
         for _ in range(args.runs):
-            run_dir, problem = run_case(root, name, args.harness, args.model, out_dir, args.judge, args.real_home)
-            print(f"RUN {run_dir}")
-            if problem:
-                print(f"PROBLEM {name}: {problem}", file=sys.stderr)
+            result = run_case(root, name, args.harness, selected_model, out_dir, judge, args.real_home,
+                              probe_workspace=args.probe_workspace, local_qwen=args.local_qwen)
+            print(f"RUN {result.directory}")
+            if result.problem:
+                print(f"PROBLEM {name}: {result.problem}", file=sys.stderr)
                 status = 1
     return status
 

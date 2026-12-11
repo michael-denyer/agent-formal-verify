@@ -21,7 +21,13 @@ The row in your task gives the commits since the model was last synced and says 
 5. Prove one theorem per step or function for every size. Split on the guards, use `simp only [...]` to expose arithmetic, then use `omega` or `decide` for a finite type. If a proof needs a fact about the real code that the model lacks, state it as a theorem hypothesis and name it in a comment. Do not declare it as an `axiom`. Mark each helper lemma `private`; every public theorem is a property whose proof the mutations must be able to break. An unfinished proof may use `sorry`, but the Lean checker reports it as a failure. The checker also fails every declaration that rests on an axiom beyond `propext`, `Classical.choice` and `Quot.sound`, which also rules out `native_decide`.
 6. For each public theorem with hypotheses, prove on concrete values that all of them can hold at once, as `private theorem <Property>.witness` in the same file. The template does this for each of its theorems with hypotheses.
 
-After a proof closes, print differential test vectors by evaluating them at top level, as the template does. Include boundary inputs and a spread of in-range inputs, with each input and the model's output on one line. Write a test in the target repository's own framework that calls the production function on those inputs and compares its output. A mismatch is a bug in the production code or the transcription; establish which before reporting. State how many vectors agree and the integer widths in both implementations. If the production comparison was not run, say so beside the proof verdict.
+After a proof closes, compare the model with the production function on two sets of differential vectors, each printed with one input and the model's output per line. Define both sets and `printVectors` as the template does, before the freeze in step 3, since the record covers them. The check prints the hand-picked set: boundary inputs at each guard and constant. The generated set, `generated`, draws inputs from a fixed seed over the full width of the code's integer types, so it does not share the blind spots of the agent who chose the boundaries. Restrict a draw only by a precondition the code itself checks, not by the model's invariant, which is what the comparison tests. The check prints only its count; write the set to a file beside the production test:
+
+```shell
+printf 'import Model.<Name>\ndef main : IO Unit := <Name>.printVectors <Name>.generated\n' | elan run "$(cat <absolute-project-path>/lean-toolchain)" lake --dir <absolute-project-path> env lean --stdin --run > <file>
+```
+
+Write a test in the target repository's own framework that calls the production function on the inputs of both sets and compares its output. A mismatch is a bug in the production code or the transcription; establish which before reporting. State how many vectors of each set agree and the integer widths in both implementations. If the production comparison was not run, say so beside the proof verdict.
 
 When a theorem needs a proof beyond bounded search and the host offers Lean language-server tools for goals and diagnostics, use them to shorten the loop. This plugin neither requires nor configures such a server.
 
@@ -73,9 +79,9 @@ Report only after reading the output of both commands. If either exits 3 with `U
 - the file paths, both commands, the checker's PASS or FAIL line and the mutation runner's output;
 - each fix commit from the row and the verdict of its mutation;
 - the states required by the reach guard and the search bound;
-- for each counter-example, concrete inputs to the code's function, the source line of the failing arithmetic, a unit test with those inputs and whether it fails on the production code, whether shipped callers can pass those inputs, and the proposed fix;
+- for each counter-example, concrete inputs to the code's function, the source line of the failing arithmetic, a unit test with those inputs and whether it fails on the production code, whether shipped callers can pass those inputs, the condition those inputs meet as a decidable `Prop` over the model's inputs, taken from the failing inputs, not from a fix, and the proposed fix;
 - the `.statements` path and any reason for re-freezing;
 - for a closed proof, its assumptions, including integer widths, bounds and each theorem hypothesis;
 - each theorem's WITNESS status, with `absent` and `unavailable` reported as non-vacuity not checked;
 - whether the kernel replay passed or was unavailable;
-- the number of differential vectors on which the model and production code agree, their integer widths, or an explicit statement that the comparison was not run.
+- the number of hand-picked and of generated differential vectors on which the model and production code agree, their integer widths, or an explicit statement that the comparison was not run.
