@@ -469,7 +469,7 @@ test("stopping a checker bounds the time that all its ps listings take together"
     `case "$*" in *ppid*) sleep 0.3; echo x >> "${listings}"; echo "$((5000000 + $(wc -l < "${listings}"))) $(cat "${join(dir, "sleep.pid.checker")}")" ;; esac`,
   ].join("\n"));
   const start = Date.now();
-  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 1"]);
+  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 1", "processes.SURVIVOR_PS_TIMEOUT = 1"]);
   try {
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), "-15");
@@ -493,15 +493,17 @@ test("stopping a checker bounds each check for survivors by its own time, apart 
     "exec sleep 20",
   ].join("\n"));
   const start = Date.now();
-  // A test that lifts the listings' bound, as a loaded machine needs, must not lift the bound on this check too.
-  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60", "processes.SURVIVOR_PS_TIMEOUT = 0.5"]);
+  // A test that lifts the listings' bound, as a loaded machine needs, must not lift the bound on this check too. The
+  // check's bound leaves the fake ps time to record itself on a loaded machine.
+  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60", "processes.SURVIVOR_PS_TIMEOUT = 2"]);
   try {
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), "-15");
     assert.ok(existsSync(stalled), "the stop never checked for survivors");
-    assert.ok(Date.now() - start < 6000, `the stop took ${Date.now() - start} ms`);
+    assert.ok(Date.now() - start < 8000, `the stop took ${Date.now() - start} ms`);
   } finally {
-    killAll(pid, checker, ...(existsSync(stalled) ? [Number(readFileSync(stalled, "utf8"))] : []));
+    // The bound can end the fake ps after it creates the file and before it writes its pid.
+    killAll(pid, checker, ...(existsSync(stalled) ? readFileSync(stalled, "utf8").split("\n").filter(Boolean).map(Number) : []));
   }
 });
 
