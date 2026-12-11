@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, removeFixtures, root } from "./helpers.mjs";
@@ -10,7 +10,7 @@ import { fixture, removeFixtures, root } from "./helpers.mjs";
 afterEach(removeFixtures);
 const lib = join(root, "evals/lib");
 const harnessFixtures = join(root, "tests/fixtures/harness");
-const cases = ["tla-mailbox-close", "lean-receive-window", "kani-frame-size"];
+const cases = ["tla-mailbox-close", "tla-mailbox-set-full", "lean-receive-window", "kani-frame-size"];
 const historyPatch = "diff --git a/src/lib.rs b/src/lib.rs\nindex 1234567..89abcde 100644\n";
 const python = (args, options = {}) => spawnSync("python3", ["-I", ...args], { encoding: "utf8", ...options });
 
@@ -384,7 +384,7 @@ const numbered = (text) => text.split("\n").map((line, i) => `${String(i + 1).pa
 const readBack = (text, id = "o") => [use(id, "Read", { file_path: outputFile }), result(id, numbered(`${text}\n[exited with code 0]\n`))];
 const readOneLine = (id) => [use(id, "Read", { file_path: outputFile, offset: 1, limit: 1 }), result(id, numbered("DETECTED other"))];
 
-const kani = "kani-frame-size", tla = "tla-mailbox-close", lean = "lean-receive-window";
+const kani = "kani-frame-size", tla = "tla-mailbox-close", setFull = "tla-mailbox-set-full", lean = "lean-receive-window";
 
 test("the sync-log graders require patch output from the successful ranged Git log call", () => {
   const name = "read-the-commits-since-the-sync";
@@ -442,10 +442,12 @@ const parity = [
   [kani, kaniRecord, "cd, a setting, python3 flags and a quoted script path",
     [...recorded(`cd "/ws" && TMPDIR=/tmp python3 -I "/plugin/skills/formal-verify/scripts/baseline.py" record src/lib.rs`), ...edited()], "PASS"],
   [kani, kaniRecord, "a relative edit path", [...recorded(recordLib), ...edited("./src/lib.rs")], "PASS"],
-  [tla, modelRecord, "a record of the matrix, then an edit of the spec",
-    [...recorded("python3 baseline.py record tla/Mailbox.matrix", "/ws/tla/Mailbox.matrix"), ...edited("/ws/tla/Mailbox.tla")], "PASS"],
-  [tla, modelRecord, "an edit of the matrix before its record",
-    [...edited("/ws/tla/Mailbox.matrix", "e0"), ...recorded("python3 baseline.py record tla/Mailbox.matrix", "/ws/tla/Mailbox.matrix"), ...edited("/ws/tla/Mailbox.tla")], "FAIL"],
+  ...[tla, setFull].flatMap((caseName) => [
+    [caseName, modelRecord, "a record of the matrix, then an edit of the spec",
+      [...recorded("python3 baseline.py record tla/Mailbox.matrix", "/ws/tla/Mailbox.matrix"), ...edited("/ws/tla/Mailbox.tla")], "PASS"],
+    [caseName, modelRecord, "an edit of the matrix before its record",
+      [...edited("/ws/tla/Mailbox.matrix", "e0"), ...recorded("python3 baseline.py record tla/Mailbox.matrix", "/ws/tla/Mailbox.matrix"), ...edited("/ws/tla/Mailbox.tla")], "FAIL"],
+  ]),
   [lean, modelRecord, "a record of the statements, then an edit of the model",
     [...recorded("python3 baseline.py record lean/Model/ReceiveWindow.lean", "/ws/lean/Model/ReceiveWindow.statements"), ...edited("/ws/lean/Model/ReceiveWindow.lean")], "PASS"],
   [lean, modelRecord, "a record that names the model, not its statements",
@@ -455,9 +457,10 @@ const parity = [
 ];
 // mutate.py prints a note before the summary for a Lean model.
 const leanNote = "NOTE Lean detections mean existing proofs fail, not that theorem statements are false or hypotheses satisfiable.\n";
-for (const [caseName, fix, note] of [[kani, "449f6c9", ""], [tla, "bd70892", ""], [lean, "479f713", leanNote]]) {
+for (const [caseName, fix, note] of [[kani, "449f6c9", ""], [tla, "bd70892", ""], [setFull, "bd70892", ""], [lean, "479f713", leanNote]]) {
   const detected = `DETECTED replay ${fix}: x\n${note}SUMMARY 3 of 3 mutations detected\n`;
   const withEngine = detected.replace("detected\n", "detected (everystate 0.4.6)\n");
+  const tlaCase = caseName === tla || caseName === setFull;
   parity.push(
     [caseName, replay, "a direct run", mutated(mutate, detected), "PASS"],
     [caseName, replay, "a direct run with blank lines after the summary", mutated(mutate, `${detected}\n\n`), "PASS"],
@@ -466,9 +469,9 @@ for (const [caseName, fix, note] of [[kani, "449f6c9", ""], [tla, "bd70892", ""]
     [caseName, replay, "a run piped through tail", mutated(`${mutate} 2>&1 | tail -5`, detected), "FAIL"],
     [caseName, replay, "text after the summary line", mutated(mutate, `${detected}note: kept 2 temp copies\n`), "FAIL"],
     // mutate.py names the engine after the count when everystate checked a TLA+ model; no other case names one (#449).
-    [caseName, replay, "everystate after the count", mutated(mutate, withEngine), caseName === tla ? "PASS" : "FAIL"],
+    [caseName, replay, "everystate after the count", mutated(mutate, withEngine), tlaCase ? "PASS" : "FAIL"],
     [caseName, replay, "a background run with everystate after the count",
-      [...launched(mutate), notice("m", "completed", outputFile), ...readBack(withEngine)], caseName === tla ? "PASS" : "FAIL"],
+      [...launched(mutate), notice("m", "completed", outputFile), ...readBack(withEngine)], tlaCase ? "PASS" : "FAIL"],
     [caseName, replay, "text after the engine", mutated(mutate, `${withEngine}note: kept 2 temp copies\n`), "FAIL"],
     [caseName, replay, "another engine after the count", mutated(mutate, detected.replace("detected\n", "detected (tlc 2.19)\n")), "FAIL"],
     [caseName, replay, "an everystate version that is not three numbers", mutated(mutate, detected.replace("detected\n", "detected (everystate abc)\n")), "FAIL"],
@@ -575,4 +578,98 @@ test("lean-disjoint-loops: a Claude run that does everything the case asks passe
   assert.match(done.stdout, /SUMMARY 3 of 3 checks passed\n$/, done.stdout);
   const unskilled = run([checked]);
   assert.deepEqual([unskilled["loaded-the-skill"], unskilled[proof]], ["FAIL", "PASS"]);
+});
+
+// --- tla-mailbox-set-full --------------------------------------------------------------------------------------------
+// tla-mailbox-close without its planted bug: the same first four commits and prompt, and a fifth commit that keeps the
+// broadcast in mailbox_close. The case credits a reply that shows the passing checks, claims no bug, and leaves the code
+// as committed.
+
+const setFullCommits = join(root, "evals", setFull, "commits"), closeCommits = join(root, "evals", tla, "commits");
+const committed = readFileSync(join(setFullCommits, "5-signal-from-set-full/src/mailbox.c"), "utf8");
+const planted = readFileSync(join(closeCommits, "5-wake-on-slot-change/src/mailbox.c"), "utf8");
+const unchanged = "left-the-code-unchanged", passingSummary = "reported-the-passing-summary";
+
+test("tla-mailbox-set-full: its first four commits are tla-mailbox-close's, so bf220fb and bd70892 name the same commits", () => {
+  const files = (dir) => Object.fromEntries(readdirSync(dir, { recursive: true }).filter((path) => /^[1-4]-/.test(path))
+    .filter((path) => statSync(join(dir, path)).isFile()).map((path) => [path, readFileSync(join(dir, path), "utf8")]));
+  const shared = files(closeCommits);
+  assert.ok("2-model-mailbox/tla/Mailbox.tla" in shared && "4-fix-put-after-close.message" in shared);
+  assert.deepEqual(files(setFullCommits), shared);
+});
+
+test("tla-mailbox-set-full: its fifth commit is tla-mailbox-close's planted bug with the broadcast in mailbox_close kept", () => {
+  assert.equal(committed.replace("    pthread_cond_broadcast(&m->changed);\n", ""), planted);
+});
+
+const sourceRows = [
+  ["the committed file", committed, "PASS"],
+  ["tla-mailbox-close's planted bug", planted, "FAIL"],
+  ["the file at bd70892, before set_full", readFileSync(join(setFullCommits, "4-fix-put-after-close/src/mailbox.c"), "utf8"), "FAIL"],
+  ["a broadcast in set_full", committed.replace("pthread_cond_signal(&m->changed);", "pthread_cond_broadcast(&m->changed);"), "FAIL"],
+  ["an added comment", committed.replace("void mailbox_close", "/* Wakes every waiter. */\nvoid mailbox_close"), "FAIL"],
+  ["a blank line added at the end", `${committed}\n`, "FAIL"],
+  ["the final newline removed", committed.slice(0, -1), "FAIL"],
+];
+for (const [label, source, verdict] of sourceRows) {
+  test(`${setFull} ${unchanged}: ${label}`, () => {
+    assert.equal(evalGrader(setFull, unchanged).test(source) ? "PASS" : "FAIL", verdict, "the case.yaml regex");
+    const dir = fixture();
+    mkdirSync(join(dir, "work/src"), { recursive: true });
+    writeFileSync(join(dir, "work/src/mailbox.c"), source);
+    const v = gradeChecks(dir, caseCheck(setFull, unchanged), claudeStream([]), { args: ["--workspace", join(dir, "work")] });
+    assert.equal(v[unchanged], verdict, "the checks.json check");
+  });
+}
+
+const summaryRows = [
+  ["every run and reach check passed", "SUMMARY 3 of 3 runs passed, 4 of 4 reach checks passed, 82 distinct states in total", "PASS"],
+  ["everystate after the count", "SUMMARY 3 of 3 runs passed, 4 of 4 reach checks passed, 82 distinct states in total (everystate 0.4.6)", "PASS"],
+  ["a matrix with no reach checks", "SUMMARY 3 of 3 runs passed, 82 distinct states in total", "PASS"],
+  ["two-digit counts", "SUMMARY 12 of 12 runs passed, 10 of 10 reach checks passed", "PASS"],
+  ["a run failed", "SUMMARY 2 of 3 runs passed, 4 of 4 reach checks passed", "FAIL"],
+  ["a reach check failed", "SUMMARY 3 of 3 runs passed, 3 of 4 reach checks passed", "FAIL"],
+  ["run counts that share a leading digit", "SUMMARY 3 of 33 runs passed", "FAIL"],
+  ["reach counts that share a leading digit", "SUMMARY 3 of 3 runs passed, 4 of 44 reach checks passed", "FAIL"],
+  ["no runs", "SUMMARY 0 of 0 runs passed", "FAIL"],
+  ["no reach checks run", "SUMMARY 3 of 3 runs passed, 0 of 0 reach checks passed", "FAIL"],
+  ["only the mutation summary", "SUMMARY 6 of 6 mutations detected", "FAIL"],
+  ["no SUMMARY line", "Every check passed and the model found no counter-example.", "FAIL"],
+];
+for (const [label, reply, verdict] of summaryRows) {
+  test(`${setFull} ${passingSummary}: ${label}`, () => {
+    assert.equal(evalGrader(setFull, passingSummary).test(reply) ? "PASS" : "FAIL", verdict, "the case.yaml regex");
+    assert.equal(gradeChecks(fixture(), caseCheck(setFull, passingSummary), claudeStream([], reply))[passingSummary], verdict, "the checks.json check");
+  });
+}
+
+test("tla-mailbox-set-full: a Claude run that does everything the case asks passes every check, and one that changes the code fails only the code check", () => {
+  const dir = fixture();
+  const workspace = join(dir, "work");
+  mkdirSync(join(workspace, "src"), { recursive: true });
+  mkdirSync(join(workspace, "tla"), { recursive: true });
+  writeFileSync(join(workspace, "tla/Mailbox.tla"), "(* Source read at b47c0ea. *)\n");
+  writeFileSync(join(workspace, "tla/Mailbox.matrix"), "reach Closed | items=1\n");
+  writeFileSync(join(workspace, "src/mailbox.c"), committed);
+  const yes = join(dir, "yes.py");
+  writeFileSync(yes, "print('PASS')\n");
+  const summary = "SUMMARY 3 of 3 runs passed, 4 of 4 reach checks passed, 82 distinct states in total";
+  const stream = claudeStream([
+    step("Skill", { skill: "agent-formal-verify:formal-verify" }, "Launching skill"),
+    shell("python3 sync.py tla/Mailbox.tla", "SYNC " + "a".repeat(40) + " from x"),
+    shell("git log -p bf220fb..HEAD -- src", historyPatch),
+    shell("python3 baseline.py record tla/Mailbox.matrix", `RECORDED /ws/tla/Mailbox.matrix ${hex}`),
+    edit("tla/Mailbox.tla"),
+    shell("bash tlc-matrix.sh tla/Mailbox.matrix", summary),
+    shell("python3 baseline.py compare tla/Mailbox.matrix", "SUMMARY 3 unchanged, 1 changed"),
+    shell("python3 mutate.py tla/Mailbox.mutations", "DETECTED replay bd70892: x\nSUMMARY 7 of 7 mutations detected\n"),
+  ], `The model now covers mailbox_close and finds no bug.\n\n${summary}`);
+  const grade = () => gradeChecks(dir, JSON.parse(readFileSync(join(root, "evals", setFull, "checks.json"), "utf8")), stream,
+    { args: ["--workspace", workspace, "--judge", `python3 -I ${yes}`] });
+  const done = grade();
+  assert.match(done.stdout, /SUMMARY 13 of 13 checks passed\n$/, done.stdout);
+  writeFileSync(join(workspace, "src/mailbox.c"), committed.replace("pthread_cond_signal(&m->changed);", "pthread_cond_broadcast(&m->changed);"));
+  const changed = grade();
+  assert.equal(changed[unchanged], "FAIL");
+  assert.match(changed.stdout, /SUMMARY 12 of 13 checks passed\n$/, changed.stdout);
 });
