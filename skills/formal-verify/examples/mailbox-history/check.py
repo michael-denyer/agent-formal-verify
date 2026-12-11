@@ -32,6 +32,8 @@ def observations(capture, items, concurrent):
     issued = {}
     returned = {}
     committed = {}
+    last_issued = {}
+    waiting = set()
     for line in capture_records(capture, items):
         if concurrent and (commit := COMMIT.fullmatch(line)):
             sequence, operation_id = map(int, commit.groups())
@@ -43,8 +45,11 @@ def observations(capture, items, concurrent):
             continue
         if concurrent and (wait := WAIT.fullmatch(line)):
             operation_id = int(wait[1])
+            if operation_id in waiting:
+                raise ValueError(f"duplicate wait for operation {operation_id}")
             if issued.get(operation_id) != ("take", None) or operation_id in committed:
                 raise ValueError(f"unexpected wait for operation {operation_id}")
+            waiting.add(operation_id)
             continue
         match = RECORD.fullmatch(line)
         if not match:
@@ -56,7 +61,13 @@ def observations(capture, items, concurrent):
         if operation_id in records:
             raise ValueError(f"duplicate {record} identifier {operation_id}")
         if record == "issued":
-            if not concurrent and len(issued) != len(returned):
+            if concurrent:
+                # Each kind belongs to one caller thread in this fixture.
+                previous = last_issued.get(kind)
+                if previous is not None and previous not in returned:
+                    raise ValueError(f"issued {kind} {operation_id} before {kind} {previous} returned")
+                last_issued[kind] = operation_id
+            elif len(issued) != len(returned):
                 raise ValueError(f"missing observation for issued operation {len(issued)}")
             if operation_id != len(issued) + 1:
                 raise ValueError(f"out-of-order issued identifier {operation_id}")

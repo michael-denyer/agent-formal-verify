@@ -108,6 +108,16 @@ invalid 'missing commit order for operation 1' check_concurrent "$work/unordered
 sed '/^observed 3 /d' "$work/concurrent.capture" > "$work/concurrent-drop.capture"
 invalid 'missing observation for issued operation 3' check_concurrent "$work/concurrent-drop.capture"
 
+# Delay each first return record until its thread has issued the next call.
+awk '/^observed 1 take 1$/ { previous = $0; next } { print }
+     /^waiting 3$/ { print previous }' "$work/concurrent.capture" > "$work/overlapping-takes.capture"
+invalid 'issued take 3 before take 1 returned' check_concurrent "$work/overlapping-takes.capture"
+awk '/^observed 2 put 1$/ { previous = $0; next } { print }
+     /^issued 4 put 2$/ { print previous }' "$work/concurrent.capture" > "$work/overlapping-puts.capture"
+invalid 'issued put 4 before put 2 returned' check_concurrent "$work/overlapping-puts.capture"
+sed '/^waiting 1$/p' "$work/concurrent.capture" > "$work/duplicate-wait.capture"
+invalid 'duplicate wait for operation 1' check_concurrent "$work/duplicate-wait.capture"
+
 mkdir "$work/broken"
 sed 's/INSTANCE Mailbox/INSTANCE MissingMailbox/' "$adapter" > "$work/broken/MailboxHistory.tla"
 rejected check "$work/good.capture" "$work/broken/MailboxHistory.tla" | tee "$work/broken.out"
