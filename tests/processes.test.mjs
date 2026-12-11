@@ -359,11 +359,10 @@ test("stopping a checker suspends each process a listing finds before the next l
     `[ $(($(wc -l < "${listings}"))) -eq 2 ] || exit 0`,
     `child=$(cat "${join(dir, "sleep.pid")}")`,
     "SECONDS=0",
-    `s=$("${realPs}" -o stat= -p "$child")`,
-    `until case "$s" in T*) ;; *) [ "$SECONDS" -ge 3 ] ;; esac; do sleep 0.02; s=$("${realPs}" -o stat= -p "$child"); done`,
+    `until s=$("${realPs}" -o stat= -p "$child"); [[ $s == T* || $SECONDS -ge 3 ]]; do sleep 0.02; done`,
     `echo "$s" > "${state}"`,
   ].join("\n"));
-  // A loaded machine can use up the stop's time bound before the second listing, which has a test of its own.
+  // On a loaded machine the stop's time bound, which has a test of its own, can end the listings before the second.
   const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60"]);
   try {
     assert.equal(result.status, 0, result.stderr);
