@@ -54,7 +54,10 @@ function fakeRoot() {
   // On HANG they wait on a child that adds a line to ticks.txt every 0.1 s, so a timeout that kills only the agent
   // leaves the file growing.
   for (const [name, canned] of [["opencode", "opencode.jsonl"], ["pi", "pi.jsonl"]]) {
-    const body = `case "$*" in *HANG*) while :; do echo tick >> ticks.txt; sleep 0.1; done & echo $! > child.pid; wait;; esac
+    const body = `case "$*" in
+  *HANG*) while :; do echo tick >> ticks.txt; sleep 0.1; done & echo $! > child.pid; wait;;
+  *stub/background*) while :; do echo tick >> ticks.txt; sleep 0.1; done & echo $! > child.pid;;
+esac
 case "$*" in
   *stub/exit*) echo "agent failed" >&2; exit 7;;
   *stub/empty*) echo "no events"; exit 0;;
@@ -257,6 +260,20 @@ test("run.py kills an agent that outlives the case's timeout, still grades, and 
   if (survived) process.kill(Number(readFileSync(join(workspace, "child.pid"), "utf8")), "SIGKILL");
   assert.ok(before > 0, "the child never ran");
   assert.ok(!survived, "the agent's child outlived the timeout");
+});
+
+test("run.py stops the background jobs that an agent leaves when it exits normally", () => {
+  const dir = fakeRoot();
+  const done = runner(dir, ["--harness", "pi", "--model", "stub/background", "--case", "fake"]);
+  assert.match(done.stdout, /^SUMMARY /m, done.stderr);
+  const workspace = join(runDir(done), "home/cwd");
+  const ticks = () => readFileSync(join(workspace, "ticks.txt"), "utf8").length;
+  const before = ticks();
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+  const survived = ticks() > before;
+  if (survived) process.kill(Number(readFileSync(join(workspace, "child.pid"), "utf8")), "SIGKILL");
+  assert.ok(before > 0, "the child never ran");
+  assert.ok(!survived, "the agent's background job outlived the run");
 });
 
 test("run.py rejects an unknown case and a missing model with status 2", () => {
