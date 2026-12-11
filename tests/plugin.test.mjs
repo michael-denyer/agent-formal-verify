@@ -59,7 +59,7 @@ test("npm packs the tracked skills and entry points after a local example build"
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     copyFileSync(join(root, path), join(dir, path));
   }
-  for (const output of ["kani-template/target/debug", "lean-template/.lake/build"]) {
+  for (const output of ["kani-template/target/debug", "kani-memchr/target/debug", "lean-template/.lake/build"]) {
     const build = join(dir, "skills/formal-verify/examples", output);
     mkdirSync(build, { recursive: true });
     writeFileSync(join(build, "compiled-output"), "local build");

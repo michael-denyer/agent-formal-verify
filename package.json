@@ -16,7 +16,7 @@
     "opencode.mjs",
     "skills/",
     "!skills/**/.lake/",
-    "!skills/formal-verify/examples/kani-template/target/",
+    "!skills/formal-verify/examples/*/target/",
     "LICENSE",
     "README.md",
     "CHANGES.md"

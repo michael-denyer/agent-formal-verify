@@ -1,6 +1,7 @@
 .DS_Store
 .agents/skills/
 skills/formal-verify/examples/lean-template/.lake/
+skills/formal-verify/examples/*/target/
 __pycache__/
 evals/results/
 evals-tlc.*/

@@ -21,6 +21,8 @@ A protocol that depends on arithmetic such as `slot = item mod window` needs bot
 
 Use only the tool the user names. When the table gives another tool for part of the target, report what the named tool leaves unchecked instead of adding that tool.
 
+For a request to compare a recorded protocol run with its TLA+ model, follow [trace conformance](references/trace-conformance.md). Give the history verdict alongside any separate model-check result.
+
 ## 1. Pick the targets
 
 When the repository has models from an earlier run, start with them. Find every model, wherever it lives: `.tla` specs with their `.matrix` and `.mutations` files, Lean models with their `.mutations` and `.statements` files, and Kani harness files. Each is a row in the table this step writes.
@@ -132,7 +134,7 @@ A passing TLA+ or Lean model establishes its stated properties under its assumpt
 
 Write the reply, and any pull request or document, for a reader who knows the code and has used none of these tools.
 
-1. Start with what was found, in the code's terms. For each bug, say what goes wrong for a caller or user, the code events in order with `file:line`, whether the shipped settings can reach it, how to reproduce it, and the fix or proposed fix, with a PR link when one was opened.
+1. Start with what was found, in the code's terms. For each bug, say what goes wrong for a caller or user, the code events in order with `file:line`, whether the shipped settings can reach it, how to reproduce it, and the fix, with a PR link when one was opened, or the proposed fix with the verdict of its check on a temporary copy.
 2. Give a table with one row per target: what was checked, as a sentence about the code, and the verdict. Label each counter-example `reproduced`, `reachable at shipped settings`, or `model-only`. State each property as what it guarantees, such as "the bar never shows 100% before the work finishes". Add the model's name for it in backticks only so the reader can find it. For a model from an earlier run, add whether it was unchanged or updated, or is proposed for retirement, with its sync commit and the commits read for it. For each model, say whether its properties were reviewed, how many of the reviewer's mutations were detected and missed, and the reviewer's open questions.
 3. Read [evidence meanings](references/evidence.md) and state the matching meaning where each kind of evidence first appears.
 4. Give a term of any tool its meaning beside it: an invariant is always true, a liveness property says something eventually happens, fairness assumes a thread that can run does run, an axiom is taken without proof, and `sorry` marks an unfinished proof.
