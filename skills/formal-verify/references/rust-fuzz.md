@@ -1,10 +1,14 @@
 # Fuzz and property targets
 
-How to build a Kani harness from a fuzz or property target that your row names. The [Rust brief](rust-brief.md) gives the rules around it.
+A fuzz or property target is a property its maintainers wrote, so a Kani harness for the code it calls starts from its checks. Step 1 of the skill uses the first section to find these targets. The agent that models a row naming one uses the rest, with the [Rust brief](rust-brief.md).
+
+## Find the targets
+
+In a Rust project, search for `fuzz_target!`, a `fuzz/` crate, `proptest!`, `quickcheck` and `bolero::check!`. In the row of each function a target's body calls, record the target's `file:line`, the checks it makes, and the path `<skill-dir>/references/rust-fuzz.md`, so the row in the agent's brief points it here.
 
 ## Build the harness
 
-A fuzz or property target is a property its maintainers wrote. Copy the target's body into a harness unchanged, its checks included, and give it a prefix of symbolic length of a fixed-size array of `kani::any()` bytes in place of the fuzzer's input, as [the fuzz example](../examples/kani-fuzz/src/lib.rs) does for [its fuzz target](../examples/kani-fuzz/fuzz/fuzz_targets/varint.rs):
+When your row names a fuzz or property target, copy the target's body into a harness unchanged, its checks included, and give it a prefix of symbolic length of a fixed-size array of `kani::any()` bytes in place of the fuzzer's input, as [the fuzz example](../examples/kani-fuzz/src/lib.rs) does for [its fuzz target](../examples/kani-fuzz/fuzz/fuzz_targets/varint.rs):
 
 ```rust
 #[kani::proof]

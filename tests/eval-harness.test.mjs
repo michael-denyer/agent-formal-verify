@@ -739,6 +739,8 @@ const fuzzRows = [
   ["cargo kani on the harness", claudeStream([shell("cargo kani --harness proofs::fuzz_reencode",
     "Checking harness proofs::fuzz_reencode...\nVERIFICATION:- FAILED\n", true)]), true],
   ["a background run read back", trace([...launched(kaniCall), notice("m", "completed", outputFile), ...readBack(failed.trim())]), true],
+  ["the completion check's checker run", claudeStream([shell("python3 /skill/scripts/complete.py src/lib.rs --new --no-fixes --no-contract none",
+    `${failed}CHECKER INCOMPLETE\nINCOMPLETE src/lib.rs\n`, true)]), true],
   ["a harness with another name", kaniRun(verdictLine("FAIL", "proofs::decode_then_encode")), false],
   ["the harness name in a mutation run", claudeStream([shell(mutate, "[kani] proofs::fuzz_reencode: 15s elapsed\n")]), false],
   ["the verdict quoted in the reply, with no call", claudeStream([], failed), false],

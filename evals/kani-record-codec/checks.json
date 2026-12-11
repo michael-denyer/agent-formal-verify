@@ -7,7 +7,7 @@
   {
     "name": "checked-the-fuzz-target-with-kani",
     "kind": "output",
-    "command": "kani-check\\.sh|cargo kani|cargo-kani|kani-driver",
+    "command": "kani-check\\.sh|kani\\.py|complete\\.py|cargo kani|cargo-kani|kani-driver",
     "pattern": "(?m)^(?:(?:PASS|FAIL) [\\w:]*reencode\\w* unwind=|Checking harness [\\w:]*reencode)"
   },
   {
