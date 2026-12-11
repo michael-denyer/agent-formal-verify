@@ -37,7 +37,7 @@ test("the Kani completion check needs a satisfied cover in the target's own harn
   const { dir, name } = kaniFixture("failure");
   rustMutation(dir, name);
   const target = join(dir, "src/lib.rs");
-  const complete = () => runKani(dir, "complete.py", [target, "--new", "--no-fixes"]);
+  const complete = () => runKani(dir, "complete.py", [target, "--new", "--no-fixes", "--no-contract", "checker fixture"]);
   const passing = complete();
   assert.equal(passing.status, 0, passing.stdout + passing.stderr);
   includes(passing.stdout, `COMPLETE ${realpathSync(target)}`);
@@ -65,7 +65,7 @@ test("the Kani completion check distinguishes unavailable baseline evidence from
   assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
   excludes(recorded.stdout, "not checked");
   const digest = recorded.stdout.match(/ ([0-9a-f]{64})\n/)[1];
-  const complete = () => runKani(dir, "complete.py", [target, "--baseline", record, digest, "--no-fixes"],
+  const complete = () => runKani(dir, "complete.py", [target, "--baseline", record, digest, "--no-fixes", "--no-contract", "checker fixture"],
     { KANI_HOME: join(dir, "missing-kani") });
   const unavailable = complete();
   assert.equal(unavailable.status, 3, unavailable.stdout);

@@ -103,11 +103,9 @@ For a closed Lean proof, compare the model's printed differential vectors with t
 
 For each violation, read the [counter-example steps](references/counter-examples.md) in full and follow them in order: map the trace to the code, check reachability, reproduce, then fix or report. Change code only when the user asked for fixes. Do not reword the property to pass, prove its negation or add runs that expect failure.
 
-After the last code or model edit, rerun the same caller contract cases against the current implementation using the pre-edit digest. Investigate any contradiction before reporting the caller guarantee as preserved. Report invalid, missing or inconclusive checks with the reason and the remaining gap.
-
 ## 5. Keep the proof, and record each result once
 
-Use [the completion check](references/completion.md) for each target before reporting verification complete. Supply the fix commits and required TLA+ reach operators from the target's row, and for an existing target use the digest printed in step 2 or after an accepted change in step 3. Use it in place of individual final checker and mutation reruns for that target. Keep the whole-project Lean and whole-crate Kani checks in step 3 for coverage beyond a single file. A completion run in this thread counts while the checked files, settings and target requirements match the final state. Rerun it after a change that affects the evidence. A user request for individual helper commands still requires those commands.
+Run [the completion check](references/completion.md) after the last relevant edit. Include the target's recorded caller contract or give the reason with `--no-contract`. Report applicable evidence gaps as incomplete. Keep the whole-project and whole-crate checks in step 3.
 
 Add CI only when the user asked for it or the repository already runs models in CI. Otherwise give the commands in the reply. The CI section of [tool setup](references/setup.md) describes how a CI job obtains the helpers, which are not in the target repository, and prepares the tools in a separate setup step. CI runs the matrix runner on each matrix file, the Lean checker on the project, the Rust checker on each crate and the mutation runner on each mutations file.
 

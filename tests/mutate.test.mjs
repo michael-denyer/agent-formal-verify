@@ -335,7 +335,7 @@ test("the Lean completion check refuses unfrozen public properties", () => {
   const standalone = leanMutations(model, ["Step.property"], leanAnalysis(decls), noStep, outcomes);
   assert.equal(standalone.status, 0, standalone.stdout);
   const launch = (dir, _script, [mutations], env) => run(dir, "complete.py",
-    [mutations.replace(/\.mutations$/, ".lean"), "--new", "--no-fixes"], {
+    [mutations.replace(/\.mutations$/, ".lean"), "--new", "--no-fixes", "--no-contract", "checker fixture"], {
       ...env, TASK_AUDIT: env.TASK_AUDIT + "\nWITNESS no-hypotheses Step.property\nWITNESS no-hypotheses Step.fresh",
     });
   const completion = leanMutations(model, ["Step.property"], leanAnalysis(decls), noStep, outcomes, {}, launch);

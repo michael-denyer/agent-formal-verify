@@ -148,6 +148,13 @@ def check_baseline(model, record_path, expected_digest):
     return baseline.compare_models(kinds, {surface: entry}, require_checked=True)
 
 
+def check_contract(record, probe):
+    command = [sys.executable, "-u", str(HERE / "contract.py"), "check", *record, "--", *probe]
+    # The caller checker reports its own status, including inconclusive probes.
+    # Any nonzero exit leaves the completion requirement unsatisfied.
+    return int(processes.run_inherited(command) != 0)
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape", line_buffering=True)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -162,7 +169,23 @@ def main():
     reach_group = parser.add_mutually_exclusive_group()
     reach_group.add_argument("--reach", action="append", metavar="OPERATOR", help="required TLA+ reach, repeat for each")
     reach_group.add_argument("--no-reach", metavar="REASON", help="the TLA+ target has no applicable reach requirement")
-    args = parser.parse_args()
+    contract_group = parser.add_mutually_exclusive_group(required=True)
+    contract_group.add_argument("--contract", action="append", nargs=2, metavar=("CASES", "DIGEST"),
+                                help="recorded caller cases and digest, followed by -- PROBE [ARGS ...]")
+    contract_group.add_argument("--no-contract", metavar="REASON", help="the target has no applicable caller contract")
+    argv = sys.argv[1:]
+    probe = []
+    if "--" in argv:
+        end = argv.index("--")
+        if "--contract" in argv[:end]:
+            argv, probe = argv[:end], argv[end + 1:]
+    args = parser.parse_args(argv)
+    if args.contract and len(args.contract) != 1:
+        parser.error("supply exactly one --contract for the target")
+    if args.contract and (not probe or not probe[0]):
+        parser.error("--contract needs -- followed by a probe command")
+    if args.no_contract is not None and not args.no_contract.strip():
+        parser.error("--no-contract needs a nonempty reason")
     model = args.model.resolve()
     if model.suffix not in BASELINE_SUFFIX:
         parser.error("target must be a .tla, .lean or .rs file")
@@ -203,6 +226,10 @@ def main():
         checks.append(requirement("BASELINE", lambda: check_baseline(model, Path(args.baseline[0]), args.baseline[1])))
     else:
         print("BASELINE NOT REQUIRED new target")
+    if args.contract:
+        checks.append(requirement("CONTRACT", lambda: check_contract(args.contract[0], probe)))
+    else:
+        print(f"CONTRACT NOT REQUIRED {args.no_contract}")
     print(f"{'INCOMPLETE' if any(checks) else 'COMPLETE'} {model}")
     return 1 if 1 in checks else 3 if 3 in checks else 0
 

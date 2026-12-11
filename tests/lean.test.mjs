@@ -142,7 +142,8 @@ function leanFixture(log, { status = 0, audit = audited, files = [] } = {}) {
   ].join("\n"));
   const environment = (output) => ({ LEAN_PATH: join(project, lib), TASK_AUDIT: output, TASK_BUILT: join(dir, "built"), TASK_PROJECT: project });
   const check = (args = files, output = audit, extra = {}) => run(dir, "lean-check.sh", [project, ...args], { ...environment(output), ...extra });
-  const complete = (output) => run(dir, "complete.py", [join(project, "Model.lean"), "--new", "--no-fixes"], environment(output));
+  const complete = (output) => run(dir, "complete.py",
+    [join(project, "Model.lean"), "--new", "--no-fixes", "--no-contract", "checker fixture"], environment(output));
   return { dir, project, check, complete, result: check() };
 }
 

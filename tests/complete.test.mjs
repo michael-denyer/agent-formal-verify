@@ -12,6 +12,7 @@ afterEach(removeFixtures);
 const spec = (name) => `---- MODULE ${name} ----\nSpec == TRUE\nGood == x = 1\nFull == x > 0\n====\n`;
 const section = (name, reach = "") => `spec ${name}.tla\ncheck INVARIANT Good\n${reach}run n=4 | N=4\n`;
 const mutation = (label) => `mutation ${label}\ndetects Good\n- x = 1\n+ x = 2 \\* BUG\n`;
+const noContract = ["--no-contract", "checker fixture has no caller contract"];
 
 function queue() {
   const dir = realpathSync(fixture());
@@ -40,7 +41,7 @@ function status(outcome, code, ...evidence) {
 
 test("completion checks the requested spec's reach, with a scoped opt-out", () => {
   const { dir, model, matrix, complete } = queue();
-  const args = ["--new", "--no-fixes"];
+  const args = ["--new", "--no-fixes", ...noContract];
   status(complete([...args, "--reach", "Full"]), 0, "REACH Full CHECKED", "MUTATIONS PASS", `COMPLETE ${model}`);
   status(complete(args), 2);
   writeFileSync(join(dir, "Other.tla"), spec("Other"));
@@ -61,14 +62,14 @@ test("completion refuses a matrix link that would run a different spec", () => {
   const recorded = run(dir, "baseline.py", ["record", record, foreignMatrix]);
   assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
   const digest = recorded.stdout.match(/ ([0-9a-f]{64})\n/)[1];
-  status(complete(["--new", "--no-fixes", "--reach", "Full"]), 1, "resolves outside the target's directory");
-  status(complete(["--baseline", record, digest, "--no-fixes", "--no-reach", "stateless"]), 1,
+  status(complete(["--new", "--no-fixes", "--reach", "Full", ...noContract]), 1, "resolves outside the target's directory");
+  status(complete(["--baseline", record, digest, "--no-fixes", "--no-reach", "stateless", ...noContract]), 1,
     "resolves outside the target's directory", `INCOMPLETE ${model}`);
 });
 
 test("completion requires current mutation coverage", () => {
   const { matrix, mutations, complete } = queue();
-  const args = ["--new", "--no-fixes", "--reach", "Full"];
+  const args = ["--new", "--no-fixes", "--reach", "Full", ...noContract];
   writeFileSync(matrix, section("One", "check INVARIANT Other\nreach Full | n=4\n"));
   status(complete(args), 1, "CHECKER PASS", "UNCOVERED Other", "MUTATIONS INCOMPLETE");
   rmSync(mutations);
@@ -85,7 +86,7 @@ test("completion needs a fresh detection for the specific historical fix", () =>
   git("init", "-q");
   git("commit", "--allow-empty", "-qm", "Fix the guard");
   const hash = git("rev-parse", "HEAD");
-  const args = ["--new", "--reach", "Full", "--fix", hash];
+  const args = ["--new", "--reach", "Full", "--fix", hash, ...noContract];
   status(complete(args), 1, "MUTATIONS PASS", `replay ${hash}: no detected mutation`);
   writeFileSync(mutations, mutation(`change value (${hash.slice(0, 8)})`));
   status(complete(args), 0, `REPLAY ${hash} DETECTED`, `COMPLETE ${model}`);
@@ -110,7 +111,7 @@ test("completion compares the target against the saved baseline digest", () => {
     return result.stdout.match(/ ([0-9a-f]{64})\n/)[1];
   };
   const digest = capture(record, matrix);
-  const args = ["--no-fixes", "--reach", "Full", "--baseline", record, digest];
+  const args = ["--no-fixes", "--reach", "Full", ...noContract, "--baseline", record, digest];
   status(complete(args), 0, `UNCHANGED ${matrix}`, `COMPLETE ${model}`);
   const other = join(dir, "Other.matrix");
   writeFileSync(join(dir, "Other.tla"), spec("Other"));
@@ -120,4 +121,35 @@ test("completion compares the target against the saved baseline digest", () => {
   status(complete(args), 1, `CHANGED ${matrix}`);
   capture(record, matrix);
   status(complete(args), 1, "differs from the target inventory");
+});
+
+test("completion reruns a caller contract with the reviewed argument vector", () => {
+  const { dir, model, complete } = queue();
+  const cases = join(dir, "cases with spaces.json");
+  const value = "argument with spaces; $(exit 91)";
+  writeFileSync(cases, JSON.stringify({ sample: { input: value, expected: value } }));
+  const recorded = run(dir, "contract.py", ["record", cases]);
+  assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
+  const digest = recorded.stdout.match(/^RECORDED ([0-9a-f]{64})\n$/)[1];
+  const plain = ["--new", "--no-fixes", "--reach", "Full"];
+  const contract = [...plain, "--contract", cases, digest];
+  const probe = "import json,sys; assert json.load(sys.stdin)['sample'] == sys.argv[2]; print(json.dumps({'sample':sys.argv[2]}))";
+  status(complete([...contract, "--", "python3", "-c", probe, "--", value]), 0,
+    "PASS 1/1 recorded cases matched", "CONTRACT PASS", `COMPLETE ${model}`);
+  status(complete([...plain, ...noContract]), 0, "CONTRACT NOT REQUIRED");
+  const omitted = complete(plain);
+  status(omitted, 2);
+  includes(omitted.stderr, "one of the arguments --contract --no-contract is required");
+  status(complete([...plain, "--no-contract", " "]), 2);
+  status(complete(contract), 2);
+  status(complete([...contract, "--"]), 2);
+  status(complete([...contract, "--contract", cases, digest, "--", "python3", "-c", probe]), 2);
+  status(complete([...contract, "--", join(dir, "no-probe")]), 1, "INCONCLUSIVE could not run probe", "CONTRACT INCOMPLETE");
+  status(complete([...contract, "--", "python3", "-c", "print('not JSON')"]), 1, "INVALID probe output", "CONTRACT INCOMPLETE");
+  status(complete([...contract, "--", "python3", "-c", "print('{}')"]), 1, "MISSING observations", "CONTRACT INCOMPLETE");
+  status(complete([...contract, "--", "python3", "-c", 'print(\'{"sample": 0}\')']), 1, "CONTRADICTION", "CONTRACT INCOMPLETE");
+  writeFileSync(cases, "{");
+  status(complete([...contract, "--", "python3", "-c", probe]), 1, "INVALID contract cases", "CONTRACT INCOMPLETE");
+  rmSync(cases);
+  status(complete([...contract, "--", "python3", "-c", probe]), 1, "MISSING contract file", "CONTRACT INCOMPLETE");
 });
