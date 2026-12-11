@@ -55,7 +55,7 @@ Usage: tlc-matrix.sh <matrix-file> [label-substring]
   TLC_HTML_REPORT=<path>  write a self-contained HTML report to this path
 
 Usage: tlc.py ready
-  Checks TLC_ENGINE, TLC_TIMEOUT, and the selected engine (Java and the pinned or supplied JAR for tlc,
+  Checks TLC_ENGINE, TLC_TIMEOUT, TLC_WORKERS, and the selected engine (Java and the pinned or supplied JAR for tlc,
   then a one-state model that TLC can check only where it may listen on a local port; everystate 0.4.6
   or later for everystate), then reports the temporary directory's free space as storage.py report does.
   setup.sh tla runs it.
@@ -516,7 +516,10 @@ class _Engine:
     def __init__(self):
         timeout_raw = os.environ.get("TLC_TIMEOUT", "").strip() or DEFAULT_TIMEOUT
         self.limit, self.timeout_seconds = runner.parse_limit("TLC_TIMEOUT", timeout_raw, "run time limit", "sixty minutes")
-        self.workers = os.environ.get("TLC_WORKERS") or "auto"
+        self.workers = os.environ.get("TLC_WORKERS", "").strip() or "auto"
+        if self.workers != "auto" and not (re.fullmatch(r"[1-9][0-9]{0,9}", self.workers) and int(self.workers) < 2**31):
+            raise runner.Unavailable(f"UNAVAILABLE TLC_WORKERS={self.workers!r} is not a worker count; set auto or a whole "
+                                     "number from 1 to 2147483647, or unset it for auto")
         self._warned_disk = False
 
     def _run_listing(self, directory, module, config, token, definitions, progress_label, options=()):
