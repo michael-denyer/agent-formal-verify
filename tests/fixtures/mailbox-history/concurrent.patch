@@ -1,0 +1,26 @@
+--- mailbox.c
++++ mailbox.c
+@@ -1 +1,2 @@
++#include "concurrent.h"
+ #include "mailbox.h"
+@@ -22,5 +23,7 @@
+     m->value = value;
+     m->full = true;
++    history_commit();
+     pthread_cond_signal(&m->changed);
+     pthread_mutex_unlock(&m->lock);
++    history_wait_for_take_return();
+ }
+@@ -29,8 +32,11 @@
+ {
+     pthread_mutex_lock(&m->lock);
+-    while (!m->full)
++    while (!m->full) {
++        history_wait_for_item();
+         pthread_cond_wait(&m->changed, &m->lock);
++    }
+     int value = m->value;
+     m->full = false;
++    history_commit();
+     pthread_cond_signal(&m->changed);
+     pthread_mutex_unlock(&m->lock);
