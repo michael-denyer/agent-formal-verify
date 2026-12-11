@@ -97,7 +97,7 @@ A stub removes the loops, not the size of what they work on. The `RandomState` s
 
 ## Check the byte-search stub
 
-The [unstubbed companion](../examples/kani-memchr/src/lib.rs) checks every byte needle and slice of length zero through three at unwind six. It compares whether `memchr_stub` returns `Some` with Rust's public `data.contains(&needle)`. That comparison checks membership. Separate assertions check that each returned index is in bounds, contains the needle and follows a prefix with no match. Together these checks establish the first-match result on the bounded inputs. Two covers show that a final-byte-only match and a duplicate match are both reachable.
+The [unstubbed companion](../examples/kani-memchr/src/lib.rs) checks every byte needle and slice of length zero through three at unwind six. It compares whether `memchr_stub` returns `Some` with Rust's public `data.contains(&needle)`. That comparison checks membership. On slices this short, `contains` reaches only the byte-by-byte loop in `core::slice::memchr`, which works as the stub does. The word-at-a-time path starts at 16 bytes on 64-bit targets, so the companion checks the stub against the contract of `memchr`, not against that path. Separate assertions check that each returned index is in bounds, contains the needle and follows a prefix with no match. Together these checks establish the first-match result on the bounded inputs. Two covers show that a final-byte-only match and a duplicate match are both reachable.
 
 Run the companion and its [three deliberate defects](../examples/kani-memchr/src/lib.mutations) with the shipped helpers:
 
