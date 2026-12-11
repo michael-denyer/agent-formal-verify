@@ -145,36 +145,32 @@ test("SIGTERM also stops processes started while the runner is stopping TLC, thr
   const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
   assert.ok(realPs, "ps must be on PATH");
   const listings = join(dir, "listings");
-  // Each listing of the checker's descendants lets one more generation of TLC's processes start,
-  // and is held back until that generation has started, so the listing misses it. Three
-  // generations need three listings that find something, so a stop that lists twice misses one.
+  // Each listing of the checker's descendants hides the generations of TLC's processes after its own number, as if
+  // they started after it. Three generations need three listings that find something, so a stop that lists twice
+  // misses one. Every generation starts before the stop, so no listing waits for one.
   command(dir, "ps", [
     `case "$*" in *ppid*) ;; *) exec "${realPs}" "$@" ;; esac`,
-    `listing=$("${realPs}" "$@")`,
     `n=$(($(cat "${listings}" 2> /dev/null | wc -l) + 1))`,
-    `printf '%s\\n' "$listing" > "${dir}/listing-$n"`,
     `echo "$n" >> "${listings}"`,
-    `touch "${dir}/go-$n"`,
-    "i=0",
-    `while [ "$n" -lt 3 ] && [ ! -s "${dir}/started-$((n + 1))" ] && [ "$i" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done`,
-    `printf '%s\\n' "$listing"`,
+    "hidden=",
+    `for g in 2 3; do [ "$g" -gt "$n" ] && hidden="$hidden $(cat "${dir}/grown-$g") $(cat "${dir}/started-$g")"; done`,
+    `"${realPs}" "$@" | awk -v hidden="$hidden" 'BEGIN { split(hidden, pids); for (i in pids) skip[pids[i]] = 1 } !($1 in skip)' | tee "${dir}/listing-$n"`,
   ].join("\n"));
   const nap = `30.${process.pid}${Date.now() % 100000}`;
-  const pace = `0.0100${process.pid}`;
   const java = fakeTlc(dir, [
     "grow() {",
     '  sleep "$TASK_NAP" &',
     '  echo "$!" > "$TASK_DIR/started-$1"',
     '  if [ "$1" -lt 3 ]; then',
-    '    until [ -e "$TASK_DIR/go-$1" ]; do sleep "$TASK_PACE"; done',
     '    grow $(($1 + 1)) &',
+    '    echo "$!" > "$TASK_DIR/grown-$(($1 + 1))"',
     "  fi",
     "  wait",
     "}",
     "grow 1 &",
     "wait",
   ].join("\n"));
-  const marked = () => processesWhere((command) => command === `sleep ${nap}` || command === `sleep ${pace}`);
+  const marked = () => processesWhere((command) => command === `sleep ${nap}`);
   const probe = spawn("sleep", [nap]);
   try {
     assert.ok(waitFor(() => marked().includes(probe.pid)), "the process search must find a marked sleep");
@@ -182,21 +178,35 @@ test("SIGTERM also stops processes started while the runner is stopping TLC, thr
     probe.kill("SIGKILL");
   }
   const started = (generation) => join(dir, `started-${generation}`);
+  const written = (file) => existsSync(file) && readFileSync(file, "utf8").endsWith("\n");
+  const generations = ["started-1", "started-2", "started-3", "grown-2", "grown-3"];
+  const tlc = join(scripts, "tlc.py");
+  // A loaded machine can use up the stop's time bound on its listings, which ends them early by design and has a test
+  // of its own, so this run lifts the bound.
+  const script = [
+    "import runpy, sys",
+    `sys.path.insert(0, ${JSON.stringify(scripts)})`,
+    "import processes",
+    "processes.PS_TIMEOUT = 60",
+    `sys.argv = [${JSON.stringify(tlc)}, ${JSON.stringify(join(dir, "One.matrix"))}]`,
+    `runpy.run_path(${JSON.stringify(tlc)}, run_name='__main__')`,
+  ].join("\n");
   const code = await new Promise((resolve) => {
-    const child = spawn("python3", [join(scripts, "tlc.py"), join(dir, "One.matrix")], {
+    const child = spawn("python3", ["-B", "-c", script], {
       env: {
         ...process.env,
         PATH: `${join(dir, "bin")}:${process.env.PATH}`,
         JAVA: java,
         TLC_JAR: join(dir, "tools.jar"),
         TASK_NAP: nap,
-        TASK_PACE: pace,
         TASK_DIR: dir,
         FORMAL_MIN_FREE_GIB: "0",
       },
     });
+    let stderr = "";
+    child.stderr.on("data", (data) => (stderr += data));
     const timer = setInterval(() => {
-      if (existsSync(started(1)) && readFileSync(started(1), "utf8").endsWith("\n")) {
+      if (generations.every((name) => written(join(dir, name)))) {
         clearInterval(timer);
         // The runner needs a moment after it starts TLC to reach the code that stops it on a signal; see #152.
         setTimeout(() => child.kill("SIGTERM"), 200);
@@ -204,7 +214,7 @@ test("SIGTERM also stops processes started while the runner is stopping TLC, thr
     }, 20);
     child.on("close", (exitCode, signalName) => {
       clearInterval(timer);
-      resolve({ exitCode, signalName });
+      resolve({ exitCode, signalName, stderr });
     });
   });
   const listed = (n) => {
@@ -212,10 +222,10 @@ test("SIGTERM also stops processes started while the runner is stopping TLC, thr
     return existsSync(file) ? readFileSync(file, "utf8").split("\n").map((line) => line.trim().split(/\s+/)[0]) : [];
   };
   try {
+    assert.deepEqual(generations.filter((name) => !written(join(dir, name))), [], "these generations never started, so SIGTERM was never sent");
     assert.equal(code.signalName, "SIGTERM", JSON.stringify(code));
-    assert.ok(existsSync(started(3)), "the third generation never started, so the stop listed too few times to tell");
     const last = readFileSync(started(3), "utf8").trim();
-    assert.ok(!listed(1).includes(last) && listed(3).includes(last), "a later listing must find the third generation, which the first missed");
+    assert.ok(!listed(1).includes(last) && listed(3).includes(last), `a later listing must find the third generation, which the first missed: ${code.stderr}`);
     assert.ok(waitFor(() => marked().length === 0), `still running: ${marked()}`);
   } finally {
     for (const find of [() => processesWhere((command) => command.includes(dir)), marked]) {
@@ -345,6 +355,47 @@ test("stopping a checker also kills a process it started that ignores SIGTERM", 
   }
 });
 
+test("stopping a checker suspends it, and each process a listing finds, before the next listing", () => {
+  const dir = fixture();
+  const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
+  const listings = join(dir, "listings");
+  const states = join(dir, "states");
+  const pidFile = join(dir, "sleep.pid");
+  // The first listing hides the checker's third child, as if it started after it. Each listing records the state of
+  // what the stop must have suspended by then: the checker at the first, the two children the first found at the
+  // second, and the third child at the third. A suspended process shows T; the stop may still be delivering the
+  // signal, so each listing waits up to 2 seconds for it.
+  command(dir, "ps", [
+    `case "$*" in *ppid*) ;; *) exec "${realPs}" "$@" ;; esac`,
+    `echo x >> "${listings}"`,
+    `n=$(($(wc -l < "${listings}")))`,
+    "hidden=",
+    `[ "$n" -eq 1 ] && hidden=$(cat "${pidFile}")`,
+    `"${realPs}" "$@" | awk -v hidden="$hidden" '$1 != hidden'`,
+    `case "$n" in 1) pids=$(cat "${pidFile}.checker") ;; 2) pids="$(cat "${pidFile}.a") $(cat "${pidFile}.b")" ;; 3) pids=$(cat "${pidFile}") ;; *) pids= ;; esac`,
+    "SECONDS=0",
+    "for p in $pids; do",
+    `  until s=$("${realPs}" -o stat= -p "$p"); [[ $s == T* || $SECONDS -ge 2 ]]; do sleep 0.02; done`,
+    `  echo "$n $p $s" >> "${states}"`,
+    "done",
+  ].join("\n"));
+  // On a loaded machine the stop's time bound, which has a test of its own, can end the listings before the third.
+  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1.a"; sleep 30 & echo "$!" > "$1.b"; sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60"]);
+  const [a, b] = ["a", "b"].map((name) => Number(readFileSync(`${pidFile}.${name}`, "utf8")));
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), "-15");
+    const recorded = existsSync(states) ? readFileSync(states, "utf8").trim().split("\n").map((line) => line.trim().split(/\s+/)) : [];
+    const state = (listing, process) => recorded.find(([n, p]) => n === listing && Number(p) === process)?.[2] ?? "not recorded";
+    const running = [["1", checker, "the checker"], ["2", a, "a child the first listing found"], ["2", b, "another child the first listing found"], ["3", pid, "the child the first listing hid"]]
+      .filter(([listing, process]) => !state(listing, process).startsWith("T"))
+      .map(([listing, process, who]) => `${who}, at listing ${listing}: ${state(listing, process)}`);
+    assert.deepEqual(running, [], result.stderr);
+  } finally {
+    killAll(pid, checker, a, b);
+  }
+});
+
 for (const [scenario, where] of [
   ["wait", "while the stop waits for the checker to exit"],
   ["first-listing", "during the stop's first ps listing"],
@@ -424,7 +475,8 @@ test("stopping a checker stops listing after a bounded number of ps calls and wa
     `"${realPs}" "$@"`,
     `case "$*" in *ppid*) echo x >> "${listings}"; echo "$((5000000 + $(wc -l < "${listings}"))) $(cat "${join(dir, "sleep.pid.checker")}")" ;; esac`,
   ].join("\n"));
-  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.MAX_LISTINGS = 5"]);
+  // On a loaded machine the stop's time bound, which has a test of its own, can end the listings before the fifth.
+  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.MAX_LISTINGS = 5", "processes.PS_TIMEOUT = 60"]);
   try {
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), "-15");
