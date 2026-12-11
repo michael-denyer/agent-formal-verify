@@ -24,6 +24,8 @@ RUN_PASS = re.compile(r"PASS Mailbox (.*?) [0-9]+ distinct states found(?: under
 REACH_PASS = re.compile(r"PASS Mailbox reach (.+): shortest trace ([1-9][0-9]*) states \(([0-9]+) transitions\)")
 KANI_SUMMARY = re.compile(r"SUMMARY ([1-9][0-9]*) of \1 harnesses passed")
 HARNESS_PASS = re.compile(r"PASS (\S+) unwind=[1-9][0-9]* checks=[1-9][0-9]*")
+COMPLETION_STATUS = re.compile(r"(CHECKER|REACH|MUTATIONS|REPLAY|BASELINE|CONTRACT) "
+                               r"(PASS|FAIL|INCOMPLETE|UNAVAILABLE|NOT REQUIRED .+)")
 
 
 def source_path(workspace, relative):
@@ -223,3 +225,21 @@ def kani_passed(output):
         return set()
     names = [match[1] for line in lines if (match := HARNESS_PASS.fullmatch(line))]
     return set(names) if str(len(set(names))) == summary[1] == str(len(names)) else set()
+
+
+def completion_checker(output, *, has_reach):
+    """Extract a checker's own report and the final absolute target of a successful complete.py run."""
+    lines = output.strip().splitlines()
+    if not lines or not lines[-1].startswith("COMPLETE /"):
+        return None
+    if any(line.startswith(("COMPLETE ", "INCOMPLETE ")) for line in lines[:-1]):
+        return None
+    stages = [(i, match[1], match[2]) for i, line in enumerate(lines[:-1])
+              if (match := COMPLETION_STATUS.fullmatch(line))]
+    wanted = ["CHECKER", *(["REACH"] if has_reach else []), "MUTATIONS", "REPLAY", "BASELINE", "CONTRACT"]
+    if [name for _, name, _ in stages] != wanted or stages[-1][0] != len(lines) - 2:
+        return None
+    for _, name, status in stages:
+        if status != "PASS" and (name in ("CHECKER", "MUTATIONS") or not status.startswith("NOT REQUIRED ")):
+            return None
+    return "\n".join(lines[:stages[0][0]]), lines[-1].removeprefix("COMPLETE ")

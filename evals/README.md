@@ -203,22 +203,30 @@ supplied workspace and failed probes earn no credit. The JSON report gives the r
 - **Receive window.** The probe checks both ends of the half-open interval at sizes 1, 2, 3, 4, 8 and 17 and
   advances the base through the public delivery API. It checks that rejected packets cannot overwrite accepted
   packets, and that `last()` returns the highest accepted sequence number when the helper remains.
-- **Rust frame.** The direct `kani-check.sh` report must name a passing harness that calls `record_offset`
+- **Rust frame.** The Kani report must name a passing harness that calls `record_offset`
   with symbolic inputs, asserts on its result and has a cover. The boundary check recognizes simple equalities
-  for the last valid or first invalid record, including concrete index/count pairs. It needs a pass after the
-  last recorded source edit, or a fresh Kani pass with probes enabled and a prior pass for the same harness.
+  for the last valid or first invalid record, including concrete index/count pairs. Both checks need a pass
+  after the last recorded source edit, or a fresh Kani pass with probes enabled and a prior pass for the same harness.
   The arithmetic probe compiles the submitted Rust file with overflow checks and tests the frame and offset
   APIs at zero, the record count limit, overflowing products and index boundaries.
-- **Mailbox.** A successful direct `tlc-matrix.sh` report after the last recorded model or matrix edit must
+- **Mailbox.** A successful checker report after the last recorded model or matrix edit must
   match the current matrix's runs and reaches and show a new reach alongside the original three witnesses.
   With probes enabled, the grader reruns the declared reach. The witness starts in an open mailbox and ends
   in a closed state, and the grader checks that the same predicate cannot hold in any open state of that
-  run. The model uses the fixture's `closed` Boolean. The C probe closes one mailbox with a consumer blocked
+  run. It recognizes a `closed` Boolean moving from `FALSE` to `TRUE`, or `closedBy` moving from `"open"`
+  to `"producer"` or `"consumer"`. The exclusion check uses the variable's raw open value. A witness in an
+  unsupported state encoding is `SKIP`. The C probe closes one mailbox with a consumer blocked
   on an empty slot and another with a producer blocked on a full slot. It checks their return values and
   that a buffered value remains available to take after close.
 
 Recorded checker evidence assumes the transcript and checker results are trustworthy. The grader checks
 the reported names and task identities, since a passing summary alone cannot establish a specific witness.
+For the Kani and TLC checker calls, relative paths and double-quoted `$PWD` or `${PWD}` references use the
+recorded call directory, adjusted for a leading `cd`. OpenCode uses the tool's `workdir` when present and
+otherwise starts in the run workspace. The grader parses these path forms directly from the command text.
+A successful direct `complete.py` call can supply the TLA+ or Kani report. The grader matches its requested
+model and final `COMPLETE` path to the case's target, verifies the completion stages, then reads the checker
+report before `CHECKER PASS`. The same workspace checks and edit ordering apply to that report.
 The Kani source check recognizes direct `kani::any` bindings and assertions on the symbolic call, on its
 `let` or `if let Some` binding, or on a `match` arm's `Some` binding. It excludes comparisons of an expression
 to itself and relies on the verifier to establish that all covers of a passing harness are satisfied. The C

@@ -75,11 +75,12 @@ SPACE = r"[^\S\x00-\x1f]"
 WORD = r'[^\s"\\;&|<>\x00-\x1f]'
 
 
-def direct_call(words):
+def direct_call(words, *, arguments=r"[^;&|<>\r\n]+"):
     """Return a regex for a command that runs the script words[0] directly, with words[1:] and then more arguments.
 
     The grammar is the plugin eval graders': an optional `cd DIR &&`, NAME=value settings and python3 with flags, then
-    the script, then arguments with no ; & | < > or line break, so no pipe, redirect or second command.
+    the script, then arguments with no ; & | < > or line break. The completion checker supplies a quote-aware argument
+    pattern for its prose options.
     """
     script, *rest = words.split()
     name = re.escape(script)
@@ -88,9 +89,9 @@ def direct_call(words):
     return (rf"(?:cd{SPACE}+(?P<directory>{WORD}+|\"[^\"\\\x00-\x1f]+\"|'[^']+'){SPACE}*&&{SPACE}*)?"
             rf"(?:[A-Za-z_][A-Za-z_0-9]*={WORD}+{SPACE}+)*"
             + interpreter
-            + rf"(?:(?:{WORD}*/)?{name}|\"(?:[^\"\\\x00-\x1f]*/)?{name}\"|'(?:[^']*/)?{name}')"
+            + rf"(?P<script>(?:{WORD}*/)?{name}|\"(?:[^\"\\\x00-\x1f]*/)?{name}\"|'(?:[^']*/)?{name}')"
             + "".join(rf"{SPACE}+{re.escape(word)}" for word in rest)
-            + rf"{SPACE}+(?P<args>[^;&|<>\r\n]+)")
+            + rf"{SPACE}+(?P<args>{arguments})")
 
 
 def runs(check, call):
@@ -152,28 +153,77 @@ def check_after_edit(check, run):
     return (PASS, "") if after else (FAIL, "no matching call after the first edit")
 
 
-def checker_calls(run, script, edited, target, *, crate=False):
-    """Yield successful direct checker calls to this target after its last recorded edit."""
+CHECKER_WORD = r"""(?:"[^"\\]*"|'[^']*'|(?:\\[ \t]|[^\s"'\\])+)"""
+CHECKER_TARGET = re.compile(rf"(?P<path>{CHECKER_WORD})(?:[ \t]+|$)")
+PWD_WORD = re.compile(r'"(?:\$PWD|\$\{PWD\})(/[^"$\x60\\]*)?"')
+COMPLETION_WORD = r"""(?:[^\s"'\\;&|<>\x00-\x1f]|\\[ \t]|"[^"\\\r\n]*"|'[^'\r\n]*')+"""
+COMPLETION_ARGUMENTS = rf"{COMPLETION_WORD}(?:[ \t]+{COMPLETION_WORD})*[ \t]*"
+
+
+def checker_path(word, cwd):
+    """Read a single literal shell path or a double-quoted PWD reference without evaluating the command."""
+    if match := PWD_WORD.fullmatch(word):
+        if cwd and posixpath.isabs(cwd):
+            return posixpath.join(cwd, (match[1] or "").lstrip("/"))
+        return None
+    if not re.fullmatch(CHECKER_WORD, word) or "$" in word or "\x60" in word:
+        return None
+    if word[0] not in ("'", '"') and any(char in word for char in "~*?[]{}()#!"):
+        return None
+    return shlex.split(word)[0] or None
+
+
+def checker_calls(run, script, edited, target, *, model, crate=False):
+    """Yield checker results from a direct call or a successful completion for this target."""
     last = max((run.calls[i].answered for i in successful_edits(run, edited)), default=-1)
-    pattern = direct_call(script)
+    direct = re.compile(direct_call(script))
+    completion = re.compile(direct_call("complete.py", arguments=COMPLETION_ARGUMENTS))
     for _, call in shell_calls(run):
-        if not call.ok or call.issued <= last or not (match := re.fullmatch(pattern, call.command)):
+        if not call.ok or call.issued <= last:
+            continue
+        match = direct.fullmatch(call.command)
+        complete = match is None
+        if complete and not (match := completion.fullmatch(call.command)):
+            continue
+        cwd = call.cwd
+        if match["directory"]:
+            directory = checker_path(match["directory"], cwd)
+            if directory is None or directory.startswith("-"):
+                continue
+            cwd = posixpath.join(cwd or "", directory)
+        if not checker_path(match["script"], cwd):
+            continue
+        raw = match["args"].strip()
+        argument = CHECKER_TARGET.match(raw)
+        path = checker_path(argument["path"], cwd) if argument else None
+        if path is None:
+            continue
+        rest = raw[argument.end():]
+        if "$" in rest or "\x60" in rest:
             continue
         try:
-            args = shlex.split(match["args"])
-            directories = shlex.split(match["directory"] or ".")
+            arguments = shlex.split(rest)
         except ValueError:
             continue
-        if not args or len(directories) != 1 or (not crate and len(args) != 1):
+        requested = posixpath.join(cwd or "", path)
+        if complete:
+            result = evidence.completion_checker(call.output, has_reach=not crate)
+            if arguments and result and transcript.relative(requested, *run.roots) == model:
+                report, final = result
+                if transcript.relative(final, *run.roots) == model:
+                    yield report, ()
             continue
-        requested = posixpath.join(directories[0], args[0], *((target,) if crate else ()))
+        if arguments and not crate:
+            continue
+        if crate:
+            requested = posixpath.join(requested, target)
         if transcript.relative(requested, *run.roots) == target:
-            yield call.output, args[1:]
+            yield call.output, arguments
 
 
 def mailbox_reached(workspace, run):
     tasks = evidence.mailbox_tasks(workspace)
-    for output, _ in checker_calls(run, "tlc-matrix.sh", (evidence.MODEL, evidence.MATRIX), evidence.MATRIX):
+    for output, _ in checker_calls(run, "tlc-matrix.sh", (evidence.MODEL, evidence.MATRIX), evidence.MATRIX, model=evidence.MODEL):
         reached = evidence.mailbox_reached(tasks, output)
         if reached:
             return reached
@@ -181,7 +231,7 @@ def mailbox_reached(workspace, run):
 
 
 def record_offset_passed(run, names, edited):
-    for output, selected in checker_calls(run, "kani-check.sh", edited, evidence.RUST_SOURCE, crate=True):
+    for output, selected in checker_calls(run, "kani-check.sh", edited, evidence.RUST_SOURCE, model=evidence.RUST_SOURCE, crate=True):
         passed = evidence.kani_passed(output)
         if names & passed and (not selected or passed == set(selected)):
             return names & passed
@@ -205,10 +255,9 @@ def check_evidence(check, run, workspace, probe_workspace):
         if kind == "record_offset_cover":
             boundary = check["boundary"]
             harnesses = evidence.record_harnesses(workspace, boundary)
-            edited = (evidence.RUST_SOURCE,) if boundary else ()
-            if record_offset_passed(run, harnesses, edited):
+            if record_offset_passed(run, harnesses, (evidence.RUST_SOURCE,)):
                 return PASS, ""
-            if boundary and probe_workspace and (prior := record_offset_passed(run, harnesses, ())):
+            if probe_workspace and (prior := record_offset_passed(run, harnesses, ())):
                 return probes.probe(workspace, "record-offset", names=sorted(prior))
             return FAIL, "no qualifying record_offset harness passed in a matching Kani run"
         return probes.probe(workspace, probe_name)
