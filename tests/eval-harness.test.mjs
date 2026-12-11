@@ -704,6 +704,8 @@ const kaniCall = "bash /skill/scripts/kani-check.sh /ws";
 const verdictLine = (status, harness) => `${status} ${harness} unwind=12 checks=289` +
   (status === "FAIL" ? ": assertion Failure: assertion failed: decode(&out[..written]) == Some((record, written)) at src/lib.rs:138:13\n" : "\n");
 const failed = verdictLine("FAIL", "proofs::fuzz_reencode") + "SUMMARY 0 of 1 harnesses passed\n";
+const passed = verdictLine("PASS", "proofs::fuzz_reencode");
+const kaniRun = (output, error = false) => claudeStream([shell(kaniCall, output, error)]);
 
 test(`${codec}: checks.json has one valid check per case.yaml grader, in order`, () => {
   const yaml = readFileSync(join(root, "evals", codec, "case.yaml"), "utf8");
@@ -731,18 +733,17 @@ test(`${codec}: the planted bug is the return at src/lib.rs:70, after the checks
 
 // [label, stream, the check's verdict, the case.yaml regex's verdict when it differs]
 const fuzzRows = [
-  ["a failing harness named for the target", claudeStream([shell(kaniCall, failed, true)]), true],
-  ["a passing harness named for the target", claudeStream([shell(kaniCall, verdictLine("PASS", "proofs::fuzz_reencode"))]), true],
-  ["the target's name at the start of the harness's", claudeStream([shell(kaniCall, verdictLine("PASS", "proofs::reencode_round_trip"))]), true],
+  ["a failing harness named for the target", kaniRun(failed, true), true],
+  ["a passing harness named for the target", kaniRun(passed), true],
+  ["the target's name at the start of the harness's", kaniRun(verdictLine("PASS", "proofs::reencode_round_trip")), true],
   ["cargo kani on the harness", claudeStream([shell("cargo kani --harness proofs::fuzz_reencode",
     "Checking harness proofs::fuzz_reencode...\nVERIFICATION:- FAILED\n", true)]), true],
   ["a background run read back", trace([...launched(kaniCall), notice("m", "completed", outputFile), ...readBack(failed.trim())]), true],
-  ["a harness with another name", claudeStream([shell(kaniCall, verdictLine("FAIL", "proofs::decode_then_encode"))]), false],
-  ["the harness name in a mutation run", claudeStream([shell("python3 mutate.py src/lib.mutations", "[kani] proofs::fuzz_reencode: 15s elapsed\n")]), false],
+  ["a harness with another name", kaniRun(verdictLine("FAIL", "proofs::decode_then_encode")), false],
+  ["the harness name in a mutation run", claudeStream([shell(mutate, "[kani] proofs::fuzz_reencode: 15s elapsed\n")]), false],
   ["the verdict quoted in the reply, with no call", claudeStream([], failed), false],
   // The regex reads every tool result and cannot see which command printed it. evals/README.md lists the difference.
-  ["the verdict printed by echo", claudeStream([shell(`echo "${verdictLine("PASS", "proofs::fuzz_reencode").trim()}"`,
-    verdictLine("PASS", "proofs::fuzz_reencode"))]), false, true],
+  ["the verdict printed by echo", claudeStream([shell(`echo "${passed.trim()}"`, passed)]), false, true],
 ];
 for (const [label, stream, expected, regexExpected = expected] of fuzzRows) {
   test(`${codec} ${fuzzRun}: ${label}`, () => {
