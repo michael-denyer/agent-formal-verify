@@ -172,7 +172,8 @@ test("completion compares the target against the saved baseline digest", () => {
   status(complete([...args.slice(0, -2), wrong, capture(wrong, other)]), 1, `no entry for ${matrix}`);
   writeFileSync(matrix, section("One", "reach Full | n=4\n").replace("N=4", "N=5"));
   status(complete(args), 1, `CHANGED ${matrix}`);
-  const baseline = report(complete([...args, "--json"]), 1).checks.baseline;
+  const baseline = report(complete([...args.slice(0, -2), "before.json", digest, "--json"]), 1).checks.baseline;
+  assert.equal(baseline.record, record);
   assert.equal(baseline.status, "fail");
   assert.equal(baseline.outcome, "changed");
   const updated = capture(record, matrix);
@@ -188,18 +189,20 @@ test("completion compares the target against the saved baseline digest", () => {
 
 test("completion reruns a caller contract with the reviewed argument vector", () => {
   const { dir, model, complete } = queue();
-  const cases = join(dir, "cases with spaces.json");
+  const relativeCases = "cases with spaces.json";
+  const cases = join(dir, relativeCases);
   const value = "argument with spaces; $(exit 91)";
   writeFileSync(cases, JSON.stringify({ sample: { input: value, expected: value } }));
   const recorded = run(dir, "contract.py", ["record", cases]);
   assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
   const digest = recorded.stdout.match(/^RECORDED ([0-9a-f]{64})\n$/)[1];
   const plain = ["--new", "--no-fixes", "--reach", "Full"];
-  const contract = [...plain, "--contract", cases, digest];
+  const contract = [...plain, "--contract", relativeCases, digest];
   const probe = "import json,sys; assert json.load(sys.stdin)['sample'] == sys.argv[2]; print(json.dumps({'sample':sys.argv[2]}))";
   status(complete([...contract, "--", "python3", "-c", probe, "--", value]), 0,
     "PASS 1/1 recorded cases matched", "CONTRACT PASS", `COMPLETE ${model}`);
   const matched = report(complete([...contract, "--json", "--", "python3", "-c", probe, "--", value]), 0).checks.contract;
+  assert.equal(matched.record, cases);
   assert.equal(matched.matched, 1);
   assert.equal(matched.outcome, "matched");
   const unavailable = report(complete([...contract, "--json", "--", join(dir, "no-probe")]), 1).checks.contract;

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+`scripts/complete.py --json` writes one verification result to stdout and sends diagnostics to stderr (#507). The result reports the target's status and evidence for each check, with absolute paths for baseline and caller contract records. Put `--json` before the probe's `--`. A Lean pin without `leanchecker` reports kernel replay as unavailable and exits 3 when the other checks succeed.
+
 `scripts/complete.py` reruns a target's checker, mutations, and any required reach checks, fix replays, baseline comparison and caller contract probe (#504). Lean completion requires a pin that ships `leanchecker`. With a pin such as Lean 4.20.0, the helper prints `INCOMPLETE <target>` and exits 3 when the other checks succeed, or exits 1 when a check fails.
 
 `scripts/contract.py` records a digest of caller expectations and checks observations from a probe against those expectations (#503). A check exits 0 for `PASS` when all cases match, 1 for `CONTRADICTION` when a value differs, 2 for `INVALID` input or a changed contract file, 3 for `INCONCLUSIVE` when the probe cannot run to completion, and 4 for `MISSING` when the cases file or observations are absent.

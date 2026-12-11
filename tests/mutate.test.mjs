@@ -329,10 +329,10 @@ function leanMutations(model, frozen, baseline, mutations, outcomes, env = {}, l
 
 const noStep = "mutation no step\n- n + 1\n+ n\n";
 
-function completeLean(dir, mutations, env, ...properties) {
+function completeLean(dir, mutations, env, properties, ...args) {
   const witnesses = properties.map((name) => "WITNESS no-hypotheses " + name);
   return run(dir, "complete.py",
-    [mutations.replace(/\.mutations$/, ".lean"), "--new", "--no-fixes", "--no-contract", "checker fixture"],
+    [mutations.replace(/\.mutations$/, ".lean"), "--new", "--no-fixes", "--no-contract", "checker fixture", ...args],
     { ...env, TASK_AUDIT: [env.TASK_AUDIT, ...witnesses].join("\n") });
 }
 
@@ -346,7 +346,15 @@ test("Lean completion requires a kernel replayer even when standalone checking a
     assert.equal(standalone.status, 0, standalone.stdout + standalone.stderr);
     includes(standalone.stdout, unavailable);
     includes(standalone.stdout, "kernel replay unavailable");
-    return completeLean(dir, mutations, env, "Step.property");
+    const properties = ["Step.property"];
+    const structured = completeLean(dir, mutations, env, properties, "--json");
+    assert.equal(structured.status, 3, structured.stdout + structured.stderr);
+    const { status, checks } = JSON.parse(structured.stdout);
+    assert.equal(status, "unavailable");
+    assert.equal(checks.checker.status, "unavailable");
+    assert.equal(checks.checker.kernel_replay, "unavailable");
+    assert.equal(checks.mutations.status, "pass");
+    return completeLean(dir, mutations, env, properties);
   };
   const completion = leanMutations(model, ["Step.property"], leanAnalysis(decls), noStep, outcomes, {}, launch);
   assert.equal(completion.status, 3, completion.stdout + completion.stderr);
@@ -366,7 +374,7 @@ test("the Lean completion check refuses unfrozen public properties", () => {
   for (const replay of [true, false]) {
     const launch = (dir, _script, [mutations], env) => {
       if (replay) command(dir, "leanchecker", "exit 0");
-      return completeLean(dir, mutations, env, "Step.property", "Step.fresh");
+      return completeLean(dir, mutations, env, ["Step.property", "Step.fresh"]);
     };
     const completion = leanMutations(model, ["Step.property"], leanAnalysis(decls), noStep, outcomes, {}, launch);
     assert.equal(completion.status, 1, completion.stdout);

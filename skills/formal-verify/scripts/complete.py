@@ -7,6 +7,7 @@ import json
 import re
 import sys
 from contextlib import redirect_stdout
+from os.path import realpath
 from pathlib import Path
 
 # An installed skill may be read-only.
@@ -294,7 +295,7 @@ def check_all(args, model, probe, checks):
     if args.baseline:
         path, digest = args.baseline
         if saved is not None:
-            saved.update(record=path, digest=digest)
+            saved.update(record=realpath(path), digest=digest)
         statuses.append(requirement("BASELINE", saved, lambda: check_baseline(model, Path(path), digest, saved)))
     else:
         not_required("BASELINE", "new target", saved)
@@ -302,7 +303,7 @@ def check_all(args, model, probe, checks):
     if args.contract:
         path, digest = args.contract[0]
         if caller is not None:
-            caller.update(record=path, digest=digest)
+            caller.update(record=realpath(path), digest=digest)
         # Any nonzero probe verdict leaves the completion requirement unsatisfied.
         statuses.append(requirement("CONTRACT", caller, lambda: int(contract.check_record(path, digest, probe, evidence=caller) != 0)))
     else:
