@@ -103,11 +103,34 @@ def vectors : List (Nat × State) :=
   [(0, ⟨0, 0⟩), (1, ⟨0, 0⟩), (1, ⟨1, 0⟩), (1, ⟨1, 1⟩),
    (4, ⟨0, 0⟩), (4, ⟨3, 0⟩), (4, ⟨4, 0⟩), (4, ⟨5, 1⟩), (4, ⟨5, 5⟩)]
 
-#eval do
-  for (w, s) in vectors do
+/-- Return output `i` of SplitMix64 from seed 0, so every build draws the same inputs. -/
+def splitMix (i : Nat) : UInt64 :=
+  let z := (i.toUInt64 + 1) * 0x9E3779B97F4A7C15
+  let z := (z ^^^ (z >>> 30)) * 0xBF58476D1CE4E5B9
+  let z := (z ^^^ (z >>> 27)) * 0x94D049BB133111EB
+  z ^^^ (z >>> 31)
+
+/-- Return a number below `2 ^ bits` from outputs `i` and `i + 1`: a bit length from 0 to `bits`, then a value
+of that length, so that small, middle and full-width values all occur. -/
+def draw (bits i : Nat) : Nat :=
+  (splitMix (i + 1)).toNat % 2 ^ ((splitMix i).toNat % (bits + 1))
+
+/-- Inputs drawn over the full width of the code's types, assumed `u16` here. Restrict a draw only by a
+precondition the code itself checks, not by the model's invariant, which the comparison tests. -/
+def generated : List (Nat × State) :=
+  (List.range 1000).map fun k => (draw 16 (6 * k), ⟨draw 16 (6 * k + 2), draw 16 (6 * k + 4)⟩)
+
+/-- Print each input and the model's output of each step on one line. -/
+def printVectors (inputs : List (Nat × State)) : IO Unit := do
+  for (w, s) in inputs do
     let output := fun (t : Option State) => match t with
       | none => "none"
       | some t => s!"some({t.next},{t.consumed})"
     IO.println s!"VECTOR w={w} input={s.next},{s.consumed} claim={output (claim w s)} consume={output (consume s)}"
+
+-- The generated vectors are only counted here; the Lean brief prints them to a file.
+#eval do
+  IO.println s!"VECTORS {vectors.length} hand-picked, {generated.length} generated"
+  printVectors vectors
 
 end BoundedQueue

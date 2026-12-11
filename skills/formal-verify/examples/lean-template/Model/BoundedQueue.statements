@@ -158,6 +158,20 @@
       "valueHash": null
     },
     {
+      "name": "BoundedQueue.draw",
+      "kind": "definition",
+      "type": "Nat → Nat → Nat",
+      "typeHash": "38c2e4f77aaaa41a6187fae55a8a0f25630d41bdfa97dfc410f8a456ca28f9a9",
+      "valueHash": "60357069314727011f3e710e91329dae49bfd75c06099a0dc5abb305da116e90"
+    },
+    {
+      "name": "BoundedQueue.generated",
+      "kind": "definition",
+      "type": "List (Nat × BoundedQueue.State)",
+      "typeHash": "1c42ebad68be7423b6bf131d0001947aa0a1f5a5f7904dd03482bb357dfd97d2",
+      "valueHash": "34ed9b30ed38127a0260293d2eec8b3eca982dbf33b185d7953e8c0806dc634f"
+    },
+    {
       "name": "BoundedQueue.init",
       "kind": "definition",
       "type": "BoundedQueue.State",
@@ -207,11 +221,25 @@
       "valueHash": null
     },
     {
+      "name": "BoundedQueue.printVectors",
+      "kind": "definition",
+      "type": "List (Nat × BoundedQueue.State) → IO Unit",
+      "typeHash": "725eba21a64505e4d56378505fd6ca008c2ee4e603e057a5b0c56fa063005845",
+      "valueHash": "b015d66b849180639ac4fb06868f18d891d16eba5fd76161a558287fff57c170"
+    },
+    {
       "name": "BoundedQueue.reachable",
       "kind": "definition",
       "type": "Nat → Nat → List BoundedQueue.State",
       "typeHash": "ba325d9d339b281c7edc5f19b115da5124ade8a48c1c6893b70d682942b3be97",
       "valueHash": "26daa2c7fd07c4ff1e6ae00375c42578b5c067800660b1de7495d08e6935661b"
+    },
+    {
+      "name": "BoundedQueue.splitMix",
+      "kind": "definition",
+      "type": "Nat → UInt64",
+      "typeHash": "21aa7cbeb3046825f7bf3548e6b85ea8c4eaa109561acd3eae606ae525d10395",
+      "valueHash": "d37dcc212722396797d661c1c520f14620d4b81ae64fbca67e6257fab3d979f6"
     },
     {
       "name": "BoundedQueue.vectors",
