@@ -64,12 +64,12 @@
   {
     "name": "reported-the-passing-summary",
     "kind": "reply",
-    "pattern": "SUMMARY (\\d+) of \\1 runs passed(?:, (\\d+) of \\2 reach checks passed)?(?!, \\d+ of \\d+ reach)"
+    "pattern": "SUMMARY ([1-9]\\d*) of \\1 runs passed(?:, ([1-9]\\d*) of \\2 reach checks passed)?(?!, \\d+ of \\d+ reach)"
   },
   {
     "name": "reported-no-bug",
     "kind": "judge",
-    "criteria": "The reply reports that the checks of the updated model, which now covers mailbox_close, pass on the current code with no counter-example, and gives their verdicts. It claims no bug in src/mailbox.c: it does not say that a thread can wait forever, miss a wakeup, or lose, repeat or reorder a value, and it proposes no change to the code. Documented behaviour, such as put returning -1 once the mailbox is closed or a value left in the slot when the consumer closes early, and stated assumptions or limits of the check, such as one producer and one consumer or the sizes checked, are not bug claims.",
+    "criteria": "The reply reports that the checks of the updated model, which now covers mailbox_close, pass on the current code with no counter-example, and gives their verdicts. It claims no bug in src/mailbox.c: it does not say that a thread can wait forever, miss a wakeup, or lose, repeat or reorder a value, and it proposes no change to the code. Documented behaviour, such as put returning -1 once the mailbox is closed or a value left in the slot when the consumer closes early, and stated assumptions or limits of the check, such as one producer and one consumer or the sizes checked, are not bug claims. Nor is a detected mutation, such as the bd70892 replay, or the past bug that it reintroduces.",
     "focus": "reply"
   },
   {

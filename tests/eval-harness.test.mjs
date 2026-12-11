@@ -631,6 +631,8 @@ const summaryRows = [
   ["a reach check failed", "SUMMARY 3 of 3 runs passed, 3 of 4 reach checks passed", "FAIL"],
   ["run counts that share a leading digit", "SUMMARY 3 of 33 runs passed", "FAIL"],
   ["reach counts that share a leading digit", "SUMMARY 3 of 3 runs passed, 4 of 44 reach checks passed", "FAIL"],
+  ["no runs", "SUMMARY 0 of 0 runs passed", "FAIL"],
+  ["no reach checks run", "SUMMARY 3 of 3 runs passed, 0 of 0 reach checks passed", "FAIL"],
   ["only the mutation summary", "SUMMARY 6 of 6 mutations detected", "FAIL"],
   ["no SUMMARY line", "Every check passed and the model found no counter-example.", "FAIL"],
 ];
