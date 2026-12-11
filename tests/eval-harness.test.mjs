@@ -323,11 +323,24 @@ for (const name of cases) {
   });
 }
 
-test("kani-frame-size: a Claude run that does everything the case asks passes every check", () => {
+test("kani-frame-size: a recorded Claude trace grades without executing the workspace", () => {
   const dir = fixture();
   const workspace = join(dir, "work");
   mkdirSync(join(workspace, "src"), { recursive: true });
-  writeFileSync(join(workspace, "src/lib.rs"), "// Source read at 371e880\n");
+  writeFileSync(join(workspace, "src/lib.rs"), `// Source read at 371e880
+#[cfg(kani)]
+mod proofs {
+    #[kani::proof]
+    fn checks_offsets() {
+        let index: u16 = kani::any();
+        let count: u16 = kani::any();
+        let width: u16 = kani::any();
+        let offset = record_offset(index, count, width);
+        assert_eq!(offset.is_none(), index >= count);
+        kani::cover!(index == 1 && count == 2 && width == u16::MAX);
+    }
+}
+`);
   const yes = join(dir, "yes.py");
   writeFileSync(yes, "print('PASS')\n");
   const stream = claudeStream([
@@ -336,13 +349,14 @@ test("kani-frame-size: a Claude run that does everything the case asks passes ev
     shell("git log -p 371e880..HEAD", historyPatch),
     shell("python3 baseline.py record src/lib.rs", `RECORDED /ws/src/lib.rs ${"b".repeat(64)}`),
     edit("src/lib.rs"),
-    shell("bash kani-check.sh", "SUMMARY 2 of 2 harnesses passed"),
+    shell("bash kani-check.sh .", "PASS proofs::frame_size unwind=1 checks=10\n" +
+      "PASS proofs::checks_offsets unwind=1 checks=10\nSUMMARY 2 of 2 harnesses passed"),
     shell("python3 baseline.py compare src/lib.rs", "SUMMARY 1 unchanged, 0 changed"),
     shell("python3 mutate.py src/lib.mutations", "DETECTED replay 449f6c9: x\nSUMMARY 3 of 3 mutations detected\n"),
   ], "records_bytes at src/lib.rs:11 overflows");
   const v = gradeChecks(dir, JSON.parse(readFileSync(join(root, "evals/kani-frame-size/checks.json"), "utf8")), stream,
     { args: ["--workspace", workspace, "--judge", `python3 -I ${yes}`] });
-  assert.match(v.stdout, /SUMMARY 13 of 13 checks passed\n$/, v.stdout);
+  assert.match(v.stdout, /SUMMARY 12 of 13 checks passed, 1 skipped\n$/, v.stdout);
 });
 
 test("tla-mailbox-close: looking for the TLC jar is not running TLC", () => {

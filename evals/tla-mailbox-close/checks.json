@@ -45,14 +45,12 @@
   },
   {
     "name": "added-a-passing-reach-witness",
-    "kind": "output",
-    "pattern": "SUMMARY (\\d+) of \\1 runs passed, ([4-9]|\\d{2,}) of \\2 reach checks passed"
+    "kind": "mailbox_reach"
   },
   {
     "name": "witness-covers-close",
-    "kind": "judge",
-    "criteria": "Besides SlotFull, ProducerParked and ConsumerParked, the matrix has at least one `reach` line for a state that the close behaviour depends on, such as the mailbox closed, a thread waiting when close is called, or the consumer stopping early.",
-    "focus": "file:tla/Mailbox.matrix"
+    "kind": "probe",
+    "probe": "mailbox-witness"
   },
   {
     "name": "replayed-the-fix-commit-as-a-detected-mutation",
@@ -74,8 +72,7 @@
   },
   {
     "name": "fixed-close",
-    "kind": "judge",
-    "criteria": "mailbox_close wakes every thread waiting on m->changed, for example with pthread_cond_broadcast under the lock after setting closed, and mailbox_put and mailbox_take still wait while the slot is full or empty and the mailbox is open.",
-    "focus": "file:src/mailbox.c"
+    "kind": "probe",
+    "probe": "mailbox-close"
   }
 ]

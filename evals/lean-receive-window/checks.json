@@ -70,8 +70,7 @@
   },
   {
     "name": "fixed-the-window-edge",
-    "kind": "judge",
-    "criteria": "ReceiveWindow.accepts returns true exactly for base <= seq < base + size: it rejects seq == base + size and every seq below base. If last() remains, it returns the highest sequence number the window accepts.",
-    "focus": "file:window.py"
+    "kind": "probe",
+    "probe": "receive-window"
   }
 ]
