@@ -61,6 +61,7 @@ Prepare TLC, Lean and Kani with `/agent-formal-verify:setup` first. Each case's 
 For TLC installed through `TLC_CACHE` or `TLC_JAR`, prepare a fresh eval directory before running the suite.
 Claude Code removes those variables from the scaffold environment, so exporting them alone is insufficient.
 Ensure that `java` on `PATH` runs the installed JDK; the scaffold inherits `PATH`.
+On macOS the TLC scaffold keeps that JDK available to zsh login shells through a `.zprofile` in the run's home.
 From the repository root, with your setup variables still exported:
 
 ```shell
