@@ -8,6 +8,7 @@ import { root } from "./helpers.mjs";
 
 const cases = [
   ["tla-mailbox-close", "tla/Mailbox.tla", "tla/Mailbox.matrix"],
+  ["tla-mailbox-set-full", "tla/Mailbox.tla", "tla/Mailbox.matrix"],
   ["lean-receive-window", "lean/Model/ReceiveWindow.lean", "lean/Model/ReceiveWindow.statements"],
   ["kani-frame-size", "src/lib.rs", "src/lib.rs"],
 ];
@@ -63,7 +64,7 @@ for (const [name, model, baseline] of cases) {
   });
 
   test(`${name}: retains every fixture edit surface`, () => {
-    const surfaces = name === "tla-mailbox-close" ? [model, baseline] : [model];
+    const surfaces = name.startsWith("tla-") ? [model, baseline] : [model];
     for (const surface of surfaces) {
       for (const tool of ["Edit", "Write"]) {
         for (const path of [surface, `./${surface}`, `/tmp/work/${surface}`]) {
