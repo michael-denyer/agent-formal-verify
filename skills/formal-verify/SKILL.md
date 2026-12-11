@@ -43,7 +43,7 @@ Search with `rg` for `pthread_cond`, `pthread_mutex`, `atomic_`, `std::condition
 - For library-owned channels or executors, model the calling code.
 - Use Lean for arithmetic the protocol or output depends on, not for a bound the caller only assumes. Examples include slot and splice indices, window bounds, sizes computed and checked differently, and encoder round trips. Search for `%`, `- 1`, `+ 1`, `>>`, `overlap`, `splice` and `offset` near the protocol's data.
 
-For Rust functions, also search for `unsafe`, `as u32`, `as usize`, `checked_`, `wrapping_`, `unwrap(`, slicing and `%`. Record input ranges, loop bounds, assumptions and [fuzz tests](references/rust-fuzz.md).
+For Rust functions, also search for `unsafe`, `as u32`, `as usize`, `checked_`, `wrapping_`, `unwrap(`, slicing and `%`, and for `fuzz_target!`, a `fuzz/` crate, `proptest!`, `quickcheck` and `bolero::check!`. Record input ranges, loop bounds, assumptions and [fuzz and property tests](references/rust-fuzz.md).
 
 For each target, list the commits that fixed a bug in its code, from `git log --format='%h %s' -- <source files>`. A fix commit is one whose message, linked issue or added test names a bug in a covered function. A model that passes on the code before a fix would not have caught that bug, so the briefs replay each fix commit in the row as a mutation.
 
@@ -109,7 +109,7 @@ For each violation, read the [counter-example steps](references/counter-examples
 
 After the last relevant edit, run [the completion check](references/completion.md). Pass the recorded caller contract or give a reason with `--no-contract`. Require `COMPLETE` to report a target complete. For incomplete targets, name missing, failed or unavailable evidence and report the checks that ran. Keep step 3's project and crate checks.
 
-Add CI only when the user asked for it or the repository already runs models in CI. Otherwise give the commands in the reply. The CI section of [tool setup](references/setup.md) describes how a CI job obtains the helpers, which are not in the target repository, and prepares the tools in a separate setup step. CI runs the matrix runner on each matrix file, the Lean checker on the project, the Rust checker on each crate and the mutation runner on each mutations file.
+Add CI only when the user asked for it or the repository already runs models in CI. Otherwise give the commands in the reply. The CI section of [tool setup](references/setup.md) describes how a CI job obtains the helpers, which are not in the target repository, and prepares the tools in a separate setup step. CI runs the checks that step 3 reruns.
 
 Each fact about a model has one home:
 
