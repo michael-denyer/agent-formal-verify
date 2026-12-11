@@ -121,14 +121,14 @@ Patterns are Python `re` patterns run with no flags, so `^` anchors at the start
 
 ### Repeated comparisons
 
-Use `compare.py` to run the same cases and grading options across models. Omit `--case` to run every case. Repeat `--model` and `--case` to select multiple models or cases.
+Use `compare.py` to run the same cases and grading options across models. Omit `--case` to run every case. Repeat `--model` and `--case` to select multiple models or cases. See [Judge checks](#judge-checks) to configure the judge commands.
 
 ```shell
 python3 -I evals/lib/compare.py --harness opencode --runs 3 --out evals/results/comparison \
   --model 'provider/first-model' --model 'provider/second-model' \
   --case tla-mailbox-close --case kani-frame-size --probe-workspace \
-  --judge-protocol evidence-first --judge 'swift-ask --no-think --max-tokens 220' \
-  --judge-retry 'swift-ask --no-think --max-tokens 600'
+  --judge-protocol evidence-first --judge '<judge-command>' \
+  --judge-retry '<judge-retry-command>'
 ```
 
 The report gives each repeat's substantive passes out of all substantive criteria, including skipped criteria in the denominator. Skill checks have their own verdicts. Failed launches, agent errors, truncated final responses and timeouts keep their logs and any partial grades. They receive no comparison score, as do completed runs with no passed or failed substantive criteria. The summary counts available skip verdicts across every attempt. It gives the score range over scored repeats and the count of all-pass repeats out of the full plan. The command returns 1 if any run fails, times out or has no score. It can return 0 when scored runs miss criteria.
@@ -139,7 +139,9 @@ Read `comparison.json` under the output directory for the planned model and case
 jq -s '[.[] as $report | $report.runs[] | . + {harness: $report.harness}]' evals/results/shard-*/comparison.json
 ```
 
-Add `--local-qwen` to run `splash/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M` on OpenCode through an OpenAI-compatible server already listening at `http://127.0.0.1:8000/v1`. Use the flag on its own to run only Qwen or alongside `--model` to include other models. `run.py` accepts the same flag in place of `--model`. The local provider config, session data and state stay inside the run's staged home, with OpenCode's package cache shared as usual.
+Add `--local-qwen` to select `splash/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M` in OpenCode. The runner sets up `splash` as an OpenCode provider alias. Use any OpenAI-compatible server that listens at `http://127.0.0.1:8000/v1` and serves the model ID `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M` with tool calling enabled.
+
+Use the flag on its own to run only Qwen or alongside `--model` to include other models. `run.py` accepts the same flag in place of `--model`. The local provider config, session data and state stay inside the run's staged home, with OpenCode's package cache shared as usual.
 
 ### Judge checks
 
