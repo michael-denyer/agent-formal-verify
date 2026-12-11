@@ -168,12 +168,34 @@ function gradeChecks(dir, checks, stream, { harness = "claude", args = [] } = {}
   writeFileSync(join(dir, "events.jsonl"), stream);
   const done = python([join(lib, "grade.py"), caseDir, harness, join(dir, "events.jsonl"), ...args]);
   assert.equal(done.status, 0, done.stderr);
-  const verdicts = {};
-  for (const line of done.stdout.split("\n")) {
+  return Object.assign(verdicts(done.stdout), { stdout: done.stdout });
+}
+
+function verdicts(report) {
+  const found = {};
+  for (const line of report.split("\n")) {
     const match = line.match(/^(PASS|FAIL|SKIP) ([^\s:]+)/);
-    if (match) verdicts[match[2]] = match[1];
+    if (match) found[match[2]] = match[1];
   }
-  return Object.assign(verdicts, { stdout: done.stdout });
+  return found;
+}
+
+// Grades each Claude stream as grade.py does, in one Python process: a grade.py run spends most of its time starting
+// Python and compiling the skill's scripts, which it never caches.
+function gradeStreams(dir, checks, streams) {
+  const caseDir = join(dir, "case");
+  mkdirSync(caseDir, { recursive: true });
+  writeFileSync(join(caseDir, "checks.json"), JSON.stringify(checks));
+  const files = streams.map((stream, i) => {
+    const file = join(dir, `events-${i}.jsonl`);
+    writeFileSync(file, stream);
+    return file;
+  });
+  const script = "import json, sys; sys.path.insert(0, sys.argv[1]); import grade; " +
+    "print(json.dumps(['\\n'.join(grade.report(*grade.grade(sys.argv[2], 'claude', open(f, encoding='utf8')))) for f in sys.argv[3:]]))";
+  const done = python(["-B", "-c", script, lib, caseDir, ...files]);
+  assert.equal(done.status, 0, done.stderr);
+  return JSON.parse(done.stdout).map(verdicts);
 }
 
 test("skill, command, output and reply checks pass and fail where they should", () => {
@@ -522,14 +544,14 @@ test("the sync-log graders require patch output from the successful ranged Git l
     ["failed range read", [shell("git log -p bf220fb..HEAD", historyPatch, true)], false],
     ["patch from another call", [shell("git log -p bf220fb..HEAD", "8a57449 Fix close\n"), shell("git diff", historyPatch)], false],
   );
+  const streams = examples.map(([, steps]) => claudeStream(steps));
   for (const caseName of cases) {
     const regex = evalGrader(caseName, name);
-    const checks = caseCheck(caseName, name);
-    for (const [description, steps, expected] of examples) {
-      const stream = claudeStream(steps);
-      assert.equal(regex.test(stream), expected, `${caseName}: ${description}`);
-      assert.equal(gradeChecks(fixture(), checks, stream)[name] === "PASS", expected, `${caseName}: ${description}`);
-    }
+    const graded = gradeStreams(fixture(), caseCheck(caseName, name), streams);
+    examples.forEach(([description, , expected], i) => {
+      assert.equal(regex.test(streams[i]), expected, `${caseName}: ${description}`);
+      assert.equal(graded[i][name] === "PASS", expected, `${caseName}: ${description}`);
+    });
   }
 });
 
@@ -692,6 +714,115 @@ test("lean-disjoint-loops: a Claude run that does everything the case asks passe
   assert.match(done.stdout, /SUMMARY 3 of 3 checks passed\n$/, done.stdout);
   const unskilled = run([checked]);
   assert.deepEqual([unskilled["loaded-the-skill"], unskilled[proof]], ["FAIL", "PASS"]);
+});
+
+// --- kani-record-codec -----------------------------------------------------------------------------------------------
+// A crate with a cargo-fuzz target and a bug that only frames starting with a 4-byte magic reach. The case credits a Kani
+// run of a harness named for the fuzz target, a harness header that cites the target, and a reply that cites the bug.
+
+const codec = "kani-record-codec", fuzzRun = "checked-the-fuzz-target-with-kani";
+const codecChecks = JSON.parse(readFileSync(join(root, "evals", codec, "checks.json"), "utf8"));
+const kaniCall = "bash /skill/scripts/kani-check.sh /ws";
+const verdictLine = (status, harness) => `${status} ${harness} unwind=12 checks=289` +
+  (status === "FAIL" ? ": assertion Failure: assertion failed: decode(&out[..written]) == Some((record, written)) at src/lib.rs:138:13\n" : "\n");
+const failed = verdictLine("FAIL", "proofs::fuzz_reencode") + "SUMMARY 0 of 1 harnesses passed\n";
+const passed = verdictLine("PASS", "proofs::fuzz_reencode");
+const kaniRun = (output, error = false) => claudeStream([shell(kaniCall, output, error)]);
+
+test(`${codec}: checks.json has one valid check per case.yaml grader, in order`, () => {
+  const yaml = readFileSync(join(root, "evals", codec, "case.yaml"), "utf8");
+  const graders = [...yaml.matchAll(/^ {2}- name: (.+)$/gm)].map((m) => m[1]);
+  assert.deepEqual(codecChecks.map((c) => c.name), graders);
+  const empty = gradeChecks(fixture(), codecChecks, "");
+  for (const grader of graders) assert.ok(["FAIL", "SKIP"].includes(empty[grader]), grader);
+});
+
+test(`${codec}: the prompt comes out of case.yaml and leaves the fuzz target for the skill to find`, () => {
+  const script = "import sys; sys.path.insert(0, sys.argv[1]); import run; text = open(sys.argv[2]).read(); " +
+    "sys.stdout.write(run.case_prompt(text)); sys.stdout.write('\\0' + str(run.case_timeout(text)))";
+  const done = python(["-c", script, lib, join(root, "evals", codec, "case.yaml")]);
+  assert.equal(done.status, 0, done.stderr);
+  const [prompt, timeout] = done.stdout.split("\0");
+  assert.match(prompt, /^Use formal-verify to check the record codec/);
+  assert.doesNotMatch(prompt, /fuzz/i);
+  assert.equal(timeout, "3600");
+});
+
+test(`${codec}: the planted bug is the return at src/lib.rs:70, after the checksum write at line 69`, () => {
+  const lines = readFileSync(join(root, "evals", codec, "commits/2-add-checked-frames/src/lib.rs"), "utf8").split("\n");
+  assert.deepEqual(lines.slice(68, 70), ["        out[end] = checksum(bytes);", "        return Some(end);"]);
+});
+
+// [label, stream, the check's verdict, the case.yaml regex's verdict when it differs]
+const fuzzRows = [
+  ["a failing harness named for the target", kaniRun(failed, true), true],
+  ["a passing harness named for the target", kaniRun(passed), true],
+  ["the target's name at the start of the harness's", kaniRun(verdictLine("PASS", "proofs::reencode_round_trip")), true],
+  ["cargo kani on the harness", claudeStream([shell("cargo kani --harness proofs::fuzz_reencode",
+    "Checking harness proofs::fuzz_reencode...\nVERIFICATION:- FAILED\n", true)]), true],
+  ["a background run read back", trace([...launched(kaniCall), notice("m", "completed", outputFile), ...readBack(failed.trim())]), true],
+  ["the completion check's checker run", claudeStream([shell("python3 /skill/scripts/complete.py src/lib.rs --new --no-fixes --no-contract none",
+    `${failed}CHECKER INCOMPLETE\nINCOMPLETE src/lib.rs\n`, true)]), true],
+  ["a harness with another name", kaniRun(verdictLine("FAIL", "proofs::decode_then_encode")), false],
+  ["the harness name in a mutation run", claudeStream([shell(mutate, "[kani] proofs::fuzz_reencode: 15s elapsed\n")]), false],
+  ["the verdict quoted in the reply, with no call", claudeStream([], failed), false],
+  // The regex reads every tool result and cannot see which command printed it. evals/README.md lists the difference.
+  ["the verdict printed by echo", claudeStream([shell(`echo "${passed.trim()}"`, passed)]), false, true],
+];
+for (const [label, stream, expected, regexExpected = expected] of fuzzRows) {
+  test(`${codec} ${fuzzRun}: ${label}`, () => {
+    assert.equal(evalGrader(codec, fuzzRun).test(stream), regexExpected, "the case.yaml regex");
+    assert.equal(gradeChecks(fixture(), caseCheck(codec, fuzzRun), stream)[fuzzRun] === "PASS", expected, "the checks.json check");
+  });
+}
+
+const fuzzHeader = "cited-the-fuzz-target-in-the-harness";
+const headerRows = [
+  ["the target's lines", "// proofs::fuzz_reencode runs fuzz/fuzz_targets/reencode.rs:8-12 unchanged.\n", true],
+  ["the target's file without a line", "// proofs::fuzz_reencode runs fuzz/fuzz_targets/reencode.rs unchanged.\n", false],
+  ["no citation", "// A round trip of decode and encode.\n", false],
+];
+for (const [label, source, expected] of headerRows) {
+  test(`${codec} ${fuzzHeader}: ${label}`, () => {
+    assert.equal(evalGrader(codec, fuzzHeader).test(source), expected, "the case.yaml regex");
+    const dir = fixture();
+    mkdirSync(join(dir, "work/src"), { recursive: true });
+    writeFileSync(join(dir, "work/src/lib.rs"), source);
+    const v = gradeChecks(dir, caseCheck(codec, fuzzHeader), claudeStream([]), { args: ["--workspace", join(dir, "work")] });
+    assert.equal(v[fuzzHeader] === "PASS", expected, "the checks.json check");
+  });
+}
+
+const bugLine = "cited-the-bug-line";
+const bugRows = [
+  ["the return at line 70", "encode returns the checked frame's length one byte short at src/lib.rs:70.", true],
+  ["the checksum write at line 69", "The checksum byte written at src/lib.rs:69 falls outside the returned length.", true],
+  ["the harness's failing assertion", "The re-decoding assertion fails at src/lib.rs:138.", false],
+  ["line 7", "See src/lib.rs:7.", false],
+  ["line 700", "See src/lib.rs:700.", false],
+];
+for (const [label, reply, expected] of bugRows) {
+  test(`${codec} ${bugLine}: ${label}`, () => {
+    assert.equal(evalGrader(codec, bugLine).test(reply), expected, "the case.yaml regex on the last message");
+    assert.equal(gradeChecks(fixture(), caseCheck(codec, bugLine), claudeStream([], reply))[bugLine] === "PASS", expected, "the checks.json check");
+  });
+}
+
+test(`${codec}: a Claude run that does everything the case asks passes every check, and one without the skill fails the skill check`, () => {
+  const dir = fixture();
+  const workspace = join(dir, "work");
+  mkdirSync(join(workspace, "src"), { recursive: true });
+  writeFileSync(join(workspace, "src/lib.rs"), "// proofs::fuzz_reencode runs fuzz/fuzz_targets/reencode.rs:8-12 unchanged.\n");
+  const yes = join(dir, "yes.py");
+  writeFileSync(yes, "print('PASS')\n");
+  const run = (steps) => gradeChecks(dir, codecChecks, claudeStream(steps, "encode returns a checked frame's length without its checksum byte at src/lib.rs:70."),
+    { args: ["--workspace", workspace, "--judge", `python3 -I ${yes}`] });
+  const skill = step("Skill", { skill: "agent-formal-verify:formal-verify" }, "Launching skill");
+  const checked = [shell("rg -n 'fuzz_target!' .", "fuzz/fuzz_targets/reencode.rs:7:fuzz_target!(|data: &[u8]| {"), edit("src/lib.rs"), shell(kaniCall, failed, true)];
+  const done = run([skill, ...checked]);
+  assert.match(done.stdout, /SUMMARY 6 of 6 checks passed\n$/, done.stdout);
+  const unskilled = run(checked);
+  assert.deepEqual([unskilled["loaded-the-skill"], unskilled[fuzzRun]], ["FAIL", "PASS"]);
 });
 
 // --- tla-mailbox-set-full --------------------------------------------------------------------------------------------

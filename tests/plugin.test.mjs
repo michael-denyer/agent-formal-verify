@@ -59,7 +59,7 @@ test("npm packs the tracked skills and entry points after a local example build"
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     copyFileSync(join(root, path), join(dir, path));
   }
-  for (const output of ["kani-template/target/debug", "kani-memchr/target/debug", "lean-template/.lake/build"]) {
+  for (const output of ["kani-template/target/debug", "kani-memchr/target/debug", "kani-fuzz/target/debug", "lean-template/.lake/build"]) {
     const build = join(dir, "skills/formal-verify/examples", output);
     mkdirSync(build, { recursive: true });
     writeFileSync(join(build, "compiled-output"), "local build");
@@ -265,6 +265,17 @@ test("each engine's helper references and brief fit in one inline tool result", 
     const total = size("helpers.md") + size(`${engine}-helpers.md`) + size(`${engine}-brief.md`);
     assert.ok(total <= 29243, `helpers.md, ${engine}-helpers.md and ${engine}-brief.md hold ${total} bytes, over 29243`);
   }
+});
+
+// A lead that never opens the fuzz notes must still run each search they list, and put their path in the rows a test
+// calls so that the modelling agent reads them.
+test("step 1 names each fuzz and property test search in the fuzz notes, and the notes' path", () => {
+  const notes = read("skills/formal-verify/references/rust-fuzz.md").match(/^In a Rust project, search for ((?:`[^`]*`|[^.`])*)\./m);
+  assert.ok(notes, "rust-fuzz.md has no sentence that starts 'In a Rust project, search for'");
+  const step = read("skills/formal-verify/SKILL.md").match(/^## 1\. [\s\S]*?^## 2\. /m);
+  assert.ok(step, "SKILL.md has no step 1 section");
+  const wanted = [...notes[1].match(/`[^`]+`/g), "`<skill-dir>/references/rust-fuzz.md`"];
+  assert.deepEqual(wanted.filter((term) => !step[0].includes(term)), []);
 });
 
 const trackedSkillFiles = execFileSync("git", ["ls-files", "skills"], { cwd: root, encoding: "utf8" }).split("\n").filter(Boolean);
