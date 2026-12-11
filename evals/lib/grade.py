@@ -3,21 +3,21 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Grade one agent run against a case's checks.json, whichever harness produced the event stream.
 
-    python3 -I evals/lib/grade.py <case-dir> <harness> <events-file> [--workspace DIR] [--judge CMD] [--json FILE]
+    python3 -I evals/lib/grade.py <case-dir> <harness> <events-file> [--workspace DIR] [--json FILE]
+        [--judge CMD [--judge-protocol evidence-first --judge-retry CMD]]
 """
 import argparse
 import json
 import re
-import shlex
-import subprocess
 import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import judging
 import transcript
+from judging import FAIL, PASS, SKIP
 
-PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
 KINDS = {
     "skill": ("skill",),
     "command": ("pattern",),
@@ -28,7 +28,6 @@ KINDS = {
     "reply": ("pattern",),
     "judge": ("criteria", "focus"),
 }
-JUDGE_TIMEOUT_SECONDS = 900
 
 
 class UsageError(Exception):
@@ -141,17 +140,17 @@ def check_after_edit(check, run):
 
 
 def read_file(workspace, path):
-    """Return the file's text, or None when the workspace or the file is missing."""
+    """Return a readable file inside the workspace, or None if it is unavailable."""
     if not workspace:
         return None
-    target = Path(workspace) / path
-    return target.read_text(encoding="utf8", errors="replace") if target.is_file() else None
-
-
-def judge_prompt(check, subject):
-    return (f"You grade one criterion for an agent's work. Criterion:\n{check['criteria']}\n\n"
-            f"Work to grade ({check['focus']}):\n{subject}\n\n"
-            "Answer with PASS or FAIL as the first word, then one sentence of reason.\n")
+    try:
+        root = Path(workspace).resolve()
+        target = (root / path).resolve()
+        if target.is_relative_to(root) and target.is_file():
+            return target.read_text(encoding="utf8", errors="replace")
+    except (OSError, RuntimeError):  # Path.resolve() raised RuntimeError for symlink loops before Python 3.13.
+        return None
+    return None
 
 
 def check_judge(check, run, judge):
@@ -160,6 +159,8 @@ def check_judge(check, run, judge):
     focus = check["focus"]
     if focus == "reply":
         subject = run.reply
+        if not subject.strip():
+            return SKIP, "assistant reply not available"
     elif focus.startswith("file:"):
         path = focus[len("file:"):]
         subject = read_file(run.workspace, path)
@@ -167,16 +168,7 @@ def check_judge(check, run, judge):
             return SKIP, f"workspace file {path} not available"
     else:
         raise UsageError(f"check {check['name']}: focus must be reply or file:<path>")
-    try:
-        done = subprocess.run(shlex.split(judge), check=False, input=judge_prompt(check, subject), text=True, capture_output=True,
-                              timeout=JUDGE_TIMEOUT_SECONDS)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return SKIP, f"judge did not run: {error}"
-    words = done.stdout.split()
-    verdict = words[0].upper().strip(".:,") if words else ""
-    if verdict in (PASS, FAIL):
-        return verdict, ""
-    return SKIP, f"judge exit {done.returncode} gave no PASS or FAIL"
+    return judging.evaluate(judge, check, subject)
 
 
 def pass_if(found):
@@ -246,15 +238,20 @@ def main(argv=None):
     parser.add_argument("harness")
     parser.add_argument("events")
     parser.add_argument("--workspace")
-    parser.add_argument("--judge")
+    judging.add_arguments(parser)
     parser.add_argument("--json", dest="json_path")
     try:
         args = parser.parse_args(argv)
     except SystemExit:
         return 2
     try:
+        judge = judging.from_args(args)
+    except ValueError as error:
+        print(f"grade.py: {error}", file=sys.stderr)
+        return 2
+    try:
         with open(args.events, encoding="utf8") as handle:
-            results, run = grade(args.case_dir, args.harness, handle, args.workspace, args.judge)
+            results, run = grade(args.case_dir, args.harness, handle, args.workspace, judge)
     except (UsageError, OSError) as error:
         print(f"grade.py: {error}", file=sys.stderr)
         return 2
