@@ -83,6 +83,14 @@ test("a probe receives inputs only and an edited expectation cannot pass with th
   assert.equal(changed.stderr, "");
 });
 
+test("a probe returning 2.0 contradicts an expected integer 2", (t) => {
+  const cwd = fixture(t);
+  writeFileSync(join(cwd, "cases.json"), JSON.stringify({ half: { input: 4, expected: 2 } }));
+  const digest = record(cwd);
+  const probe = "import json, sys; print(json.dumps({'half': json.load(sys.stdin)['half'] / 2}))";
+  outcome(check(cwd, digest, probe), 1, /^CONTRADICTION 1\/1 cases differed\n  'half': expected 2, observed 2\.0\n$/);
+});
+
 test("missing, malformed and inconclusive checks have distinct results", (t) => {
   const cwd = fixture(t);
   outcome(run(cwd, "record", "cases.json"), 4, /^MISSING contract file/);
