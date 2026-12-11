@@ -732,6 +732,8 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
         if require_replay:
             if evidence is not None:
                 evidence["reason"] = reason
+            out("the build, declaration audit, frozen statements and witnesses passed; pin a toolchain that ships "
+                "leanchecker, such as leanprover/lean4:v4.35.0, re-freeze and rerun to complete the target")
             return 3
     declared = "\n".join(line.split(" ")[1] for line in audit if line.startswith("AUDITED "))
     out(f"PASS {scope}: {declared} declarations checked, no unfinished proof (sorry), no added axiom, kernel replay "
