@@ -234,7 +234,7 @@ A successful direct `complete.py` call can supply the TLA+ or Kani report. The g
 model and final `COMPLETE` path to the case's target, verifies the completion stages, then reads the checker
 report before `CHECKER PASS`. The same workspace checks and edit ordering apply to that report. The grader
 reads text-mode output, so a `complete.py --json` run supplies no checker report.
-The three bundled replay criteria also accept a direct completion run issued after the last recorded edit to
+The four bundled replay criteria also accept a direct completion run issued after the last recorded edit to
 the relevant sources and model files. The command must explicitly request the fixture's fix with `--fix`.
 The same run must identify that commit in a detected mutation's label, report its full hash as `DETECTED`,
 and reach `REPLAY PASS` and `COMPLETE` for the requested target. The standalone mutation checks remain available.
