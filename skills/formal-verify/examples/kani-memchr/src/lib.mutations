@@ -1,0 +1,31 @@
+# Copyright (c) 2026 Michael Denyer
+# SPDX-License-Identifier: GPL-3.0-only
+mutation skip the final byte
+detects proofs::memchr_first_match
+-     while i < text.len() {
++     while i + 1 < text.len() {
+
+mutation return zero for every hit
+detects proofs::memchr_first_match
+-             return Some(i);
++             return Some(0);
+
+mutation return the last match
+detects proofs::memchr_first_match
+-     let mut i = 0;
+-     while i < text.len() {
+-         if text[i] == x {
+-             return Some(i);
+-         }
+-         i += 1;
+-     }
+-     None
++     let mut i = 0;
++     let mut last = None;
++     while i < text.len() {
++         if text[i] == x {
++             last = Some(i);
++         }
++         i += 1;
++     }
++     last
