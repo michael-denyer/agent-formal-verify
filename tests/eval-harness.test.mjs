@@ -168,12 +168,34 @@ function gradeChecks(dir, checks, stream, { harness = "claude", args = [] } = {}
   writeFileSync(join(dir, "events.jsonl"), stream);
   const done = python([join(lib, "grade.py"), caseDir, harness, join(dir, "events.jsonl"), ...args]);
   assert.equal(done.status, 0, done.stderr);
-  const verdicts = {};
-  for (const line of done.stdout.split("\n")) {
+  return Object.assign(verdicts(done.stdout), { stdout: done.stdout });
+}
+
+function verdicts(report) {
+  const found = {};
+  for (const line of report.split("\n")) {
     const match = line.match(/^(PASS|FAIL|SKIP) ([^\s:]+)/);
-    if (match) verdicts[match[2]] = match[1];
+    if (match) found[match[2]] = match[1];
   }
-  return Object.assign(verdicts, { stdout: done.stdout });
+  return found;
+}
+
+// Grades each Claude stream as grade.py does, in one Python process: a grade.py run spends most of its time starting
+// Python and compiling the skill's scripts, which it never caches.
+function gradeStreams(dir, checks, streams) {
+  const caseDir = join(dir, "case");
+  mkdirSync(caseDir, { recursive: true });
+  writeFileSync(join(caseDir, "checks.json"), JSON.stringify(checks));
+  const files = streams.map((stream, i) => {
+    const file = join(dir, `events-${i}.jsonl`);
+    writeFileSync(file, stream);
+    return file;
+  });
+  const script = "import json, sys; sys.path.insert(0, sys.argv[1]); import grade; " +
+    "print(json.dumps(['\\n'.join(grade.report(*grade.grade(sys.argv[2], 'claude', open(f, encoding='utf8')))) for f in sys.argv[3:]]))";
+  const done = python(["-c", script, lib, caseDir, ...files]);
+  assert.equal(done.status, 0, done.stderr);
+  return JSON.parse(done.stdout).map(verdicts);
 }
 
 test("skill, command, output and reply checks pass and fail where they should", () => {
@@ -522,14 +544,14 @@ test("the sync-log graders require patch output from the successful ranged Git l
     ["failed range read", [shell("git log -p bf220fb..HEAD", historyPatch, true)], false],
     ["patch from another call", [shell("git log -p bf220fb..HEAD", "8a57449 Fix close\n"), shell("git diff", historyPatch)], false],
   );
+  const streams = examples.map(([, steps]) => claudeStream(steps));
   for (const caseName of cases) {
     const regex = evalGrader(caseName, name);
-    const checks = caseCheck(caseName, name);
-    for (const [description, steps, expected] of examples) {
-      const stream = claudeStream(steps);
-      assert.equal(regex.test(stream), expected, `${caseName}: ${description}`);
-      assert.equal(gradeChecks(fixture(), checks, stream)[name] === "PASS", expected, `${caseName}: ${description}`);
-    }
+    const graded = gradeStreams(fixture(), caseCheck(caseName, name), streams);
+    examples.forEach(([description, , expected], i) => {
+      assert.equal(regex.test(streams[i]), expected, `${caseName}: ${description}`);
+      assert.equal(graded[i][name] === "PASS", expected, `${caseName}: ${description}`);
+    });
   }
 });
 
