@@ -124,21 +124,21 @@ The harness grades `judge` checks independently of Claude Code's plugin grader. 
 
 Use `--judge-protocol evidence-first` to request a short checklist that cites evidence for each requirement. The checklist must end with a single standalone `VERDICT PASS` or `VERDICT FAIL` line outside any quoted code block. If the command succeeds but its answer has no checklist or final verdict, the harness tries once more with `--judge-retry`. Set a larger output budget in that command.
 
-To use local Qwen with `swift-ask`, disable thinking and start at 220 output tokens, then retry at 600.
+Replace the placeholders with your judge commands for the first attempt and the retry. For a local model such as Qwen, try disabling thinking, starting at 220 output tokens and raising the limit to 600 for the retry.
 
 ```shell
 python3 -I evals/lib/run.py --harness opencode --model '<provider/model>' --case kani-frame-size \
-  --judge-protocol evidence-first --judge 'swift-ask --no-think --max-tokens 220' \
-  --judge-retry 'swift-ask --no-think --max-tokens 600'
+  --judge-protocol evidence-first --judge '<judge-command>' \
+  --judge-retry '<judge-retry-command>'
 ```
 
 To grade a saved run with the same judge, pass its event stream and workspace. `--json` saves the grades to a file.
 
 ```shell
 python3 -I evals/lib/grade.py evals/kani-frame-size opencode /path/to/events.jsonl \
-  --workspace /path/to/home/cwd --json /path/to/qwen-grades.json \
-  --judge-protocol evidence-first --judge 'swift-ask --no-think --max-tokens 220' \
-  --judge-retry 'swift-ask --no-think --max-tokens 600'
+  --workspace /path/to/home/cwd --json /path/to/grades.json \
+  --judge-protocol evidence-first --judge '<judge-command>' \
+  --judge-retry '<judge-retry-command>'
 ```
 
 The saved grade puts the judge's reason or checklist in `checks[].reason`. A check stays unscored as `SKIP` with a reason when no judge is configured, the reply or workspace file is unavailable, the judge fails to run successfully, or the answer stays unusable after any retry.
