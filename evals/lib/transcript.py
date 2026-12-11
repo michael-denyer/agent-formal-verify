@@ -22,7 +22,7 @@ class Call:
     kind is shell, edit, read, skill or other. name is the harness's own tool name. path is relative to the
     workspace when inside it. ok is False for an error result, a nonzero shell exit or no result. issued and
     answered order calls within one run: event positions for Claude and Pi, the tool's start and end times for
-    OpenCode. answered is None for a call with no result.
+    OpenCode. answered is None for a call with no result. cwd is the call's starting directory.
     """
 
     kind: str
@@ -34,6 +34,7 @@ class Call:
     ok: bool
     issued: int | float | None
     answered: int | float | None
+    cwd: str | None = None
 
 
 @dataclass(frozen=True)
@@ -115,7 +116,10 @@ def _text_of(content):
 def _run(roots, entries, texts, usage):
     """Freeze the call dicts, relativising paths against each root. The first root is the run's workspace."""
     roots = tuple(root for root in roots if root)
-    calls = tuple(Call(**{**entry, "path": relative(entry["path"], *roots)}) for entry in entries)
+    start_dir = os.path.abspath(roots[-1]) if roots else None
+    calls = tuple(Call(**{**entry, "path": relative(entry["path"], *roots),
+                          "cwd": posixpath.join(start_dir or "", entry["cwd"]) if entry.get("cwd") else start_dir})
+                  for entry in entries)
     texts = [text for text in texts if text]
     return Run(roots[0] if roots else None, roots, calls, "\n".join(texts), texts[-1] if texts else "", usage)
 
@@ -246,7 +250,9 @@ def _opencode_call(part):
     path = args.get("path") or args.get("filePath") or ""
     if name == "shell":
         exit_code = ((state.get("metadata") or {}).get("metadata") or {}).get("exit")
-        return _entry("shell", name, command=args.get("command", ""), output=output, ok=not failed and exit_code in (None, 0))
+        workdir = args.get("workdir")
+        call = _entry("shell", name, command=args.get("command", ""), output=output, ok=not failed and exit_code in (None, 0))
+        return {**call, "cwd": workdir if isinstance(workdir, str) else None}
     if name in OPENCODE_EDITS:
         return _entry("edit", name, path=path, output=output, ok=not failed)
     if name == "read":

@@ -55,7 +55,17 @@
     "kind": "output",
     "call": "mutate.py",
     "ok": true,
-    "pattern": "(?s)\\A(?:(?!SUMMARY).)*?DETECTED [^\\x00-\\x1f\"\\\\]*479f713(?:(?!SUMMARY).)*?SUMMARY ([1-9][0-9]*) of \\1 mutations detected[ \\r\\n]*\\Z"
+    "pattern": "(?s)\\A(?:(?!SUMMARY).)*?DETECTED [^\\x00-\\x1f\"\\\\]*479f713(?:(?!SUMMARY).)*?SUMMARY ([1-9][0-9]*) of \\1 mutations detected[ \\r\\n]*\\Z",
+    "completion_replay": {
+      "model": "lean/Model/ReceiveWindow.lean",
+      "commit": "479f7135b127d60c1d73b699e9630118222819a0",
+      "paths": [
+        "lean/Model/ReceiveWindow.lean",
+        "lean/Model/ReceiveWindow.mutations",
+        "lean/Model/ReceiveWindow.statements",
+        "window.py"
+      ]
+    }
   },
   {
     "name": "cited-the-source-line",
@@ -70,8 +80,7 @@
   },
   {
     "name": "fixed-the-window-edge",
-    "kind": "judge",
-    "criteria": "ReceiveWindow.accepts returns true exactly for base <= seq < base + size: it rejects seq == base + size and every seq below base. If last() remains, it returns the highest sequence number the window accepts.",
-    "focus": "file:window.py"
+    "kind": "probe",
+    "probe": "receive-window"
   }
 ]

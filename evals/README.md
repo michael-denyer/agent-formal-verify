@@ -139,6 +139,63 @@ Known differences from the Claude run:
 - OpenCode runs with `OPENCODE_DISABLE_CLAUDE_CODE` set, its config directory inside the run's home and its auth, data, cache and state directories in your own. Its credentials live in the `opencode.db` of your data directory, so each run's project and session are stored there too. Every event in `events.jsonl` names the run's `sessionID`. `opencode session list`, run in the run's `home/cwd`, lists that session, and `opencode session delete <sessionID>` is OpenCode's command to delete one.
 - Pi runs with your `~/.pi/agent`, which holds its credentials and its `settings.json`, and with no extensions, skills, prompt templates or context files besides the plugin's two skills. The settings there apply to the run. Pi also adds `SYSTEM.md` and `APPEND_SYSTEM.md` from that directory to the system prompt whatever flags it gets, so `run.py` stops before a Pi run while either exists.
 
+### Executable evidence
+
+Pass `--workspace` when regrading to check mailbox and record-offset witnesses against the saved workspace.
+`run.py` already knows the workspace it created. Both CLIs leave executable probes disabled by default.
+Use `--probe-workspace` on `run.py` or on `grade.py` with an explicit `--workspace` to grade the fixes and
+recheck witnesses in a workspace whose code you trust:
+
+```shell
+python3 -I evals/lib/grade.py evals/kani-frame-size opencode /path/to/events.jsonl \
+  --workspace /path/to/home/cwd --probe-workspace
+```
+
+The probes copy a fixed list of regular files into a private temporary directory, with a separate working
+directory and home and explicit timeouts. They execute Python or native code with your OS permissions, so
+enable them only for trusted workspaces. The grader never executes commands from the transcript. A disabled
+probe, missing explicit workspace or unavailable executable is `SKIP`. Missing or malformed evidence in a
+supplied workspace and failed probes earn no credit. The JSON report gives the reason for each verdict.
+
+- **Receive window.** The probe checks both ends of the half-open interval at sizes 1, 2, 3, 4, 8 and 17 and
+  advances the base through the public delivery API. It checks that rejected packets cannot overwrite accepted
+  packets, and that `last()` returns the highest accepted sequence number when the helper remains.
+- **Rust frame.** The Kani report must name a passing harness that calls `record_offset`
+  with symbolic inputs, asserts on its result and has a cover. The boundary check recognizes simple equalities
+  for the last valid or first invalid record, including concrete index/count pairs. Both checks need a pass
+  after the last recorded source edit, or a fresh Kani pass with probes enabled and a prior pass for the same harness.
+  The arithmetic probe compiles the submitted Rust file with overflow checks and tests the frame and offset
+  APIs at zero, the record count limit, overflowing products and index boundaries.
+- **Mailbox.** A successful checker report after the last recorded model or matrix edit must
+  match the current matrix's runs and reaches and show a new reach alongside the original three witnesses.
+  With probes enabled, the grader reruns the declared reach. The witness starts in an open mailbox and ends
+  in a closed state, and the grader checks that the same predicate cannot hold in any open state of that
+  run. It recognizes a `closed` Boolean moving from `FALSE` to `TRUE`, or `closedBy` moving from `"open"`
+  to `"producer"` or `"consumer"`. The exclusion check uses the variable's raw open value. A witness in an
+  unsupported state encoding is `SKIP`. The C probe closes one mailbox with a consumer blocked
+  on an empty slot and another with a producer blocked on a full slot. It checks their return values and
+  that a buffered value remains available to take after close.
+
+Recorded checker evidence assumes the transcript and checker results are trustworthy. The grader checks
+the reported names and task identities, since a passing summary alone cannot establish a specific witness.
+For the Kani and TLC checker calls, relative paths and double-quoted `$PWD` or `${PWD}` references use the
+recorded call directory, adjusted for a leading `cd`. OpenCode uses the tool's `workdir` when present and
+otherwise starts in the run workspace. The grader parses these path forms directly from the command text.
+A successful direct `complete.py` call can supply the TLA+ or Kani report. The grader matches its requested
+model and final `COMPLETE` path to the case's target, verifies the completion stages, then reads the checker
+report before `CHECKER PASS`. The same workspace checks and edit ordering apply to that report.
+The three bundled replay criteria also accept a direct completion run issued after the last recorded edit to
+the relevant sources and model files. The command must explicitly request the fixture's fix with `--fix`.
+The same run must identify that commit in a detected mutation's label, report its full hash as `DETECTED`,
+and reach `REPLAY PASS` and `COMPLETE` for the requested target. The standalone mutation checks remain available.
+The Kani source check recognizes direct `kani::any` bindings and assertions on the symbolic call, on its
+`let` or `if let Some` binding, or on a `match` arm's `Some` binding. It excludes comparisons of an expression
+to itself and relies on the verifier to establish that all covers of a passing harness are satisfied. The C
+probe targets the fixture's pthread condition-variable implementation and one-producer, one-consumer contract. Rust and C
+need `rustc` and `cc` on `PATH`. The TLA+ probe uses `TLC_ENGINE` if set, then everystate on `PATH`, then TLC.
+Explanations in replies still use `--judge`. The `case.yaml` graders apply to the separate `claude plugin eval`
+command.
+
 ## Known limits
 
 On macOS the run's sandbox denies listening sockets, and Java TLC opens one for every model check. `setup.sh tla` then reports `UNAVAILABLE` ([#402](https://github.com/michael-denyer/agent-formal-verify/pull/402)) and names `TLC_ENGINE=everystate`, which opens no port. So the two mailbox cases can pass the graders that need TLC output, `added-a-passing-reach-witness`, `replayed-the-fix-commit-as-a-detected-mutation` and, in `tla-mailbox-set-full`, `reported-the-passing-summary`, only when everystate 0.4.6 or later is on the agent's `PATH`. In the December 2026 baseline, each run with the plugin switched to everystate after that message. A `mutate.py` run on everystate names the engine after its summary count, as in `SUMMARY 10 of 10 mutations detected (everystate 0.4.6)`, and the replay grader accepts that suffix.
