@@ -170,9 +170,14 @@ test("the Lean checker fails a declaration that the audit finds resting on a dec
 
 test("the Lean checker fails when the audit reports no declarations", () => {
   for (const audit of ["error: unknown constant", "AUDITED 0 declarations"]) {
-    const { result } = leanFixture("lake-search.log", { audit });
+    const { result, complete } = leanFixture("lake-search.log", { audit });
     assert.equal(result.status, 1);
     includes(result.stdout, "the axiom audit did not run or found no declarations:\nmodule Model\nmodule Model.Sub\n" + audit);
+    const structured = complete(audit, "--json");
+    assert.equal(structured.status, 1, structured.stdout + structured.stderr);
+    const { proof } = JSON.parse(structured.stdout).checks.checker;
+    assert.equal(proof.audit_exit, 0);
+    assert.equal(proof.audit_status, "fail");
   }
 });
 

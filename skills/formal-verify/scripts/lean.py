@@ -575,8 +575,9 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
             return 1
         module_list = work / "modules"
         module_list.write_text("".join(name + "\n" for name in modules), encoding="utf-8")
-        audit_status, output, _ = step([*lake, "env", *analysis(toolchain),
-                                        "audit", *(["--freeze"] if freeze else []), str(module_list)], label="audit")
+        audit_exit, output, _ = step([*lake, "env", *analysis(toolchain),
+                                      "audit", *(["--freeze"] if freeze else []), str(module_list)], label="audit")
+        audit_status = audit_exit
         audit = lines(output)
         if not any(AUDITED.fullmatch(line) for line in audit):
             audit_status = 1
@@ -592,7 +593,8 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
         if not status or sorries:
             proof["unfinished_proofs"] = len(sorries)
         if not status:
-            proof["audit_exit"] = audit_status
+            proof["audit_exit"] = audit_exit
+            proof["audit_status"] = "fail" if audit_status else "pass"
             if not audit_status or axioms:
                 proof["declarations_with_added_axioms"] = len(axioms)
         if proof_failed:

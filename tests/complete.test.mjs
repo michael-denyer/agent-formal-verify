@@ -14,7 +14,7 @@ const section = (name, reach = "") => `spec ${name}.tla\ncheck INVARIANT Good\n$
 const mutation = (label) => `mutation ${label}\ndetects Good\n- x = 1\n+ x = 2 \\* BUG\n`;
 const noContract = ["--no-contract", "checker fixture has no caller contract"];
 
-function queue() {
+function queue(python = "python3") {
   const dir = realpathSync(fixture());
   const model = join(dir, "One.tla"), matrix = join(dir, "One.matrix"), mutations = join(dir, "One.mutations");
   writeFileSync(model, spec("One"));
@@ -27,7 +27,7 @@ function queue() {
     'if grep -q BUG "$last"; then echo "Error: Invariant Good is violated."; exit 12; fi',
     'echo "Model checking completed. No error has been found."',
   ].join("\n"));
-  const complete = (args, extra = {}) => spawnSync("python3", [join(scripts, "complete.py"), model, ...args], {
+  const complete = (args, extra = {}) => spawnSync(python, [join(scripts, "complete.py"), model, ...args], {
     cwd: dir, encoding: "utf8", env: { ...gitEnv, TLC_ENGINE: "everystate", EVERYSTATE: everystate, ...extra },
   });
   return { dir, model, matrix, mutations, complete };
@@ -47,12 +47,13 @@ function report(outcome, code) {
   return parsed;
 }
 
-test("completion JSON records the named spec's runs and reach, with diagnostics on stderr", () => {
-  const { dir, model, matrix, complete } = queue();
+test("completion JSON on system Python records the named spec's runs and reach, with diagnostics on stderr", () => {
+  const { dir, model, matrix, complete } = queue("/usr/bin/python3");
   const args = ["--json", "--new", "--no-fixes", "--reach", "Full", ...noContract];
   const result = complete(args);
   const payload = report(result, 0);
-  includes(result.stderr, "CHECKER PASS", `COMPLETE ${model}`);
+  includes(result.stderr, "CHECKER PASS");
+  includes(result.stderr, `COMPLETE ${model}`);
   assert.equal(payload.target, model);
   assert.equal(payload.language, "tla");
   assert.equal(payload.status, "complete");
@@ -174,8 +175,15 @@ test("completion compares the target against the saved baseline digest", () => {
   const baseline = report(complete([...args, "--json"]), 1).checks.baseline;
   assert.equal(baseline.status, "fail");
   assert.equal(baseline.outcome, "changed");
-  capture(record, matrix);
+  const updated = capture(record, matrix);
   status(complete(args), 1, "differs from the target inventory");
+  writeFileSync(matrix, section("One") + "unknown directive\n");
+  const invalid = complete([...args.slice(0, -1), updated, "--json"]);
+  const comparison = report(invalid, 1).checks.baseline;
+  assert.equal(comparison.status, "fail");
+  assert.equal(comparison.outcome, "error");
+  assert.match(comparison.issues[0], /unknown directive/);
+  includes(invalid.stderr, `CHANGED ${matrix}`);
 });
 
 test("completion reruns a caller contract with the reviewed argument vector", () => {

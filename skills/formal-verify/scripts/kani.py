@@ -2,6 +2,8 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Run the pinned Kani and validate its versioned discovery and result records."""
+from __future__ import annotations
+
 import signal
 
 if __name__ == "__main__":

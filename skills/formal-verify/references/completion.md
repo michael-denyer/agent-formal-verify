@@ -119,5 +119,6 @@ or `not_checked`. Fields for work the checker did not reach are omitted.
   `replay.fixes` gives the outcome for each required fix commit and lists
   its detecting mutations when found.
 - `baseline` and `contract` give the comparison outcomes and record digests
-  when requested. A caller probe that could not start leaves completion
-  incomplete and reports the caller check as unavailable.
+  when requested. A baseline `error` means the comparison could not finish.
+  A caller probe that could not start leaves completion incomplete and reports
+  the caller check as unavailable.
