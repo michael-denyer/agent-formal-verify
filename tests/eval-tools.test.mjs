@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fixture, removeFixtures, root } from "./helpers.mjs";
+import { command, fixture, removeFixtures, root } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 const jar = "pinned TLC fixture bytes";
@@ -78,6 +78,21 @@ test("TLC fixture uses the operator's default cache when no override is selected
   });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(join(dir, "home/.cache/tla", filename), "utf8"), jar);
+});
+
+test("TLC fixture preserves Java from PATH in a macOS zsh login", { skip: process.platform !== "darwin" }, () => {
+  const dir = repository();
+  const jdk = join(dir, "JDK '21");
+  mkdirSync(join(jdk, "bin"), { recursive: true });
+  const java = command(jdk, "java", 'echo "fixture Java 21"');
+  const env = { HOME: join(dir, "home"), PATH: `${join(jdk, "bin")}:${process.env.PATH}` };
+  const staged = provide(dir, { ...env, TLC_CACHE: join(dir, "custom cache") });
+  assert.equal(staged.status, 0, staged.stderr);
+  const login = spawnSync("/bin/zsh", ["-lc", 'command -v java && java -version && test -z "${JAVA+x}${TLC_CACHE+x}"'], {
+    cwd: dir, encoding: "utf8", env,
+  });
+  assert.equal(login.status, 0, login.stderr);
+  assert.deepEqual(login.stdout.trim().split("\n"), [java, "fixture Java 21"]);
 });
 
 test("TLC fixture rejects missing and unpinned explicit jars", () => {

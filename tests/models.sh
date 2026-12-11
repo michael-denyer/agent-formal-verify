@@ -36,6 +36,35 @@ grep -q '^REPLAYED 1 modules through the Lean kernel$' "$work/vectors.out"
 grep -q '^WITNESS checked BoundedQueue.claim_keeps_invariant$' "$work/vectors.out"
 grep -q '^WITNESS checked BoundedQueue.consume_keeps_invariant$' "$work/vectors.out"
 grep -q '^PASS .* kernel replay passed, 2 witnesses checked, 0 absent, 0 unavailable, 1 properties without hypotheses$' "$work/vectors.out"
+grep -q 'VECTORS 9 hand-picked, 1000 generated$' "$work/vectors.out"
+# The generated vectors print from the built model, apart from the check. A pinned first line and a line at the
+# top of u16 show that the draws are seeded and reach the full width.
+printf 'import Model.BoundedQueue\ndef main : IO Unit := BoundedQueue.printVectors BoundedQueue.generated\n' |
+  elan run "$(cat "$work/lean/lean-toolchain")" lake --dir "$work/lean" env lean --stdin --run > "$work/generated.out"
+[ "$(sed -n '$=' "$work/generated.out")" = 1000 ]
+[ "$(grep -c '^VECTOR w=[0-9]* input=[0-9]*,[0-9]* claim=[^ ]* consume=[^ ]*$' "$work/generated.out")" = 1000 ]
+[ "$(sed -n 1p "$work/generated.out")" = 'VECTOR w=1524 input=492,8938 claim=some(493,8938) consume=none' ]
+[ "$(sed -n 79p "$work/generated.out")" = 'VECTOR w=2249 input=61125,65535 claim=some(61126,65535) consume=none' ]
+
+# A transcription that reads wrapping u16 counters as Nat agrees with the code on the hand-picked vectors, which
+# assume consumed ≤ next as the transcription does, and disagrees on the generated ones.
+fixture=$ROOT/tests/fixtures/in-flight
+lean_project "$work/in-flight"
+cp "$fixture/Model/InFlight.lean" "$work/in-flight/Model/"
+bash "$scripts/lean-check.sh" "$work/in-flight" | tee "$work/in-flight.out"
+grep -q 'VECTORS 7 hand-picked, 1000 generated$' "$work/in-flight.out"
+for set in vectors generated; do
+  printf 'import Model.InFlight\ndef main : IO Unit := InFlight.printVectors InFlight.%s\n' "$set" |
+    elan run "$(cat "$work/in-flight/lean-toolchain")" lake --dir "$work/in-flight" env lean --stdin --run > "$work/$set.vectors"
+done
+compare_in_flight() {
+  VECTORS="$work/$1.vectors" python3 -B -m unittest discover -s "$fixture" -p test_in_flight.py 2>&1
+}
+compare_in_flight vectors | tee "$work/in-flight.out"
+grep -q '^AGREE 7 of 7$' "$work/in-flight.out"
+rejected compare_in_flight generated | tee "$work/in-flight.out"
+grep -q '^AGREE 499 of 1000$' "$work/in-flight.out"
+grep -q '501 mismatches, first next=15 consumed=43 model=0 production=65508$' "$work/in-flight.out"
 python3 "$scripts/mutate.py" "$work/lean/Model/BoundedQueue.mutations"
 if [ -n "$lean_mutations" ]; then bash "$ROOT/tests/lean-mutations.sh"; fi
 

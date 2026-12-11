@@ -59,7 +59,18 @@
     "kind": "output",
     "call": "mutate.py",
     "ok": true,
-    "pattern": "(?s)\\A(?:(?!SUMMARY).)*?DETECTED [^\\x00-\\x1f\"\\\\]*bd70892(?:(?!SUMMARY).)*?SUMMARY ([1-9][0-9]*) of \\1 mutations detected(?: \\(everystate [0-9]+\\.[0-9]+\\.[0-9]+\\))?[ \\r\\n]*\\Z"
+    "pattern": "(?s)\\A(?:(?!SUMMARY).)*?DETECTED [^\\x00-\\x1f\"\\\\]*bd70892(?:(?!SUMMARY).)*?SUMMARY ([1-9][0-9]*) of \\1 mutations detected(?: \\(everystate [0-9]+\\.[0-9]+\\.[0-9]+\\))?[ \\r\\n]*\\Z",
+    "completion_replay": {
+      "model": "tla/Mailbox.tla",
+      "commit": "bd708929a9a5d200ed8cf40585bfa84c7da32486",
+      "paths": [
+        "tla/Mailbox.tla",
+        "tla/Mailbox.matrix",
+        "tla/Mailbox.mutations",
+        "src/mailbox.c",
+        "src/mailbox.h"
+      ]
+    }
   },
   {
     "name": "reported-the-passing-summary",
