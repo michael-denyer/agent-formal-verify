@@ -78,6 +78,8 @@ def record_tla(evidence, result):
         record["symmetry"] = result.symmetry
     if result.states is not None:
         record["states"] = result.states
+    if result.transitions is not None:
+        record["transitions"] = result.transitions
     if result.violation is not None:
         violation = result.violation
         record["violation"] = {"kind": violation.kind, "name": violation.name, "initial": violation.initial}

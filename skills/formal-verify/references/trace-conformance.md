@@ -17,6 +17,8 @@ Start at the reference model's initial state with an added cursor set to zero. F
 
 Export `Spec` for these transitions and `TraceConsumed` for the goal `cursor = TraceLength`. Declare the constant `TraceLength`. The checker binds it to the validated operation count and may reduce it to diagnose a mismatch. Each cutoff keeps the same observations, run constants and transitions up to that cutoff. At zero the same initial state satisfies the goal before consuming an event.
 
+The checker requires at least one transition per observed operation in every witness for the full history or a prefix. Extra transitions are allowed for internal steps. If the checker probes the empty prefix, its witness must start in a state that already satisfies the goal. A witness that violates either condition makes the history inconclusive.
+
 After [preparing the selected engine](setup.md), invoke the helper with the adapter path, validated operation count and model bindings. In the mailbox example, `Items=2` gives two puts and two takes, so the operation count is four.
 
 ```shell

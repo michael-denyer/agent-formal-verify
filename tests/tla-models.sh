@@ -98,6 +98,7 @@ assert report["checks"]["reach"]["required"] == [{"operator": "Full", "status": 
 assert report["checks"]["mutations"]["results"][0]["outcome"] == "missed", report
 checker = report["checks"]["checker"]
 assert checker["status"] == "pass", report
+assert checker["reaches"][0]["transitions"] == 2, report
 for entry in [*checker["runs"], *checker["reaches"], *checker["actions"]]:
     assert entry["spec"] == str(target), entry
     assert entry["module_path"] == str(target.parent / "neighbor" / target.name), entry

@@ -28,6 +28,10 @@ PREFIX_CHECK_LIMIT = 8
 INCONCLUSIVE = 4
 
 
+class InvalidWitness(ValueError):
+    """The adapter's reported witness violates the history transition contract."""
+
+
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("adapter", type=Path, help="TLA+ adapter for the validated history")
@@ -117,7 +121,18 @@ def main():
             def check(length):
                 run = tlc.Run(f"operations={length}", (*bindings, ("TraceLength", str(length))))
                 task = tlc.Task(adapter.name, snapshot / adapter.name, run, reach=tlc.Reach("TraceConsumed", ""))
-                return tlc.run_task(checker, task, work)
+                result = tlc.run_task(checker, task, work)
+                if result.outcome is tlc.Outcome.WITNESS:
+                    transitions = result.transitions
+                    if transitions is None:
+                        raise InvalidWitness(f"Missing transition count for a witness of prefix length {length}.")
+                    steps = f"{transitions} transition{'s' if transitions != 1 else ''}"
+                    if length == 0 and transitions:
+                        raise InvalidWitness(f"The empty prefix needs an initial-state witness. It was reached after {steps}.")
+                    if transitions < length:
+                        operations = f"{length} operation{'s' if length != 1 else ''}"
+                        raise InvalidWitness(f"Witness for {operations} has only {steps}.")
+                return result
 
             result = check(count)
             if result.outcome is tlc.Outcome.WITNESS:
@@ -130,7 +145,7 @@ def main():
     except runner.Unavailable as error:
         print(f"INCONCLUSIVE {label}\n{error}")
         return 3
-    except (OSError, storage.TempDirError) as error:
+    except (InvalidWitness, OSError, storage.TempDirError) as error:
         print(f"INCONCLUSIVE {label}\n{error}")
     return INCONCLUSIVE
 
