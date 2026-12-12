@@ -16,6 +16,7 @@ delete process.env.TLC_WORKERS;
 delete process.env.TLC_CACHE;
 delete process.env.TLC_HTML_REPORT;
 delete process.env.KANI_HARNESS_TIMEOUT;
+delete process.env.LEAN_MUTATION_TIMEOUT;
 delete process.env.FORMAL_MIN_FREE_GIB;
 
 export const root = fileURLToPath(new URL("..", import.meta.url));

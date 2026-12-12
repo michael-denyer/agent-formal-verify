@@ -22,6 +22,64 @@ test("progress follows Python's redirected stderr", () => {
   assert.equal(result.stderr, "");
 });
 
+for (const [name, interrupt, separateGroup, launcherWaits] of [
+  ["a child holding the pipes after its launcher exits on timeout", false, false, false],
+  ["a child holding the pipes after its launcher exits on SIGTERM", true, false, false],
+  ["a live launcher's child in a different process group on timeout", false, true, true],
+  ["a child in a different process group after its launcher exits on timeout", false, true, false],
+]) {
+  test(`timed captures stop ${name}`, async () => {
+    const dir = fixture();
+    const pidFile = join(dir, "pids");
+    const launcher = [
+      "import os, subprocess, sys",
+      "from pathlib import Path",
+      separateGroup ? "child = subprocess.Popen(['sleep', '6'], preexec_fn=os.setpgrp)"
+        : "child = subprocess.Popen(['sleep', '6'])",
+      ...(separateGroup ? ["assert os.getpgid(child.pid) != os.getpgrp()", "assert os.getsid(child.pid) == os.getsid(0)"] : []),
+      "Path(sys.argv[1]).write_text(f'{os.getpid()} {child.pid}\\n')",
+      ...(launcherWaits ? ["child.wait()"] : []),
+    ].join("\n");
+    const program = [
+      "import subprocess, sys, processes",
+      "try:",
+      "    with processes.signal_cleanup():",
+      `        processes.run_captured([sys.executable, '-c', ${JSON.stringify(launcher)}, sys.argv[1]], timeout=float(sys.argv[2]))`,
+      "except subprocess.TimeoutExpired:",
+      "    raise SystemExit(4)",
+      "except processes.SignalTerminated as error:",
+      "    error.exit()",
+    ].join("\n");
+    const bystander = separateGroup && !launcherWaits ? spawn("sleep", ["8"], { stdio: "ignore" }) : null;
+    const runner = spawn("python3", ["-B", "-c", program, pidFile, interrupt ? "3" : "1.2"], {
+      cwd: scripts, stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    runner.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    const finished = new Promise((resolve) => runner.once("close", (status, signal) => resolve({ status, signal })));
+    let child;
+    try {
+      assert.ok(waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").endsWith("\n")));
+      const [leader, worker] = readFileSync(pidFile, "utf8").trim().split(" ").map(Number);
+      child = worker;
+      if (launcherWaits) assert.ok(!isStopped(leader));
+      else assertProcessStopped(leader);
+      if (interrupt) runner.kill("SIGTERM");
+      assert.deepEqual(await finished, interrupt ? { status: null, signal: "SIGTERM" } : { status: 4, signal: null }, stderr);
+      assertProcessStopped(leader);
+      assertProcessStopped(child);
+      if (bystander) {
+        const state = spawnSync("ps", ["-o", "stat=", "-p", String(bystander.pid)], { encoding: "utf8" });
+        assert.match(state.stdout, /^\s*[IRS]/, state.stderr);
+      }
+    } finally {
+      bystander?.kill("SIGKILL");
+      runner.kill();
+      if (child && !isStopped(child)) killAll(child);
+    }
+  });
+}
+
 test("SIGTERM stops TLC and the processes it started, cleans temporary directories and ends the runner by SIGTERM", async () => {
   const dir = fixture();
   const customTmp = join(dir, "nested", "signal-tmp");

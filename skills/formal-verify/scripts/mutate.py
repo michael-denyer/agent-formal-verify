@@ -50,7 +50,8 @@ prints a FAIL line for each malformed mutation, and names the lines where
 Usage: mutate.py <Name.mutations>
   The environment settings of tlc-matrix.sh apply to TLA+ mutations. A matrix
   line that tlc-matrix.sh rejects with status 2 stops this runner with status 2
-  before TLC runs.
+  before TLC runs. LEAN_MUTATION_TIMEOUT bounds each Lean mutation analysis,
+  including the original, at 3600 seconds by default. A timeout gives no verdict.
 """
 import signal
 

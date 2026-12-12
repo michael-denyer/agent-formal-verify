@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The Lean mutation runner now limits declaration analysis of the original and each mutated copy to sixty minutes apiece (#549). Set `LEAN_MUTATION_TIMEOUT` to change the limit, for example to `90s`. A timeout stops the elaborator and its child processes and ends the run with no verdict. The timeout applies only during declaration analysis, so Lake project builds can take as long as they need.
+
 TLC and everystate runs with states left on the final queue, such as models that request an early exit, now report incomplete searches (#548). An incomplete search cannot pass a matrix run, establish unreachability, detect a mutation by an absent witness, or produce an exhaustive trace mismatch. Action coverage keeps observed firings from a stopped rerun and continues with other eligible runs. Any still-unseen actions that the stopped rerun listed are inconclusive.
 
 ## 0.4.30 - Completion, trace and caller contract checks, and runner fixes
