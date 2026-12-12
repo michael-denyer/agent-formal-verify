@@ -120,8 +120,39 @@ test("an unfinished action exploration cannot establish that an action never fir
     `if grep -q "^CONSTRAINT NoStates" "$cfg"; then ${completed}; else ${tlcSuccess(4, 4, 1)}; fi`,
   ].join("\n"));
   assert.equal(result.status, 1, result.stdout);
-  includes(result.stdout, "FAIL One actions: not collected in run 'n=1': TLC did not complete the search: 1 state left on queue");
+  includes(result.stdout, "INCOMPLETE One actions: could not decide Step (line 5) in run 'n=1': TLC did not complete the search: 1 state left on queue");
   excludes(result.stdout, "never fired");
+});
+
+const firstRunStops = (cases) => coverageByN(cases).replace(
+  completed, `if [ "$n" = 1 ]; then ${tlcSuccess(4, 4, 1)}; else ${completed}; fi`,
+);
+
+test("a stopped action exploration can witness every listed action", () => {
+  const result = tlc(model(oneRun), firstRunStops({ 1: [["Step", 1, 5]] }));
+  assert.equal(result.status, 0, result.stdout);
+  includes(result.stdout, "PASS One actions: every action TLC lists fired in some run");
+});
+
+test("later action explorations can witness an action missed in a stopped run", () => {
+  const dir = model(twoRuns);
+  const result = tlc(dir, firstRunStops({
+    1: [["Step", 1, 5], ["Reset", 0, 8]], 2: [["Reset", 1, 8]],
+  }));
+  assert.equal(result.status, 0, result.stdout);
+  includes(result.stdout, "PASS One actions: every action TLC lists fired in some run");
+  assert.equal(readFileSync(join(dir, "calls"), "utf8"), "list 1\nlist 2\n1\n2\n");
+});
+
+test("a stopped action exploration only leaves its own unseen actions undecided", () => {
+  const result = tlc(model(twoRuns), firstRunStops({
+    1: [["Step", 1, 5], ["Reset", 0, 8]], 2: [["CrashOne", 0, 6]],
+  }));
+  assert.equal(result.status, 1, result.stdout);
+  includes(result.stdout, "INCOMPLETE One actions: could not decide Reset (line 8) in run 'n=1'");
+  includes(result.stdout, "FAIL One action CrashOne: never fired in any run (line 6)");
+  includes(result.stdout, "1 action never fired");
+  excludes(result.stdout, "FAIL One action Reset");
 });
 
 test("TLC does not judge the conjuncts of the initial predicate", () => {
