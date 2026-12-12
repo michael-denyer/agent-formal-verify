@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+`scripts/processes.py` no longer has a `run` command. Its last caller, `lean-check.sh`, has run `lean.py` instead since the Lean pin moved out of `lean-tools.sh`, and the module docstring still said that a shell script runs its long steps through the command. The module stays as the process-stopping library that the runners import.
 The `before_edit` check of each eval case's `checks.json` now reads a `RECORDED` line whose path holds a space. Its pattern took the path as `\S+`, so a run in a workspace under such a path, as `run.py --out` or `grade.py --workspace` can give, failed the check even when the agent recorded the baseline before its first edit.
 `evals/lib/run.py` now stops the processes an agent leaves in its process group when it exits normally, as it already did after a timeout. Before this change, a job the agent started in the background, such as a mutation run, kept running and could write to the workspace while `run.py` graded it and ran its probes, and such jobs piled up across the repeated runs of `compare.py`.
 `mutate.py` now counts overlapping matches when it checks that a mutation's `-` text occurs exactly once. Text such as `1 + 1 + 1` in `n + 1 + 1 + 1 + 1` matches twice with the matches overlapping, and the runner counted one match and applied the edit at the first, so the mutation's verdict was for a place the author may not have meant. Such a mutation now fails with `its - text occurs 2 times`. Every mutation that the bundled examples and eval cases ship still matches once.

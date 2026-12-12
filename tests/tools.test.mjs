@@ -85,7 +85,7 @@ test("the mutation runner reports a Python older than 3.9 as unavailable when ru
 
 test("helper usage errors exit 2", () => {
   const dir = fixture();
-  for (const [script, args] of [["lean-check.sh", []], ["tlc-matrix.sh", []], ["mutate.py", []], ["setup.sh", ["lean"]], ["processes.py", []], ["storage.py", []]]) {
+  for (const [script, args] of [["lean-check.sh", []], ["tlc-matrix.sh", []], ["mutate.py", []], ["setup.sh", ["lean"]], ["storage.py", []]]) {
     assert.equal(run(dir, script, args).status, 2, script);
   }
   for (const tool of ["tla", "rust", "storage"]) {
