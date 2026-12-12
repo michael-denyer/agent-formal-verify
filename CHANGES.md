@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+The Lean checker now rejects axioms declared in the checked files, including private axioms and names that begin with an underscore (#551). An axiom used only by an example, or by nothing at all, could escape the dependency audit. Both check and freeze now report the declaration.
+
 ## 0.4.30 - Completion, trace and caller contract checks, and runner fixes
 
 A Lean mutation that edits the text of any theorem now reaches no verdict when a proof or check fails, not only when the edited theorem fails. A mutation that deleted a private helper lemma, or weakened its statement, broke the property proofs that used it while every definition stayed the same, and those proofs counted as detected and covered.

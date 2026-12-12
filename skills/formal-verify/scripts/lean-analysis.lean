@@ -217,22 +217,27 @@ private def audit (freezing : Bool) : CommandElabM Unit := do
   let modules := (env.imports.map (·.module)).erase `Lean
   for module in env.header.moduleNames do IO.println s!"IMPORTED {module.toString (escape := false)}"
   let standard : Array Name := #[``propext, ``Classical.choice, ``Quot.sound]
-  let names := env.constants.fold (fun acc name info => if info matches .axiomInfo _ then acc else acc.push name) #[]
+  let names := env.constants.fold (fun acc name _ => acc.push name) #[]
   let mut audited := 0
   let mut theorems : Array (Name × Name × ModuleIdx) := #[]
   for name in names do
     let some idx := env.getModuleIdxFor? name | continue
     unless modules.contains env.header.moduleNames[idx.toNat]! do continue
-    let internal := ((privateToUserName? name).getD name).isInternal
-    -- Lean generates internal names, such as compiler stages that rest on its lc axioms, and gives them no source
-    -- range. A model can also write a name with a leading underscore, and that declaration's axioms count.
-    if internal && (← findDeclarationRanges? name).isNone then continue
+    let info := (env.find? name).get!
+    let userName := (privateToUserName? name).getD name
+    let internal := userName.isInternal
+    let isAxiom := info.isAxiom
+    -- Lean gives compiler-generated placeholders and internal auxiliaries no source range.
+    -- An axiom or a leading-underscore declaration written in the model has one.
+    if (isAxiom || internal) && (← findDeclarationRanges? name).isNone then continue
     audited := audited + 1
+    if isAxiom then
+      IO.println s!"AXIOMS '{userName}' is a declared axiom"
+      continue
     let extra := (← collectAxioms name).filter (!standard.contains ·)
     let extra := if freezing then extra.filter (· != ``sorryAx) else extra
     unless extra.isEmpty do IO.println s!"AXIOMS '{name}' depends on axioms: {extra}"
     if internal then continue
-    let userName := (privateToUserName? name).getD name
     if userName.isInternalDetail && hasTheoremParent env name && (← findDeclarationRanges? name).isNone then continue
     -- Lean generates a reserved name, such as an equation lemma, only when a proof uses it.
     if isReservedName env name then continue
@@ -240,7 +245,6 @@ private def audit (freezing : Bool) : CommandElabM Unit := do
     if let .str parent _ := name then
       if Meta.isMatcherCore env parent && (← findDeclarationRanges? name).isNone then continue
     if Meta.isMatcherCore env name then continue
-    let info := (env.find? name).get!
     let kind := match info with
       | .thmInfo _ => "theorem"
       | .defnInfo _ => "definition"
