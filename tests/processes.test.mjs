@@ -22,6 +22,46 @@ test("progress follows Python's redirected stderr", () => {
   assert.equal(result.stderr, "");
 });
 
+for (const interrupt of [false, true]) {
+  test(`timed captures stop a child holding the pipes after its launcher exits on ${interrupt ? "SIGTERM" : "timeout"}`, async () => {
+    const dir = fixture();
+    const pidFile = join(dir, "pids");
+    const launcher = [
+      "import os, subprocess, sys",
+      "from pathlib import Path",
+      "child = subprocess.Popen(['sleep', '6'])",
+      "Path(sys.argv[1]).write_text(f'{os.getpid()} {child.pid}\\n')",
+    ].join("\n");
+    const program = [
+      "import subprocess, sys, processes",
+      "try:",
+      "    with processes.signal_cleanup():",
+      `        processes.run_captured([sys.executable, '-c', ${JSON.stringify(launcher)}, sys.argv[1]], timeout=float(sys.argv[2]))`,
+      "except subprocess.TimeoutExpired:",
+      "    raise SystemExit(4)",
+      "except processes.SignalTerminated as error:",
+      "    error.exit()",
+    ].join("\n");
+    const runner = spawn("python3", ["-B", "-c", program, pidFile, interrupt ? "3" : "1.2"], {
+      cwd: scripts, stdio: "ignore",
+    });
+    const finished = new Promise((resolve) => runner.once("close", (status, signal) => resolve({ status, signal })));
+    let child;
+    try {
+      assert.ok(waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").endsWith("\n")));
+      const [leader, worker] = readFileSync(pidFile, "utf8").trim().split(" ").map(Number);
+      child = worker;
+      assertProcessStopped(leader);
+      if (interrupt) runner.kill("SIGTERM");
+      assert.deepEqual(await finished, interrupt ? { status: null, signal: "SIGTERM" } : { status: 4, signal: null });
+      assertProcessStopped(child);
+    } finally {
+      runner.kill();
+      if (child && !isStopped(child)) killAll(child);
+    }
+  });
+}
+
 test("SIGTERM stops TLC and the processes it started, cleans temporary directories and ends the runner by SIGTERM", async () => {
   const dir = fixture();
   const customTmp = join(dir, "nested", "signal-tmp");

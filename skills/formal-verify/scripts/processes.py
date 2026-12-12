@@ -112,6 +112,17 @@ def _descendants(pid, timeout):
     return found
 
 
+@contextmanager
+def _block_termination_signals():
+    # Save the mask before blocking: a handler that runs inside the blocking call can raise, and must leave it restored.
+    blocked = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    try:
+        signal.pthread_sigmask(signal.SIG_BLOCK, HANDLED)
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+
+
 def stop_process(process):
     """Terminate a spawned subprocess and the processes it started, keeping them in the caller's process group.
 
@@ -120,13 +131,36 @@ def stop_process(process):
     """
     if process.poll() is not None:
         return
-    # Save the mask before blocking: a handler that runs inside the blocking call can raise, and must leave it restored.
-    blocked = signal.pthread_sigmask(signal.SIG_BLOCK, ())
-    try:
-        signal.pthread_sigmask(signal.SIG_BLOCK, HANDLED)
+    with _block_termination_signals():
         _stop(process)
-    finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+
+
+class _SessionProcess(subprocess.Popen):
+    """A timed capture owns a session whose leader stays unreaped until its output is drained or the session is killed."""
+
+    def wait(self, timeout=None):
+        if timeout is None:
+            return super().wait()
+        deadline = time.monotonic() + timeout
+        while True:
+            # communicate waits only after draining the pipes. Block signals across each nonblocking reap so that
+            # cleanup can distinguish a leader that still reserves the group ID from one that has been reaped.
+            with _block_termination_signals():
+                status = self.poll()
+            if status is not None:
+                return status
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(self.args, timeout)
+            time.sleep(min(0.05, remaining))
+
+    def stop(self):
+        with _block_termination_signals():
+            if self.returncode is None:
+                # The leader may have exited while children kept the pipes open. Signal the group before reaping it.
+                with suppress(ProcessLookupError):
+                    os.killpg(self.pid, signal.SIGKILL)
+                self.wait()
 
 
 def _stop(process):
@@ -199,7 +233,7 @@ def _exists(pid):
     return True
 
 
-def guarded(command, body, **kwargs):
+def guarded(command, body, *, own_session=False, **kwargs):
     """Start a command with Popen, return body(process), and stop the process if anything, a signal included, ends body early.
 
     A signal that arrives while Popen runs, which waits for the command to start, is raised only once the
@@ -209,7 +243,8 @@ def guarded(command, body, **kwargs):
     global _deferred
     _deferred = deferred = []
     try:
-        process = subprocess.Popen(command, **kwargs)
+        process = (_SessionProcess(command, start_new_session=True, **kwargs) if own_session
+                   else subprocess.Popen(command, **kwargs))
     except BaseException:
         _deferred = None
         if not deferred:
@@ -221,7 +256,10 @@ def guarded(command, body, **kwargs):
             raise SignalTerminated(deferred[0])
         return body(process)
     except BaseException:
-        stop_process(process)
+        if own_session:
+            process.stop()
+        else:
+            stop_process(process)
         raise
 
 
@@ -272,4 +310,5 @@ def run_captured(command, *, label=None, timeout=None, **kwargs):
     def collect(process):
         stdout, stderr = communicate(process, label, timeout=timeout)
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
-    return guarded(command, collect, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kwargs)
+    return guarded(command, collect, own_session=timeout is not None,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kwargs)
