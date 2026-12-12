@@ -28,9 +28,9 @@ for i, edit in enumerate(edits):
   assert.equal(result.status, 0, result.stderr);
 });
 
-function tlaMutations(checks, mutations, log = "tlc-invariant.log", specPath = "One.tla", matrix) {
+function tlaMutations(checks, mutations, log = "tlc-invariant.log", specPath = "One.tla", matrix,
+  spec = "---- MODULE One ----\nStep == x' = x + 1\nSmall == TRUE\nOther == TRUE\nEnds == TRUE\nSafe == TRUE\n====\n") {
   const dir = fixture();
-  const spec = "---- MODULE One ----\nStep == x' = x + 1\n====\n";
   writeFileSync(join(dir, "One.tla"), spec);
   writeFileSync(join(dir, "One.matrix"), (matrix ?? [`spec ${specPath}`, ...checks, "run n=4 | N=4", "run n=5 | N=5"]).join("\n") + "\n");
   writeFileSync(join(dir, "One.mutations"), mutations.join("\n") + "\n");
@@ -66,6 +66,74 @@ test("the mutation runner checks each TLA+ mutation against its one property and
   ].join("\n"));
   assert.equal(result.status, 1);
   assert.equal(readFileSync(join(dir, "calls"), "utf8"), "SPECIFICATION Spec\nINVARIANTS Small\n".repeat(2));
+});
+
+test("TLA+ detector changes are rejected before checker setup", () => {
+  const model = String.raw`---- MODULE One ----
+(* (=) Small == FALSE \* misleading text (* nested *) *)
+Step == x + 1
+LOCAL Helper == LET Small == 2 IN Small
+  Small
+    == LET Bound == 3 IN
+         /\ x <= Bound
+         /\ "text (*) Other == FALSE" # ""
+Ends == <> (x = 5)
+Full == x = 9
+====
+`;
+  const cases = [
+    ["check INVARIANT Small", "Small", ["- <= Bound", "+ < Bound"]],
+    ["check INVARIANT Small", "Small", ["-   Small", "-     == LET Bound == 3 IN", "+   Small == FALSE"]],
+    ["check INVARIANT Small", "Small", ["- LOCAL Helper == LET Small == 2 IN Small", "-   Small", "-     == LET Bound == 3 IN",
+      "+ LOCAL Helper == 4", "+   Small", "+     == LET Bound == 9 IN"]],
+    ["check PROPERTY Ends", "Ends", ["- <> (x = 5)", "+ <> (x = 0)"]],
+    ["reach Full | n=4", "reach:Full", ["- x = 9", "+ x = 0"]],
+  ];
+  for (const [check, detector, edit] of cases) {
+    const { dir, result } = tlaMutations([check], ["mutation poison", `detects ${detector}`, ...edit],
+      undefined, undefined, undefined, model);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    includes(result.stdout, `mutation 'poison' changes TLA+ detector '${detector}'`);
+    excludes(result.stdout, "ENGINE");
+    assert.equal(existsSync(join(dir, "calls")), false);
+  }
+
+  // A same-file helper's LET-local operator with the same name is not the detector.
+  const { result } = tlaMutations(["check INVARIANT Small"], [
+    "mutation change helper", "detects Small", "- Small == 2 IN Small", "+ Small == 4 IN Small \\* BUG",
+  ], undefined, undefined, undefined, model);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  includes(result.stdout, "DETECTED change helper");
+});
+
+test("TLA+ refuses an ambiguous detector in the edited file", () => {
+  const model = "---- MODULE One ----\nSmall == TRUE\nStep == 1\nSmall == FALSE\n====\n";
+  const { dir, result } = tlaMutations(["check INVARIANT Small"], [
+    "mutation ambiguous", "detects Small", "- Step == 1", "+ Step == 2",
+  ], undefined, undefined, undefined, model);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  includes(result.stdout, "cannot locate TLA+ detector 'Small' unambiguously");
+  assert.equal(existsSync(join(dir, "calls")), false);
+});
+
+test("TLA+ rejects an edit to the Unicode definition sign itself", () => {
+  const model = 'Prose with an unmatched " and (* before the module\n---- MODULE One ----\nStep == 1\nSmall ≜ TRUE\n====\n';
+  const { dir, result } = tlaMutations(["check INVARIANT Small"], [
+    "mutation change the definition sign", "detects Small", "- ≜", "+ ==",
+  ], undefined, undefined, undefined, model);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  includes(result.stdout, "changes TLA+ detector 'Small'");
+  assert.equal(existsSync(join(dir, "calls")), false);
+});
+
+test("TLA+ requires a named detector to have a readable declaration", () => {
+  const model = "---- MODULE One ----\nEXTENDS Naturals\nStep == 1\nSmall ≔ TRUE\n====\n";
+  const { dir, result } = tlaMutations(["check INVARIANT Small"], [
+    "mutation change a helper", "detects Small", "- Step == 1", "+ Step == 2",
+  ], undefined, undefined, undefined, model);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  includes(result.stdout, "cannot locate TLA+ detector 'Small'");
+  assert.equal(existsSync(join(dir, "calls")), false);
 });
 
 test("the mutation runner finds its spec's matrix section however the spec line writes the path", () => {
@@ -183,7 +251,7 @@ test("a mutation filter cannot move a target check onto an earlier run", () => {
 
 test("the mutation runner checks the unmutated TLA+ spec on every selected run before the first mutation", () => {
   const dir = fixture();
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x' = x + 1\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x' = x + 1\nSmall == TRUE\nBroken == TRUE\n====\n");
   writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small\nrun n=4 | N=4\ncheck INVARIANTS Broken\nrun n=5 | N=5\n");
   writeFileSync(join(dir, "One.mutations"), [
     "mutation skip", "detects Small", "- x + 1", "+ x \\* BUG",
@@ -256,7 +324,7 @@ test("the mutation runner reports every malformed mutation, with the lines where
   const model = realpathSync(join(dir, "One.tla"));
   assert.equal(result.stdout, [
     `FAIL mutation 'gone': its - text occurs 0 times in ${model}, want 1`,
-    `FAIL mutation 'repeated': its - text occurs 4 times in ${model}, want 1 (lines 2, 3)`,
+    `FAIL mutation 'repeated': its - text occurs 8 times in ${model}, want 1 (lines 2, 3, 4, 5, 6, 7)`,
     "FAIL mutation 'silent' has no detects line",
     "",
   ].join("\n"));
@@ -751,7 +819,7 @@ test("mutation runners preserve unavailable status and never report a missed mut
   for (const language of ["tla", "lean"]) {
     const dir = fixture();
     const model = join(dir, "One." + language);
-    writeFileSync(model, "Step = x + 1\n");
+    writeFileSync(model, language === "tla" ? "---- MODULE One ----\nStep == x + 1\nSmall == TRUE\n====\n" : "Step = x + 1\n");
     const path = join(dir, "One.mutations");
     writeFileSync(path, "mutation skip\n" + (language === "tla" ? "detects Small\n" : "") + "- x + 1\n+ x\n");
     if (language === "tla") {
@@ -784,7 +852,7 @@ test("property mutations ignore reach declarations and reach checks add no prope
 
 function reachMutation(java, matrix = "spec One.tla\nreach Full | n=4\nrun n=4 | N=4\n", only = "") {
   const dir = fixture();
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\nSmall == TRUE\nFull == TRUE\n====\n");
   writeFileSync(join(dir, "One.matrix"), matrix);
   writeFileSync(join(dir, "One.mutations"), `mutation never full\ndetects reach:Full\n${only ? `only ${only}\n` : ""}- x + 1\n+ x \\* BUG\n`);
   writeFileSync(join(dir, "tools.jar"), "user supplied");
@@ -882,7 +950,7 @@ test("malformed mutation matrix checks fail before running a model", () => {
 test("timed-out reach and ordinary mutations never count as detected, and timed-out baselines stop", () => {
   const reachResult = (() => {
     const dir = fixture();
-    writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\n====\n");
+    writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\nSmall == TRUE\nFull == TRUE\n====\n");
     writeFileSync(join(dir, "One.matrix"), "spec One.tla\nreach Full | n=4\nrun n=4 | N=4\n");
     writeFileSync(join(dir, "One.mutations"), "mutation hang\ndetects reach:Full\n- x + 1\n+ x \\* BUG\n");
     writeFileSync(join(dir, "tools.jar"), "user supplied");
@@ -907,7 +975,7 @@ test("timed-out reach and ordinary mutations never count as detected, and timed-
 
   for (const hangOriginal of [false, true]) {
     const dir = fixture();
-    writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\n====\n");
+    writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\nSmall == TRUE\nFull == TRUE\n====\n");
     writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small\nrun n=4 | N=4\n");
     writeFileSync(join(dir, "One.mutations"), "mutation hang\ndetects Small\n- x + 1\n+ x \\* BUG\n");
     writeFileSync(join(dir, "tools.jar"), "user supplied");
@@ -936,7 +1004,7 @@ test("timed-out reach and ordinary mutations never count as detected, and timed-
 
 test("reach mutations keep one worker for the baseline witness and allow TLC_WORKERS for the mutant", () => {
   const dir = fixture();
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\nSmall == TRUE\nFull == TRUE\n====\n");
   writeFileSync(join(dir, "One.matrix"), "spec One.tla\nreach Full | n=4\nrun n=4 | N=4\n");
   writeFileSync(join(dir, "One.mutations"), "mutation never full\ndetects reach:Full\n- x + 1\n+ x \\* BUG\n");
   writeFileSync(join(dir, "tools.jar"), "user supplied");
@@ -962,7 +1030,7 @@ test("reach mutations keep one worker for the baseline witness and allow TLC_WOR
 
 test("mutate.py flushes each verdict immediately on non-TTY pipes", async () => {
   const dir = fixture();
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\na == x + 1\nb == x + 2\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\na == x + 1\nb == x + 2\nSmall == TRUE\nEnds == TRUE\nFull == TRUE\n====\n");
   writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small\nrun n=4 | N=4\n");
   writeFileSync(join(dir, "One.mutations"), [
     "mutation first", "detects Small", "- x + 1", "+ x \\* BUG1",
@@ -995,7 +1063,7 @@ test("mutate.py flushes each verdict immediately on non-TTY pipes", async () => 
 
 test("mutate.py supports TLC_ENGINE=everystate without Java, passes -lncheck final, accepts named temporal violations, and tags SUMMARY", () => {
   const dir = fixture();
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\na == x + 1\nb == x + 2\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\na == x + 1\nb == x + 2\nSmall == TRUE\nEnds == TRUE\nFull == TRUE\n====\n");
   writeFileSync(join(dir, "One.matrix"), [
     "spec One.tla",
     "check PROPERTIES Ends",

@@ -551,7 +551,7 @@ test("empty or whitespace TLC_HTML_REPORT and tlc.py ready do not write reports"
 
 test("mutate.py with TLC_HTML_REPORT set does not create or overwrite the report file", () => {
   const dir = fixture();
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x' = x + 1\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x' = x + 1\nSmall == TRUE\n====\n");
   writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small\nrun n=4 | N=4\n");
   writeFileSync(join(dir, "One.mutations"), "mutation skip\ndetects Small\n- x' = x + 1\n+ x' = x + 2 \\* BUG\n");
   writeFileSync(join(dir, "tools.jar"), "user supplied");

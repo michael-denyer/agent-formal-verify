@@ -9,7 +9,7 @@ import { excludes, fakeEverystate, fixture, gitEnv, includes, removeFixtures, ru
 
 afterEach(removeFixtures);
 
-const spec = (name) => `---- MODULE ${name} ----\nSpec == TRUE\nGood == x = 1\nFull == x > 0\n====\n`;
+const spec = (name) => `---- MODULE ${name} ----\nStep == x = 1\nSpec == Step\nGood == x <= 1\nFull == x > 0\n====\n`;
 const section = (name, reach = "") => `spec ${name}.tla\ncheck INVARIANT Good\n${reach}run n=4 | N=4\n`;
 const mutation = (label) => `mutation ${label}\ndetects Good\n- x = 1\n+ x = 2 \\* BUG\n`;
 const noContract = ["--no-contract", "checker fixture has no caller contract"];
@@ -247,6 +247,12 @@ test("completion needs a fresh detection for the specific historical fix", () =>
   const missed = complete(args);
   status(missed, 1, "MISSED change value", `replay ${hash}: no detected mutation`);
   excludes(missed.stdout, `REPLAY ${hash} DETECTED`);
+
+  writeFileSync(mutations, `mutation change detector (${hash})\ndetects Good\n- x <= 1\n+ x <= 0 \\* BUG\n`);
+  const selfEdit = complete(args);
+  status(selfEdit, 1, "changes TLA+ detector 'Good'", "MUTATIONS INCOMPLETE", `replay ${hash}: no detected mutation`);
+  assert.doesNotMatch(selfEdit.stdout, /^DETECTED /m);
+  excludes(selfEdit.stdout, `REPLAY ${hash} DETECTED`);
 
   git("commit", "--allow-empty", "-qm", "Fix another guard");
   const second = git("rev-parse", "HEAD");

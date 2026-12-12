@@ -84,6 +84,7 @@ class Harness:
     unwind: int
     source: Path
     should_panic: bool
+    line: int
 
 
 @dataclass(frozen=True)
@@ -330,7 +331,7 @@ def discover(crate, work, kani, *, cwd=None):
             raise CheckError("duplicate harness names; select a single crate")
         if type(bound) is not int or bound < 1:
             raise CheckError(f"{harness.name} needs #[kani::unwind(N)] with N greater than zero")
-        harnesses[harness.name] = Harness(bound, harness.source, harness.attributes.get("should_panic") is True)
+        harnesses[harness.name] = Harness(bound, harness.source, harness.attributes.get("should_panic") is True, harness.line)
     if not harnesses:
         raise CheckError("no proof harnesses found")
     return harnesses

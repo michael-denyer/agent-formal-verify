@@ -320,6 +320,50 @@ def item_path(name):
     return "::".join(part.removeprefix("r#") for part in name.split("::") if not ANONYMOUS.fullmatch(part))
 
 
+class FunctionSource(NamedTuple):
+    owner: str
+    first: int
+    last: int
+    text: str
+    context: tuple
+
+
+def function_sources(raw, names):
+    """Return the header lines and source identity of free functions that Kani could name as these harnesses."""
+    qualified = tuple("::" + item_path(name) for name in names)
+    docs = []
+    source = rust_masks(raw, outer_docs=docs)
+    mask = source.without_comments_or_strings
+    functions, modules, _ = rust_functions(source)
+
+    def item_start(item):
+        start = re.compile(r"[\s\ufeff]*").match(mask, item.start).end()
+        # A doc comment is an outer attribute even though the lexer masks it as a comment.
+        return min((doc for doc in docs if item.start <= doc < start), default=start)
+
+    def inner_attributes(start):
+        end = start
+        while attribute := INNER_ATTRIBUTE.match(mask, end):
+            end = after_closing(mask, attribute.end() - 1)
+        return raw[start:end].strip()
+
+    file_attributes = inner_attributes(0)
+    sites = []
+    for function in functions:
+        owner = "::" + item_path(re.sub(r"\[\d+\]$", "", function.name))
+        if function.method or not any(name.endswith(owner) for name in qualified):
+            continue
+        start = item_start(function)
+        first = raw.count("\n", 0, start) + 1
+        last = raw.count("\n", 0, function.body) + 1
+        # Guards on an enclosing module can select another function with the same compiled name.
+        enclosing = sorted((item for item in functions + modules if item.body < function.start and function.end <= item.end),
+                           key=lambda item: item.body)
+        context = tuple((raw[item_start(item):item.body], inner_attributes(item.body + 1)) for item in enclosing)
+        sites.append(FunctionSource(owner, first, last, raw[start:function.end], (file_attributes, *context)))
+    return sites
+
+
 def cargo_package(path):
     """Return the folder of the Cargo package nearest to path, or None when no folder above it holds a Cargo.toml."""
     return next((folder for folder in path.parents if (folder / "Cargo.toml").is_file()), None)
