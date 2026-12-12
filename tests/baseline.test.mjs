@@ -928,12 +928,14 @@ test("whitespace inside Rust string literals is part of a Kani assumption", () =
 });
 
 test("a removed Kani cover is changed, and so is an added literal cover in a harness module", () => {
-  assertChanged(recordedThenEdited(null, "rust", rust('        kani::cover!(state.next == state.consumed, "queue empty");\n', "")), "rust", "changed module proofs", '-kani::cover!(state.next == state.consumed, "queue empty");');
-  assertChanged(recordedThenEdited(null, "rust", rust("        if let Some(after) = consume(state) {", '        kani::cover!(true, "three");\n        if let Some(after) = consume(state) {')), "rust", "changed module proofs", '+kani::cover!(true, "three");');
+  const cover = 'kani::cover!(!enabled && after.is_none(), "consume refuses an empty queue");';
+  assertChanged(recordedThenEdited(null, "rust", rust(`        ${cover}\n`, "")), "rust", "changed module proofs", `-${cover}`);
+  const check = '        assert!(after.is_some() == enabled, "consume enabledness");';
+  assertChanged(recordedThenEdited(null, "rust", rust(check, `        kani::cover!(true, "three");\n${check}`)), "rust", "changed module proofs", '+kani::cover!(true, "three");');
 });
 
 test("an added Kani cover in a harness module is changed, whether its condition can run code or compares primitive literals", () => {
-  const before = "        if let Some(after) = claim(window, state) {";
+  const before = '        assert!(after.is_some() == enabled, "claim enabledness");';
   const added = (cover) => rust(before, `        ${cover}\n${before}`);
   // A bug that shows only when the window is 2, which the first cover hides by returning before the assertion.
   const bug = rust("    if state.next < state.consumed + window {", "    if state.next < state.consumed + window || window == 2 {");
@@ -1020,7 +1022,7 @@ test("a narrowed input or assumption helper beside a Kani harness is changed", (
   };
   assertChanged(recordedThenEdited(bounded, "rust", rust("state.next <= 6 && state.consumed <= 6\n", "true\n")), "rust", "changed module proofs", "-state.next <= 6 && state.consumed <= 6", "+true");
   // A helper's covers follow a harness's: one that can run code stays in the body.
-  const assumption = "        kani::assume(invariant(window, state));";
+  const assumption = "        kani::assume(state.consumed <= state.next);";
   assertChanged(recordedThenEdited(null, "rust", rust(assumption, `        kani::cover!(window == 1 || return (window, state));\n${assumption}`)), "rust", "changed module proofs", "+kani::cover!(window == 1 || return (window, state));");
   assertChanged(recordedThenEdited(null, "rust", rust(assumption, `        kani::cover!(window == 1, "one");\n${assumption}`)), "rust", "changed module proofs", '+kani::cover!(window == 1, "one");');
 });
@@ -1222,7 +1224,7 @@ test("a weakened assertion, input or condition in a Kani harness body is changed
     [null, "let (window, state) = inputs();", "let (window, state) = (1, inputs().1);"],
     [inlined, "let step: u16 = kani::any();", "let step: u16 = 0;"],
     [inlined, "let step: u16 = kani::any();", "let step: u16 = kani::any_where(|s: &u16| *s < 2);"],
-    [null, "if let Some(after) = claim(window, state) {", "if let Some(after) = claim(window, state).filter(|_| window > 1) {"],
+    [null, "if let Some(after) = after {", "if let Some(after) = after.filter(|_| window > 1) {"],
   ]) {
     assertChanged(recordedThenEdited(setup, "rust", rust(from, to)), "rust", "changed module proofs", `+${to}`);
   }
@@ -1230,20 +1232,15 @@ test("a weakened assertion, input or condition in a Kani harness body is changed
 
 test("reformatting or commenting a Kani harness body is unchanged, and whitespace inside its strings is not", () => {
   const body = [
-    "        let (window, state) = inputs();",
-    '        kani::cover!(state.next == state.consumed + window, "window full");',
-    "        if let Some(after) = claim(window, state) {",
+    "        if let Some(after) = after {",
+    '            assert!(after.next == state.next + 1 && after.consumed == state.consumed, "claim counter update");',
     "            assert!(invariant(window, after));",
     "        }",
   ].join("\n");
   const reformatted = [
-    "  let ( window , state ) =",
-    "      inputs ( ) ; // read the inputs",
-    '  kani::cover!(state.next == state.consumed + window, "window full");',
-    "  if let Some( after ) = claim(",
-    "      window,",
-    "      state /* both */",
-    "  ) { assert!(",
+    "  if let Some( after ) = after {",
+    '    assert!(after.next == state.next + 1 && after.consumed == state.consumed, "claim counter update");',
+    "    assert!(",
     "      invariant(window, after) // assert!(false);",
     "  ); }",
   ].join("\n");

@@ -326,8 +326,8 @@ grep -Eq '^DETECTED return the last match: assertion Failure: "no earlier byte m
 grep -qx 'SUMMARY 3 of 3 mutations detected' "$work/memchr"
 
 # One bug, two fixes. Before the fix, `claim` accepted a claim on a full window
-# (`<=` for `<`). Both fixes keep claim_keeps_invariant, but the second also
-# refuses a claim with one slot left. A harness that compares the fixed `claim`
+# (`<=` for `<`). The second fix also refuses a claim with one slot left.
+# A harness that compares the fixed `claim`
 # with the pre-fix one wherever the window is not full passes on the exact fix
 # and fails on the broad one.
 p=$work/fix-scope
@@ -364,7 +364,8 @@ EOF
 bash "$scripts/kani-check.sh" "$p" fix_scope::claim_changes_only_full_window
 sed -i.orig 's|if state.next < state.consumed + window {|if state.next + 1 < state.consumed + window {|' "$p/src/lib.rs"
 grep -qF 'if state.next + 1 < state.consumed + window {' "$p/src/lib.rs"
-bash "$scripts/kani-check.sh" "$p" proofs::claim_keeps_invariant
+rejected bash "$scripts/kani-check.sh" "$p" proofs::claim_keeps_invariant > "$work/fix-scope-enabled.out"
+grep -Eq '^FAIL proofs::claim_keeps_invariant .*: assertion Failure: "claim enabledness" at [^;]+$' "$work/fix-scope-enabled.out"
 rejected bash "$scripts/kani-check.sh" "$p" fix_scope::claim_changes_only_full_window > "$work/fix-scope.out"
 grep -Eq '^FAIL fix_scope::claim_changes_only_full_window .*: assertion Failure: "fix changes only a full window" at [^;]+$' "$work/fix-scope.out"
 echo 'ok: comparing a fix with the pre-fix function finds a valid input that only an over-broad fix changes'

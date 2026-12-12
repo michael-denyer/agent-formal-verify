@@ -42,7 +42,8 @@ mod proofs {
         let state = State { next: kani::any(), consumed: kani::any() };
         kani::assume(window > 0 && window <= 2);
         kani::assume(state.next <= 6 && state.consumed <= 6);
-        kani::assume(invariant(window, state));
+        kani::assume(state.consumed <= state.next);
+        kani::assume(state.next - state.consumed <= window);
         (window, state)
     }
 
@@ -50,8 +51,13 @@ mod proofs {
     #[kani::unwind(2)]
     fn claim_keeps_invariant() {
         let (window, state) = inputs();
-        kani::cover!(state.next == state.consumed + window, "window full");
-        if let Some(after) = claim(window, state) {
+        let enabled = state.next - state.consumed < window;
+        let after = claim(window, state);
+        kani::cover!(enabled && after.is_some(), "claim succeeds with space");
+        kani::cover!(!enabled && after.is_none(), "claim refuses a full window");
+        assert!(after.is_some() == enabled, "claim enabledness");
+        if let Some(after) = after {
+            assert!(after.next == state.next + 1 && after.consumed == state.consumed, "claim counter update");
             assert!(invariant(window, after));
         }
     }
@@ -60,8 +66,13 @@ mod proofs {
     #[kani::unwind(2)]
     fn consume_keeps_invariant() {
         let (window, state) = inputs();
-        kani::cover!(state.next == state.consumed, "queue empty");
-        if let Some(after) = consume(state) {
+        let enabled = state.next != state.consumed;
+        let after = consume(state);
+        kani::cover!(enabled && after.is_some(), "consume succeeds with a pending item");
+        kani::cover!(!enabled && after.is_none(), "consume refuses an empty queue");
+        assert!(after.is_some() == enabled, "consume enabledness");
+        if let Some(after) = after {
+            assert!(after.next == state.next && after.consumed == state.consumed + 1, "consume counter update");
             assert!(invariant(window, after));
         }
     }

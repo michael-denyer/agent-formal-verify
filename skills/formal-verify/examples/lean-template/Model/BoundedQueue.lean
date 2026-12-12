@@ -12,7 +12,8 @@ This model checks the counters of a bounded queue with ordered output.
 3. State the invariant as a `Prop` with a `Decidable` instance.
 4. Run `#eval badPairs` to find states where a step violates the invariant
    within the chosen bound, and keep the `#guard` that fails the build on one.
-5. Prove the invariant for every size by cases on the step.
+5. Prove when each step succeeds, what it returns, and that it preserves the
+   invariant for every size.
 6. For each theorem with hypotheses, prove `<theorem>.witness` on concrete
    values that satisfy all of them at once. `lean-check.sh` prints the
    statement it expects and checks the one it finds.
@@ -74,6 +75,14 @@ def reachable (w : Nat) : Nat → List State
 
 theorem invariant_init (w : Nat) : Invariant w init := by
   simp [Invariant, init]
+
+theorem claim_returns_some_iff (w : Nat) (s t : State) :
+    claim w s = some t ↔ s.next < s.consumed + w ∧ t = ⟨s.next + 1, s.consumed⟩ := by
+  by_cases enabled : s.next < s.consumed + w <;> simp [claim, enabled, eq_comm]
+
+theorem consume_returns_some_iff (s t : State) :
+    consume s = some t ↔ s.consumed < s.next ∧ t = ⟨s.next, s.consumed + 1⟩ := by
+  by_cases enabled : s.consumed < s.next <;> simp [consume, enabled, eq_comm]
 
 theorem claim_keeps_invariant (w : Nat) (s t : State) (hs : Invariant w s) (h : claim w s = some t) :
     Invariant w t := by

@@ -29,6 +29,8 @@ Apply each requirement that fits the protocol, and say in the report which did n
 
 ## Keep the spec small
 
+When comparing a concurrent action with a sequential model, match readiness first. For example, compare a queue claim with an open queue and an unparked worker, or a consume with an active, unparked consumer and its next item ready. Compare the projected changes to shared data and check thread waits, wakeups and failures in the concurrent spec.
+
 Write each fact once.
 
 - Group the variables that one thread owns and name the group. An action then lists the groups it leaves alone, not every variable:
