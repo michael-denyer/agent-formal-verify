@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { excludes, fakeEverystate, fixture, gitEnv, includes, removeFixtures, run, scripts } from "./helpers.mjs";
+import { excludes, fakeEverystate, fixture, gitEnv, includes, removeFixtures, run, scripts, tlcSuccess } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -25,7 +25,7 @@ function queue(python = "python3") {
     'inv=$(sed -n "s/^INVARIANT \\(Reach.*\\)/\\1/p" "$cfg")',
     '[ -z "$inv" ] || { echo "Error: Invariant $inv is violated by the initial state:"; exit 12; }',
     'if grep -q BUG "$last"; then echo "Error: Invariant Good is violated."; exit 12; fi',
-    'echo "Model checking completed. No error has been found."',
+    tlcSuccess(),
   ].join("\n"));
   const complete = (args, extra = {}) => spawnSync(python, [join(scripts, "complete.py"), model, ...args], {
     cwd: dir, encoding: "utf8", env: { ...gitEnv, TLC_ENGINE: "everystate", EVERYSTATE: everystate, ...extra },
@@ -88,6 +88,20 @@ test("completion JSON on system Python records the named spec's runs and reach, 
   assert.equal(missing.checks.checker.status, "not_checked");
   assert.match(missing.checks.checker.reason, /target .* is missing/);
   assert.equal(missing.checks.mutations.status, "not_checked");
+});
+
+test("completion JSON records unfinished everystate searches as incomplete", () => {
+  const { dir, complete } = queue();
+  const args = ["--json", "--new", "--no-fixes", "--reach", "Full", ...noContract];
+  const payload = report(complete(args, { EVERYSTATE: fakeEverystate(dir, tlcSuccess(4, 4, 1)) }), 1);
+  assert.equal(payload.status, "incomplete");
+  const { checker, reach } = payload.checks;
+  for (const result of [...checker.runs, ...checker.reaches]) {
+    assert.equal(result.status, "incomplete");
+    includes(result.detail, "1 state left on queue");
+    assert.equal(result.states, undefined);
+  }
+  assert.deepEqual(reach.required, [{ operator: "Full", status: "failed" }]);
 });
 
 test("completion checks the requested spec's reach, with a scoped opt-out", () => {

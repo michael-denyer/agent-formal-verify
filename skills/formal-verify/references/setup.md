@@ -14,7 +14,9 @@ Every runner writes its temporary state into `TMPDIR` (failing cleanly with `FAI
 
 To stop a checker, a runner suspends the checker and every process it started, then sends them `SIGTERM` and resumes them, so none can start another process meanwhile. This takes a few `ps` calls, a few tens of milliseconds on an idle machine and longer under load. A runner ended in that time by a signal it does not handle, such as `SIGKILL` or `SIGQUIT`, cannot resume them. The checker and the processes suspended so far then stay suspended until something ends them, and the processes it started that were not yet suspended keep running. `SIGINT`, `SIGTERM` and `SIGHUP` do not cause this, because the runner holds them back until the stop finishes and then ends by the signal.
 
-The left-behind processes share the process group of the runner that ended. To find them, list the suspended processes, whose state starts with `T`, with their process group:
+Most checkers share the runner's process group. Each timed Lean declaration analysis starts its own session so the runner can stop its children after the launcher exits. A `SIGKILL` sent to the runner's process group can leave the analysis running in its separate group. Send `SIGTERM` to the runner to let it clean up.
+
+List the suspended processes, whose state starts with `T`, with their process group. To look for an analysis that is still running, omit the `grep`.
 
 ```shell
 ps -A -o stat,pid,ppid,pgid,command | grep '^T'
@@ -89,7 +91,7 @@ The Lean checker and the mutation runner read each model through [`scripts/lean-
 
 The Lean checker builds every `.lean` file in the project by its path, so a file that no Lake library owns fails the build instead of going unchecked. It then runs the audit in [`scripts/lean-analysis.lean`](../scripts/lean-analysis.lean) against the modules Lake reports for those files. The checker needs a pin of Lean 4.20.0 or later, the first whose Lake builds a module by its source path, and says so when an older pin fails. The audit lists every declaration that rests on an axiom beyond `propext`, `Classical.choice` and `Quot.sound`, so a model needs no `#print axioms` lines. The audit imports the project's modules together, so each model declares its names in a namespace of its own. A file name after the project limits the build and the audit to that file.
 
-The mutation runner reads `Name.mutations` beside `Name.lean`. It elaborates each mutated copy with the project's toolchain and built modules, outside the project, and does not install a toolchain.
+The mutation runner reads `Name.mutations` beside `Name.lean`. It elaborates each mutated copy with the project's toolchain and built modules, outside the project, and does not install a toolchain. The original and each mutated copy get sixty minutes of declaration analysis apiece. Set `LEAN_MUTATION_TIMEOUT` to change the limit to a whole number from 1 to 4294967295, in seconds by default or with a unit `s`, `m` or `h`, such as `90s`. An invalid setting makes mutation checking print `UNAVAILABLE` and exit 3. A timed-out analysis gives no verdict and stops the mutation run. The setting applies only to declaration analysis in the mutation runner.
 
 Helpers print `UNAVAILABLE` and exit 3 when a required tool is missing, unusable or unverified. Give the printed remedy. Report the target as "not checked" only when nothing was checked. Otherwise report what ran and what was unavailable, as for a completion run whose proof, witnesses and mutations passed without kernel replay. A model or input error prints `FAIL` and exits 1; a usage error exits 2. A standalone check that exits 3 prints no PASS or SUMMARY line. When the pin ships no `leanchecker`, as with Lean 4.20.0, a successful standalone `lean-check.sh` run prints `UNAVAILABLE kernel replay` before its `PASS` line and exits 0. The [completion checker](completion.md) requires a pin that ships `leanchecker` for Lean targets.
 

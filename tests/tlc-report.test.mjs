@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "n
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import vm from "node:vm";
-import { excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, root, run, scripts, untimed } from "./helpers.mjs";
+import { excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, root, run, scripts, tlcSuccess, untimed } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -408,8 +408,7 @@ test("tlc-matrix.sh writes HTML report for mixed PASS, FAIL, and reach WITNESS w
     `  sed "s/ReachNegated/$name/g" ${JSON.stringify(join(logs, "tlc-reach.log"))}`,
     '  exit 12',
     'elif grep -q "N = 1" "$cfg"; then',
-    '  echo "Model checking completed. No error has been found."',
-    '  echo "4 distinct states found"',
+    tlcSuccess(),
     'elif grep -q "N = 2" "$cfg"; then',
     `  cat ${JSON.stringify(join(logs, "tlc-invariant.log"))}`,
     '  exit 12',
@@ -474,8 +473,7 @@ test("the HTML report row of a run or reach check under symmetry names the opera
     `  sed "s/ReachNegated/$name/g" ${JSON.stringify(join(logs, "tlc-reach.log"))}`,
     '  exit 12',
     'fi',
-    'echo "Model checking completed. No error has been found."',
-    'echo "4 distinct states found"',
+    tlcSuccess(),
   ].join("\n"));
   const reportPath = join(dir, "report.html");
   const result = run(dir, "tlc-matrix.sh", [join(dir, "checks.matrix")], { JAVA: java, TLC_JAR: join(dir, "tools.jar"), TLC_HTML_REPORT: reportPath });
@@ -531,7 +529,7 @@ test("empty or whitespace TLC_HTML_REPORT and tlc.py ready do not write reports"
   writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\n====\n");
   writeFileSync(join(dir, "One.matrix"), "spec One.tla\nrun n=1 | N=1\n");
   writeFileSync(join(dir, "tools.jar"), "user supplied");
-  const java = fakeTlc(dir, 'echo "Model checking completed. No error has been found."; echo "4 distinct states found"');
+  const java = fakeTlc(dir, tlcSuccess());
 
   for (const envVal of ["", "   \t  "]) {
     const res = run(dir, "tlc-matrix.sh", [join(dir, "One.matrix")], {
@@ -560,7 +558,7 @@ test("mutate.py with TLC_HTML_REPORT set does not create or overwrite the report
   const java = fakeTlc(dir, [
     'for last; do :; done',
     `if grep -q BUG "$last"; then cat ${JSON.stringify(join(logs, "tlc-invariant.log"))}; exit 12; fi`,
-    'echo "Model checking completed. No error has been found."',
+    tlcSuccess(),
   ].join("\n"));
 
   const absentReport = join(dir, "should-not-exist.html");
@@ -619,7 +617,7 @@ test("tlc-matrix.sh rejects dot and parent-dot TLC_HTML_REPORT paths without mod
   writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\n====\n");
   writeFileSync(join(dir, "One.matrix"), "spec One.tla\nrun n=1 | N=1\n");
   writeFileSync(join(dir, "tools.jar"), "user supplied");
-  const java = fakeTlc(dir, 'echo started >> "$TASK_TRACE"; echo "Model checking completed. No error has been found."');
+  const java = fakeTlc(dir, `echo started >> "$TASK_TRACE"; ${tlcSuccess()}`);
   const existingFile = join(dir, "existing.txt");
   writeFileSync(existingFile, "keep-existing");
 
@@ -726,7 +724,7 @@ test("tlc-matrix.sh reports a missing Java before a bad TLC_HTML_REPORT", () => 
 });
 
 test("tlc-matrix.sh exits 3 when the report cannot be written after passing runs, and 1 after a failing run", () => {
-  const passing = 'echo "Model checking completed. No error has been found."; echo "4 distinct states found"';
+  const passing = tlcSuccess();
   const failing = `cat ${JSON.stringify(join(logs, "tlc-invariant.log"))}; exit 12`;
   for (const [body, status, outcome] of [[passing, 3, "PASS One n=1"], [failing, 1, "FAIL One n=1"]]) {
     const dir = fixture();
@@ -760,7 +758,7 @@ test("tlc-matrix.sh with zero-run matrix or non-matching filter exits 1 without 
   writeFileSync(join(dir, "Zero.matrix"), "spec One.tla\n");
   writeFileSync(join(dir, "One.matrix"), "spec One.tla\nrun n=1 | N=1\n");
   writeFileSync(join(dir, "tools.jar"), "user supplied");
-  const java = fakeTlc(dir, 'echo "Model checking completed. No error has been found."');
+  const java = fakeTlc(dir, tlcSuccess());
 
   const absentReport = join(dir, "zero-absent.html");
   const zeroRes = run(dir, "tlc-matrix.sh", [join(dir, "Zero.matrix")], {

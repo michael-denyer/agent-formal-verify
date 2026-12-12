@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, excludes, fakeTlc, fixture, includes, leanPin, removeFixtures, root, run, scripts, writeLeanProject } from "./helpers.mjs";
+import { assertProcessStopped, command, excludes, fakeTlc, fixture, includes, leanPin, removeFixtures, root, run, scripts, tlcSuccess, writeLeanProject } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -160,7 +160,7 @@ test("an explicitly configured TMPDIR that cannot be created fails cleanly witho
     ["mutate.py", [join(dir, "One.mutations")]],
   ]) {
     const result = run(dir, script, args, {
-      JAVA: fakeTlc(dir, 'echo "Model checking completed. No error has been found."'),
+      JAVA: fakeTlc(dir, tlcSuccess()),
       TLC_JAR: join(dir, "tools.jar"),
       TMPDIR: badTmp,
     });
@@ -179,7 +179,7 @@ test("tlc-matrix warns on stderr once per run when FORMAL_MIN_FREE_GIB exceeds a
   const java = fakeTlc(dir, [
     'for last; do :; done',
     'if grep -q BUG "$last"; then echo "Error: Invariant Small is violated."; exit 12; fi',
-    'echo "Model checking completed. No error has been found."; echo "4 distinct states found"',
+    tlcSuccess(),
   ].join("\n"));
   const matrix = run(dir, "tlc-matrix.sh", [join(dir, "One.matrix")], {
     JAVA: java, TLC_JAR: join(dir, "tools.jar"), FORMAL_MIN_FREE_GIB: "999999",

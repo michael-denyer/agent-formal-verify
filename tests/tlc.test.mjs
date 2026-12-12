@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, disconnectProgress, excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, root, run, scripts, untimed } from "./helpers.mjs";
+import { assertProcessStopped, command, disconnectProgress, excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, root, run, scripts, tlcSuccess, tlcSuccessBanner, untimed } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -46,7 +46,7 @@ test("an unversioned custom TLC JAR is identified by its digest in text and HTML
   const java = command(dir, "unversioned-java", [
     '[ "$1" = "-version" ] && exit 0',
     '[[ "$*" == *"-help"* ]] && { echo "TLC - provides model checking"; exit 1; }',
-    'echo "Model checking completed. No error has been found."',
+    tlcSuccess(),
   ].join("\n"));
   const result = run(dir, "tlc-matrix.sh", [join(dir, "One.matrix")], { JAVA: java, TLC_JAR: jar, TLC_HTML_REPORT: report });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -102,7 +102,7 @@ test("TLC setup checks one model, warns of low space once and leaves nothing in 
   const dir = fixture();
   const tmp = join(dir, "tmp");
   writeFileSync(join(dir, "tools.jar"), "user supplied");
-  const java = fakeTlc(dir, 'echo run >> "$TASK_TRACE"\necho "Model checking completed. No error has been found."');
+  const java = fakeTlc(dir, `echo run >> "$TASK_TRACE"\n${tlcSuccess()}`);
   const result = run(dir, "setup.sh", ["tla"], { JAVA: java, TLC_JAR: join(dir, "tools.jar"), TMPDIR: tmp, FORMAL_MIN_FREE_GIB: "999999" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.ok(result.stdout.startsWith(`READY TLC ${join(dir, "tools.jar")}\n`), result.stdout);
@@ -550,7 +550,7 @@ function matrixFixture(lines, java, log = "tlc-invariant.log") {
   writeFileSync(join(dir, "b/Two.tla"), "---- MODULE Two ----\n====\n");
   writeFileSync(join(dir, "checks.matrix"), lines.join("\n") + "\n");
   writeFileSync(join(dir, "tools.jar"), "user supplied");
-  const passing = 'echo "Model checking completed. No error has been found."; echo "4 distinct states found"';
+  const passing = tlcSuccess();
   return {
     dir,
     matrix: (args = []) => run(dir, "tlc-matrix.sh", [join(dir, "checks.matrix"), ...args], {
@@ -573,8 +573,7 @@ test("the matrix runner reduces the trace of an invariant violation", () => {
 test("the matrix runner reports the final state count, not a progress line's", () => {
   const { matrix } = matrixFixture(["spec a/One.tla", "run n=450 | N=450"], [
     'echo "Progress(294) at 2026-10-01 17:24:40: 12,610,693 states generated (12,610,693 s/min), 4,246,783 distinct states found (4,246,783 ds/min), 43,235 states left on queue."',
-    'echo "Model checking completed. No error has been found."',
-    'echo "274591352 states generated, 91733851 distinct states found, 0 states left on queue."',
+    tlcSuccess(274591352, 91733851),
   ].join("\n"));
   assert.equal(untimed(matrix().stdout), "ENGINE TLC 2.19 (custom JAR)\nPASS One n=450 91733851 distinct states found in <t>s\nPASS One actions: every action TLC lists fired in some run\nSUMMARY 1 of 1 runs passed, 91733851 distinct states in total\n");
 });
@@ -592,7 +591,7 @@ test("a failing run's line gives its wall time before the colon", () => {
 test("the matrix runner totals the passing runs and their state counts", () => {
   const { matrix } = matrixFixture(
     ["spec a/One.tla", "run small | N=1", "run large | N=2", "spec a/Gone.tla", "run lost | N=1"],
-    'echo "Model checking completed. No error has been found."; echo "9,000 states generated, 1,204 distinct states found, 0 states left on queue."',
+    tlcSuccess("9,000", "1,204"),
   );
   const result = matrix();
   assert.equal(result.status, 1);
@@ -603,7 +602,7 @@ test("the matrix runner gives each run only its own spec directory's modules", (
   const { dir, matrix } = matrixFixture(
     ["spec a/One.tla", "run first | N=1", "\t", "spec b/Two.tla", "run second |"],
     'for last; do :; done; ls "$(dirname "$last")" | grep tla$ | tr "\\n" " " >> "$TASK_TRACE"; echo >> "$TASK_TRACE"\n' +
-      'echo "Model checking completed. No error has been found."',
+      tlcSuccess(),
   );
   const result = matrix();
   excludes(result.stdout, "unknown directive");
@@ -619,7 +618,7 @@ test("matrix checks affect only subsequent runs and reset at the next spec", () 
     "for last; do :; done",
     'grep -E "^(INVARIANTS|PROPERTIES)" "$(dirname "$last")/MC.cfg" >> "$TASK_TRACE"',
     'echo END >> "$TASK_TRACE"',
-    'echo "Model checking completed. No error has been found."',
+    tlcSuccess(),
   ].join("\n"));
   assert.equal(matrix().status, 0);
   assert.equal(readFileSync(join(dir, "calls"), "utf8"), "INVARIANTS Early\nEND\nINVARIANTS Early\nPROPERTIES Later\nEND\nEND\n");
@@ -672,7 +671,7 @@ test("malformed constant bindings fail the run and baseline while later valid bi
   ], [
     'for last; do :; done',
     'cat "$(dirname "$last")/MC.cfg" >> "$TASK_TRACE"',
-    'echo "Model checking completed. No error has been found."',
+    tlcSuccess(),
   ].join("\n"));
   const result = matrix();
   assert.equal(result.status, 1, result.stdout);
@@ -725,8 +724,7 @@ const reachJava = [
   '  sed "s/ReachNegated/$name/g" "$TLC_LOG"',
   '  exit 12',
   'fi',
-  'echo "Model checking completed. No error has been found."',
-  'echo "4 distinct states found"',
+  tlcSuccess(),
 ].join("\n");
 
 const reachFixture = (lines, java = reachJava, log = "tlc-reach.log") => matrixFixture(lines, java, log);
@@ -747,11 +745,42 @@ test("reach checks recognize an initial-state witness", () => {
 });
 
 test("an exhaustive reach search without a witness fails", () => {
-  const { matrix } = reachFixture(["spec a/One.tla", "reach Full | n=1", "run n=1 | N=1"], 'echo "Model checking completed. No error has been found."');
+  const { matrix } = reachFixture(["spec a/One.tla", "reach Full | n=1", "run n=1 | N=1"], tlcSuccess());
   const result = matrix();
   assert.equal(result.status, 1);
   includes(result.stdout, "FAIL One reach Full n=1: the model never reaches this state");
   includes(result.stdout, "0 of 1 reach checks passed");
+});
+
+test("a success banner needs an empty final queue for ordinary and reach checks", () => {
+  const progress = 'echo "Progress(3): 3 states generated, 3 distinct states found, 0 states left on queue."';
+  for (const [body, reason] of [
+    [`${progress}; ${tlcSuccess(4, 4, 1)}`, "1 state left on queue"],
+    [`${tlcSuccessBanner}; ${progress}`, "final queue count is missing"],
+  ]) {
+    const { matrix } = reachFixture(["spec a/One.tla", "reach Full | n=1", "run n=1 | N=1"], body);
+    const result = matrix();
+    assert.equal(result.status, 1, result.stdout);
+    includes(untimed(result.stdout), `FAIL One n=1 in <t>s: TLC did not complete the search: ${reason}`);
+    includes(result.stdout, `FAIL One reach Full n=1: TLC did not complete the reach check: ${reason}`);
+    includes(result.stdout, "SUMMARY 0 of 1 runs passed, 0 of 1 reach checks passed, 0 distinct states in total");
+    excludes(result.stdout, "the model never reaches this state");
+  }
+});
+
+test("an incomplete trace search cannot establish a mismatch", () => {
+  const dir = fixture();
+  const adapter = join(dir, "One.tla");
+  writeFileSync(adapter, "---- MODULE One ----\n====\n");
+  writeFileSync(join(dir, "tools.jar"), "user supplied");
+  const result = run(dir, "trace-check.py", [adapter, "4"], {
+    JAVA: fakeTlc(dir, tlcSuccess(4, 4, 1)),
+    TLC_JAR: join(dir, "tools.jar"),
+  });
+  assert.equal(result.status, 4, result.stdout + result.stderr);
+  includes(result.stdout, "INCONCLUSIVE One operations=4");
+  includes(result.stdout, "1 state left on queue");
+  excludes(result.stdout, "MISMATCH");
 });
 
 test("reach parsing rejects missing spec, operator, separator, or label", () => {
@@ -792,8 +821,7 @@ test("reach uses one worker and disables deadlock only for witness searches", ()
 test("each TLC run gets its own existing java.io.tmpdir", () => {
   const { dir, matrix } = matrixFixture(["spec a/One.tla", "run first | N=1", "run second | N=2"], [
     'for arg; do case "$arg" in -Djava.io.tmpdir=*) tmp=${arg#-Djava.io.tmpdir=}; [ -d "$tmp" ] && echo "$tmp" >> "$TASK_TRACE";; esac; done',
-    'echo "Model checking completed. No error has been found."',
-    'echo "4 distinct states found"',
+    tlcSuccess(),
   ].join("\n"));
   assert.equal(matrix().status, 0);
   const tmpdirs = existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8").trim().split("\n") : [];
@@ -873,7 +901,7 @@ test("a symmetry line adds SYMMETRY to each run and reach check of its section, 
 test("a failing run or reach check under symmetry names the operator before the colon", () => {
   const { matrix } = reachFixture(["spec a/One.tla", "symmetry Perms", "check INVARIANTS Small", "reach Full | n=4", "run n=4 | N=4"], [
     'for last; do :; done',
-    'grep -q "^INVARIANT Reach" "$(dirname "$last")/MC.cfg" && { echo "Model checking completed. No error has been found."; exit 0; }',
+    `grep -q "^INVARIANT Reach" "$(dirname "$last")/MC.cfg" && { ${tlcSuccess()}; exit 0; }`,
     'cat "$TLC_LOG"; exit 12',
   ].join("\n"), "tlc-invariant.log");
   const result = matrix();
@@ -919,7 +947,7 @@ test("the matrix runner fails a malformed, misplaced or repeated symmetry line a
 });
 
 // The fake engine records each run and passes it, so a line that reaches the cfg unchecked exits 0.
-const recordingPass = 'echo started >> "$TASK_TRACE"; echo "Model checking completed. No error has been found."; echo "4 distinct states found"';
+const recordingPass = `echo started >> "$TASK_TRACE"; ${tlcSuccess()}`;
 
 function engineEnv(dir, engineName) {
   return engineName === "everystate"
@@ -1075,7 +1103,7 @@ test("names and constants that only contain a cfg keyword or a quote reach the c
   ], [
     'for last; do :; done',
     'cat "$(dirname "$last")/MC.cfg" >> "$TASK_TRACE"',
-    'echo "Model checking completed. No error has been found."',
+    tlcSuccess(),
   ].join("\n"));
   const result = matrix();
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -1108,7 +1136,7 @@ test("CRLF matrix files pass and tab-separated check names normalize to single s
   );
   writeFileSync(join(dir, "tools.jar"), "user supplied");
   const result = run(dir, "tlc-matrix.sh", [join(dir, "One.matrix")], {
-    JAVA: fakeTlc(dir, 'for last; do :; done\ncat "$(dirname "$last")/MC.cfg" >> "$TASK_TRACE"\necho "Model checking completed. No error has been found."'),
+    JAVA: fakeTlc(dir, `for last; do :; done\ncat "$(dirname "$last")/MC.cfg" >> "$TASK_TRACE"\n${tlcSuccess()}`),
     TLC_JAR: join(dir, "tools.jar"),
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -1207,8 +1235,7 @@ test("the matrix runner deletes each run directory as soon as the run finishes",
     'mkdir -p "$run_dir/states"',
     'echo state-data > "$run_dir/states/mock.fp"',
     'ls -1 "$work_dir" | wc -l | tr -d " " >> "$TASK_TRACE"',
-    'echo "Model checking completed. No error has been found."',
-    'echo "4 distinct states found"',
+    tlcSuccess(),
   ].join("\n"));
   const result = run(dir, "tlc-matrix.sh", [join(dir, "One.matrix")], {
     JAVA: java,
@@ -1256,8 +1283,7 @@ test("long TLC runs forward elapsed time and Progress updates to stderr without 
   const java = fakeTlc(dir, [
     'echo "Progress(42) at 2026-11-18 00:00:01: 1,000 states generated, 500 distinct states found, 100 states left on queue."',
     'sleep 0.25',
-    'echo "Model checking completed. No error has been found."',
-    'echo "500 distinct states found"',
+    tlcSuccess(500),
   ].join("\n"));
   const script = [
     "import sys",
@@ -1387,8 +1413,7 @@ test("tlc.Runner captures constants, checks, duration_s, and traces across PASS,
     'for last; do :; done',
     'cfg="$(dirname "$last")/MC.cfg"',
     'if grep -q "N = 1" "$cfg"; then',
-    '  echo "Model checking completed. No error has been found."',
-    '  echo "4 distinct states found"',
+    tlcSuccess(),
     'elif grep -q "N = 2" "$cfg"; then',
     `  cat ${JSON.stringify(join(logs, "tlc-invariant.log"))}`,
     '  exit 12',
@@ -1459,8 +1484,7 @@ test("tlc.Runner captures traces and metadata for multi-state and initial-state 
     '  fi',
     '  exit 12',
     'fi',
-    'echo "Model checking completed. No error has been found."',
-    'echo "4 distinct states found"',
+    tlcSuccess(),
   ].join("\n");
   const out = runTlcRunner(dir, java, [
     "spec One.tla",
@@ -1590,8 +1614,7 @@ test("TLC_ENGINE=everystate runs native CLI with -lncheck final, no Java/JAR, an
     `  sed "s/ReachNegated/$name/g" ${JSON.stringify(join(logs, "tlc-reach.log"))}`,
     '  exit 12',
     'fi',
-    'echo "Model checking completed. No error has been found."',
-    'echo "12 states generated, 7 distinct states found, 0 states left on queue."',
+    tlcSuccess(12, 7),
   ].join("\n"));
   const res = run(dir, "tlc-matrix.sh", [join(dir, "One.matrix")], {
     TLC_ENGINE: "everystate",
@@ -1643,8 +1666,7 @@ test("everystate timeouts stop the binary, report everystate in messages, and fo
   const progressEs = fakeEverystate(dir, [
     'echo "Progress(9) at 2026-12-01 00:00:01: 400 states generated, 200 distinct states found, 10 states left on queue."',
     'sleep 0.25',
-    'echo "Model checking completed. No error has been found."',
-    'echo "400 states generated, 200 distinct states found, 0 states left on queue."',
+    tlcSuccess(400, 200),
   ].join("\n"));
   const script = [
     "import sys",
