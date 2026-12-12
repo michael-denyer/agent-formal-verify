@@ -1077,6 +1077,9 @@ def reduced_trace(log):
 def _copy_modules(spec, directory, source=None):
     """Copy the modules beside spec into directory, with source in place of spec's own text when given."""
     for module in spec.parent.glob("*.tla"):
+        # A dangling link, such as an editor's lock file .#Spec.tla, is no module; TLC reports an import of it as missing.
+        if not module.is_file():
+            continue
         dest = directory / module.name
         if source is not None and module.name == spec.name:
             dest.write_text(source, encoding="utf-8")
