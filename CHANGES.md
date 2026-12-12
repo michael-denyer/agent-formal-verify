@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Run completion checks in CI from a temporary copy of the skill, with separate target projects and real Java TLC, everystate, Lean and Kani. Verify that text and JSON agree with exit codes for passing and failing obligations, and check reach witnesses, frozen Lean statements, Kani harnesses and mutation detection causes.
+
 - Prove the completion evidence rule and history diagnostic bounds in Lean. CI compares the proved decisions with Python and checks all legacy verdict combinations in text and JSON alongside monotone histories with interrupted probes.
 
 The TLA+ and Rust mutation runners reject edits to the named invariant, property, reach predicate or Kani proof harness, including its attributes. A detector edit earns neither mutation coverage nor historical replay credit. Changing only the implementation still runs the original detector.
