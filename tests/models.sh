@@ -139,6 +139,14 @@ printf 'axiom cheat : ∀ n : Nat, n < 3\ntheorem bogus : (10 : Nat) < 3 := chea
 rejected bash "$scripts/lean-check.sh" "$p" | tee "$work/lean.out"
 grep -qF "AXIOMS 'bogus' depends on axioms: #[cheat]" "$work/lean.out"
 
+# Lean calls a name with a leading underscore internal, but the audit skips only the declarations Lean generates.
+scenario lean-underscore
+printf 'axiom cheat : ∀ n : Nat, n < 3\ntheorem _bogus : (10 : Nat) < 3 := cheat 10\n' >> "$p/Model/BoundedQueue.lean"
+printf 'set_option warn.sorry false in\ntheorem _unfinished : (10 : Nat) < 3 := sorry\n' >> "$p/Model/BoundedQueue.lean"
+rejected bash "$scripts/lean-check.sh" "$p" | tee "$work/lean.out"
+grep -qF "AXIOMS '_bogus' depends on axioms: #[cheat]" "$work/lean.out"
+grep -qF "AXIOMS '_unfinished' depends on axioms: #[sorryAx]" "$work/lean.out"
+
 # A theorem that a command adds to the environment without a kernel check
 # builds and rests on no axiom; only the replay rejects it, also when the check
 # names only a module that imports it.
