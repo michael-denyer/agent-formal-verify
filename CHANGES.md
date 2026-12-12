@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-The `before_edit` check of each eval case's `checks.json` now reads a `RECORDED` line whose path holds a space. Its pattern took the path as `\S+`, so a run in a workspace under such a path, as `run.py --out` or `--workspace` can give, failed the check even when the agent recorded the baseline before its first edit.
+The `before_edit` check of each eval case's `checks.json` now reads a `RECORDED` line whose path holds a space. Its pattern took the path as `\S+`, so a run in a workspace under such a path, as `run.py --out` or `grade.py --workspace` can give, failed the check even when the agent recorded the baseline before its first edit.
 
 `scripts/contract.py` records a digest of caller expectations and checks observations from a probe against those expectations (#503). A check exits 0 for `PASS` when all cases match, 1 for `CONTRADICTION` when a value differs, 2 for `INVALID` input or a changed contract file, 3 for `INCONCLUSIVE` when the probe cannot run to completion, and 4 for `MISSING` when the cases file or observations are absent.
 
