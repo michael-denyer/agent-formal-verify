@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+TLA+ matrix runs and negative reach checks now require at least one reachable state as well as a finished search. Empty instances fail with an explicit diagnostic under either engine, and removing every initial state earns no reach mutation credit.
+
 The Lean checker rejects source-level settings that turn off unfinished-proof warnings, including scoped settings and settings in quoted commands (#550). An example is not kept in the environment for the declaration audit, so the checker needs Lean's warnings to detect its unfinished proof. Freezing still permits unfinished proofs with the warnings enabled.
 
 The Lean checker now rejects axioms declared in the checked files, including private axioms and names that begin with an underscore (#551). An axiom used only by an example, or by nothing at all, could escape the dependency audit. Both check and freeze now report the declaration.

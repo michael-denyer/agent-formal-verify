@@ -232,7 +232,7 @@ cat > "$work/InitialState.tla" <<'TLA'
 EXTENDS Naturals
 CONSTANTS InitEnabled, Observed, TraceLength
 VARIABLE cursor
-Init == cursor \in (IF InitEnabled THEN {0} ELSE {})
+Init == cursor \in (IF InitEnabled \/ TraceLength > 0 THEN {0} ELSE {})
 Next == /\ cursor < TraceLength
         /\ Observed = 1
         /\ cursor' = cursor + 1
@@ -244,6 +244,12 @@ inconclusive python3 "$checker" "$work/InitialState.tla" 1 InitEnabled=FALSE Obs
 grep -q '^INCONCLUSIVE InitialState operations=1$' "$work/no-initial.out"
 grep -q '^The adapter has no model witness for the empty prefix\.$' "$work/no-initial.out"
 if grep -Eq '^(MISMATCH|First incompatible operation)' "$work/no-initial.out"; then exit 1; fi
+
+sed -e 's|InitEnabled .* TraceLength > 0|InitEnabled|' -e 's/MODULE InitialState/MODULE Empty/' \
+  "$work/InitialState.tla" > "$work/Empty.tla"
+inconclusive python3 "$checker" "$work/Empty.tla" 1 InitEnabled=FALSE Observed=2 | tee "$work/empty.out"
+grep -q '^INCONCLUSIVE Empty operations=1$' "$work/empty.out"
+grep -q 'found no initial states' "$work/empty.out"
 
 rejected python3 "$checker" "$work/InitialState.tla" 1 InitEnabled=TRUE Observed=2 | tee "$work/first-event.out"
 grep -q '^MISMATCH InitialState operations=1$' "$work/first-event.out"

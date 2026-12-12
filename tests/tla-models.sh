@@ -30,6 +30,27 @@ python3 "$scripts/mutate.py" "$examples/tla-template/BoundedQueue.mutations"
 bash "$ROOT/tests/tla-mutations.sh"
 bash "$ROOT/tests/tla-history.sh"
 
+# A completed matrix search needs at least one reachable state for both a pass and a reach rejection.
+cat > "$work/Singleton.tla" <<'EOF'
+---- MODULE Singleton ----
+CONSTANT Enabled
+VARIABLE x
+Init == x \in (IF Enabled THEN {0} ELSE {})
+Tick == UNCHANGED x
+Spec == Init /\ [][Tick]_x
+Started == x = 0
+====
+EOF
+printf 'spec Singleton.tla\ncheck INVARIANT Started\nreach Started | one\nrun one | Enabled=TRUE\n' > "$work/Singleton.matrix"
+bash "$scripts/tlc-matrix.sh" "$work/Singleton.matrix" | tee "$work/single.out"
+grep -q '^PASS Singleton one 1 distinct states found' "$work/single.out"
+grep -q '^PASS Singleton reach Started one: shortest trace 1 states (0 transitions)$' "$work/single.out"
+printf 'reach Started | empty\nrun empty | Enabled=FALSE\n' >> "$work/Singleton.matrix"
+rejected bash "$scripts/tlc-matrix.sh" "$work/Singleton.matrix" | tee "$work/empty.out"
+grep -q "^FAIL Singleton empty .*: $checker found no initial states\$" "$work/empty.out"
+grep -q "^FAIL Singleton reach Started empty: $checker found no initial states\$" "$work/empty.out"
+grep -q '^SUMMARY 1 of 2 runs passed, 1 of 2 reach checks passed' "$work/empty.out"
+
 cp -R "$examples/tla-template" "$work/unreachable"
 sed -i.orig 's|next < consumed + Window|next < consumed + Window - 1|' "$work/unreachable/BoundedQueue.tla"
 rejected bash "$scripts/tlc-matrix.sh" "$work/unreachable/BoundedQueue.matrix" | tee "$work/unreachable.out"
