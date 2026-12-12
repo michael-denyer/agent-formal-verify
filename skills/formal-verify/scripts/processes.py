@@ -95,8 +95,8 @@ def _listing(columns, timeout):
     return [line.split() for line in stdout.splitlines()]
 
 
-def _descendants(pid, timeout):
-    """Return the pids of every process below pid in one ps snapshot, or None when ps fails or takes too long."""
+def _descendants(pid, timeout, *, own_session=False):
+    """List descendants and any other members of the owned session, or return None when ps fails."""
     listing = _listing("pid=,ppid=", timeout)
     if listing is None:
         return None
@@ -109,7 +109,26 @@ def _descendants(pid, timeout):
         below = children.get(pending.pop(), [])
         found += below
         pending += below
-    return found
+    reparented = []
+    if own_session:
+        known = {pid, *found}
+        for siblings in children.values():
+            for member in siblings:
+                if member not in known and _in_session(member, pid):
+                    reparented.append(member)
+    return found, reparented
+
+
+def _in_session(pid, session):
+    with suppress(OSError):
+        return os.getsid(pid) == session
+    return False
+
+
+def _signal_session_member(pid, session, signum):
+    with suppress(OSError):
+        if _in_session(pid, session):
+            os.kill(pid, signum)
 
 
 @contextmanager
@@ -157,15 +176,16 @@ class _SessionProcess(subprocess.Popen):
     def stop(self):
         with _block_termination_signals():
             if self.returncode is None:
-                _stop(self, own_group=True)
+                _stop(self, own_session=True)
 
 
-def _stop(process, *, own_group=False):
+def _stop(process, *, own_session=False):
     # Freeze the tree before signalling it: a stopped process cannot start another or leave its children orphaned.
     frozen = [process.pid]
+    frozen_reparented = set()
     listing_deadline = time.monotonic() + PS_TIMEOUT
     try:
-        if own_group:
+        if own_session:
             # The leader may have exited while children kept the pipes open. Freeze the group without reaping it.
             with suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, signal.SIGSTOP)
@@ -175,17 +195,22 @@ def _stop(process, *, own_group=False):
         if process.returncode is not None:
             return
         for _ in range(MAX_LISTINGS):
-            listed = _descendants(process.pid, max(0, listing_deadline - time.monotonic()))
+            listed = _descendants(process.pid, max(0, listing_deadline - time.monotonic()), own_session=own_session)
             if listed is None:
                 sys.stderr.write("WARN ps cannot list the processes that the checker started; they may still be running\n")
                 break
-            new = [pid for pid in listed if pid not in frozen]
-            if not new:
+            descendants, reparented = listed
+            new = [pid for pid in descendants if pid not in frozen]
+            new_reparented = set(reparented) - frozen_reparented
+            if not new and not new_reparented:
                 break
             frozen += new
             for pid in new:
                 with suppress(OSError):
                     os.kill(pid, signal.SIGSTOP)
+            frozen_reparented.update(new_reparented)
+            for pid in new_reparented:
+                _signal_session_member(pid, process.pid, signal.SIGSTOP)
         else:
             sys.stderr.write(f"WARN the checker kept starting processes through {MAX_LISTINGS} ps listings; "
                              "processes it started later may still be running\n")
@@ -198,10 +223,12 @@ def _stop(process, *, own_group=False):
             for pid in frozen:
                 with suppress(OSError):
                     os.kill(pid, signum)
-        if own_group:
-            # Traversal also stops descendants in other groups. Kill any reparented members of our group before
-            # waiting for the leader, so its unreaped PID still reserves the group ID. On macOS, a group whose
-            # members have already exited can return EPERM instead of ESRCH.
+        if own_session:
+            # An orphan can belong to another group in the session. Recheck membership before signalling it.
+            for pid in frozen_reparented:
+                _signal_session_member(pid, process.pid, signal.SIGKILL)
+            # The unreaped leader still reserves the session and group IDs. On macOS, a group whose members
+            # have already exited can return EPERM instead of ESRCH.
             with suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, signal.SIGKILL)
     survivors = [pid for pid in frozen if pid != process.pid]
