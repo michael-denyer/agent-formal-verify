@@ -34,6 +34,28 @@ private def erased (n : Lean.Name) : Lean.Name :=
   | .num p i => .num (erased p) i
   | n => n
 
+private local instance : Lean.MonadEnv (StateM Lean.Environment) where
+  getEnv := get
+  modifyEnv := modify
+
+-- The general range lookup assigns generated recursors their parent's source range.
+open Lean in
+private def directRanges? (env : Environment) (name : Name) : Option DeclarationRanges :=
+  (findDeclarationRangesCore? name : StateM Environment _).run' env
+
+open Lean in
+private def sourceRanges? (env : Environment) (moduleName name : Name) : Option DeclarationRanges := do
+  if erased name != name then failure
+  let ranges ← directRanges? env name
+  -- Lean's aux_def (used by macro_rules and elab_rules) invents a module-specific name
+  -- and gives it the source range of the whole command as its selection range.
+  if let .str _ part := name then
+    if part.startsWith "_aux_" && ranges.selectionRange.pos == ranges.range.pos &&
+        ranges.selectionRange.endPos == ranges.range.endPos then
+      let auxPrefix := "_aux_" ++ String.intercalate "_" (moduleName.components.map (·.toString (escape := false))) ++ "__"
+      if part.startsWith auxPrefix then failure
+  return ranges
+
 private def levelFree : Lean.Level → Lean.Level
   | .succ l => .succ (levelFree l)
   | .max a b => .max (levelFree a) (levelFree b)
@@ -50,8 +72,10 @@ private def shown (env : Lean.Environment) (n : Lean.Name) : Lean.Name :=
   | .str p s => if Lean.Meta.isMatcherCore env ((Lean.privateToUserName? p).getD p) then .str `_match s else erased n
   | _ => erased n
 
-private def abstractedProof : Lean.Name → Bool
-  | .str _ s => s.startsWith "_proof_" && s.length > 7 && (s.drop 7).all Char.isDigit
+private def abstractedProof (env : Lean.Environment) (name : Lean.Name) : Bool :=
+  match erased name with
+  | .str _ s => s.startsWith "_proof_" && s.length > 7 && (s.drop 7).all Char.isDigit &&
+    (directRanges? env name).isNone
   | _ => false
 
 -- A shared match helper takes its binder names from whichever match Lean made it for, and Lean 4.20 passes
@@ -82,7 +106,7 @@ private partial def positionFree (env : Lean.Environment) : Lean.Expr → Lean.E
   | .mdata m e => .mdata m (positionFree env e)
   | .proj s i e => .proj s i (positionFree env e)
   | .sort l => .sort (levelFree l)
-  | .const n ls => if abstractedProof (erased n) then .const `_proof [] else .const (shown env n) (ls.map levelFree)
+  | .const n ls => if abstractedProof env n then .const `_proof [] else .const (shown env n) (ls.map levelFree)
   | e => e
 
 -- A recursive body can sit in an auxiliary: _f for structural recursion, _unary or _mutual
@@ -153,8 +177,8 @@ private def levelsAlike (levels : List Lean.Name) (exprs : List Lean.Expr) : Str
 -- A record that uses no two constants alike gets nothing added.
 open Lean in
 private def followed (env : Environment) (roots : List Expr) : String := Id.run do
-  let unrecorded (e : Expr) := e.getUsedConstants.filter fun c => shown env c != c && !abstractedProof (erased c)
-  let named (c : Name) := (shown env c).getRoot != `_match && !abstractedProof (erased c)
+  let unrecorded (e : Expr) := e.getUsedConstants.filter fun c => shown env c != c && !abstractedProof env c
+  let named (c : Name) := (shown env c).getRoot != `_match && !abstractedProof env c
   let mut queue := roots.foldl (fun acc e => acc ++ unrecorded e) #[]
   let mut uses := roots.foldl (fun acc e => acc ++ usesOf named e) #[]
   let mut seen : Array Name := #[]
@@ -222,7 +246,8 @@ private def audit (freezing : Bool) : CommandElabM Unit := do
   let mut theorems : Array (Name × Name × ModuleIdx) := #[]
   for name in names do
     let some idx := env.getModuleIdxFor? name | continue
-    unless modules.contains env.header.moduleNames[idx.toNat]! do continue
+    let moduleName := env.header.moduleNames[idx.toNat]!
+    unless modules.contains moduleName do continue
     let info := (env.find? name).get!
     let userName := (privateToUserName? name).getD name
     let internal := userName.isInternal
@@ -237,14 +262,15 @@ private def audit (freezing : Bool) : CommandElabM Unit := do
     let extra := (← collectAxioms name).filter (!standard.contains ·)
     let extra := if freezing then extra.filter (· != ``sorryAx) else extra
     unless extra.isEmpty do IO.println s!"AXIOMS '{name}' depends on axioms: {extra}"
-    if internal then continue
-    if userName.isInternalDetail && hasTheoremParent env name && (← findDeclarationRanges? name).isNone then continue
+    let ranged := (← findDeclarationRanges? name).isSome
+    let matcherChild := match name with
+      | .str parent _ => Meta.isMatcherCore env parent
+      | _ => false
     -- Lean generates a reserved name, such as an equation lemma, only when a proof uses it.
-    if isReservedName env name then continue
     -- Its check misses the equations of a private definition's matcher.
-    if let .str parent _ := name then
-      if Meta.isMatcherCore env parent && (← findDeclarationRanges? name).isNone then continue
-    if Meta.isMatcherCore env name then continue
+    let formerlyExcluded := internal || isReservedName env name || Meta.isMatcherCore env name ||
+      (!ranged && (matcherChild || (userName.isInternalDetail && hasTheoremParent env name)))
+    if formerlyExcluded && (sourceRanges? env moduleName name).isNone then continue
     let kind := match info with
       | .thmInfo _ => "theorem"
       | .defnInfo _ => "definition"
@@ -262,12 +288,16 @@ private def audit (freezing : Bool) : CommandElabM Unit := do
         toJson (bodies ++ followed env (v :: auxes.map (·.2)) ++ levelsAlike info.levelParams (v :: auxes.map (·.2)))
       | none => Json.null
     let pp ← liftTermElabM <| Meta.ppExpr info.type
+    let constructors := match info with
+      | .inductInfo v => toJson (v.ctors.map fun ctor => (erased ((privateToUserName? ctor).getD ctor)).toString)
+      | _ => Json.null
     let record := Json.mkObj [
-      ("module", toJson env.header.moduleNames[idx.toNat]!.toString),
+      ("module", toJson moduleName.toString),
       ("name", toJson userName.toString), ("kind", toJson kind),
+      ("formerlyExcluded", toJson formerlyExcluded),
       ("typeExpr", toJson (reprStr (info.levelParams.map (·.eraseMacroScopes), positionFree env info.type) ++ followed env [info.type]
         ++ levelsAlike info.levelParams [info.type])),
-      ("valueExpr", value), ("type", toJson pp.pretty)]
+      ("valueExpr", value), ("constructors", constructors), ("type", toJson pp.pretty)]
     IO.println s!"STATEMENT {record.compress}"
     if info matches .thmInfo _ then theorems := theorems.push (name, userName, idx)
   for (name, userName, idx) in theorems.qsort (·.1.toString < ·.1.toString) do
@@ -276,7 +306,7 @@ private def audit (freezing : Bool) : CommandElabM Unit := do
       | _ => false
     if name != userName || pairedWitness then continue
     if env.isProjectionFn name || Meta.isInstanceCore env name then continue
-    if (← findDeclarationRanges? name).isNone then continue
+    if (sourceRanges? env env.header.moduleNames[idx.toNat]! name).isNone then continue
     let witness? := theorems.find? fun (_, user, owner) => owner == idx && user == userName ++ `witness
     let line ← liftTermElabM <| tryCatchRuntimeEx
       (witnessLine (env.find? name).get! (witness?.bind (env.find? ·.1)))
@@ -317,7 +347,7 @@ private def declarations (instances : Array (Nat × Nat)) : CommandElabM (Array 
     if env.isImportedConst name then acc else acc.push name) #[]
   let mut result := #[]
   for name in names do
-    let some ranges ← findDeclarationRanges? name | continue
+    let some ranges := sourceRanges? env env.mainModule name | continue
     let pos := (fileMap.ofPosition ranges.selectionRange.pos).byteIdx
     -- Local and scoped instances may no longer be registered in the final environment.
     let instanceDecl := Meta.isInstanceCore env name || instances.any fun (start, tail) =>

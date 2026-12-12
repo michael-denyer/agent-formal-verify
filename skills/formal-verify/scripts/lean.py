@@ -45,7 +45,7 @@ sys.dont_write_bytecode = True
 import processes
 import runner
 import storage
-from lean_records import read_record
+from lean_records import FORMAT, LEGACY_FORMAT, read_record
 
 HERE = Path(__file__).parent
 USAGE = "usage: lean-check.sh <lake-project-dir> [--freeze] [<file.lean> ...]"
@@ -377,8 +377,10 @@ def fingerprint(expression):
 
 
 def declarations(audit):
-    """Group the audit's STATEMENT records by module, with each type and value reduced to a fingerprint."""
+    """Group declaration fingerprints and legacy compatibility evidence by module."""
     modules = {}
+    formerly_excluded = {}
+    constructor_orders = {}
     for line in audit:
         if not line.startswith("STATEMENT "):
             continue
@@ -387,8 +389,15 @@ def declarations(audit):
         record["type"] = " ".join(record["type"].split())
         record["typeHash"] = fingerprint(raw["typeExpr"])
         record["valueHash"] = None if raw["valueExpr"] is None else fingerprint(raw["valueExpr"])
+        if (constructors := raw.get("constructors")) is not None:
+            if len(set(constructors)) != len(constructors):
+                raise ValueError(f"ambiguous constructor identity for {record['name']} in {raw['module']}")
+            record["valueHash"] = fingerprint(json.dumps(constructors, ensure_ascii=False, separators=(",", ":")))
+            constructor_orders[(raw["module"], record["name"])] = constructors
         modules.setdefault(raw["module"], []).append(record)
-    return modules
+        if raw.get("formerlyExcluded"):
+            formerly_excluded.setdefault(raw["module"], set()).add(raw["name"])
+    return modules, formerly_excluded, constructor_orders
 
 
 def records_by_name(modules, module):
@@ -418,7 +427,7 @@ def freeze_statements(toolchain, modules, sources, out):
         records = records_by_name(modules, module)
         if not records:
             raise ValueError(f"no declaration records for {source}")
-        record = {"format": 1, "toolchain": toolchain, "module": module,
+        record = {"format": FORMAT, "toolchain": toolchain, "module": module,
                   "declarations": [records[name] for name in sorted(records)]}
         pending.append((source.with_suffix(".statements"), json.dumps(record, ensure_ascii=False, indent=2) + "\n"))
     for path, contents in pending:
@@ -427,7 +436,7 @@ def freeze_statements(toolchain, modules, sources, out):
     return 0
 
 
-def check_statements(toolchain, modules, sources, out, *, observed=None):
+def check_statements(toolchain, modules, sources, out, *, formerly_excluded, constructor_orders, observed=None):
     """Compare every recorded source's statements with the audit; a source without a record passes."""
     failed = False
     for module, source in sources:
@@ -444,6 +453,13 @@ def check_statements(toolchain, modules, sources, out, *, observed=None):
             continue
         if frozen["module"] != module:
             raise ValueError(f"{path}: expected module {module}, found {frozen['module']}")
+        legacy = frozen["format"] == LEGACY_FORMAT
+        if legacy:
+            missing = formerly_excluded.get(module, set()) - {old["name"] for old in frozen["declarations"]}
+            for name in sorted(missing):
+                out(f"FROZEN {name}: legacy record did not freeze this declaration; review the original model and run --freeze")
+            failed |= bool(missing)
+        frozen_constructors = {old["name"] for old in frozen["declarations"] if old["kind"] == "constructor"}
         changed = 0
         for old in frozen["declarations"]:
             if old["kind"] == "opaque" and old["valueHash"] is None:
@@ -451,14 +467,22 @@ def check_statements(toolchain, modules, sources, out, *, observed=None):
                 failed = True
                 continue
             new = records.get(old["name"])
-            if new is not None and all(old[key] == new[key] for key in ("kind", "typeHash", "valueHash")):
+            value_changed = new is not None and old["valueHash"] != new["valueHash"]
+            if (value_changed and old["kind"] == "inductive" and old["valueHash"] is None
+                    and (order := constructor_orders.get((module, old["name"]))) is not None):
+                if not (legacy and len(order) <= 1 and frozen_constructors.issuperset(order)):
+                    out(f"FROZEN {old['name']}: constructors were not recorded; review the original model and run --freeze")
+                    failed = True
+                    continue
+                value_changed = False
+            if new is not None and not value_changed and all(old[key] == new[key] for key in ("kind", "typeHash")):
                 continue
             changed += 1
             out(f"FROZEN {old['name']}: statement changed")
             out(f"  old: {old['type']}")
             out(f"  new: {new['type'] if new else '(deleted)'}")
-            if new and old["valueHash"] != new["valueHash"]:
-                out("  definition value changed")
+            if value_changed:
+                out("  constructor order or membership changed" if old["kind"] == "inductive" else "  definition value changed")
         if changed == len(frozen["declarations"]):
             out(f"FROZEN {path}: every recorded declaration changed; review the model and toolchain before --freeze")
         failed |= changed > 0
@@ -616,10 +640,12 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
     def compare(sink):
         if len(modules) != len(sources):
             raise ValueError("Lake did not return one module per source")
-        records, selected = declarations(audit), zip(modules, map(Path, sources))
+        records, formerly_excluded, constructor_orders = declarations(audit)
+        selected = zip(modules, map(Path, sources))
         if freeze:
             return freeze_statements(toolchain, records, selected, sink)
-        return check_statements(toolchain, records, selected, sink, observed=compared.append)
+        return check_statements(toolchain, records, selected, sink, formerly_excluded=formerly_excluded,
+                                constructor_orders=constructor_orders, observed=compared.append)
 
     def compare_frozen():
         status, output = statements(compare)
