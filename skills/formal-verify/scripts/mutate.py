@@ -65,7 +65,7 @@ import contextlib
 import sys
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import Enum
 from functools import partial
 from pathlib import Path
@@ -119,6 +119,7 @@ class Result:
     verdict: Verdict
     detail: str = ""
     covers: frozenset = frozenset()
+    causes: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -200,10 +201,22 @@ def make_mutation(label, directives, model, text, language):
 
 def check_tla(plan, checker, mutation, work):
     try:
-        detected, detail = plan.check(checker, mutation.detects, mutation.only, mutation.apply(), work)
+        detections, detail = plan.check(checker, mutation.detects, mutation.only, mutation.apply(), work)
     except ValueError as error:
         return Result(Verdict.ERROR, str(error))
-    return Result(Verdict.DETECTED if detected else Verdict.MISSED, detail, frozenset({mutation.detects}))
+    causes = []
+    for result in detections:
+        kind = "reach_lost" if result.outcome is tlc.Outcome.UNREACHED else "property_counterexample"
+        cause = {"kind": kind, "check": mutation.detects, "run": result.label, "constants": result.constants,
+                 "spec": result.spec, "module_path": result.module_path, "search_finished": result.search_finished}
+        if result.states is not None:
+            cause["states"] = result.states
+        if result.violation is not None:
+            cause["violation"] = asdict(result.violation)
+        if result.symmetry:
+            cause["symmetry"] = result.symmetry
+        causes.append(cause)
+    return Result(Verdict.DETECTED if causes else Verdict.MISSED, detail, frozenset({mutation.detects}), tuple(causes))
 
 
 def check_lean(broken_checks, mutation, work):
@@ -213,7 +226,9 @@ def check_lean(broken_checks, mutation, work):
         return Result(Verdict.ERROR, str(error))
     if not failures:
         return Result(Verdict.MISSED)
-    return Result(Verdict.DETECTED, "proof/check fails: " + "; ".join(failures), frozenset(failures))
+    kinds = {"theorem": "proof_sensitivity", "#guard": "guard_failed", "example": "example_failed"}
+    causes = tuple({"kind": kinds[kind], "check": label} for label, kind in failures.items())
+    return Result(Verdict.DETECTED, "proof/check fails: " + "; ".join(failures), frozenset(failures), causes)
 
 
 def check_rust(model, project, verifier, bounds, sources, kani_work, mutation, work):
@@ -235,7 +250,11 @@ def check_rust(model, project, verifier, bounds, sources, kani_work, mutation, w
     if outcome.verdict is kani.Verdict.PASS:
         return Result(Verdict.MISSED, covers=covers)
     if outcome.verdict is kani.Verdict.REFUTED:
-        return Result(Verdict.DETECTED, "; ".join(outcome.failures), covers)
+        kinds = {"cover": "cover_lost", "assertion": "assertion_refuted"}
+        causes = tuple({"kind": kinds.get(check.category, "property_refuted"), "check": mutation.detects,
+                        "category": check.category, "status": check.status.lower(), "description": check.description}
+                       for check in outcome.refutations)
+        return Result(Verdict.DETECTED, "; ".join(outcome.failures), covers, causes)
     return Result(Verdict.ERROR, "\n".join(outcome.failures) + "\n" + outcome.output)
 
 

@@ -112,8 +112,13 @@ or `not_checked`. Fields for work the checker did not reach are omitted.
   `runs`, `reaches` and `actions` with their actual outcomes and spec paths.
   The `spec` field identifies the resolved source file, and `module_path`
   identifies the entry module beside the imports that the checker used.
+  A matrix task reports `run` and `constants` even when the label or bindings
+  are empty.
+  `search_finished` records whether the engine confirmed an exhaustive search.
+  A finished search can report zero `states` and still leave the check incomplete.
   Each reach witness includes a numeric `transitions` count, which is zero
-  for a witness in an initial state.
+  for a witness in an initial state. An action verdict with status `note` gives
+  the engine's reason for leaving action coverage undecided.
   For Lean, `proof` covers the build and declaration audit, `statements`
   records the frozen comparison, and `witnesses` lists theorem verdicts.
   `kernel_replay` reports replay separately, including when it was unavailable.
@@ -123,11 +128,21 @@ or `not_checked`. Fields for work the checker did not reach are omitted.
   witnessed each one. The requirement also depends on the matrix check
   passing, even when an individual reach was witnessed.
 - `mutations.results` lists observed `detected`, `missed` or `error`
-  outcomes. `mutations.uncovered` appears once coverage is checked.
+  outcomes. A detection includes a `causes` array with the `kind` and identifying
+  `check` of each result that counted. TLA+ records a `property_counterexample`
+  with the reported violation, or `reach_lost` with the exhausted run's state
+  count. Both TLA+ causes give the same `spec`, `module_path`, `run` and
+  `constants` fields as the checker's matrix tasks.
+  Kani records `assertion_refuted`, `property_refuted` or `cover_lost`
+  with the check's category, status and description. Lean records
+  `proof_sensitivity`, `guard_failed` or `example_failed`. The Lean proof
+  result means an existing proof breaks. Several causes can count for one
+  mutation. Rejected or inconclusive mutations do not record any causes.
+  `mutations.uncovered` appears once coverage is checked.
   `replay.fixes` gives the outcome for each required fix commit and lists
   its detecting mutations when found.
 - `baseline` and `contract` give the comparison outcomes, absolute record paths
   and digests when requested. A baseline `error` means the comparison could
   not finish.
-  A caller probe that could not start leaves completion incomplete and reports
-  the caller check as unavailable.
+  A caller probe that could not start reports `status: unavailable` and
+  `completion_status: fail`, which leaves completion incomplete.

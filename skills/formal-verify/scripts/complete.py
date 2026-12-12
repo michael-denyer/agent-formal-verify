@@ -2,11 +2,16 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Rerun the checks required before reporting one formal verification target complete."""
+from __future__ import annotations
+
 import argparse
 import json
 import re
 import sys
+from collections.abc import Iterable
 from contextlib import redirect_stdout
+from dataclasses import asdict, dataclass
+from enum import Enum
 from os.path import realpath
 from pathlib import Path
 
@@ -28,6 +33,55 @@ HASH = re.compile(r"[0-9a-fA-F]{7,64}")
 HASH_IN_LABEL = re.compile(r"\b[0-9a-fA-F]{7,64}\b")
 BASELINE_SUFFIX = {".tla": ".matrix", ".lean": ".statements", ".rs": ".rs"}
 LANGUAGE = {".tla": "tla", ".lean": "lean", ".rs": "kani"}
+STAGES = ("checker", "mutations", "replay", "baseline", "contract", "reach")
+
+
+class StageStatus(Enum):
+    PASS = "pass"
+    FAIL = "fail"
+    UNAVAILABLE = "unavailable"
+    NOT_REQUIRED = "not_required"
+    NOT_CHECKED = "not_checked"
+
+    @staticmethod
+    def from_exit_code(code):
+        return {0: StageStatus.PASS, 3: StageStatus.UNAVAILABLE}.get(code, StageStatus.FAIL)
+
+
+@dataclass(frozen=True)
+class StageOutcome:
+    status: StageStatus
+    evidence: dict | None = None
+
+    def report(self):
+        report = dict(self.evidence or {})
+        recorded_status = report.setdefault("status", self.status.value)
+        if recorded_status != self.status.value:
+            # A probe that could not start was reported as unavailable in schema 1, but blocks as a failure.
+            report["completion_status"] = self.status.value
+        return report
+
+
+class CompletionStatus(Enum):
+    COMPLETE = "complete"
+    INCOMPLETE = "incomplete"
+    UNAVAILABLE = "unavailable"
+
+    @property
+    def exit_code(self):
+        return {CompletionStatus.COMPLETE: 0, CompletionStatus.INCOMPLETE: 1,
+                CompletionStatus.UNAVAILABLE: 3}[self]
+
+
+def decide_completion(stages: Iterable[StageStatus]) -> CompletionStatus:
+    """A missing or failed obligation takes precedence over an unavailable tool."""
+    stages = tuple(stages)
+    allowed = (StageStatus.PASS, StageStatus.NOT_REQUIRED, StageStatus.UNAVAILABLE)
+    if not stages or any(status not in allowed for status in stages):
+        return CompletionStatus.INCOMPLETE
+    if StageStatus.UNAVAILABLE in stages:
+        return CompletionStatus.UNAVAILABLE
+    return CompletionStatus.COMPLETE
 
 
 def fail(message, evidence=None):
@@ -54,12 +108,12 @@ def requirement(name, evidence, check):
         status = fail("\n".join(error.problems), evidence)
     except (storage.TempDirError, OSError, ValueError, KeyError, TypeError) as error:
         status = fail(error, evidence)
-    if evidence is not None:
-        evidence.setdefault("status", "pass" if status == 0 else "unavailable" if status == 3 else "fail")
-        if status:
-            evidence.setdefault("reason", reason or "required check did not pass")
-    print(f"{name} " + ("PASS" if status == 0 else "UNAVAILABLE" if status == 3 else "INCOMPLETE"), flush=True)
-    return 3 if status == 3 else int(status != 0)
+    verdict = StageStatus.from_exit_code(status)
+    if evidence is not None and verdict is not StageStatus.PASS:
+        evidence.setdefault("reason", reason or "required check did not pass")
+    summary = {StageStatus.PASS: "PASS", StageStatus.FAIL: "INCOMPLETE", StageStatus.UNAVAILABLE: "UNAVAILABLE"}
+    print(f"{name} {summary[verdict]}", flush=True)
+    return StageOutcome(verdict, evidence)
 
 
 def record_tla(evidence, result):
@@ -67,9 +121,6 @@ def record_tla(evidence, result):
     if result.spec:
         record["spec"] = result.spec
         record["module_path"] = result.module_path
-    if result.label:
-        record["run"] = result.label
-        record["constants"] = result.constants
     if result.detail:
         record["detail"] = result.detail
     if result.operator:
@@ -80,19 +131,23 @@ def record_tla(evidence, result):
         record["states"] = result.states
     if result.transitions is not None:
         record["transitions"] = result.transitions
+    if result.search_finished is not None:
+        record["search_finished"] = result.search_finished
     if result.violation is not None:
-        violation = result.violation
-        record["violation"] = {"kind": violation.kind, "name": violation.name, "initial": violation.initial}
+        record["violation"] = asdict(result.violation)
     if result.kind:
         record["kind"] = result.kind
         evidence["actions"].append(record)
     elif result.outcome is tlc.Outcome.MALFORMED:
         evidence["matrix_errors"].append(record)
-    elif result.operator:
-        evidence["reaches"].append(record)
     else:
-        record["checks"] = result.checks
-        evidence["runs"].append(record)
+        if result.outcome is not tlc.Outcome.NO_RUN:
+            record.update(run=result.label, constants=result.constants)
+        if result.operator:
+            evidence["reaches"].append(record)
+        else:
+            record["checks"] = result.checks
+            evidence["runs"].append(record)
 
 
 def check_target(model, evidence, planned):
@@ -137,12 +192,14 @@ def check_reach(model, matrix_plan, required, checker_status, checker, evidence)
                     result["status"] = "failed"
                 elif len(outcomes) == len(tasks):
                     result["status"] = "witness"
-                elif checker_status == 3:
+                elif checker_status is StageStatus.UNAVAILABLE:
                     result["status"] = "unavailable"
-            print(f"REACH {name} " + ("CHECKED" if checker_status == 0 else "NOT CONFIRMED"))
-    if evidence is not None and (missing or checker_status):
+            print(f"REACH {name} " + ("CHECKED" if checker_status is StageStatus.PASS else "NOT CONFIRMED"))
+    if evidence is not None and (missing or checker_status is not StageStatus.PASS):
         evidence["reason"] = "required reach is missing from the target matrix" if missing else "the matrix checker did not pass"
-    return 1 if missing else checker_status
+    if missing or checker_status is StageStatus.FAIL:
+        return 1
+    return 3 if checker_status is StageStatus.UNAVAILABLE else 0
 
 
 def commit_id(model, abbreviation):
@@ -195,7 +252,7 @@ def check_replay(model, fixes, verdicts, mutation_status, suite_finished, eviden
         if commit in detected:
             print(f"REPLAY {commit} DETECTED")
             results.append({"commit": commit, "status": "detected", "mutations": detected[commit]})
-        elif mutation_status == 3:
+        elif mutation_status is StageStatus.UNAVAILABLE:
             print(f"REPLAY {commit} NOT CHECKED: mutation checker is unavailable")
             incomplete = incomplete or 3
             results.append({"commit": commit, "status": "unavailable"})
@@ -236,10 +293,14 @@ def check_baseline(model, record_path, expected_digest, evidence):
 def not_required(name, reason, evidence):
     print(f"{name} NOT REQUIRED {reason}")
     if evidence is not None:
-        evidence.update(status="not_required", reason=reason)
+        evidence["reason"] = reason
+    return StageOutcome(StageStatus.NOT_REQUIRED, evidence)
 
 
 def check_all(args, model, probe, checks):
+    stages = {name: StageOutcome(StageStatus.NOT_CHECKED, checks.get(name)) for name in STAGES}
+    if model.suffix != ".tla":
+        stages["reach"] = StageOutcome(StageStatus.NOT_REQUIRED)
     checker = checks.get("checker")
     matrix = model.with_suffix(".matrix")
     problem = None
@@ -249,8 +310,7 @@ def check_all(args, model, probe, checks):
         problem = f"{matrix} resolves outside the target's directory, which changes which specs TLC runs"
     if problem:
         fail(problem, checker)
-        print(f"INCOMPLETE {model}")
-        return 1
+        return stages
 
     matrix_plan = None
 
@@ -258,14 +318,13 @@ def check_all(args, model, probe, checks):
         nonlocal matrix_plan
         matrix_plan = plan
 
-    checker_status = requirement("CHECKER", checker, lambda: check_target(model, checker, planned))
-    statuses = [checker_status]
+    stages["checker"] = requirement("CHECKER", checker, lambda: check_target(model, checker, planned))
     reach = checks.get("reach")
     if args.reach:
-        statuses.append(requirement("REACH", reach, lambda: check_reach(
-            model, matrix_plan, args.reach, checker_status, checker, reach)))
+        stages["reach"] = requirement("REACH", reach, lambda: check_reach(
+            model, matrix_plan, args.reach, stages["checker"].status, checker, reach))
     elif args.no_reach:
-        not_required("REACH", args.no_reach, reach)
+        stages["reach"] = not_required("REACH", args.no_reach, reach)
     verdicts = []
     mutations = checks.get("mutations")
     if mutations is not None:
@@ -279,40 +338,47 @@ def check_all(args, model, probe, checks):
                 record["detector"] = mutation.detects
             if result.detail:
                 record["detail"] = result.detail.strip().partition("\n")[0]
-            if result.verdict is mutate.Verdict.DETECTED and result.covers:
-                record["covers"] = sorted(result.covers)
+            if result.verdict is mutate.Verdict.DETECTED:
+                if result.covers:
+                    record["covers"] = sorted(result.covers)
+                record["causes"] = result.causes
             mutations["results"].append(record)
 
-    mutation_status = requirement("MUTATIONS", mutations, lambda: mutate.check(
+    stages["mutations"] = requirement("MUTATIONS", mutations, lambda: mutate.check(
         model.with_suffix(".mutations").resolve(), expected_model=model, evidence=mutations,
         observed=observed if args.fix or mutations is not None else None, matrix_plan=matrix_plan))
-    statuses.append(mutation_status)
     replay = checks.get("replay")
     if args.fix:
         suite_finished = mutations is not None and "uncovered" in mutations
-        statuses.append(requirement("REPLAY", replay, lambda: check_replay(
-            model, args.fix, verdicts, mutation_status, suite_finished, replay)))
+        stages["replay"] = requirement("REPLAY", replay, lambda: check_replay(
+            model, args.fix, verdicts, stages["mutations"].status, suite_finished, replay))
     else:
-        not_required("REPLAY", "no fix commits in the target inventory", replay)
+        stages["replay"] = not_required("REPLAY", "no fix commits in the target inventory", replay)
     saved = checks.get("baseline")
     if args.baseline:
         path, digest = args.baseline
         if saved is not None:
             saved.update(record=realpath(path), digest=digest)
-        statuses.append(requirement("BASELINE", saved, lambda: check_baseline(model, Path(path), digest, saved)))
+        stages["baseline"] = requirement("BASELINE", saved, lambda: check_baseline(model, Path(path), digest, saved))
     else:
-        not_required("BASELINE", "new target", saved)
+        stages["baseline"] = not_required("BASELINE", "new target", saved)
     caller = checks.get("contract")
     if args.contract:
         path, digest = args.contract[0]
         if caller is not None:
             caller.update(record=realpath(path), digest=digest)
         # Any nonzero probe verdict leaves the completion requirement unsatisfied.
-        statuses.append(requirement("CONTRACT", caller, lambda: int(contract.check_record(path, digest, probe, evidence=caller) != 0)))
+        stages["contract"] = requirement("CONTRACT", caller, lambda: int(contract.check_record(path, digest, probe, evidence=caller) != 0))
     else:
-        not_required("CONTRACT", args.no_contract, caller)
-    print(f"{'INCOMPLETE' if any(statuses) else 'COMPLETE'} {model}")
-    return 1 if 1 in statuses else 3 if 3 in statuses else 0
+        stages["contract"] = not_required("CONTRACT", args.no_contract, caller)
+    return stages
+
+
+def run_checks(args, model, probe, checks):
+    stages = check_all(args, model, probe, checks)
+    status = decide_completion(stage.status for stage in stages.values())
+    print(f"{'COMPLETE' if status is CompletionStatus.COMPLETE else 'INCOMPLETE'} {model}")
+    return status, stages
 
 
 def main():
@@ -359,18 +425,15 @@ def main():
     if args.baseline and not re.fullmatch(r"[0-9a-f]{64}", args.baseline[1]):
         parser.error("--baseline requires the 64-digit digest printed by baseline.py record")
     if not args.json:
-        return check_all(args, model, probe, {})
-    checks = {name: {} for name in ("checker", "mutations", "replay", "baseline", "contract")}
-    if model.suffix == ".tla":
-        checks["reach"] = {}
+        status, _ = run_checks(args, model, probe, {})
+        return status.exit_code
+    checks = {name: {} for name in STAGES if name != "reach" or model.suffix == ".tla"}
     with redirect_stdout(sys.stderr):
-        status = check_all(args, model, probe, checks)
-    for evidence in checks.values():
-        evidence.setdefault("status", "not_checked")
+        status, stages = run_checks(args, model, probe, checks)
     print(json.dumps({"schema_version": 1, "target": str(model), "language": LANGUAGE[model.suffix],
-                      "status": {0: "complete", 1: "incomplete", 3: "unavailable"}[status], "checks": checks},
+                      "status": status.value, "checks": {name: stages[name].report() for name in checks}},
                      separators=(",", ":")))
-    return status
+    return status.exit_code
 
 
 if __name__ == "__main__":
