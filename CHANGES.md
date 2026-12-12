@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.4.31 - Stricter verification evidence and mutation checks
 
 The harness-neutral grader accepts schema-1 completion reports for historical mutation replays, TLA+ reach witnesses and Kani harness results. Legacy completion reports retain punctuation in mutation labels, and a commit hash in a diagnostic alone does not earn replay credit.
 
