@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+TLA+ completion JSON now includes the transition count of each reach witness. History checks return inconclusive when a full or partial witness has too few transitions to account for its operations, or when the empty prefix is reached only after leaving the initial state. Internal steps may make a valid witness longer than its history.
+
 TLA+ matrix runs, reach checks, baseline capture and mutations now use the modules beside the matrix's named spec path, including when it is a symbolic link. Action coverage and exemptions are evaluated per module path. Completion JSON identifies both the resolved spec and the entry module beside its imports.
 
 Baseline digests now include the model kind and all saved comparison inputs. A Kani record with a lost or renamed compiled copy, or with incomplete discovery evidence, has a different digest even when its Rust source is identical. To replace a format-4 baseline, record the trusted pre-edit inputs in a new file and save the new digests.

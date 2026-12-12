@@ -60,6 +60,7 @@ test("completion JSON on system Python records the named spec's runs and reach, 
   const { checker, reach, mutations, replay, baseline, contract } = payload.checks;
   assert.match(checker.engine, /everystate/i);
   assert.deepEqual(checker.runs.map(({ spec, run, status }) => [spec, run, status]), [[model, "n=4", "pass"]]);
+  assert.deepEqual(checker.reaches.map(({ transitions }) => transitions), [0]);
   assert.deepEqual(reach.required, [{ operator: "Full", status: "witness" }]);
   assert.equal(mutations.results[0].outcome, "detected");
   assert.deepEqual(mutations.uncovered, []);
@@ -122,6 +123,7 @@ test("an empty matrix instance blocks completion even when another instance pass
   const { checker: evidence, reach } = payload.checks;
   assert.deepEqual(evidence.runs.map(({ status, states }) => [status, states]), [["pass", 4], ["incomplete", 0]]);
   assert.deepEqual(evidence.reaches.map(({ status }) => status), ["witness", "incomplete"]);
+  assert.deepEqual(evidence.reaches.map(({ transitions }) => transitions), [0, undefined]);
   for (const result of [evidence.runs[1], evidence.reaches[1]]) {
     assert.equal(result.states, 0);
     includes(result.detail, "found no initial states");

@@ -61,6 +61,14 @@ grep -q '^Operation 4 (id 4): take() returned 1$' "$work/mismatch.out"
 grep -q '^MISMATCH MailboxHistory operations=4$' "$work/mismatch.out"
 grep -q '^First incompatible operation: 4$' "$work/mismatch.out"
 
+# A broken goal can claim every history in the initial state.
+mkdir "$work/short"
+cp "$example/Mailbox.tla" "$work/short/"
+sed 's/^TraceConsumed == cursor = TraceLength$/TraceConsumed == cursor <= TraceLength/' "$adapter" > "$work/short/MailboxHistory.tla"
+inconclusive check "$work/wrong.capture" "$work/short/MailboxHistory.tla" | tee "$work/short.out"
+grep -q '^INCONCLUSIVE MailboxHistory operations=4$' "$work/short.out"
+grep -q '^Witness for 4 operations has only 0 transitions\.$' "$work/short.out"
+
 # An incomplete capture fails before any engine starts.
 invalid() {
   local expected=$1 status=0
@@ -254,3 +262,28 @@ grep -q 'found no initial states' "$work/empty.out"
 rejected python3 "$checker" "$work/InitialState.tla" 1 InitEnabled=TRUE Observed=2 | tee "$work/first-event.out"
 grep -q '^MISMATCH InitialState operations=1$' "$work/first-event.out"
 grep -q '^First incompatible operation: 1$' "$work/first-event.out"
+
+cat > "$work/HistorySteps.tla" <<'TLA'
+---- MODULE HistorySteps ----
+EXTENDS Naturals
+CONSTANTS TraceLength, Mode
+VARIABLE step
+Next == step < 2 * TraceLength + 1 /\ step' = step + 1
+Spec == step = 0 /\ [][Next]_step
+TraceConsumed == CASE Mode = "short" -> TraceLength = 0 \/ (TraceLength = 2 /\ step = 1)
+                   [] Mode = "late" -> TraceLength = 0 /\ step = 1
+                   [] OTHER -> step = 2 * TraceLength
+====
+TLA
+# A short witness from a diagnostic prefix invalidates a full-history rejection.
+inconclusive python3 "$checker" "$work/HistorySteps.tla" 4 'Mode="short"' | tee "$work/short-prefix.out"
+grep -q '^INCONCLUSIVE HistorySteps operations=4$' "$work/short-prefix.out"
+grep -q '^Witness for 2 operations has only 1 transition\.$' "$work/short-prefix.out"
+
+inconclusive python3 "$checker" "$work/HistorySteps.tla" 1 'Mode="late"' | tee "$work/late-empty.out"
+grep -q '^INCONCLUSIVE HistorySteps operations=1$' "$work/late-empty.out"
+grep -q '^The empty prefix needs an initial-state witness\. It was reached after 1 transition\.$' "$work/late-empty.out"
+
+# A legitimate model can use an internal step for every operation.
+python3 "$checker" "$work/HistorySteps.tla" 2 'Mode="normal"' | tee "$work/internal.out"
+grep -q '^MATCH HistorySteps operations=2 (5 states (4 transitions))$' "$work/internal.out"

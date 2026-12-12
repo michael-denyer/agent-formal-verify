@@ -112,6 +112,8 @@ or `not_checked`. Fields for work the checker did not reach are omitted.
   `runs`, `reaches` and `actions` with their actual outcomes and spec paths.
   The `spec` field identifies the resolved source file, and `module_path`
   identifies the entry module beside the imports that the checker used.
+  Each reach witness includes a numeric `transitions` count, which is zero
+  for a witness in an initial state.
   For Lean, `proof` covers the build and declaration audit, `statements`
   records the frozen comparison, and `witnesses` lists theorem verdicts.
   `kernel_replay` reports replay separately, including when it was unavailable.

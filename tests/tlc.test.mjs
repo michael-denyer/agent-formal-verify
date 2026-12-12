@@ -1502,6 +1502,7 @@ test("tlc.Runner captures traces and metadata for multi-state and initial-state 
   assert.deepEqual(multiWitness.checks, []);
   assert.ok(multiWitness.duration_s >= 0);
   assert.equal(multiWitness.trace.steps.length, 2);
+  assert.equal(multiWitness.transitions, 1);
   assert.equal(multiWitness.trace.steps[1].action, "Claim");
 
   assert.equal(initWitness.outcome, "witness");
@@ -1509,6 +1510,7 @@ test("tlc.Runner captures traces and metadata for multi-state and initial-state 
   assert.deepEqual(initWitness.checks, []);
   assert.ok(initWitness.duration_s >= 0);
   assert.equal(initWitness.trace.steps.length, 1);
+  assert.equal(initWitness.transitions, 0);
   assert.equal(initWitness.trace.steps[0].action, "Initial predicate");
   assert.deepEqual(initWitness.trace.steps[0].values, [["consumed", "0"], ["next", "0"]]);
 

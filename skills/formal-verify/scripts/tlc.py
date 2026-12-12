@@ -836,6 +836,7 @@ class Result:
     kind is "actions" for a spec's line on whether its actions fired, "action" for one that never did, whose name
     operator holds, and "" for a run or reach check.
     spec is the resolved source file. module_path keeps a spec link as the entry point beside its imports.
+    transitions counts the steps in a reach witness, including zero for an initial-state witness.
     """
     outcome: Outcome
     name: str = ""
@@ -853,6 +854,7 @@ class Result:
     kind: str = ""
     spec: str = ""
     module_path: str = ""
+    transitions: int | None = None
 
     @property
     def under_symmetry(self):
@@ -1339,14 +1341,16 @@ def witness(name, run, operator, invariant, status, log, timeout_limit=None, tra
         return Result(Outcome.INCOMPLETE, name, run.label, operator, detail=incomplete,
                       lines=(f"{engine_name} timed out after {timeout_limit}; set TLC_TIMEOUT to change the limit", *tail))
     lines = log.split("\n")
-    length = 0
+    transitions = None
     if status == 12 and f"Error: Invariant {invariant} is violated by the initial state:" in lines:
-        length = 1
+        transitions = 0
     elif status == 12 and f"Error: Invariant {invariant} is violated." in lines:
-        length = sum(1 for line in lines if re.match(r"State [0-9]+:", line))
-    if length:
-        return Result(Outcome.WITNESS, name, run.label, operator, f"{length} states ({length - 1} transitions)",
-                      trace=tlc_trace.parse(re.split(r"\r\n|\r|\n", log)) if traces else None)
+        length = sum(1 for line in lines if tlc_trace.STATE.match(line))
+        if length >= 2:
+            transitions = length - 1
+    if transitions is not None:
+        return Result(Outcome.WITNESS, name, run.label, operator, f"{transitions + 1} states ({transitions} transitions)",
+                      transitions=transitions, trace=tlc_trace.parse(re.split(r"\r\n|\r|\n", log)) if traces else None)
     if status == 0 and (search := _completed_search(log)) is not None:
         states, problem = search
         if problem:
