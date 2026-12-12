@@ -541,6 +541,25 @@ test("a failing Lean guard or example cannot cover an unrelated theorem", () => 
   assert.equal(result.status, 1);
 });
 
+test("Lean completion records proof, guard and example sensitivity as distinct causes", () => {
+  const decls = [leanDecl("Step.property", 2)];
+  const commands = [leanCommand("#guard", 3), leanCommand("example", 4)];
+  const model = "def step (n : Nat) : Nat := n + 1\n"
+    + "theorem property : step 0 = 1 := rfl\n#guard step 0 == 1\nexample : step 0 = 1 := rfl\n";
+  const launch = (dir, _script, [mutations], env) => {
+    command(dir, "leanchecker", "exit 0");
+    return completeLean(dir, mutations, env, ["Step.property"], "--json");
+  };
+  const result = leanMutations(model, ["Step.property"], leanAnalysis(decls, [], commands), noStep,
+    [{ text: ":= n\n", analysis: leanAnalysis(decls, [2, 3, 4].map((line) => leanError(line)), commands) }], {}, launch);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).checks.mutations.results[0].causes, [
+    { kind: "proof_sensitivity", check: "theorem Step.property" },
+    { kind: "guard_failed", check: `#guard at ${result.modelPath}:3` },
+    { kind: "example_failed", check: `example at ${result.modelPath}:4` },
+  ]);
+});
+
 for (const replacement of ["absurd h (Nat.lt_irrefl n)", ""]) {
   test(`a Lean mutation that edits only a theorem's proof reaches no verdict (${replacement ? "replaced" : "deleted"})`, () => {
     const model = "def step (n : Nat) : Nat := n + 1\n"

@@ -837,6 +837,7 @@ class Result:
     operator holds, and "" for a run or reach check.
     spec is the resolved source file. module_path keeps a spec link as the entry point beside its imports.
     transitions counts the steps in a reach witness, including zero for an initial-state witness.
+    search_finished distinguishes a completed exhaustive search, including an empty one, from an early stop.
     """
     outcome: Outcome
     name: str = ""
@@ -855,6 +856,7 @@ class Result:
     spec: str = ""
     module_path: str = ""
     transitions: int | None = None
+    search_finished: bool | None = None
 
     @property
     def under_symmetry(self):
@@ -1030,7 +1032,7 @@ class MutationPlan:
             passed.add(task)
 
     def check(self, checker, detector, only, source, work):
-        """Return whether a run confirms a detection, with the text for the verdict's line, or raise on inconclusive evidence.
+        """Return the runs that confirm a detection and the verdict line, or raise on inconclusive evidence.
 
         A detection names the first run that fails; a miss names each run that passed under symmetry, or nothing.
         The caller has passed the same detector and only to check_originals.
@@ -1050,8 +1052,9 @@ class MutationPlan:
             raise ValueError("\n".join(errors))
         if detections:
             result, reason = detections[0]
-            return True, f"{detector} fails in run '{result.label}'{result.under_symmetry} ({reason})"
-        return False, "; ".join(f"run '{result.label}' passes{result.under_symmetry}" for result, _ in results if result.symmetry)
+            detail = f"{detector} fails in run '{result.label}'{result.under_symmetry} ({reason})"
+            return tuple(result for result, _ in detections), detail
+        return (), "; ".join(f"run '{result.label}' passes{result.under_symmetry}" for result, _ in results if result.symmetry)
 
 
 def detects(found, detector, temporal):
@@ -1266,10 +1269,10 @@ def run_task(checker, task, work, source=None, traces=False):
     module, run = task.module, task.run
     operator = task.reach.operator if task.reach else ""
     name = module.name.removesuffix(".tla")
-    run_constants = run.constants
-    run_checks = tuple(check.line for check in task.checks)
+    context = {"constants": run.constants, "checks": tuple(check.line for check in task.checks),
+               "spec": str(module.resolve()), "module_path": str(module)}
     if not module.is_file():
-        return Result(Outcome.MISSING, name, run.label, operator=operator, detail=task.spec, constants=run_constants, checks=run_checks)
+        return Result(Outcome.MISSING, name, run.label, operator=operator, detail=task.spec, **context)
     directory = Path(tempfile.mkdtemp(prefix="run.", dir=work))
     try:
         _copy_modules(module, directory, source)
@@ -1284,7 +1287,7 @@ def run_task(checker, task, work, source=None, traces=False):
             elapsed = time.monotonic() - start
             shutil.rmtree(directory / "states", ignore_errors=True)
             result = ordinary(name, run, status, log, checker.limit if timed_out else None, traces, engine_name=engine_name)
-            return replace(result, constants=run_constants, checks=run_checks, duration_s=elapsed, symmetry=task.symmetry)
+            return replace(result, duration_s=elapsed, symmetry=task.symmetry, **context)
         wrapper = f"Reach{uuid.uuid4().hex}"
         invariant = f"{wrapper}Negated"
         (directory / f"{wrapper}.tla").write_text(f"---- MODULE {wrapper} ----\nEXTENDS {name}\n{invariant} == ~{operator}\n====\n", encoding="utf-8")
@@ -1297,7 +1300,7 @@ def run_task(checker, task, work, source=None, traces=False):
         )
         elapsed = time.monotonic() - start
         result = witness(name, run, operator, invariant, status, log, checker.limit if timed_out else None, traces, engine_name=engine_name)
-        return replace(result, constants=run_constants, checks=run_checks, duration_s=elapsed, symmetry=task.symmetry)
+        return replace(result, duration_s=elapsed, symmetry=task.symmetry, **context)
     finally:
         shutil.rmtree(directory, ignore_errors=True)
 
@@ -1318,19 +1321,21 @@ def _completed_search(log):
 def ordinary(name, run, status, log, timeout_limit=None, traces=False, *, engine_name="TLC"):
     if timeout_limit:
         tail = tuple(line for line in log.split("\n") if line.strip())[-10:]
-        return Result(Outcome.FAIL, name, run.label,
+        return Result(Outcome.FAIL, name, run.label, search_finished=False,
                       detail=f"{engine_name} timed out after {timeout_limit}; set TLC_TIMEOUT to change the limit", lines=tail)
     if status == 0 and (search := _completed_search(log)) is not None:
         states, problem = search
         if problem:
-            return Result(Outcome.INCOMPLETE, name, run.label, detail=f"{engine_name} did not complete the search: {problem}")
+            return Result(Outcome.INCOMPLETE, name, run.label, search_finished=False,
+                          detail=f"{engine_name} did not complete the search: {problem}")
         count = int(states.replace(",", ""))
         if count == 0:
-            return Result(Outcome.INCOMPLETE, name, run.label, detail=f"{engine_name} found no initial states", states=count)
-        return Result(Outcome.PASS, name, run.label, detail=f"{states} distinct states found", states=count)
+            return Result(Outcome.INCOMPLETE, name, run.label, detail=f"{engine_name} found no initial states", states=count,
+                          search_finished=True)
+        return Result(Outcome.PASS, name, run.label, detail=f"{states} distinct states found", states=count, search_finished=True)
     errors = [line for line in log.split("\n") if line.startswith("Error:")]
     first = errors[0] if errors else ""
-    return Result(Outcome.FAIL, name, run.label, detail=first, lines=(*errors[1:5], *reduced_trace(log)),
+    return Result(Outcome.FAIL, name, run.label, detail=first, lines=(*errors[1:5], *reduced_trace(log)), search_finished=False,
                   violation=violation(first), trace=tlc_trace.parse(re.split(r"\r\n|\r|\n", log)) if traces else None)
 
 
@@ -1338,7 +1343,7 @@ def witness(name, run, operator, invariant, status, log, timeout_limit=None, tra
     incomplete = f"{engine_name} did not complete the reach check"
     if timeout_limit:
         tail = tuple(line for line in log.split("\n") if line.strip())[-10:]
-        return Result(Outcome.INCOMPLETE, name, run.label, operator, detail=incomplete,
+        return Result(Outcome.INCOMPLETE, name, run.label, operator, detail=incomplete, search_finished=False,
                       lines=(f"{engine_name} timed out after {timeout_limit}; set TLC_TIMEOUT to change the limit", *tail))
     lines = log.split("\n")
     transitions = None
@@ -1350,17 +1355,18 @@ def witness(name, run, operator, invariant, status, log, timeout_limit=None, tra
             transitions = length - 1
     if transitions is not None:
         return Result(Outcome.WITNESS, name, run.label, operator, f"{transitions + 1} states ({transitions} transitions)",
-                      transitions=transitions, trace=tlc_trace.parse(re.split(r"\r\n|\r|\n", log)) if traces else None)
+                      transitions=transitions, search_finished=False,
+                      trace=tlc_trace.parse(re.split(r"\r\n|\r|\n", log)) if traces else None)
     if status == 0 and (search := _completed_search(log)) is not None:
         states, problem = search
         if problem:
-            return Result(Outcome.INCOMPLETE, name, run.label, operator, detail=f"{incomplete}: {problem}")
+            return Result(Outcome.INCOMPLETE, name, run.label, operator, detail=f"{incomplete}: {problem}", search_finished=False)
         count = int(states.replace(",", ""))
         if count == 0:
             return Result(Outcome.INCOMPLETE, name, run.label, operator,
-                          detail=f"{engine_name} found no initial states", states=count)
-        return Result(Outcome.UNREACHED, name, run.label, operator, states=count)
-    return Result(Outcome.INCOMPLETE, name, run.label, operator, detail=incomplete,
+                          detail=f"{engine_name} found no initial states", states=count, search_finished=True)
+        return Result(Outcome.UNREACHED, name, run.label, operator, states=count, search_finished=True)
+    return Result(Outcome.INCOMPLETE, name, run.label, operator, detail=incomplete, search_finished=False,
                   lines=tuple(log.removesuffix("\n").split("\n")) if log else ())
 
 
@@ -1408,7 +1414,7 @@ class Runner:
             self.reached += 1
         elif not task.reach:
             self.unjudged.add(module)
-        self.report(replace(result, spec=str(module.resolve()), module_path=str(module)))
+        self.report(result)
 
     def check_actions(self, plan):
         """Report whether each action fired in each module context whose runs all ran and passed."""

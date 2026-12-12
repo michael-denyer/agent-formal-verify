@@ -60,9 +60,14 @@ test("completion JSON on system Python records the named spec's runs and reach, 
   const { checker, reach, mutations, replay, baseline, contract } = payload.checks;
   assert.match(checker.engine, /everystate/i);
   assert.deepEqual(checker.runs.map(({ spec, run, status }) => [spec, run, status]), [[model, "n=4", "pass"]]);
+  assert.equal(checker.runs[0].search_finished, true);
   assert.deepEqual(checker.reaches.map(({ transitions }) => transitions), [0]);
+  assert.equal(checker.reaches[0].search_finished, false);
   assert.deepEqual(reach.required, [{ operator: "Full", status: "witness" }]);
   assert.equal(mutations.results[0].outcome, "detected");
+  assert.deepEqual(mutations.results[0].causes, [{ kind: "property_counterexample", check: "Good", run: "n=4",
+    spec: model, module_path: model, constants: "N=4", search_finished: false,
+    violation: { kind: "Invariant", name: "Good", initial: false } }]);
   assert.deepEqual(mutations.uncovered, []);
   for (const skipped of [replay, baseline, contract]) assert.equal(skipped.status, "not_required");
 
@@ -99,6 +104,7 @@ test("completion JSON records unfinished everystate searches as incomplete", () 
   const { checker, reach } = payload.checks;
   for (const result of [...checker.runs, ...checker.reaches]) {
     assert.equal(result.status, "incomplete");
+    assert.equal(result.search_finished, false);
     includes(result.detail, "1 state left on queue");
     assert.equal(result.states, undefined);
   }
@@ -126,10 +132,61 @@ test("an empty matrix instance blocks completion even when another instance pass
   assert.deepEqual(evidence.reaches.map(({ transitions }) => transitions), [0, undefined]);
   for (const result of [evidence.runs[1], evidence.reaches[1]]) {
     assert.equal(result.states, 0);
+    assert.equal(result.search_finished, true);
     includes(result.detail, "found no initial states");
   }
   assert.deepEqual(reach.required, [{ operator: "Full", status: "failed" }]);
   assert.equal(payload.checks.mutations.status, "pass");
+});
+
+test("TLA+ completion distinguishes lost reach, action notes and rejected mutation input", () => {
+  const { dir, model, matrix, mutations, complete } = queue();
+  writeFileSync(matrix, section("One", "reach Full | n=4\n"));
+  writeFileSync(mutations, mutation("change value") + mutation("lose reach").replace("detects Good", "detects reach:Full"));
+  const engine = (reject = false) => fakeEverystate(dir, [
+    'for last; do :; done',
+    'inv=$(sed -n "s/^INVARIANT \\(Reach.*\\)/\\1/p" "$cfg")',
+    'if grep -q BUG "$(dirname "$last")/One.tla"; then',
+    '  [ -z "$inv" ] || { ' + tlcSuccess() + '; exit 0; }',
+    reject ? '  echo "Error: Could not parse the mutated specification."; exit 1' : '  echo "Error: Invariant Good is violated."; exit 12',
+    'fi',
+    '[ -z "$inv" ] || { echo "Error: Invariant $inv is violated by the initial state:"; exit 12; }',
+    tlcSuccess(),
+  ].join("\n"), "0.4.6", tlcSuccess());
+  const args = ["--json", "--new", "--no-fixes", "--reach", "Full", ...noContract];
+  const completeResult = complete(args, { EVERYSTATE: engine() });
+  const { checker, mutations: { results } } = report(completeResult, 0).checks;
+  assert.deepEqual(results[1].causes, [{ kind: "reach_lost", check: "reach:Full", run: "n=4",
+    spec: model, module_path: model, constants: "N=4", search_finished: true, states: 4 }]);
+  assert.equal(checker.actions[0].status, "note");
+  includes(completeResult.stderr, "NOTE One actions: not checked");
+
+  const rejected = report(complete(args, { EVERYSTATE: engine(true) }), 1).checks.mutations;
+  assert.deepEqual(rejected.results.map(({ outcome, causes }) => [outcome, causes]), [["error", undefined]]);
+});
+
+test("TLA+ checker and mutation causes agree on each run's module context, even for an empty run label", () => {
+  const { dir, model, matrix, complete } = queue();
+  const context = join(dir, "context"), module = join(context, "One.tla");
+  mkdirSync(context);
+  symlinkSync(model, module);
+  writeFileSync(matrix, [
+    "spec One.tla", "check INVARIANT Good", "run named |",
+    "spec context/One.tla", "check INVARIANT Good", "run | N=2",
+  ].join("\n") + "\n");
+  const args = ["--json", "--new", "--no-fixes", "--no-reach", "synthetic", ...noContract];
+  const { checker, mutations } = report(complete(args), 0).checks;
+  const provenance = ({ spec, module_path, run, constants }) => ({ spec, module_path, run, constants });
+  assert.deepEqual(checker.runs.map(provenance), [
+    { spec: model, module_path: model, run: "named", constants: "" },
+    { spec: model, module_path: module, run: "", constants: "N=2" },
+  ]);
+  assert.deepEqual(mutations.results[0].causes.map(provenance), checker.runs.map(provenance));
+  assert.equal(checker.actions.length, 2);
+  for (const action of checker.actions) {
+    assert.equal(Object.hasOwn(action, "run"), false);
+    assert.equal(Object.hasOwn(action, "constants"), false);
+  }
 });
 
 test("completion checks the requested spec's reach, with a scoped opt-out", () => {
@@ -268,7 +325,11 @@ test("completion reruns a caller contract with the reviewed argument vector", ()
   assert.equal(matched.outcome, "matched");
   const unavailable = report(complete([...contract, "--json", "--", join(dir, "no-probe")]), 1).checks.contract;
   assert.equal(unavailable.status, "unavailable");
+  assert.equal(unavailable.completion_status, "fail");
   assert.equal(unavailable.outcome, "inconclusive");
+  const mixed = report(complete([...contract, "--json", "--", join(dir, "no-probe")], { TLC_ENGINE: "missing-engine" }), 1);
+  assert.equal(mixed.status, "incomplete");
+  assert.equal(mixed.checks.checker.status, "unavailable");
   status(complete([...plain, ...noContract]), 0, "CONTRACT NOT REQUIRED");
   const omitted = complete(plain);
   status(omitted, 2);

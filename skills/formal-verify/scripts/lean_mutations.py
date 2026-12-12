@@ -74,6 +74,7 @@ class _Check:
     end: list
     label: str
     problem: str
+    kind: str
     witness: bool = False
 
     def contains(self, position):
@@ -122,7 +123,7 @@ def _compare_commands(model, before, mutation, source, after):
             location = f"{edit_line} (mutation replacement)"
         else:
             location = str(line + line_shift if offset >= end else line)
-        yield _Check(cmd["start"], cmd["end"], f"{cmd['property']} at {model}:{location}", reason)
+        yield _Check(cmd["start"], cmd["end"], f"{cmd['property']} at {model}:{location}", reason, cmd["property"])
 
 
 def _position(source, offset):
@@ -172,19 +173,19 @@ class OriginalChecks:
                 problem = "the mutation edits this theorem"
             else:
                 problem = ""
-            yield _Check(decl["start"], decl["end"], "theorem " + name, problem, _is_witness(name, names))
+            yield _Check(decl["start"], decl["end"], "theorem " + name, problem, "theorem", _is_witness(name, names))
 
     def broken_checks(self, mutation, source, copy, analysis):
-        """Return the original checks that fail, or raise ValueError if any error cannot be attributed."""
+        """Map each failing original check label to its kind, or raise if an error cannot be attributed."""
         if not analysis["errors"]:
-            return []
+            return {}
         theorems = list(self._theorem_checks(analysis["declarations"], mutation, source))
         commands = list(_compare_commands(self._path, self._commands, mutation, source, analysis["commands"]))
         if edited := self._edited_theorem(mutation):
             # A deleted or weakened helper lemma breaks the proofs that use it while every definition stays the same.
             for check in theorems + commands:
                 check.problem = check.problem or f"the mutation edits theorem {edited}"
-        failed = []
+        failed = {}
         for error in analysis["errors"]:
             position = [error["pos"]["line"], error["pos"]["column"]]
             where = f"{error['fileName']}:{position[0]}:{position[1]}: {error['data']}"
@@ -197,8 +198,8 @@ class OriginalChecks:
             if error["fileName"] != str(copy) or not checks:
                 raise ValueError(where)
             for check in checks:
-                if not check.witness and check.label not in failed:
-                    failed.append(check.label)
+                if not check.witness:
+                    failed[check.label] = check.kind
         return failed
 
 

@@ -64,6 +64,37 @@ test("the Kani completion check needs a satisfied cover in the target's own harn
   includes(wrongSource.stdout, "Kani compiles no proof harnesses from");
 });
 
+test("Kani mutation evidence distinguishes assertion failure, cover loss and both", () => {
+  const { dir, name, report } = kaniFixture("failure");
+  rustMutation(dir, name);
+  const { results: [result], summary } = report.verification_results;
+  const [assertion] = result.checks;
+  const coverReport = JSON.parse(readFileSync(join(logs, "kani-unreachable.json"), "utf8"));
+  const cover = { ...coverReport.verification_results.results[0].checks[0], id: 2, function: name };
+  const complete = () => {
+    const outcome = runKani(dir, "complete.py", [join(dir, "src/lib.rs"), "--new", "--no-fixes", "--json",
+      "--no-contract", "checker fixture"]);
+    assert.equal(outcome.status, 0, outcome.stdout + outcome.stderr);
+    return JSON.parse(outcome.stdout).checks.mutations.results[0].causes;
+  };
+  const assertionCause = { kind: "assertion_refuted", check: name, category: "assertion", status: "failure",
+    description: assertion.description };
+  const coverCause = { kind: "cover_lost", check: name, category: "cover", status: "unreachable",
+    description: cover.description };
+  assert.deepEqual(complete(), [assertionCause]);
+
+  result.checks.push(cover);
+  writeJson(join(dir, "report.json"), report);
+  assert.deepEqual(complete(), [assertionCause, coverCause]);
+
+  result.checks = [cover];
+  result.status = "Success";
+  summary.failed = 0;
+  summary.successful = 1;
+  writeJson(join(dir, "report.json"), report);
+  assert.deepEqual(complete(), [coverCause]);
+});
+
 test("the Kani completion check distinguishes unavailable baseline evidence from a changed baseline", () => {
   const { dir, name } = kaniFixture("failure");
   rustMutation(dir, name);

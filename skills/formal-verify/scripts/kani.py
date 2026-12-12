@@ -96,12 +96,20 @@ class Compiled:
 
 
 @dataclass(frozen=True)
+class Refutation:
+    category: str
+    status: str
+    description: str
+
+
+@dataclass(frozen=True)
 class Outcome:
     verdict: Verdict
     checks: int
     failures: list
     output: str
     covers: tuple | None = None
+    refutations: tuple[Refutation, ...] = ()
 
 
 def search_path(inherited, *directories):
@@ -477,7 +485,9 @@ def verify(crate, work, kani, name, bound, *, cwd=None, playback=False):
     # A refuted cover has no trace to play back. A failed property has one, even beside an inconclusive check.
     if playback and any(verdict is Verdict.REFUTED and check["status"] == "Failure" for check, verdict in verdicts):
         output = replay(crate, work, kani, arguments, name, output, cwd=cwd)
-    return Outcome(verdict, len(verdicts), failures, output, covers)
+    refutations = tuple(Refutation(check["category"], check["status"], check["description"])
+                        for check, verdict in verdicts if verdict is Verdict.REFUTED)
+    return Outcome(verdict, len(verdicts), failures, output, covers, refutations)
 
 
 def main():
