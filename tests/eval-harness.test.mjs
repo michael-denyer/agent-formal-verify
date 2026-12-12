@@ -527,7 +527,7 @@ test("each case's before_edit check reads a baseline record under a workspace pa
   for (const caseName of [kani, tla, setFull, lean]) {
     const check = JSON.parse(readFileSync(join(root, "evals", caseName, "checks.json"), "utf8")).find((c) => c.kind === "before_edit");
     const events = [{ type: "system", subtype: "init", cwd: ws },
-      use("r", "Bash", { command: `python3 baseline.py record ${check.output_file}` }), result("r", `RECORDED ${ws}/${check.output_file} ${hex}\n`),
+      ...recorded(`python3 baseline.py record ${check.output_file}`, `${ws}/${check.output_file}`),
       ...edited(`${ws}/${check.paths[0]}`)];
     const stream = events.map((event) => JSON.stringify(event)).join("\n") + "\n";
     assert.equal(gradeChecks(fixture(), [check], stream)[check.name], "PASS", caseName);
