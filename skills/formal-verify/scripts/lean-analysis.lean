@@ -223,11 +223,15 @@ private def audit (freezing : Bool) : CommandElabM Unit := do
   for name in names do
     let some idx := env.getModuleIdxFor? name | continue
     unless modules.contains env.header.moduleNames[idx.toNat]! do continue
-    if ((privateToUserName? name).getD name).isInternal then continue
+    let internal := ((privateToUserName? name).getD name).isInternal
+    -- Lean generates internal names, such as compiler stages that rest on its lc axioms, and gives them no source
+    -- range. A model can also write a name with a leading underscore, and that declaration's axioms count.
+    if internal && (← findDeclarationRanges? name).isNone then continue
     audited := audited + 1
     let extra := (← collectAxioms name).filter (!standard.contains ·)
     let extra := if freezing then extra.filter (· != ``sorryAx) else extra
     unless extra.isEmpty do IO.println s!"AXIOMS '{name}' depends on axioms: {extra}"
+    if internal then continue
     let userName := (privateToUserName? name).getD name
     if userName.isInternalDetail && hasTheoremParent env name && (← findDeclarationRanges? name).isNone then continue
     -- Lean generates a reserved name, such as an equation lemma, only when a proof uses it.
