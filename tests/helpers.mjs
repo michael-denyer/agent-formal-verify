@@ -100,7 +100,11 @@ export function installKani(dir, config = {}) {
   writeJson(join(dir, "driver.json"), { version: KANI, harnesses: {}, ...config });
   return dir;
 }
-const completed = 'echo "Model checking completed. No error has been found."';
+// Both engines report the final queue after the success banner.
+export const tlcSuccessBanner = 'echo "Model checking completed. No error has been found."';
+export const tlcSuccess = (generated = 4, distinct = generated, queued = 0) =>
+  `${tlcSuccessBanner}; echo "${generated} states generated, ${distinct} distinct states found, ${queued} states left on queue."`;
+const completed = tlcSuccess();
 // One entry of TLC's coverage statistics as its -tool output sends it, under the code of a next-state step (2772) or of
 // the initial predicate (2773): a name, its place, and the distinct states and the states it generated.
 export const entry = (name, place, generated, code = 2772) => `@!@!@STARTMSG ${code}:0 @!@!@\n<${name} ${place}>: ${generated}:${generated}`;
