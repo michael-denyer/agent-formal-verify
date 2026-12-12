@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+A Lean mutation that edits the text of any theorem now reaches no verdict when a proof or check fails, not only when the edited theorem fails. A mutation that deleted a private helper lemma, or weakened its statement, broke the property proofs that used it while every definition stayed the same, and those proofs counted as detected and covered.
 `scripts/processes.py` no longer has a `run` command. Its last caller, `lean-check.sh`, has run `lean.py` instead since the Lean pin moved out of `lean-tools.sh`, and the module docstring still said that a shell script runs its long steps through the command. The module stays as the process-stopping library that the runners import.
 The `before_edit` check of each eval case's `checks.json` now reads a `RECORDED` line whose path holds a space. Its pattern took the path as `\S+`, so a run in a workspace under such a path, as `run.py --out` or `grade.py --workspace` can give, failed the check even when the agent recorded the baseline before its first edit.
 `evals/lib/run.py` now stops the processes an agent leaves in its process group when it exits normally, as it already did after a timeout. Before this change, a job the agent started in the background, such as a mutation run, kept running and could write to the workspace while `run.py` graded it and ran its probes, and such jobs piled up across the repeated runs of `compare.py`.

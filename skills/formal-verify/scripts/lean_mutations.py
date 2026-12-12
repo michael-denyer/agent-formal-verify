@@ -139,7 +139,14 @@ class OriginalChecks:
             raise AnalysisError(f"FAIL {path}: public properties missing from the frozen statements: {', '.join(unfrozen)}")
         self.targets = {"theorem " + name for name in properties & frozen}
         self._theorems = {(decl["name"], decl["type"]) for decl in theorems}
+        self._theorem_spans = [(decl["start"], decl["end"], decl["name"]) for decl in theorems]
         self._commands = original["commands"]
+
+    def _edited_theorem(self, mutation):
+        """Return the name of an original theorem whose text the mutation edits, or None."""
+        edit_start = _position(mutation.original, mutation.start)
+        edit_end = _position(mutation.original, mutation.start + len(mutation.old))
+        return next((name for start, end, name in self._theorem_spans if start <= edit_end and edit_start <= end), None)
 
     def _theorem_checks(self, declarations, mutation, source):
         edit_start = _position(source, mutation.start)
@@ -163,6 +170,10 @@ class OriginalChecks:
             return []
         theorems = list(self._theorem_checks(analysis["declarations"], mutation, source))
         commands = list(_compare_commands(self._path, self._commands, mutation, source, analysis["commands"]))
+        if edited := self._edited_theorem(mutation):
+            # A deleted or weakened helper lemma breaks the proofs that use it while every definition stays the same.
+            for check in theorems + commands:
+                check.problem = check.problem or f"the mutation edits theorem {edited}"
         failed = []
         for error in analysis["errors"]:
             position = [error["pos"]["line"], error["pos"]["column"]]
