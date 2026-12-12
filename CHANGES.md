@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-`baseline.py` now reads a TLA+ module from its `---- MODULE` header to the `====` line that closes it, as TLC and everystate do, and ignores the text before and after. A definition after the closing line, or before the header, used to replace the module's own definition of that name in the record. A spec that weakened `Safe` to `TRUE` inside the module and kept the old `Safe` after `====` compared `UNCHANGED`, while both engines checked the weakened invariant. A record of a module with nothing but comments outside it compares as before.
+`baseline.py` now reads a TLA+ module from its `---- MODULE` header to the `====` line that closes it, as TLC and everystate do, and ignores the text before and after. A definition after the closing line, or before the header, used to replace the module's own definition of that name in the record. A spec that weakened `Safe` to `TRUE` inside the module and kept the old `Safe` after `====` compared `UNCHANGED`, while both engines checked the weakened invariant. A record of a module with nothing but comments outside it compares as before. A record of a module compared as whole text, such as one that instances a sibling module, with uncommented text before its header or after its closing line now compares `CHANGED` with `changed module text`; record it again.
 
 `scripts/contract.py` records a digest of caller expectations and checks observations from a probe against those expectations (#503). A check exits 0 for `PASS` when all cases match, 1 for `CONTRADICTION` when a value differs, 2 for `INVALID` input or a changed contract file, 3 for `INCONCLUSIVE` when the probe cannot run to completion, and 4 for `MISSING` when the cases file or observations are absent.
 
