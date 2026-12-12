@@ -144,9 +144,9 @@ class OriginalChecks:
 
     def _edited_theorem(self, mutation):
         """Return the name of an original theorem whose text the mutation edits, or None."""
-        start = _position(mutation.original, mutation.start)
-        end = _position(mutation.original, mutation.start + len(mutation.old))
-        return next((name for first, last, name in self._theorem_spans if first <= end and start <= last), None)
+        edit_start = _position(mutation.original, mutation.start)
+        edit_end = _position(mutation.original, mutation.start + len(mutation.old))
+        return next((name for start, end, name in self._theorem_spans if start <= edit_end and edit_start <= end), None)
 
     def _theorem_checks(self, declarations, mutation, source):
         edit_start = _position(source, mutation.start)
