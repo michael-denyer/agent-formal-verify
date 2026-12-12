@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The harness-neutral grader accepts schema-1 completion reports for historical mutation replays, TLA+ reach witnesses and Kani harness results. Legacy completion reports retain punctuation in mutation labels, and a commit hash in a diagnostic alone does not earn replay credit.
+
 Run completion checks in CI from a temporary copy of the skill, with separate target projects and real Java TLC, everystate, Lean and Kani. Verify that text and JSON agree with exit codes for passing and failing obligations, and check reach witnesses, frozen Lean statements, Kani harnesses and mutation detection causes.
 
 - Prove the completion evidence rule and history diagnostic bounds in Lean. CI compares the proved decisions with Python and checks all legacy verdict combinations in text and JSON alongside monotone histories with interrupted probes.
