@@ -52,7 +52,7 @@ function fakeRoot() {
   writeFileSync(join(dir, "repo/skills/setup/.lake/big"), "x");
   // The fake agents record their arguments, environment and whether stdin is /dev/null, then play a canned session.
   // On HANG they wait on a child that adds a line to ticks.txt every 0.1 s, so a timeout that kills only the agent
-  // leaves the file growing.
+  // leaves the file growing. On stub/background they start the same child and exit at once.
   for (const [name, canned] of [["opencode", "opencode.jsonl"], ["pi", "pi.jsonl"]]) {
     const body = `case "$*" in
   *HANG*) while :; do echo tick >> ticks.txt; sleep 0.1; done & echo $! > child.pid; wait;;
