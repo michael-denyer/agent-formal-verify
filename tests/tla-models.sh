@@ -15,6 +15,7 @@ trap 'rm -rf "$work"' EXIT
 source "$ROOT/tests/lib.sh"
 
 bash "$scripts/setup.sh" tla
+python3 "$ROOT/tests/installed-completion.py" tla
 # The engine as the runner names it in its lines.
 checker=TLC
 if [ "${TLC_ENGINE:-tlc}" = "everystate" ]; then checker=everystate; fi

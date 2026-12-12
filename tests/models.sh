@@ -569,5 +569,6 @@ grep -qF 'DETECTED encode writes 0x80 as one byte: assertion Failure: assertion 
 grep -qx 'SUMMARY 3 of 3 mutations detected' "$work/kani-fuzz.out"
 bash "$ROOT/tests/rust-mutations.sh"
 python3 "$ROOT/tests/baseline-models.py"
+python3 "$ROOT/tests/installed-completion.py" lean kani
 
 echo "ok: the examples pass and detect their mutations, and every broken copy is rejected"
