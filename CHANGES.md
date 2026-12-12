@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Lean statement freezes now include explicitly named declarations such as `Window._cap`, including private definitions and public theorems. A format 1 record missing one of these declarations prompts review of the pre-edit model before re-freezing. Re-record the baseline and capture its new digest when upgrading to format 2.
+
 TLA+ completion JSON now includes the transition count of each reach witness. History checks return inconclusive when a full or partial witness has too few transitions to account for its operations, or when the empty prefix is reached only after leaving the initial state. Internal steps may make a valid witness longer than its history.
 
 TLA+ matrix runs, reach checks, baseline capture and mutations now use the modules beside the matrix's named spec path, including when it is a symbolic link. Action coverage and exemptions are evaluated per module path. Completion JSON identifies both the resolved spec and the entry module beside its imports.

@@ -61,6 +61,7 @@ from kani_reader import (
     compiled_problems,
     kani_surface,
 )
+from lean_records import LEGACY_FORMAT as LEGACY_LEAN_FORMAT
 from lean_records import read_record as read_lean_record
 from rust_source import normalized, rust_masks
 from surface import STRING, Surface, collapse
@@ -73,6 +74,9 @@ def lean_surface(path):
     record = read_lean_record(path)
     surface = Surface()
     surface.add("toolchain", record["toolchain"])
+    # Preserve the digest of a legacy surface and bind the stronger record format for every new freeze.
+    if record["format"] != LEGACY_LEAN_FORMAT:
+        surface.add("statements-format", str(record["format"]))
     for entry in record["declarations"]:
         surface.add(f"declaration {entry['name']}", f"{entry['kind']} {entry['typeHash']} {entry['valueHash'] or '-'}")
     return surface
@@ -321,7 +325,7 @@ class LeanKind:
         return model_entry(self.name, lean_surface(path)), None
 
     def changes(self, entry, path):
-        return differences(entry["surface"], lean_surface(path), ()), [], False
+        return differences(entry["surface"], lean_surface(path), ("statements-format",)), [], False
 
     def valid(self, entry):
         return entry.keys() <= ENTRY_FIELDS

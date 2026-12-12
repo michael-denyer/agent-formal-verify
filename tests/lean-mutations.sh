@@ -234,6 +234,91 @@ if grep -q '^UNCOVERED theorem Step.bounded.witness$' "$work/result"; then
 fi
 grep -q '^UNCOVERED theorem Step.witness$' "$work/result"
 
+# A written name beginning with an underscore is part of the model, including a
+# private definition and a public property. Compiler-generated recursors, matchers
+# and macro implementations can gain or lose source ranges or numbers.
+cat > "$work/Model/FreezeNames.lean" <<'EOF'
+namespace FreezeNames
+def _cap : Nat := 12
+private def _privateCap : Nat := 7
+def _proof_1 : Nat := 12
+def _proof_2 : Nat := 0
+def selected : Nat := _proof_1
+def _step (n : Nat) : Nat := match n with
+  | 0 => 1
+  | k + 1 => k + 2
+inductive _Color | red | green
+inductive Order | first | second
+macro "makeModelDef " n:ident : command => `(def hidden : Nat := 1
+  def $n := hidden)
+makeModelDef _fromMacro
+def _aux_Model_FreezeNames__written : Nat := 5
+theorem _property (n : Nat) (_h : n ≤ _cap) : n < _step n := by
+  match n with
+  | 0 => decide
+  | k + 1 => simp [_step]
+private theorem _property.witness : ∃ n, n ≤ _cap := ⟨0, by decide⟩
+end FreezeNames
+EOF
+bash "$scripts/lean-check.sh" "$work" --freeze Model/FreezeNames.lean > /dev/null
+cp "$work/Model/FreezeNames.lean" "$work/names.original"
+cp "$work/Model/FreezeNames.statements" "$work/names.record"
+python3 - "$work/names.record" "$work/Model/FreezeNames.statements" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+record = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert record["format"] == 2
+prefix = "FreezeNames."
+expected = {
+    "_cap", "_privateCap", "_proof_1", "_proof_2", "_step", "_Color", "_Color.red",
+    "_Color.green", "_fromMacro", "_aux_Model_FreezeNames__written", "_property", "_property.witness",
+}
+names = {entry["name"].removeprefix(prefix) for entry in record["declarations"]}
+assert {name for name in names if name.startswith("_")} == expected, names
+# Give the same source a v1 record with the names the old audit would have emitted.
+record["format"] = 1
+record["declarations"] = [entry for entry in record["declarations"] if entry["name"].removeprefix(prefix) not in expected]
+for entry in record["declarations"]:
+    if entry["kind"] == "inductive":
+        entry["valueHash"] = None
+Path(sys.argv[2]).write_text(json.dumps(record), encoding="utf-8")
+PY
+rejected bash "$scripts/lean-check.sh" "$work" Model/FreezeNames.lean > "$work/check"
+grep -Fqx 'FROZEN FreezeNames._cap: legacy record did not freeze this declaration; review the original model and run --freeze' "$work/check"
+grep -Fqx 'FROZEN FreezeNames.Order: constructors were not recorded; review the original model and run --freeze' "$work/check"
+cp "$work/names.record" "$work/Model/FreezeNames.statements"
+sed '/^  match n with$/,/^  | k + 1 => simp \[_step\]$/c\
+  cases n <;> simp [_step]
+' "$work/names.original" > "$work/Model/FreezeNames.lean"
+bash "$scripts/lean-check.sh" "$work" Model/FreezeNames.lean > "$work/check"
+grep -Fqx 'WITNESS checked FreezeNames._property' "$work/check"
+bash "$scripts/lean-check.sh" "$work" --freeze Model/FreezeNames.lean > /dev/null
+cmp "$work/names.record" "$work/Model/FreezeNames.statements"
+printf 'def FreezeNames._added : Nat := 1\n' >> "$work/Model/FreezeNames.lean"
+bash "$scripts/lean-check.sh" "$work" Model/FreezeNames.lean > /dev/null
+printf 'mutation step returns its input\n-   | k + 1 => k + 2\n+   | k + 1 => k + 1\n' > "$work/Model/FreezeNames.mutations"
+python3 "$scripts/mutate.py" "$work/Model/FreezeNames.mutations" > "$work/result"
+grep -Fqx 'DETECTED step returns its input: proof/check fails: theorem FreezeNames._property' "$work/result"
+
+# Both domain sizes have a proof and a witness, but shrinking the frozen bound fails.
+sed 's/def _cap : Nat := 12/def _cap : Nat := 0/' "$work/names.original" > "$work/Model/FreezeNames.lean"
+rejected bash "$scripts/lean-check.sh" "$work" Model/FreezeNames.lean > "$work/check"
+grep -Fqx 'FROZEN FreezeNames._cap: statement changed' "$work/check"
+sed 's/def _privateCap : Nat := 7/def _privateCap : Nat := 0/' "$work/names.original" > "$work/Model/FreezeNames.lean"
+rejected bash "$scripts/lean-check.sh" "$work" Model/FreezeNames.lean > "$work/check"
+grep -Fqx 'FROZEN FreezeNames._privateCap: statement changed' "$work/check"
+# A user definition with the suffix Lean gives its abstracted proofs keeps its own identity.
+sed 's/def selected : Nat := _proof_1/def selected : Nat := _proof_2/' "$work/names.original" > "$work/Model/FreezeNames.lean"
+rejected bash "$scripts/lean-check.sh" "$work" Model/FreezeNames.lean > "$work/check"
+grep -Fqx 'FROZEN FreezeNames.selected: statement changed' "$work/check"
+# The types of the inductive and its constructors stay the same if the constructor indices swap.
+sed 's/inductive _Color | red | green/inductive _Color | green | red/' "$work/names.original" > "$work/Model/FreezeNames.lean"
+rejected bash "$scripts/lean-check.sh" "$work" Model/FreezeNames.lean > "$work/check"
+grep -Fqx 'FROZEN FreezeNames._Color: statement changed' "$work/check"
+grep -Fqx '  constructor order or membership changed' "$work/check"
+
 # Lean 4.20 numbers hygienic names and abstracted proofs across the whole module,
 # so declarations added above frozen ones must leave their records alone, while an
 # edit to a frozen body still fails. Deriving and an enumeration add hygienic names.

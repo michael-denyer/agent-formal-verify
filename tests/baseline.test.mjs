@@ -106,6 +106,16 @@ test("a Lean declaration added after the record is allowed", () => {
   assertUnchanged(outcome, "statements");
 });
 
+test("changing the Lean statements format changes the baseline even when declarations match", () => {
+  const withFormat = (format) => ({ statements }) => rewriteStatements(statements, (record) => { record.format = format; });
+  const upgrade = recordedThenEdited(withFormat(1), "statements", withFormat(2));
+  assertChanged(upgrade, "statements", "added statements-format");
+  const downgrade = recordedThenEdited(withFormat(2), "statements", withFormat(1));
+  assertChanged(downgrade, "statements", "removed statements-format");
+  const same = recordedThenEdited(withFormat(2), "statements", withFormat(2));
+  assertUnchanged(same, "statements");
+});
+
 test("a removed Lean declaration and a changed toolchain are changed", () => {
   const removed = recordedThenEdited(null, "statements", ({ statements }) =>
     rewriteStatements(statements, (record) => {
