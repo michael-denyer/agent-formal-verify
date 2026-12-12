@@ -213,6 +213,24 @@ printf '%s\n' 'def text := s!"{set_option warn.sorry false in "inner"}"' > "$p/M
 rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean | tee "$work/lean.out"
 grep -q 'Model/Suppressed.lean:1:[0-9]*: keep unfinished-proof warnings enabled' "$work/lean.out"
 
+# A syntax extension from another module or a later command can change the audit's parse tree.
+cat > "$p/Model/Suppressed.lean" <<'EOF'
+def step (n : Nat) := n + 1
+set_option warn.sorry false in
+example : step 1 = 7 := sorry
+EOF
+cat > "$p/Model/Extra.lean" <<'EOF'
+syntax (priority := high) "set_option " ident " false " "in " command : command
+def grammarMarker := true
+EOF
+rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean Model/Extra.lean | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:2:0: keep unfinished-proof warnings enabled' "$work/lean.out"
+cat >> "$p/Model/Suppressed.lean" <<'EOF'
+syntax (priority := high) "set_option " "warn.sorry " "false " "in " command : command
+EOF
+rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:2:0: keep unfinished-proof warnings enabled' "$work/lean.out"
+
 # A theorem that a command adds to the environment without a kernel check
 # builds and rests on no axiom; only the replay rejects it, also when the check
 # names only a module that imports it.

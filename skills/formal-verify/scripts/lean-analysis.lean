@@ -341,19 +341,35 @@ private def printErrors (log : Lean.MessageLog) : IO Bool := do
 
 -- An example is discarded after elaboration. Its build warning is the only evidence of an unfinished
 -- proof, so look for an explicit setting that suppresses it, including inside quoted syntax.
-open Lean Parser in
-private def disablesSorryWarning (stx : Syntax) : Bool :=
-  (stx.isOfKind ``Command.set_option || stx.isOfKind ``Term.set_option || stx.isOfKind ``Tactic.set_option) &&
-    stx[1].getId == `warn.sorry &&
-    (stx.getArgs.find? fun arg => arg.getAtomVal == "true" || arg.getAtomVal == "false").any (·.getAtomVal == "false")
+open Lean in
+private partial def sourceTokens (tokens : Array Syntax) : Syntax → Array Syntax
+  | .node _ _ children => children.foldl sourceTokens tokens
+  | stx@(.atom (.original ..) _) | stx@(.ident (.original ..) _ _ _) => tokens.push stx
+  | _ => tokens
+
+private def tokenText : Lean.Syntax → String
+  | .ident _ raw _ _ => raw.toString
+  | stx => stx.getAtomVal
+
+private def unquoteOptionParts (text : String) : String :=
+  (text.replace "«warn»" "warn").replace "«sorry»" "sorry"
+
+open Lean in
+private def sorryWarningSetting (stx : Syntax) : Option Syntax := Id.run do
+  -- Another module's parser extension can change the node kind assigned to this command.
+  let tokens := sourceTokens #[] stx
+  for i in [:tokens.size - 2] do
+    if tokenText tokens[i]! == "set_option" && unquoteOptionParts (tokenText tokens[i + 1]!) == "warn.sorry" &&
+        tokenText tokens[i + 2]! == "false" then
+      return some tokens[i]!
+  return none
 
 open Lean Parser in
 private def auditSorryWarnings (env : Environment) (path : String) : IO Unit := do
   let source ← IO.FS.readFile path
   -- Only literal settings can match, including an identifier with either component escaped.
   let mentions (text word : String) := (text.splitOn word).length > 1
-  let unquoted := (source.replace "«warn»" "warn").replace "«sorry»" "sorry"
-  unless mentions source "set_option" && mentions unquoted "warn.sorry" && mentions source "false" do return
+  unless mentions source "set_option" && mentions (unquoteOptionParts source) "warn.sorry" && mentions source "false" do return
   let inputCtx := mkInputContext source path
   let (_, parserState, headerMessages) ← parseHeader inputCtx
   -- Use the built modules' exported parser extensions without rerunning source commands.
@@ -361,7 +377,7 @@ private def auditSorryWarnings (env : Environment) (path : String) : IO Unit := 
   let mut messages := headerMessages
   repeat
     let (stx, next, log) := parseCommand inputCtx { env, options := {} } state messages
-    if let some pos := (stx.find? disablesSorryWarning).bind Syntax.getPos? then
+    if let some pos := (sorryWarningSetting stx).bind Syntax.getPos? then
       let loc := inputCtx.fileMap.toPosition pos
       IO.println s!"SORRY_OPTION {path}:{loc.line}:{loc.column}: keep unfinished-proof warnings enabled (remove set_option warn.sorry false)"
       return
