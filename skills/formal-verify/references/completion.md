@@ -22,10 +22,10 @@ python3 <skill-dir>/scripts/complete.py tla/Queue.tla --new --no-fixes \
 
 Name each required reach operator. Each must have a run in the target spec's
 section of its adjacent matrix. The helper runs the entire matrix with all
-reach checks. A matrix symlink must resolve within the model's directory so
-the checker and mutation runner resolve paths from the same base. When the
-target has no applicable reach requirement, give the reason from its target
-row with `--no-reach 'reason'`.
+reach checks. A matrix symlink must resolve within the model's directory.
+The mutation checks use that same matrix, even if the mutation file is a
+symlink. When the target has no applicable reach requirement, give the
+reason from its target row with `--no-reach 'reason'`.
 
 For an existing Lean model that must replay a fix, use its statements digest
 from the target row and the fix's short or full Git hash:
@@ -110,6 +110,8 @@ or `not_checked`. Fields for work the checker did not reach are omitted.
 
 - `checker` identifies the engine when it starts. For TLA+ it lists ordinary
   `runs`, `reaches` and `actions` with their actual outcomes and spec paths.
+  The `spec` field identifies the resolved source file, and `module_path`
+  identifies the entry module beside the imports that the checker used.
   For Lean, `proof` covers the build and declaration audit, `statements`
   records the frozen comparison, and `witnesses` lists theorem verdicts.
   `kernel_replay` reports replay separately, including when it was unavailable.

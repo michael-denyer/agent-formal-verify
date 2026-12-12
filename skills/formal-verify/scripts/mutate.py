@@ -243,14 +243,16 @@ def project_root(model, *markers):
     return next((parent for parent in model.parents if any((parent / marker).is_file() for marker in markers)), None)
 
 
-def tla_runner(spec, mutations, run):
+def tla_runner(spec, mutations, run, *, matrix_plan=None):
     """Preserve the execution plan of every matching spec section, check TLC once, and pass the unmutated
     spec on every run the mutations select."""
-    matrix = spec.with_suffix(".matrix")
-    if not matrix.is_file():
-        stop(f"{matrix} is missing; mutations use its checks and runs")
+    matrix = matrix_plan.path if matrix_plan is not None else spec.with_suffix(".matrix")
     try:
-        plan = tlc.MatrixPlan(matrix).mutations_for(spec)
+        if matrix_plan is None:
+            if not matrix.is_file():
+                stop(f"{matrix} is missing; mutations use its checks and runs")
+            matrix_plan = tlc.MatrixPlan(matrix)
+        plan = matrix_plan.mutations_for(spec)
     except tlc.MatrixError as error:
         print("\n".join(f"FAIL {problem}" for problem in error.problems))
         raise Stopped(str(error), 2) from None
@@ -333,7 +335,7 @@ def main():
     return check(Path(sys.argv[1]).resolve())
 
 
-def check(path, *, expected_model=None, observed=None, evidence=None):
+def check(path, *, expected_model=None, observed=None, evidence=None, matrix_plan=None):
     """Run the mutations, optionally requiring a specific model and reporting individual results."""
     if not path.is_file():
         stop(f"{path} does not exist")
@@ -341,8 +343,11 @@ def check(path, *, expected_model=None, observed=None, evidence=None):
     model = next((model for model in models if model.is_file()), None)
     if model is None:
         stop(f"no {', '.join(model.name for model in models[:-1])} or {models[-1].name} beside {path}")
-    if expected_model is not None and model.resolve() != expected_model:
-        stop(f"{path} selects {model}, not the requested model {expected_model}")
+    if expected_model is not None:
+        if model.resolve() != expected_model:
+            stop(f"{path} selects {model}, not the requested model {expected_model}")
+        if expected_model.suffix == ".tla":
+            model = expected_model
     language, text = LANGUAGES[model.suffix], model.read_text(encoding="utf-8")
     mutations, errors = [], []
     for label, directives in parse(path):
@@ -356,7 +361,9 @@ def check(path, *, expected_model=None, observed=None, evidence=None):
         raise Stopped("\n".join(map(str, errors)), 1)
     with contextlib.ExitStack() as run:
         prepare = language.runner
-        if expected_model is not None and model.suffix == ".lean":
+        if model.suffix == ".tla":
+            prepare = partial(prepare, matrix_plan=matrix_plan)
+        elif expected_model is not None and model.suffix == ".lean":
             prepare = partial(prepare, require_frozen_properties=True)
         prepared = prepare(model, mutations, run)
         if expected_model is not None and not prepared.targets:

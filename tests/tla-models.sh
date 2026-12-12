@@ -51,6 +51,61 @@ grep -q "^FAIL Singleton empty .*: $checker found no initial states\$" "$work/em
 grep -q "^FAIL Singleton reach Started empty: $checker found no initial states\$" "$work/empty.out"
 grep -q '^SUMMARY 1 of 2 runs passed, 1 of 2 reach checks passed' "$work/empty.out"
 
+# The linked spec must use the same sibling import in the original, the reach wrapper and the mutant.
+mkdir -p "$work/linked/neighbor"
+cat > "$work/linked/Cycle.tla" <<'EOF'
+---- MODULE Cycle ----
+EXTENDS Naturals, Rules
+VARIABLE x
+Tick == x < Limit /\ x' = x + 1
+Hold == x >= Limit /\ UNCHANGED x
+Spec == x = 0 /\ [][Tick \/ Hold]_x
+Safe == x <= Limit
+Full == x = Limit
+====
+EOF
+printf -- '---- MODULE Rules ----\nLimit == 1\n====\n' > "$work/linked/Rules.tla"
+printf -- '---- MODULE Rules ----\nLimit == 2\n====\n' > "$work/linked/neighbor/Rules.tla"
+ln -s ../Cycle.tla "$work/linked/neighbor/Cycle.tla"
+printf 'spec ./neighbor/Cycle.tla\ncheck INVARIANT Safe\nreach Full | small\nrun small |\n' > "$work/linked/Cycle.matrix"
+printf 'mutation skip a state\ndetects Safe\n- x + 1\n+ x + 2\n' > "$work/linked/Cycle.mutations"
+python3 "$scripts/baseline.py" record "$work/linked-baseline.json" "$work/linked/Cycle.matrix"
+rejected python3 "$scripts/complete.py" "$work/linked/Cycle.tla" --json --new --no-fixes \
+  --no-contract 'synthetic model' --reach Full > "$work/linked.json"
+
+# A mutation file link can reach the same model through another matrix's directory.
+mkdir "$work/linked/mutations"
+mv "$work/linked/Cycle.mutations" "$work/linked/mutations/"
+ln -s mutations/Cycle.mutations "$work/linked/Cycle.mutations"
+ln -s ../Cycle.tla "$work/linked/mutations/Cycle.tla"
+cp "$work/linked/Rules.tla" "$work/linked/mutations/"
+printf 'spec Cycle.tla\ncheck INVARIANT Safe\nrun small |\n' > "$work/linked/mutations/Cycle.matrix"
+python3 "$scripts/mutate.py" "$work/linked/Cycle.mutations" | tee "$work/standalone.out"
+grep -q '^DETECTED skip a state:' "$work/standalone.out"
+rejected python3 "$scripts/complete.py" "$work/linked/Cycle.tla" --json --new --no-fixes \
+  --no-contract 'synthetic model' --reach Full > "$work/linked-alias.json"
+
+python3 - "$work/linked.json" "$work/linked-alias.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text())
+assert json.loads(Path(sys.argv[2]).read_text()) == report
+target = Path(report["target"])
+assert report["status"] == "incomplete", report
+assert report["checks"]["reach"]["required"] == [{"operator": "Full", "status": "witness"}], report
+assert report["checks"]["mutations"]["results"][0]["outcome"] == "missed", report
+checker = report["checks"]["checker"]
+assert checker["status"] == "pass", report
+for entry in [*checker["runs"], *checker["reaches"], *checker["actions"]]:
+    assert entry["spec"] == str(target), entry
+    assert entry["module_path"] == str(target.parent / "neighbor" / target.name), entry
+PY
+sed -i.orig 's/Limit == 2/Limit == 3/' "$work/linked/neighbor/Rules.tla"
+rejected python3 "$scripts/baseline.py" compare "$work/linked-baseline.json" | tee "$work/linked-baseline.out"
+grep -q 'definition neighbor/Rules.tla Limit' "$work/linked-baseline.out"
+
 cp -R "$examples/tla-template" "$work/unreachable"
 sed -i.orig 's|next < consumed + Window|next < consumed + Window - 1|' "$work/unreachable/BoundedQueue.tla"
 rejected bash "$scripts/tlc-matrix.sh" "$work/unreachable/BoundedQueue.matrix" | tee "$work/unreachable.out"

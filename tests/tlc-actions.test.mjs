@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Michael Denyer
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { covered, entry, excludes, explored, fakeEverystate, fakeTlc, fixture, includes, removeFixtures, run, tlcSuccess, untimed } from "./helpers.mjs";
@@ -56,6 +56,28 @@ test("an action that no run fires fails the matrix, and an unfired line exempts 
   const exempt = tlc(model([...twoRuns, "unfired Reset"]), resetNeverFires);
   assert.equal(exempt.status, 0, exempt.stdout);
   includes(exempt.stdout, "PASS One actions: every action TLC lists fired in some run; unfired exempts Reset\nSUMMARY 2 of 2 runs passed, 30 distinct states in total\n");
+});
+
+test("action coverage and exemptions are independent across links with different module directories", () => {
+  const dir = model([
+    "spec first/One.tla", "unfired Step", "run same | N=1",
+    "spec second/One.tla", "run same | N=1",
+  ]);
+  for (const context of ["first", "second"]) {
+    mkdirSync(join(dir, context));
+    symlinkSync("../One.tla", join(dir, context, "One.tla"));
+    writeFileSync(join(dir, context, "Rules.tla"), context);
+  }
+  const result = tlc(dir, [
+    'cat "$(dirname "$cfg")/Rules.tla" >> "$TASK_TRACE"; echo >> "$TASK_TRACE"',
+    `echo "${covered("Step", 0, 5)}"`,
+    `echo "${covered("Reset", 1, 8)}"`,
+    completed,
+  ].join("\n"));
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  includes(result.stdout, "PASS One actions: every action TLC lists fired in some run; unfired exempts Step");
+  includes(result.stdout, "FAIL One action Step: never fired in any run (line 5)");
+  assert.equal(readFileSync(join(dir, "calls"), "utf8"), "first\nfirst\nsecond\nsecond\n");
 });
 
 test("an action that any run fires passes, exploring the smallest runs first until all have fired", () => {
