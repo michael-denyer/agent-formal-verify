@@ -980,6 +980,8 @@ const cfgInjections = [
   ["run bad | N=1 PROPERTIES(**)Bogus(**)CONSTANT(**)FailAt={}",
     "constant name 'PROPERTIES(**)Bogus(**)CONSTANT(**)FailAt' in run 'bad' is not a TLA+ identifier"],
   ["run bad | PROPERTIES=1", "constant name 'PROPERTIES' in run 'bad' is a cfg keyword"],
+  // TLC 1.7.4 and everystate 0.4.6 both keep the last value, so N=5 N=1 ran as N=1.
+  ["run bad | N=5 N=1", "constant name 'N' in run 'bad' is set more than once"],
 ];
 
 test("the matrix runner exits 2 before any run on a name or constant that could change the cfg, with either engine", () => {

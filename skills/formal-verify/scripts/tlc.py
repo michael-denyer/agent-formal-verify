@@ -308,6 +308,9 @@ def _parse_run(number, label, constants):
             return
         bindings.append((name, value))
     problems = [_binding_problem(label, name, value) for name, value in bindings]
+    names = [name for name, _ in bindings]
+    repeated = dict.fromkeys(name for index, name in enumerate(names) if name in names[:index])
+    problems += [f"constant name '{name}' in run '{label}' is set more than once" for name in repeated]
     yield from [Rejected(number, problem) for problem in problems if problem] or [Run(label, tuple(bindings))]
 
 

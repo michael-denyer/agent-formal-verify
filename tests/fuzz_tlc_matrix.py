@@ -383,6 +383,7 @@ def _build_skeleton_matrix(data):
             lines.append(f"reach {reach_op} | case0")
 
     expected_runs = []
+    repeated = False
     run_index = 0
     while pos < len(data) and run_index < 2:
         binding_count = (data[pos] % 3) + 1
@@ -405,6 +406,7 @@ def _build_skeleton_matrix(data):
                 val = BAD_VALUES[v % len(BAD_VALUES)]
             else:
                 val = VALID_VALUES[v % len(VALID_VALUES)]
+            repeated = repeated or any(name == seen for seen, _ in pairs)
             bindings.append(f"{name}={val}")
             pairs.append((name, val))
         if bindings:
@@ -430,7 +432,8 @@ def _build_skeleton_matrix(data):
         })
     if post_symmetry:
         lines.append(post_symmetry)
-    return "\n".join(lines) + "\n", (expected_runs if mutate_mode < 4 else None)
+    # A run that sets one constant twice is rejected, so it expects no runs.
+    return "\n".join(lines) + "\n", (expected_runs if mutate_mode < 4 and not repeated else None)
 
 
 def _build_arbitrary_matrix(data):
