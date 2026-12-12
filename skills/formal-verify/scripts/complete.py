@@ -217,7 +217,7 @@ def check_baseline(model, record_path, expected_digest, evidence):
         return fail(f"baseline record {record_path} has no entry for {surface}", evidence)
     if kinds[entry["kind"]].suffix != file.suffix:
         return fail(f"baseline entry for {surface} has the wrong model kind", evidence)
-    if entry.get("digest") != expected_digest or baseline.digest(entry["surface"]) != expected_digest:
+    if entry["digest"] != expected_digest:
         return fail(f"baseline digest for {surface} differs from the target inventory ({expected_digest})", evidence)
 
     def observe(outcome, issues):

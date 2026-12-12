@@ -65,7 +65,8 @@ from lean_records import read_record as read_lean_record
 from rust_source import normalized, rust_masks
 from surface import STRING, Surface, collapse
 
-FORMAT = 4
+FORMAT = 5
+ENTRY_FIELDS = {"digest", "kind", "surface"}
 
 
 def lean_surface(path):
@@ -323,7 +324,7 @@ class LeanKind:
         return differences(entry["surface"], lean_surface(path), ()), [], False
 
     def valid(self, entry):
-        return True
+        return entry.keys() <= ENTRY_FIELDS
 
     def moved(self, entry, module, new, existing):
         return model_entry(self.name, joined(entry["surface"], new, existing))
@@ -342,7 +343,7 @@ class TlaKind:
         return differences(entry["surface"], tla_surface(path), ("symmetry", "unfired")), [], False
 
     def valid(self, entry):
-        return True
+        return entry.keys() <= ENTRY_FIELDS
 
     def moved(self, entry, module, new, existing):
         return model_entry(self.name, joined(entry["surface"], new, existing))
@@ -411,20 +412,20 @@ class KaniKind:
 
     def entry(self, path):
         surface = kani_surface(path)
-        entry = model_entry(self.name, surface)
         # A harness that no longer compiles is recorded from its text alone; compare asks Kani again.
         try:
             problems, names, copies = compiled_problems(path, surface)
         except ValueError as error:
-            return entry, f"  not checked against Kani: {error}"
+            return model_entry(self.name, surface, unchecked=True), f"  not checked against Kani: {error}"
         if problems:
             raise ValueError(f"{path}: " + "; ".join(problem.strip().removeprefix("FAIL ") for problem in problems))
         if names == [] and any(name.startswith("harness ") for name in surface):
             # Kani builds no target that compiles the file's harnesses, so compare asks Kani again, as without Kani.
-            return entry, f"  not checked against Kani: Kani compiles none of this file's harnesses in {cargo_package(path)}"
-        if names is not None:
-            entry["compiled"], entry["copies"] = names, copies
-        return entry, None
+            note = f"  not checked against Kani: Kani compiles none of this file's harnesses in {cargo_package(path)}"
+            return model_entry(self.name, surface, unchecked=True), note
+        if names is None:
+            return model_entry(self.name, surface), None
+        return model_entry(self.name, surface, compiled=names, copies=copies), None
 
     def changes(self, entry, path, *, require_checked=False):
         recorded = entry["surface"]
@@ -454,7 +455,10 @@ class KaniKind:
                 # The text summary has always counted this error, even when the surface comparison found no changes.
                 return [*lines, f"  FAIL {error}"], [], not lines
             return lines, [unchecked, f"  {error}"], False
-        if names is None or "compiled" in entry and not entry.get("partial"):
+        if names is None:
+            notes = [unchecked] if entry.get("unchecked") or entry.get("partial") else []
+            return lines + problems, notes, False
+        if "compiled" in entry and not entry.get("partial"):
             return lines + problems, [], False
         # Name each recorded harness that Kani does not compile now; a harness behind a feature that is not a
         # default never compiles, so this cannot count as a change.
@@ -463,14 +467,26 @@ class KaniKind:
         return lines + problems, [unchecked, *(f"  not compiled now {item}" for item in missing)], False
 
     def valid(self, entry):
-        compiled, copies = entry.get("compiled", []), entry.get("copies", {})
-        return (isinstance(compiled, list) and all(isinstance(name, str) for name in compiled)
-                and isinstance(copies, dict) and all(isinstance(names, list) for names in copies.values())
-                and all(isinstance(name, str) for names in copies.values() for name in names)
-                # Each copy that copies names is one item in compiled.
-                and ("copies" not in entry or "compiled" in entry
-                     and sorted(item for item, names in copies.items() for _ in names) == sorted(compiled))
-                and isinstance(entry.get("partial", False), bool))
+        if entry.keys() - ENTRY_FIELDS - {"compiled", "copies", "partial", "unchecked"}:
+            return False
+        if "unchecked" in entry and (entry["unchecked"] is not True or "compiled" in entry):
+            return False
+        if "compiled" not in entry:
+            return "copies" not in entry and "partial" not in entry
+        if "partial" in entry and (entry["partial"] is not True or "copies" in entry):
+            return False
+        compiled = entry["compiled"]
+        if not isinstance(compiled, list) or any(
+            not isinstance(item, str) or not item.startswith("harness ") or item not in entry["surface"] for item in compiled
+        ):
+            return False
+        if "copies" not in entry:
+            return True
+        copies = entry["copies"]
+        return (isinstance(copies, dict)
+                and all(isinstance(names, list) and names and all(isinstance(name, str) for name in names)
+                        for names in copies.values())
+                and sorted(item for item, names in copies.items() for _ in names) == sorted(compiled))
 
     def moved(self, entry, module, new, existing):
         surface, compiled = entry["surface"], entry.get("compiled")
@@ -495,20 +511,24 @@ class KaniKind:
                 raise ValueError(f"{new} already records {', '.join(sorted(overlap))}")
             surface = dict(merged)
         partial = compiled is None or entry.get("partial", False)
+        unchecked = entry.get("unchecked", False)
         if existing is not None:
             # The merged list keeps the harnesses of each entry checked against Kani at record, and is partial when
             # either entry was not checked.
             other = existing.get("compiled") if existing["kind"] == self.name else None
             partial = partial or other is None or existing.get("partial", False)
+            unchecked = unchecked or existing.get("unchecked", False)
             compiled = None if compiled is None and other is None else [*(other or []), *(compiled or [])]
         # Kani names each copy by the module path that loads the file, which a move changes, so the moved entry drops
         # those names and counts the copies of each harness until the file is recorded again.
-        result = model_entry(self.name, surface)
+        evidence = {}
         if compiled is not None:
-            result["compiled"] = sorted(compiled)
+            evidence["compiled"] = sorted(compiled)
             if partial:
-                result["partial"] = True
-        return result
+                evidence["partial"] = True
+        elif unchecked:
+            evidence["unchecked"] = True
+        return model_entry(self.name, surface, **evidence)
 
 
 def model_kinds():
@@ -516,12 +536,21 @@ def model_kinds():
     return {kind.name: kind for kind in (LeanKind(), TlaKind(), KaniKind())}
 
 
-def digest(surface):
-    return hashlib.sha256(json.dumps(surface, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+def entry_digest(entry):
+    """Digest the versioned comparison inputs, independent of the target's path and the order of Kani's inventories."""
+    identity = {field: value for field, value in entry.items() if field != "digest"}
+    if "compiled" in identity:
+        identity["compiled"] = sorted(identity["compiled"])
+    if "copies" in identity:
+        identity["copies"] = {item: sorted(names) for item, names in identity["copies"].items()}
+    encoded = json.dumps({"format": FORMAT, "entry": identity}, sort_keys=True, separators=(",", ":"),
+                         ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def model_entry(kind, surface):
-    return {"kind": kind, "digest": digest(surface), "surface": surface}
+def model_entry(kind, surface, **evidence):
+    entry = {"kind": kind, "surface": surface, **evidence}
+    return {**entry, "digest": entry_digest(entry)}
 
 
 def joined(surface, new, existing):
@@ -537,11 +566,13 @@ def read_record(path, kinds):
     record = json.loads(path.read_text(encoding="utf-8"))
     models = record.get("models") if isinstance(record, dict) else None
     if not isinstance(models, dict) or record.get("format") != FORMAT:
-        raise ValueError(f"{path}: unsupported record format; run record with a new record file")
+        raise ValueError(f"{path}: unsupported record format; run record with a new record file from trusted pre-edit inputs")
     for model, entry in models.items():
-        if (not isinstance(entry, dict) or entry.get("kind") not in kinds or not isinstance(entry.get("surface"), dict)
-                or not kinds[entry["kind"]].valid(entry)):
+        if (not isinstance(entry, dict) or not isinstance(entry.get("kind"), str) or entry["kind"] not in kinds
+                or not isinstance(entry.get("surface"), dict) or not kinds[entry["kind"]].valid(entry)):
             raise ValueError(f"{path}: malformed entry for {model}")
+        if entry.get("digest") != entry_digest(entry):
+            raise ValueError(f"{path}: digest mismatch for {model}; restore the saved entry")
     return models
 
 

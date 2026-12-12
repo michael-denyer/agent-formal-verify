@@ -51,7 +51,8 @@ For any existing target, use the digest from the pre-edit baseline. If a
 specification correction or move was accepted under the skill's baseline
 procedure, use the new digest recorded for that decision. The helper compares
 the exact target entry in the record. A missing entry, digest mismatch, changed
-surface or `NOT CHECKED` comparison leaves the target incomplete.
+surface or `NOT CHECKED` comparison leaves the target incomplete. See the
+[baseline helper reference](helpers.md) for updating a pre-format-5 record.
 
 Pass `--fix` once per fix in the target row, or `--no-fixes` if the row lists
 none. Each fix must resolve in the target repository's history and have a

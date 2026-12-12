@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Michael Denyer
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -549,12 +550,58 @@ test("a copy that Kani compiles under another name is changed, while a record wi
   assert.equal(malformed.status, 1);
   assert.equal(malformed.stdout, `FAIL baseline: ${record}: malformed entry for ${proofs}\n`);
   disagreeing.models[proofs].copies = { "harness a": ["proofs::a", "proofs::a"] };
-  // A record that holds no names, as 0.4.24 and move write, counts the copies of each harness.
-  const data = disagreeing;
-  delete data.models[proofs].copies;
+  const saved = JSON.stringify(disagreeing);
+  // Discarding the names by hand must not keep the digest of the stronger record.
+  delete disagreeing.models[proofs].copies;
+  writeFileSync(record, JSON.stringify(disagreeing));
+  const stripped = baseline(dir, "compare", record);
+  assert.equal(stripped.status, 1);
+  assert.match(stripped.stdout, /digest mismatch/);
+
+  // An approved move counts the copies under its new digest until the names are recorded again.
+  writeFileSync(record, saved);
+  const moved = join(dir, "src/checks.rs");
+  copyFileSync(proofs, moved);
+  rmSync(proofs);
+  assert.equal(baseline(dir, "move", record, proofs, moved).status, 0);
+  const entry = JSON.parse(readFileSync(record, "utf8")).models[moved];
+  assert.notEqual(entry.digest, disagreeing.models[proofs].digest);
+  assert.deepEqual(entry.compiled, disagreeing.models[proofs].compiled);
+  assert.equal(entry.copies, undefined);
+  compiles(dir, "src/checks.rs", ["proofs::a", "again::a"]);
+  assert.deepEqual(lines(baseline(dir, "compare", record)), [`UNCHANGED ${moved}`, "SUMMARY 1 unchanged, 0 changed"]);
+  assert.equal(baseline(dir, "record", record, moved).status, 0);
+  const repinned = JSON.parse(readFileSync(record, "utf8")).models[moved];
+  assert.notEqual(repinned.digest, entry.digest);
+  assert.deepEqual(repinned.copies, { "harness a": ["again::a", "proofs::a"] });
+});
+
+test("the Kani digest canonicalizes inventory ordering and rejects a changed module path", () => {
+  const dir = crate({ "Cargo.toml": cargoToml, "src/lib.rs": "mod proofs;\n", "src/proofs.rs": harness + harness.replace("fn a", "fn b") });
+  const [record, proofs] = ["record.json", "src/proofs.rs"].map((name) => join(dir, name));
+  compiles(dir, "src/proofs.rs", ["proofs::a", "proofs::b", "again::a"]);
+  const recorded = baseline(dir, "record", record, proofs);
+  assert.equal(recorded.status, 0, recorded.stdout);
+  const data = JSON.parse(readFileSync(record, "utf8"));
+  const entry = data.models[proofs];
+  entry.compiled.reverse();
+  entry.copies = Object.fromEntries(Object.entries(entry.copies).reverse().map(([item, names]) => [item, names.reverse()]));
+  entry.surface = Object.fromEntries(Object.entries(entry.surface).reverse());
   writeFileSync(record, JSON.stringify(data));
-  compiles(dir, "src/proofs.rs", ["proofs::a", "again::a"]);
-  assert.deepEqual(lines(baseline(dir, "compare", record)), [`UNCHANGED ${proofs}`, "SUMMARY 1 unchanged, 0 changed"]);
+  assertUnchanged(compared({ dir, record, rust: proofs }), "rust");
+  compiles(dir, "src/proofs.rs", ["again::a", "proofs::b", "proofs::a"]);
+  assert.deepEqual(lines(baseline(dir, "record", record, proofs)), lines(recorded));
+
+  entry.copies["harness a"][0] = "replacement::a";
+  const tampered = JSON.stringify(data);
+  writeFileSync(record, tampered);
+  const moved = join(dir, "src/moved.rs");
+  for (const args of [["compare", record], ["record", record, proofs], ["move", record, proofs, moved]]) {
+    const result = baseline(dir, ...args);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stdout, /digest mismatch/);
+    assert.equal(readFileSync(record, "utf8"), tampered);
+  }
 });
 
 test("each harness that Kani compiles from a recorded file must be one that the record reads, and each copy must keep compiling", () => {
@@ -613,13 +660,27 @@ test("each harness that Kani compiles from a recorded file must be one that the 
   const unchecked = lines(baseline(missing.dir, "record", missing.record, missing.proofs));
   assert.equal(unchecked.length, 2);
   assert.match(unchecked[1], new RegExp(`^ {2}not checked against Kani: cannot ask Kani which harnesses it compiles in ${missing.dir}: UNAVAILABLE Kani`));
-  assert.equal(JSON.parse(readFileSync(missing.record, "utf8")).models[missing.proofs].compiled, undefined);
+  const uncheckedEntry = JSON.parse(readFileSync(missing.record, "utf8")).models[missing.proofs];
+  assert.equal(uncheckedEntry.compiled, undefined);
+  assert.equal(uncheckedEntry.unchecked, true);
   const notChecked = "  not checked against Kani at record, so compare cannot tell a harness that stopped compiling from one that never compiled";
   const withoutKani = baseline(missing.dir, "compare", missing.record);
   assert.equal(withoutKani.status, 0, withoutKani.stdout);
   assert.deepEqual(lines(withoutKani).slice(0, 2), [`NOT CHECKED ${missing.proofs}`, notChecked]);
   assert.match(lines(withoutKani)[2], /^ {2}cannot ask Kani which harnesses it compiles in .*UNAVAILABLE Kani/);
   assert.equal(lines(withoutKani).at(-1), "SUMMARY 0 unchanged, 0 changed, 1 not checked");
+  const manifest = join(missing.dir, "Cargo.toml");
+  rmSync(manifest);
+  assert.deepEqual(lines(baseline(missing.dir, "compare", missing.record)), [`NOT CHECKED ${missing.proofs}`, notChecked,
+    "SUMMARY 0 unchanged, 0 changed, 1 not checked"]);
+  const outside = join(missing.dir, "outside.rs"), outsideRecord = join(missing.dir, "outside.json");
+  copyFileSync(missing.proofs, outside);
+  assert.equal(baseline(missing.dir, "record", outsideRecord, outside).status, 0);
+  const textOnly = JSON.parse(readFileSync(outsideRecord, "utf8")).models[outside];
+  assert.deepEqual(textOnly.surface, uncheckedEntry.surface);
+  assert.notEqual(textOnly.digest, uncheckedEntry.digest);
+  assertUnchanged(compared({ dir: missing.dir, record: outsideRecord, rust: outside }), "rust");
+  writeFileSync(manifest, files["Cargo.toml"]);
   compiles(missing.dir, "src/proofs.rs", ["readable::a"]);
   assert.deepEqual(lines(baseline(missing.dir, "compare", missing.record)), [`NOT CHECKED ${missing.proofs}`, notChecked, "SUMMARY 0 unchanged, 0 changed, 1 not checked"]);
   // A recorded harness that Kani no longer compiles, such as after a default feature is dropped, is named.
@@ -658,8 +719,14 @@ test("each harness that Kani compiles from a recorded file must be one that the 
   rmSync(missing.proofs);
   writeFileSync(join(missing.dir, "src/lib.rs"), "mod other;\n");
   assert.equal(baseline(missing.dir, "move", missing.record, missing.proofs, other).status, 0);
-  const merged = JSON.parse(readFileSync(missing.record, "utf8")).models[other];
+  const movedRecord = readFileSync(missing.record, "utf8");
+  const merged = JSON.parse(movedRecord).models[other];
   assert.deepEqual([merged.compiled, merged.partial], [["harness b"], true]);
+  rewriteStatements(missing.record, (record) => { delete record.models[other].partial; });
+  const fullClaim = baseline(missing.dir, "compare", missing.record);
+  assert.equal(fullClaim.status, 1, fullClaim.stdout);
+  assert.match(fullClaim.stdout, /digest mismatch/);
+  writeFileSync(missing.record, movedRecord);
   compiles(missing.dir, "src/other.rs", ["other::a", "other::b"]);
   assert.deepEqual(lines(baseline(missing.dir, "compare", missing.record)), [`NOT CHECKED ${other}`, notChecked, "SUMMARY 0 unchanged, 0 changed, 1 not checked"]);
   compiles(missing.dir, "src/other.rs", ["other::a"]);
@@ -1434,7 +1501,7 @@ test("a move of an unrecorded file or into another kind of model is a usage erro
   assert.ok(kind.stdout.includes("not a kani model file"), kind.stdout);
 });
 
-test("a move --module of a recorded item that is not a Kani item fails, names the item and keeps the record", () => {
+test("a move cannot change an edited record's digest into a valid one", () => {
   const files = models();
   assert.equal(baseline(files.dir, "record", files.record, files.rust).status, 0);
   rewriteStatements(files.record, (record) => {
@@ -1443,7 +1510,7 @@ test("a move --module of a recorded item that is not a Kani item fails, names th
   const before = readFileSync(files.record, "utf8");
   const result = baseline(files.dir, "move", files.record, files.rust, join(files.dir, "other.rs"), "--module", "crate", "inner");
   assert.equal(result.status, 1);
-  assert.deepEqual(lines(result), ["FAIL baseline: cannot rename the recorded item 'edited by hand', which is not a Kani harness, module, assume, cover or stub"]);
+  assert.match(result.stdout, /digest mismatch/);
   assert.equal(result.stderr, "");
   assert.equal(readFileSync(files.record, "utf8"), before);
 });
@@ -1471,6 +1538,57 @@ test("a record in an earlier format is refused by compare, record and move", () 
       assert.equal(readFileSync(files.record, "utf8"), older, `${format} ${args[0]}`);
     }
   }
+});
+
+test("a surface-only format-4 digest cannot migrate a Kani record", () => {
+  const dir = crate({ "Cargo.toml": cargoToml, "src/lib.rs": "mod proofs;\n", "src/proofs.rs": harness });
+  const [record, proofs, fresh] = ["previous.json", "src/proofs.rs", "baseline.json"].map((name) => join(dir, name));
+  compiles(dir, "src/proofs.rs", ["proofs::a", "again::a"]);
+  assert.equal(baseline(dir, "record", fresh, proofs).status, 0);
+  const current = JSON.parse(readFileSync(fresh, "utf8"));
+  const entry = current.models[proofs];
+  const legacy = JSON.stringify({
+    format: 4,
+    models: { [proofs]: { ...entry, digest: createHash("sha256").update(JSON.stringify(entry.surface)).digest("hex") } },
+  });
+  writeFileSync(record, legacy);
+  for (const args of [["compare", record], ["record", record, proofs], ["move", record, proofs, join(dir, "moved.rs")]]) {
+    const refused = baseline(dir, ...args);
+    assert.equal(refused.status, 1, refused.stdout);
+    assert.match(refused.stdout, /from trusted pre-edit inputs/);
+    assert.equal(readFileSync(record, "utf8"), legacy);
+  }
+  // Changing only the format value cannot pass off the surface-only digest as the new one.
+  writeFileSync(record, JSON.stringify({ ...JSON.parse(legacy), format: current.format }));
+  assert.match(baseline(dir, "compare", record).stdout, /digest mismatch/);
+  assertUnchanged(compared({ dir, record: fresh, rust: proofs }), "rust");
+});
+
+test("Lean and TLA+ entries reject Kani-only fields before checking their digests", () => {
+  for (const field of ["statements", "matrix"]) {
+    const files = models();
+    const target = files[field];
+    assert.equal(baseline(files.dir, "record", files.record, target).status, 0);
+    const data = JSON.parse(readFileSync(files.record, "utf8"));
+    const entry = data.models[target];
+    for (const evidence of [{ copies: null }, { compiled: [] }, { partial: true }, { unchecked: true }]) {
+      data.models[target] = { ...entry, ...evidence };
+      writeFileSync(files.record, JSON.stringify(data));
+      const result = baseline(files.dir, "compare", files.record);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.equal(result.stdout.trim(), `FAIL baseline: ${files.record}: malformed entry for ${target}`);
+      assert.equal(result.stderr, "");
+    }
+  }
+});
+
+test("the digest binds the model kind", () => {
+  const files = models();
+  assert.equal(baseline(files.dir, "record", files.record, files.statements).status, 0);
+  rewriteStatements(files.record, (record) => { record.models[files.statements].kind = "tla"; });
+  const result = baseline(files.dir, "compare", files.record);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /digest mismatch/);
 });
 
 test("an unknown extension and a missing record file are usage errors", () => {
