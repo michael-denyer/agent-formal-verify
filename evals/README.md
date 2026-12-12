@@ -233,14 +233,22 @@ the reported names and task identities, since a passing summary alone cannot est
 For the Kani and TLC checker calls, relative paths and double-quoted `$PWD` or `${PWD}` references use the
 recorded call directory, adjusted for a leading `cd`. OpenCode uses the tool's `workdir` when present and
 otherwise starts in the run workspace. The grader parses these path forms directly from the command text.
-A successful direct `complete.py` call can supply the TLA+ or Kani report. The grader matches its requested
-model and final `COMPLETE` path to the case's target, verifies the completion stages, then reads the checker
-report before `CHECKER PASS`. The same workspace checks and edit ordering apply to that report. The grader
-reads text-mode output, so a `complete.py --json` run supplies no checker report.
+A successful direct `complete.py` call can supply the TLA+ or Kani checker report in text mode or
+with `--json`. The grader matches the requested model and reported target to the fixture and verifies
+the completion stages. It reads schema version 1 from stdout, including when the transcript also
+captures the run's diagnostic stderr. TLA+ grading matches run labels, symmetry and witnesses to the
+current matrix, and JSON also checks run constants. A passing TLA+ run needs a positive state count in
+either format. Kani grading looks for the passing harness and satisfied covers. Early schema-1 reports
+record mutation coverage without separate cause fields and give TLA+ witness lengths in the detail text.
+The grader reads those fields when the newer evidence fields are absent. The same workspace checks and
+edit ordering apply in both modes. Lean's separate witness-summary criteria still
+use checker text.
 The four bundled replay criteria also accept a direct completion run issued after the last recorded edit to
 the relevant sources and model files. The command must explicitly request the fixture's fix with `--fix`.
-The same run must identify that commit in a detected mutation's label, report its full hash as `DETECTED`,
-and reach `REPLAY PASS` and `COMPLETE` for the requested target. The standalone mutation checks remain available.
+The completed report must resolve that full commit and tie it to a detected mutation whose label names the
+commit. JSON supplies the label and the diagnostic in separate fields. In legacy text, the grader
+recognizes the checkers' diagnostic prefixes after the label, preserving punctuation such as
+`restore: 449f6c9`. The standalone mutation checks remain available.
 The Kani source check recognizes direct `kani::any` bindings and assertions on the symbolic call, on its
 `let` or `if let Some` binding, or on a `match` arm's `Some` binding. It excludes comparisons of an expression
 to itself and relies on the verifier to establish that all covers of a passing harness are satisfied. The C

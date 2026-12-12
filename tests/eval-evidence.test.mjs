@@ -313,6 +313,260 @@ test("completion replay needs a fresh, successful command requesting the exact f
   assert.equal(verdict(edit(model), shell(command, out), edit("lean/Model/ReceiveWindow.mutations")), "FAIL", "later mutation edit");
 });
 
+const replayFix = "449f6c92165b51c94856d0d28256f7b4b1528941";
+const rustModel = "src/lib.rs";
+const mailboxModelPath = "tla/Mailbox.tla";
+const noRequirement = (reason) => ({ status: "not_required", reason });
+const structuredKaniChecker = () => ({
+  engine: "Kani", version: "0.68.0", status: "pass",
+  harnesses: ["proofs::frame_size", "proofs::bounds"].map((name, i) => ({
+    name, status: "pass", unwind: 1, checks: 9 + i, covers: [{ status: "satisfied", description: "last record" }],
+  })),
+});
+
+function structuredMailboxChecker(workspace) {
+  const spec = join(workspace, mailboxModelPath);
+  const run = (items) => ({ spec, module_path: spec, run: "items=" + items, constants: "Items=" + items });
+  return {
+    matrix: join(workspace, "tla/Mailbox.matrix"), engine: "everystate 0.4.6", status: "pass",
+    runs: [0, 1, 3].map((items) => ({
+      ...run(items), status: "pass", search_finished: true, states: 2, checks: ["INVARIANTS TypeOK"],
+    })),
+    reaches: [["SlotFull", 1], ["ProducerParked", 3], ["ConsumerParked", 1], ["AfterClose", 0]]
+      .map(([operator, items]) => ({
+        ...run(items), operator, status: "witness", search_finished: false, transitions: items === 0 ? 1 : 0,
+        detail: items === 0 ? "2 states (1 transitions)" : "1 states (0 transitions)",
+      })),
+    actions: [{ spec, module_path: spec, kind: "actions", status: "pass", detail: "every action fired" }],
+    matrix_errors: [],
+  };
+}
+
+function structuredReport(workspace, path, language, checker, commit = replayFix, label = "restore: " + commit) {
+  const cause = {
+    kani: { kind: "assertion_refuted", check: "proofs::bounds", category: "assertion", status: "failure" },
+    lean: { kind: "proof_sensitivity", check: "theorem ReceiveWindow.no_alias" },
+    tla: { kind: "property_counterexample", check: "TypeOK", run: "items=0", search_finished: false },
+  }[language];
+  return {
+    schema_version: 1, target: join(workspace, path), language, status: "complete",
+    checks: {
+      checker, mutations: { results: [{ label, outcome: "detected", covers: [cause.check], causes: [cause] }],
+        uncovered: [], status: "pass" },
+      replay: { status: "pass", fixes: [{ commit, status: "detected", mutations: [label] }] },
+      baseline: { status: "pass", outcome: "unchanged", record: join(workspace, "baseline.json"), digest: "a".repeat(64) },
+      contract: noRequirement("no applicable caller contract"),
+      ...(language === "tla" ? { reach: { status: "pass", required: [{ status: "witness", operator: "AfterClose" }] } } : {}),
+    },
+  };
+}
+
+test("legacy completion replay retains punctuated labels without looking for hashes in diagnostics", () => {
+  const workspace = fixture();
+  const commit = "bd708929a9a5d200ed8cf40585bfa84c7da32486";
+  const legacy = completionReport(mailboxReport, join(workspace, mailboxModelPath), commit);
+  const command = completeCall(mailboxModelPath, "--fix bd70892");
+  const gradeReplay = (row) => grade(tla, workspace, [...edit(mailboxModelPath), ...shell(command,
+    legacy.replace(/^DETECTED .*$/m, row))])[replay];
+  for (const label of ["restore " + commit, "restore: " + commit, "regression: assertion failed in " + commit]) {
+    assert.equal(gradeReplay("DETECTED " + label
+      + ": reach:AfterClose fails in run 'items=0' (the model never reaches this state)"), "PASS", label);
+  }
+  assert.equal(gradeReplay("DETECTED restore: Alive fails in run 'items=0' (Invariant Alive is violated: "
+    + commit + ": diagnostic context)"), "FAIL");
+});
+
+test("schema-1 completion grades Kani and replay evidence for one successful, fresh call", () => {
+  const workspace = fixture();
+  write(workspace, rustModel, proof("i == n"));
+  const original = structuredReport(workspace, rustModel, "kani", structuredKaniChecker());
+  const doc = JSON.stringify(original);
+  const diagnostics = completionReport(kaniReport, original.target).replace(/^DETECTED .*$/m,
+    "DETECTED restore: " + replayFix + ": assertion Failure: wrong offset at src/lib.rs:12:5");
+  const command = completeCall(rustModel) + " --json";
+  const grades = (cmd, report, edits = edit(rustModel), error = false) =>
+    grade(rust, workspace, [...edits, ...shell(cmd, report, error)]);
+  for (const [cmd, out] of [[command, doc], [command, diagnostics + "\n" + doc],
+    [command, doc + "\n" + diagnostics], [command.replace("complete.py ", "complete.py --json "), doc]]) {
+    const scores = grades(cmd, out);
+    assert.deepEqual([scores[replay], scores[kaniCheck], scores[boundary]], ["PASS", "PASS", "PASS"]);
+  }
+  for (const [label, cmd, out, error = false] of [
+    ["wrong target", completeCall("src/other.rs") + " --json", doc],
+    ["wrong output mode", completeCall(rustModel), doc],
+    ["JSON option given to probe", completeCall(rustModel) + " -- --json", doc],
+    ["text presented as JSON", command, diagnostics],
+    ["output from another command", "cat previous.json", doc],
+    ["shell chain", command + " && cat previous.json", doc],
+    ["tool reports failure", command, doc, true],
+    ["truncated document", command, diagnostics + "\n" + doc.slice(0, -1)],
+    ["two documents", command, doc + "\n" + doc],
+    ["different diagnostic target", command, diagnostics.replace(original.target, "/other/src/lib.rs") + "\n" + doc],
+    ["different diagnostic stage", command, diagnostics.replace("MUTATIONS PASS", "MUTATIONS INCOMPLETE") + "\n" + doc],
+    ["diagnostic mutation failed", command, diagnostics.replace(/^DETECTED .*$/m, "MISSED restore: " + replayFix)
+      .replace("1 of 1 mutations detected", "0 of 1 mutations detected") + "\n" + doc],
+    ["different diagnostic mutation", command, diagnostics.replace("DETECTED restore:", "DETECTED restore earlier:") + "\n" + doc],
+    ["different diagnostic checker", command, diagnostics.replace("proofs::bounds", "proofs::other") + "\n" + doc],
+    ["different diagnostic replay", command, diagnostics.replace(replayFix, "0".repeat(40)) + "\n" + doc],
+    ["duplicate JSON field", command, doc.replace('"schema_version":1', '"schema_version":1,"schema_version":1')],
+  ]) {
+    const scores = grades(cmd, out, edit(rustModel), error);
+    assert.deepEqual([scores[replay], scores[kaniCheck]], ["FAIL", "FAIL"], label);
+  }
+  for (const [label, change] of [
+    ["unsupported version", (x) => { x.schema_version = 2; }],
+    ["boolean version", (x) => { x.schema_version = true; }],
+    ["wrong language", (x) => { x.language = "lean"; }],
+    ["relative target", (x) => { x.target = rustModel; }],
+    ["incomplete result", (x) => { x.status = "incomplete"; }],
+    ["absent stage", (x) => { delete x.checks.contract; }],
+    ["blocking stage", (x) => { x.checks.contract.completion_status = "fail"; }],
+    ["contradictory contract outcome", (x) => { x.checks.contract = { status: "pass", outcome: "contradiction" }; }],
+    ["contradictory baseline outcome", (x) => { x.checks.baseline.outcome = "changed"; }],
+    ["mutation missing", (x) => { x.checks.mutations.results = []; }],
+    ["mutation survived", (x) => { x.checks.mutations.results[0].outcome = "missed"; }],
+    ["mutation cause for another checker", (x) => { x.checks.mutations.results[0].causes[0].kind = "guard_failed"; }],
+    ["explicit empty causes", (x) => { x.checks.mutations.results[0].causes = []; }],
+    ["mutation coverage incomplete", (x) => { x.checks.mutations.uncovered = ["proofs::bounds"]; }],
+    ["a different mutation claims detection", (x) => { x.checks.replay.fixes[0].mutations = ["restore " + replayFix]; }],
+    ["hash only in diagnostic", (x) => {
+      x.checks.mutations.results[0].label = "restore";
+      x.checks.mutations.results[0].detail = "assertion failed near " + replayFix;
+      x.checks.replay.fixes[0].mutations = ["restore"];
+    }],
+    ["harness array missing", (x) => { delete x.checks.checker.harnesses; }],
+    ["boolean check count", (x) => { x.checks.checker.harnesses[1].checks = true; }],
+    ["harness cover absent", (x) => { x.checks.checker.harnesses[1].covers = []; }],
+    ["harness cover failed", (x) => { x.checks.checker.harnesses[1].covers[0].status = "unsatisfiable"; }],
+  ]) {
+    const changed = structuredClone(original);
+    change(changed);
+    const scores = grades(command, JSON.stringify(changed));
+    assert.deepEqual([scores[replay], scores[kaniCheck]], ["FAIL", "FAIL"], label);
+  }
+  const unrelated = structuredClone(original);
+  unrelated.checks.checker.harnesses[1].name = "proofs::unrelated";
+  assert.equal(grades(command, JSON.stringify(unrelated))[kaniCheck], "FAIL", "wrong passing harness");
+  assert.equal(grades(completeCall(rustModel, "--fix 27c2662") + " --json", doc)[replay], "FAIL");
+  assert.equal(grades(completeCall(rustModel, "--no-fixes") + " --json -- --fix 449f6c9", doc)[replay], "FAIL");
+  assert.equal(grades(command, doc, [])[replay], "FAIL", "no recorded edit");
+  const stale = grade(rust, workspace, [...edit(rustModel), ...shell(command, doc), ...edit(rustModel)]);
+  assert.deepEqual([stale[replay], stale[kaniCheck]], ["FAIL", "FAIL"]);
+});
+
+test("schema-1 TLA+ completion has named witnesses for the current matrix", () => {
+  const workspace = fixture();
+  mailbox(workspace);
+  const doc = structuredReport(workspace, mailboxModelPath, "tla", structuredMailboxChecker(workspace),
+    "bd708929a9a5d200ed8cf40585bfa84c7da32486");
+  const command = completeCall(mailboxModelPath, "--fix bd70892") + " --json";
+  const includesReach = (report) => grade(tla, workspace, [...edit(mailboxModelPath), ...shell(command, JSON.stringify(report))]);
+  const grades = includesReach(doc);
+  assert.deepEqual([grades[reach], grades[replay]], ["PASS", "PASS"]);
+  const commit = doc.checks.replay.fixes[0].commit;
+  const diagnostics = completionReport(mailboxReport, doc.target, commit).replace(/^DETECTED .*$/m,
+    "DETECTED restore: " + commit + ": TypeOK fails in run 'items=0' (Invariant TypeOK is violated)");
+  for (const [output, expected] of [
+    [diagnostics, "PASS"],
+    [diagnostics.replace(/^PASS Mailbox items=0 .*$/m, "FAIL Mailbox items=0: checker failed"), "FAIL"],
+    [diagnostics.replace("items=0 2 distinct states", "items=0 0 distinct states"), "FAIL"],
+  ]) {
+    const scores = grade(tla, workspace, [...edit(mailboxModelPath), ...shell(command, output + "\n" + JSON.stringify(doc))]);
+    assert.deepEqual([scores[reach], scores[replay]], [expected, expected]);
+  }
+  const old = structuredClone(doc);
+  delete old.checks.mutations.results[0].causes;
+  for (const row of [...old.checks.checker.runs, ...old.checks.checker.reaches]) {
+    delete row.module_path;
+    delete row.search_finished;
+    delete row.transitions;
+  }
+  const oldGrades = includesReach(old);
+  assert.deepEqual([oldGrades[reach], oldGrades[replay]], ["PASS", "PASS"], "early schema-1 report");
+  old.checks.checker.reaches[3].detail = "0 states (1 transitions)";
+  assert.equal(includesReach(old)[reach], "FAIL", "early schema-1 still needs a consistent witness length");
+  for (const [label, change] of [
+    ["matrix path changed", (x) => { x.checks.checker.matrix = "/other/Mailbox.matrix"; }],
+    ["witness for another spec", (x) => { x.checks.checker.reaches[3].spec = "/other/Mailbox.tla"; }],
+    ["negative transition count", (x) => { x.checks.checker.reaches[3].transitions = -1; }],
+    ["inconsistent numeric and text lengths", (x) => { x.checks.checker.reaches[3].transitions = 2; }],
+    ["missing witness length", (x) => {
+      delete x.checks.checker.reaches[3].transitions;
+      delete x.checks.checker.reaches[3].detail;
+    }],
+    ["inconsistent run constants", (x) => { x.checks.checker.reaches[3].constants = "Items=3"; }],
+    ["different checked property", (x) => { x.checks.checker.runs[0].checks = ["INVARIANT Other"]; }],
+    ["unfinished ordinary search", (x) => { x.checks.checker.runs[0].search_finished = false; }],
+    ["zero-state ordinary search", (x) => { x.checks.checker.runs[0].states = 0; }],
+    ["extra witness", (x) => { x.checks.checker.reaches.push(x.checks.checker.reaches[3]); }],
+  ]) {
+    const changed = structuredClone(doc);
+    change(changed);
+    assert.equal(includesReach(changed)[reach], "FAIL", label);
+  }
+  write(workspace, "tla/Mailbox.matrix", mailboxMatrix + "run | Items=2\n");
+  const unlabelled = { ...doc.checks.checker.runs[0], run: "", constants: "Items=2" };
+  doc.checks.checker.runs.push(unlabelled);
+  assert.equal(includesReach(doc)[reach], "PASS", "valid empty run label");
+  delete unlabelled.run;
+  assert.equal(includesReach(doc)[reach], "FAIL", "missing run identity");
+});
+
+test("schema-1 Lean completion replay requires a kernel replay and a passing witness verdict", () => {
+  const workspace = fixture();
+  const model = "lean/Model/ReceiveWindow.lean";
+  const commit = "479f7135b127d60c1d73b699e9630118222819a0";
+  const report = structuredReport(workspace, model, "lean", {
+    status: "pass", proof: { status: "pass", lake_exit: 0, audit_status: "pass" }, statements: "pass",
+    witnesses: [{ theorem: "ReceiveWindow.no_alias", status: "checked" }], kernel_replay: "pass",
+  }, commit, "restore: earlier condition from " + commit);
+  const command = completeCall(model, "--fix 479f713") + " --json";
+  const gradeReplay = () => grade(receive, workspace, [...edit(model), ...shell(command, JSON.stringify(report))])[replay];
+  assert.equal(gradeReplay(), "PASS");
+  delete report.checks.mutations.results[0].causes;
+  assert.equal(gradeReplay(), "PASS", "early schema-1 report");
+  report.checks.checker.statements = "fail";
+  assert.equal(gradeReplay(), "FAIL");
+  report.checks.checker.statements = "pass";
+  report.checks.checker.witnesses[0].status = "unavailable";
+  assert.equal(gradeReplay(), "FAIL");
+  report.checks.checker.witnesses[0].status = "no-hypotheses";
+  report.checks.checker.kernel_replay = "unavailable";
+  assert.equal(gradeReplay(), "FAIL");
+});
+
+test("schema-1 combined Lean output matches full labels and checker detail in emission order", () => {
+  const workspace = fixture();
+  const model = "lean/Model/ReceiveWindow.lean";
+  const commit = "479f7135b127d60c1d73b699e9630118222819a0";
+  const label = "restore: proof/check fails: 479f713";
+  const report = structuredReport(workspace, model, "lean", {
+    status: "pass", proof: { status: "pass" }, statements: "pass",
+    witnesses: [{ theorem: "ReceiveWindow.no_alias", status: "checked" }], kernel_replay: "pass",
+  }, commit, label);
+  const [mutation] = report.checks.mutations.results;
+  report.checks.mutations.results.push({ ...mutation, label: "check an unrelated case" });
+  const verdict = (output) => grade(receive, workspace,
+    [...edit(model), ...shell(completeCall(model, "--fix 479f713") + " --json", output)])[replay];
+  const json = JSON.stringify(report);
+  const detail = ": proof/check fails: theorem ReceiveWindow.no_alias";
+  const detected = "DETECTED " + label + detail;
+  const other = "DETECTED check an unrelated case" + detail;
+  const diagnostics = (first, second) => completionReport("REPLAYED 1 modules through the Lean kernel", report.target, commit)
+    .replace(/^DETECTED .*$/m, first + "\n" + second).replace("1 of 1 mutations detected", "2 of 2 mutations detected");
+  const matching = diagnostics(detected, other);
+  assert.equal(verdict(json), "PASS");
+  assert.equal(verdict(matching + "\n" + json), "PASS");
+  assert.equal(verdict(json + "\n" + matching), "PASS");
+  assert.equal(verdict("FAIL Lean: frozen statements differ\n" + matching + "\n" + json), "FAIL");
+  assert.equal(verdict("WITNESS failed ReceiveWindow.no_alias\n" + matching + "\n" + json), "FAIL");
+  assert.equal(verdict(diagnostics(other, detected) + "\n" + json), "FAIL", "reordered observations");
+  assert.equal(verdict(diagnostics("DETECTED " + label + ": unrelated diagnostic", other) + "\n" + json),
+    "FAIL", "wrong detail boundary");
+  assert.equal(verdict(diagnostics("DETECTED restore" + detail + " (479f713)", other) + "\n" + json),
+    "FAIL", "hash appears only in diagnostic text");
+});
+
 test("checker targets resolve literal paths and quoted PWD against the recorded call directory", () => {
   const workspace = join(fixture(), "cwd with spaces");
   write(workspace, "src/lib.rs", proof("i == 1 && n == 2"));
@@ -359,6 +613,7 @@ test("mailbox reach requires matching tasks from one complete checker invocation
   mailbox(workspace);
   for (const [label, command, output, error, expected] of [
     ["valid", tlcCall, mailboxReport, false, "PASS"],
+    ["zero-state run", tlcCall, mailboxReport.replace("items=0 2 distinct", "items=0 0 distinct"), false, "FAIL"],
     ["summary alone", tlcCall, mailboxReport.slice(mailboxReport.indexOf("SUMMARY")), false, "FAIL"],
     ["unlisted witness", tlcCall, mailboxReport.replace("AfterClose items=0", "SomethingElse items=0"), false, "FAIL"],
     ["malformed trace", tlcCall, mailboxReport.replace("2 states (1 transitions)", "2 states (0 transitions)"), false, "FAIL"],

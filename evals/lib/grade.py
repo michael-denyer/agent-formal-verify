@@ -192,7 +192,7 @@ def fresh_shell_calls(run, paths, *, require_edit=False):
             yield call
 
 
-def checker_arguments(call, pattern):
+def checker_arguments(call, pattern, *, leading_json=False):
     """Return the checker target and remaining literal arguments from a direct shell call."""
     if not (match := pattern.fullmatch(call.command)):
         return None
@@ -205,26 +205,35 @@ def checker_arguments(call, pattern):
     if not checker_path(match["script"], cwd):
         return None
     raw = match["args"].strip()
+    leading, rest = [], raw.split(maxsplit=1)
+    if leading_json and len(rest) == 2 and rest[0] == "--json":
+        leading, raw = ["--json"], rest[1]
     argument = CHECKER_TARGET.match(raw)
     path = checker_path(argument["path"], cwd) if argument else None
-    if path is None:
+    if path is None or path.startswith("-"):
         return None
     rest = raw[argument.end():]
     if "$" in rest or "\x60" in rest:
         return None
     try:
-        return posixpath.join(cwd or "", path), shlex.split(rest)
+        return posixpath.join(cwd or "", path), [*leading, *shlex.split(rest)]
     except ValueError:
         return None
 
 
 def completed_call(run, call, model):
-    if not (parsed := checker_arguments(call, COMPLETION_CALL)):
+    if not (parsed := checker_arguments(call, COMPLETION_CALL, leading_json=True)):
         return None
     requested, arguments = parsed
     if not arguments or transcript.relative(requested, *run.roots) != model:
         return None
-    report = evidence.completion_report(call.output, has_reach=model.endswith(".tla"))
+    language = evidence.COMPLETION_LANGUAGE.get(Path(model).suffix)
+    if language is None:
+        return None
+    if "--json" in completion_options(arguments):
+        report = evidence.structured_completion_report(call.output, language=language)
+    else:
+        report = evidence.completion_report(call.output, has_reach=language == "tla")
     return (report, arguments) if report and transcript.relative(report.target, *run.roots) == model else None
 
 
@@ -245,10 +254,14 @@ def checker_calls(run, script, edited, target, *, model, crate=False):
             yield call.output, arguments
 
 
+def completion_options(arguments):
+    """The caller probe's argument vector starts after the option terminator."""
+    return arguments[:arguments.index("--")] if "--" in arguments else arguments
+
+
 def requested_replay(arguments, commit):
     """Match an explicit --fix before any caller-probe arguments."""
-    if "--" in arguments:
-        arguments = arguments[:arguments.index("--")]
+    arguments = completion_options(arguments)
     if "--no-fixes" in arguments:
         return False
     for item, following in zip(arguments, (*arguments[1:], "")):
