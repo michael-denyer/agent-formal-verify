@@ -1,0 +1,5 @@
+Use case: plugin and repository icon.
+Asset type: a 1:1 square icon (1024 x 1024 px), opaque dark background.
+Style reference: formal-verify-header.png (exact midnight-navy ink canvas, electric-blue chamfered frame language, folded source-code document with cyan, slate-blue, and warm-amber code strokes, and glowing hollow cyan circled check mark).
+Composition: centered geometric emblem with ~10% outer safe margin so rounded-square and circular masks do not clip it. A sleek chamfered-corner dark-navy square tile outlined in electric blue frames a bold folded-corner source-code document containing four clean rounded-cap horizontal code strokes (cyan, cool blue-gray, warm amber, cool blue-gray), overlapped cleanly at its lower-right corner by a deep midnight-navy circular badge with a bold glowing cyan ring and crisp cyan check mark.
+Constraints: zero text, letters, numbers, micro-grids, or clutter; keep strokes bold and clean so the icon stays legible down to 24 x 24 px.

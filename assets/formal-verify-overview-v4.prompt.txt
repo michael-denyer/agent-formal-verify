@@ -1,22 +1,24 @@
-ImageGen edit references, in order, from the assets directory at commit 3ab2304a8d9a856da0afeea6381875563656914a:
-1. formal-verify-overview-v4.png (workflow and wording)
-2. formal-verify-header.png (style)
+Image edit references, in order:
+1. formal-verify-overview-v4.png (locked workflow layout and verbatim copy)
+2. formal-verify-header.png (exact art direction, palette, typography, card borders, icons, glow, and check circles)
 
-Restyle the first image, the README workflow diagram. The second image is the README header and provides the exact art direction. Deliver one opaque, wide landscape diagram with the same composition and aspect ratio as the first image (about 1.85:1). Treat all wording, the sequence, and all connections in the first image as locked. It must look like a second illustration from the same designer as the second image.
+Restyle and refine the README workflow overview diagram in 16:9 so it looks like a second illustration from the exact same designer as the header banner. Treat all wording, the sequence, and all connections as locked.
 
-Use the header’s almost-black midnight ink canvas with subtle pools of deep navy, a barely visible local grid and a sparse interrupted chamfered perimeter in muted steel/electric blue. Match the header's thin blue outlines and gently shaded navy panel interiors. Glowing cyan is reserved for a few active wires and circled checks. Remove the first image’s neon cyan rims, solid yellow blocks, bright dividers, brilliant perimeter and pervasive bloom. Use only small warm amber marks, as in the header’s highlighted node, line of code and braces. Match the header’s clean, wide white bold sans-serif title and open, regular-weight cool-white text. Do not use condensed, bevelled or heavy lettering for body text. Keep all type crisp at README widths. Echo the header’s folded source document with short coloured code strokes, hollow ring state nodes, white sigma and proof lines, and blue gear with amber braces. Give the other icons the same line weight and finish. Footer terminals should be subtle navy tiles with blue edges. Maintain clear horizontal reading order, and route fine blue/cyan arrows through open gutters.
+Match the header's deep midnight-navy ink canvas, subtle navy pools, faint local grid, sleek chamfered electric-blue outer border with generous clearance above the title, thin blue panel outlines, and translucent navy card interiors. Match the header's wide bold white geometric sans-serif title and clean, open regular-weight cool-white text. Unify all flow connectors in the same luminous cyan style (replacing chunky block arrows, white collector lines, and mismatched orange arrows), with one clean single-headed luminous cyan upward feedback arrow from "Fix on request" back toward "Rerun checks and mutations".
 
-Typeset the following copy verbatim, without the quotation marks. Use each label once. Keep the inset title and host row, recheck banner, the input on the left, three main columns, output on the right, and the two-line footer.
-Title: “agent-formal-verify”
-Hosts: “Claude Code  •  Codex  •  Pi  •  OpenCode  •  Antigravity”
-History banner: “Recheck existing models against source changes”
-Input: “Your repository”
-Headings: “Choose targets” | “Choose tools” | “Verify and report”
+Match the header's folded source-code document on the left and right output document (with two hollow glowing cyan circled checkmarks matching the header's check badges). Echo the header's three tool motifs under "Choose tools": 4-node directed state graph with one amber node for TLA+ / TLC, crisp white sigma for Lean 4, and steel-navy blue-outlined gear with warm-amber braces for Kani. Give the "Choose targets" and "Verify and report" icons matching thin electric-blue/cyan line weight with distinct glyphs (interleaving threads, grid with amber cell, gear with amber R, circular rerun arrows, overlapping guarantee cards, code-trace magnifying glass with amber ring, bug, and wrench).
+
+Typeset the following copy verbatim, without quotation marks. Use each label once:
+Title: "agent-formal-verify"
+Hosts: "Claude Code  •  Codex  •  Pi  •  OpenCode  •  Antigravity"
+History banner: "Recheck existing models against source changes"
+Input: "Your repository"
+Headings: "Choose targets" | "Choose tools" | "Verify and report"
 Aligned target-to-tool rows:
-“Thread protocols” → “TLA+ / TLC” with “Model thread interleavings”
-“Arithmetic & state” → “Lean 4” with “Prove bounds & invariants”
-“Bounded Rust” → “Kani” with “Check production Rust”
-Join all three tool paths into the verification column. Its five rows: “Rerun checks and mutations”, “Compare recorded guarantees”, “Trace failures to source”, “Reproduce reachable bugs”, “Fix on request”. Keep the small upward feedback arrow from fix back toward checks.
-Output document with two distinct labels: “Recheck commands” and “Optional model CI”.
-Footer first row: “Set up once” and “Verify each repository”, each with its terminal glyph. Footer last line: “Report assumptions and bounds”.
-Keep safe margins and large readable type. No new text, symbols presented as words, header tagline, extra logos or extra steps.
+"Thread protocols" -> "TLA+ / TLC" with "Model thread interleavings"
+"Arithmetic & state" -> "Lean 4" with "Prove bounds & invariants"
+"Bounded Rust" -> "Kani" with "Check production Rust"
+Join all three tool paths into the verification column. Its five rows: "Rerun checks and mutations", "Compare recorded guarantees", "Trace failures to source", "Reproduce reachable bugs", "Fix on request". Keep the single upward feedback arrow from fix back toward checks.
+Output document with two distinct labels: "Recheck commands" and "Optional model CI".
+Footer first row: "Set up once" and "Verify each repository", each with its subtle navy chamfered ">_" terminal tile. Footer last line: "Report assumptions and bounds".
+Keep safe margins and crisp readable type. No new text, extra logos, or extra steps.
