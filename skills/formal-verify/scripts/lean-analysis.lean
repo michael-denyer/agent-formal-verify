@@ -339,14 +339,6 @@ private def printErrors (log : Lean.MessageLog) : IO Bool := do
     IO.eprint (← msg.toString)
   return !errors.isEmpty
 
--- An example is discarded after elaboration. Its build warning is the only evidence of an unfinished
--- proof, so look for an explicit setting that suppresses it, including inside quoted syntax.
-open Lean in
-private partial def sourceTokens (tokens : Array Syntax) : Syntax → Array Syntax
-  | .node _ _ children => children.foldl sourceTokens tokens
-  | stx@(.atom (.original ..) _) | stx@(.ident (.original ..) _ _ _) => tokens.push stx
-  | _ => tokens
-
 private def tokenText : Lean.Syntax → String
   | .ident _ raw _ _ => raw.toString
   | stx => stx.getAtomVal
@@ -354,15 +346,27 @@ private def tokenText : Lean.Syntax → String
 private def unquoteOptionParts (text : String) : String :=
   (text.replace "«warn»" "warn").replace "«sorry»" "sorry"
 
+-- The warning is the only unfinished-proof signal for an example. A parser extension can change
+-- the option's node kind, so look for its leading tokens, including inside quoted syntax.
 open Lean in
-private def sorryWarningSetting (stx : Syntax) : Option Syntax := Id.run do
-  -- Another module's parser extension can change the node kind assigned to this command.
-  let tokens := sourceTokens #[] stx
-  for i in [:tokens.size - 2] do
-    if tokenText tokens[i]! == "set_option" && unquoteOptionParts (tokenText tokens[i + 1]!) == "warn.sorry" &&
-        tokenText tokens[i + 2]! == "false" then
-      return some tokens[i]!
-  return none
+private partial def sorryWarningSetting (isOptionContext : SyntaxNodeKind → Bool) : Syntax → Array Syntax × Option Syntax
+  | .node _ kind children => Id.run do
+    let mut leadingTokens := #[]
+    let mut setting := none
+    for child in children do
+      let (tokens, nested) := sorryWarningSetting isOptionContext child
+      if leadingTokens.size < 3 then
+        leadingTokens := leadingTokens ++ tokens.extract 0 (3 - leadingTokens.size)
+      if nested.isSome then
+        setting := nested
+        break
+    if leadingTokens.size == 3 && tokenText leadingTokens[0]! == "set_option" &&
+        unquoteOptionParts (tokenText leadingTokens[1]!) == "warn.sorry" && tokenText leadingTokens[2]! == "false" &&
+        isOptionContext kind then
+      return (leadingTokens, some leadingTokens[0]!)
+    return (leadingTokens, setting)
+  | stx@(.atom (.original ..) _) | stx@(.ident (.original ..) _ _ _) => (#[stx], none)
+  | _ => (#[], none)
 
 open Lean Parser in
 private def auditSorryWarnings (env : Environment) (path : String) : IO Unit := do
@@ -373,11 +377,14 @@ private def auditSorryWarnings (env : Environment) (path : String) : IO Unit := 
   let inputCtx := mkInputContext source path
   let (_, parserState, headerMessages) ← parseHeader inputCtx
   -- Use the built modules' exported parser extensions without rerunning source commands.
+  let categories := (parserExtension.getState env).categories
+  let optionCategories := #[`command, `term, `tactic].filterMap fun name => categories.find? name
+  let isOptionContext := fun kind => optionCategories.any (·.kinds.contains kind)
   let mut state := parserState
   let mut messages := headerMessages
   repeat
     let (stx, next, log) := parseCommand inputCtx { env, options := {} } state messages
-    if let some pos := (sorryWarningSetting stx).bind Syntax.getPos? then
+    if let some pos := (sorryWarningSetting isOptionContext stx).2.bind Syntax.getPos? then
       let loc := inputCtx.fileMap.toPosition pos
       IO.println s!"SORRY_OPTION {path}:{loc.line}:{loc.column}: keep unfinished-proof warnings enabled (remove set_option warn.sorry false)"
       return

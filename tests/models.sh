@@ -231,6 +231,21 @@ EOF
 rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean | tee "$work/lean.out"
 grep -q 'Model/Suppressed.lean:2:0: keep unfinished-proof warnings enabled' "$work/lean.out"
 
+# These command macros use the words as metadata without setting an option.
+cat > "$p/Model/Metadata.lean" <<'EOF'
+import Lean
+macro "#metadata " "set_option " "warn.sorry " "false" : command => `(command| def metadataOk := true)
+macro "#groupedMetadata " group("set_option " "warn.sorry " "false") : command =>
+  `(command| def groupedMetadataOk := true)
+declare_syntax_cat metadataEntry
+syntax "set_option " "warn.sorry " "false" : metadataEntry
+macro "#structuredMetadata " _entry:metadataEntry : command => `(command| def structuredMetadataOk := true)
+#metadata set_option warn.sorry false
+#groupedMetadata set_option warn.sorry false
+#structuredMetadata set_option warn.sorry false
+EOF
+bash "$scripts/lean-check.sh" "$p" Model/Metadata.lean
+
 # A theorem that a command adds to the environment without a kernel check
 # builds and rests on no axiom; only the replay rejects it, also when the check
 # names only a module that imports it.
