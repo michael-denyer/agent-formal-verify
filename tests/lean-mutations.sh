@@ -478,4 +478,42 @@ for replacement in '' '+ private theorem helper (n : Nat) : n <= step n := Nat.l
   grep -q '^theorem Step.property: the mutation edits theorem Step.helper' "$work/result" || { cat "$work/result"; exit 1; }
 done
 
-echo 'ok: qualified coverage and proof-sensitivity reporting checked with real Lean'
+# Axioms fail check and freeze even when only an example uses them or no other declaration exists.
+cat > "$work/Model/Assumed.lean" <<'EOF'
+namespace Assumed
+def step (n : Nat) : Nat := n + 1
+axiom trust_me : step 0 = 5
+example : step 0 = 5 := trust_me
+end Assumed
+EOF
+cat > "$work/Model/Axioms.lean" <<'EOF'
+namespace Axioms
+axiom _unused : False
+private axiom hidden : False
+end Axioms
+EOF
+for freeze in '' --freeze; do
+  rejected bash "$scripts/lean-check.sh" "$work" ${freeze:+"$freeze"} Model/Assumed.lean > "$work/result"
+  cat "$work/result"
+  grep -Fqx "AXIOMS 'Assumed.trust_me' is a declared axiom" "$work/result"
+  rejected bash "$scripts/lean-check.sh" "$work" ${freeze:+"$freeze"} Model/Axioms.lean > "$work/result"
+  cat "$work/result"
+  grep -q '^FAIL .*: 0 unfinished proofs (sorry), 2 declarations on an added axiom, lake exit 0$' "$work/result"
+  grep -Fqx "AXIOMS 'Axioms._unused' is a declared axiom" "$work/result"
+  grep -Fqx "AXIOMS 'Axioms.hidden' is a declared axiom" "$work/result"
+done
+[ ! -e "$work/Model/Assumed.statements" ]
+[ ! -e "$work/Model/Axioms.statements" ]
+
+# The selected file can import unused axioms and use Lean's standard axioms.
+cat > "$work/Model/Selected.lean" <<'EOF'
+import Model.Axioms
+theorem same (p q : Prop) (h : p ↔ q) : p = q := propext h
+EOF
+bash "$scripts/lean-check.sh" "$work" Model/Selected.lean
+printf 'theorem usesAxiom : False := Axioms._unused\n' >> "$work/Model/Selected.lean"
+rejected bash "$scripts/lean-check.sh" "$work" Model/Selected.lean > "$work/result"
+cat "$work/result"
+grep -Fqx "AXIOMS 'usesAxiom' depends on axioms: #[Axioms._unused]" "$work/result"
+
+echo 'ok: declaration audit, qualified coverage and proof-sensitivity reporting checked with real Lean'

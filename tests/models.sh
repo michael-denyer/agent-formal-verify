@@ -98,14 +98,14 @@ namespace Witness.Nested
 theorem bounded (n m : Nat) (h : n < 3) (hm : m = n + 1) : m < 4 := by omega
 private theorem bounded.witness : ∃ n m, n < 3 ∧ m = n + 1 := ⟨0, 1, by decide, rfl⟩
 theorem narrow (x : UInt32) (h : x < 100) : x < 200 := Nat.lt_trans h (by decide)
-theorem empty (n : Nat) (h : n < 0) : n = 7 := absurd h (Nat.not_lt_zero n)
-axiom empty.witness : ∃ n : Nat, n < 0
+theorem unpaired (n : Nat) (h : n = 0) : n < 7 := by omega
+opaque unpaired.witness : ∃ n : Nat, n = 0 := ⟨0, rfl⟩
 theorem indexed (xs : Array Nat) (i : Nat) (h : i < xs.size) (hz : xs[i] = 0) : xs[i] + 1 = 1 := by omega
 end Witness.Nested
 EOF
 bash "$scripts/lean-check.sh" "$p" Model/Witness.lean | tee "$work/lean.out"
 grep -q '^WITNESS checked Witness.Nested.bounded$' "$work/lean.out"
-grep -q '^WITNESS absent Witness.Nested.empty: ' "$work/lean.out"
+grep -q '^WITNESS absent Witness.Nested.unpaired: ' "$work/lean.out"
 grep -q '^WITNESS unavailable Witness.Nested.indexed: the type of hz uses the proof of a hypothesis$' "$work/lean.out"
 narrow=$(sed -n 's/^WITNESS absent Witness.Nested.narrow: no theorem Witness.Nested.narrow.witness states //p' "$work/lean.out")
 [ "$narrow" = '∃ (x : UInt32), x < 100' ]

@@ -3,10 +3,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Build a Lean 4 model with Lake, audit its declarations, check its frozen statements and witnesses, and replay it.
 
-Fails when the build fails, a source disables unfinished-proof warnings, a declaration uses sorry or rests on an
-axiom beyond propext, Classical.choice and Quot.sound, no Lake library owns a .lean file in the project,
-a theorem named <Property>.witness does not state
-that the hypotheses of <Property> hold together, or the pin's leanchecker rejects a built module on kernel replay.
+Fails when the build fails, a source disables unfinished-proof warnings, the model declares an axiom, a
+declaration uses sorry or rests on an axiom beyond propext, Classical.choice and Quot.sound, no Lake library
+owns a .lean file in the project, a theorem named <Property>.witness does not state that the hypotheses of
+<Property> hold together, or the pin's leanchecker rejects a built module on kernel replay.
 Otherwise prints the build output, a WITNESS line for each property and PASS. A property without a witness passes,
 and so does a pin that ships no leanchecker; the PASS line counts the first and reports the replay as unavailable
 for the second. Named files limit the check to those sources, so agents that share a project can each check their
@@ -555,9 +555,9 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
     log = lines(log)
     sorries = [line for line in log if SORRY.match(line)]
 
-    # lean-analysis.lean audit imports those modules and collects the axioms under each of their declarations, so
-    # it needs no #print axioms line in the model. It skips the compiler's auxiliary declarations, which older
-    # pins store with opaque placeholders that would read as axioms.
+    # lean-analysis.lean audit imports those modules, finds axioms declared in them and collects the axioms under
+    # their other declarations, so it needs no #print axioms line in the model. It skips the compiler's auxiliary
+    # declarations, which older pins store with opaque placeholders that would read as axioms.
     audit_status, audit, modules, libraries = 0, [], [], []
     if status == 0:
         # The module of each source, in source order, for the audit's imports and the frozen records.
