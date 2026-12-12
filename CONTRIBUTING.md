@@ -36,6 +36,8 @@ For skill changes, run the end-to-end suite under [`evals/`](evals/README.md) be
 
 `bash tests/lean-mutations.sh` checks qualified theorem coverage, multiline replacements, guard and example attribution, and the limits of proof sensitivity with real Lean. It uses the template's prepared pin; pass `leanprover/lean4:v4.20.0` to exercise the oldest supported toolchain once that pin is installed. CI runs it that way as the `lean-oldest` job, so declaration discovery, freezing and mutation coverage are checked on both pins.
 
+`python3 -B tests/verifier-decisions.py` checks the completion and history-search decisions in the `examples` job using the prepared Lean pin. Lean proves that completion requires passing evidence for every required stage and that a failed, unavailable or unchecked stage blocks success. For a history whose compatible prefixes end at a single cutoff, Lean proves that the diagnostic interval contains the first incompatible operation and narrows after every conclusive probe. The tests compare the proved functions with the Python decision and search helpers, including interrupted searches, and exercise text and JSON with stubbed stage returns. The completion proof assumes the aggregate receives every required stage, with correct classifications and trustworthy outcomes. The history proof assumes trustworthy prefix answers. Real-engine tests check how the helpers obtain those inputs.
+
 ## Submit a change
 
 Use an unprefixed branch name. Keep each pull request focused on one problem. Describe the problem, resulting behaviour and validation. Include a small reproduction for bug fixes and relevant tests for changed tool behaviour. Avoid including caches, generated build files or unrelated edits.

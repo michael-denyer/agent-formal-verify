@@ -25,6 +25,7 @@ source "$ROOT/tests/lib.sh"
 
 bash "$ROOT/tests/tla-models.sh"
 bash "$scripts/setup.sh" lean "$examples/lean-template"
+python3 -B "$ROOT/tests/verifier-decisions.py"
 
 lean_project "$work/lean"
 cp "$examples/lean-template/Model"/BoundedQueue.* "$work/lean/Model/"
