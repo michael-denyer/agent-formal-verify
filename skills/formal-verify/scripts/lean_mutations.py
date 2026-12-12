@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Attribute Lean mutation failures to the original model's frozen theorems and anonymous checks."""
 import json
+import os
+import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -9,6 +11,7 @@ from dataclasses import dataclass
 sys.dont_write_bytecode = True
 import lean
 import processes
+import runner
 from lean_records import read_record
 
 
@@ -18,6 +21,10 @@ class AnalysisError(Exception):
     def __init__(self, diagnostic, status=1):
         super().__init__(diagnostic)
         self.status = status
+
+
+class AnalysisTimeout(ValueError):
+    """The elaborator reached its time limit before it could report a verdict."""
 
 
 def _checked_record(model, project):
@@ -36,14 +43,17 @@ def _checked_record(model, project):
     return record
 
 
-def _analyze(model, project, toolchain, label):
+def _analyze(model, project, toolchain, label, limit, timeout):
     """Get Lean's declaration identities and error positions, never infer them from source text.
 
     While Lean runs, report the elapsed time on stderr as '[lean] <label>: <N>s elapsed'.
     """
-    done = processes.run_captured(["elan", "run", toolchain, "lake", "--dir", str(project), "env",
-                                   *lean.analysis(toolchain), "analyze", str(model)],
-                                  label=f"[lean] {label}", encoding="utf-8", errors="replace")
+    command = ["elan", "run", toolchain, "lake", "--dir", str(project), "env",
+               *lean.analysis(toolchain), "analyze", str(model)]
+    try:
+        done = processes.run_captured(command, label=f"[lean] {label}", timeout=timeout, encoding="utf-8", errors="replace")
+    except subprocess.TimeoutExpired as error:
+        raise AnalysisTimeout(f"Lean declaration analysis timed out after {limit}; set LEAN_MUTATION_TIMEOUT to change the limit") from error
     output = done.stdout + done.stderr
     records = [line.removeprefix("AFV_LEAN ") for line in done.stdout.splitlines() if line.startswith("AFV_LEAN ")]
     if done.returncode != 0 or len(records) != 1:
@@ -194,16 +204,22 @@ class OriginalChecks:
 
 def prepare(model, project, *, require_frozen_properties=False):
     """Elaborate the original once and return its coverage targets and a check for each mutant."""
+    timeout_raw = os.environ.get("LEAN_MUTATION_TIMEOUT", "").strip() or "3600"
+    limit, timeout = runner.parse_limit("LEAN_MUTATION_TIMEOUT", timeout_raw, "mutation time limit", "sixty minutes")
     record = _checked_record(model, project)
     pin = record["toolchain"]
     frozen = {entry["name"] for entry in record["declarations"] if entry["kind"] == "theorem"}
-    original = OriginalChecks(model, frozen, _analyze(model, project, pin, "unmutated model"),
-                              require_frozen_properties=require_frozen_properties)
+    try:
+        analysis = _analyze(model, project, pin, "unmutated model", limit, timeout)
+    except AnalysisTimeout as error:
+        raise AnalysisError(f"FAIL unmutated model did not reach a verdict:\n{error}") from error
+    original = OriginalChecks(model, frozen, analysis, require_frozen_properties=require_frozen_properties)
 
     def check(mutation, work):
         copy = work / model.name
         source = mutation.apply()
         copy.write_text(source, encoding="utf-8")
-        return original.broken_checks(mutation, source, copy, _analyze(copy, project, pin, f"mutation {mutation.label}"))
+        analysis = _analyze(copy, project, pin, f"mutation {mutation.label}", limit, timeout)
+        return original.broken_checks(mutation, source, copy, analysis)
 
     return original.targets, check

@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+The Lean mutation runner now limits declaration analysis of the original and each mutated copy to sixty minutes apiece (#549). Set `LEAN_MUTATION_TIMEOUT` to change the limit, for example to `90s`. A timeout stops the elaborator and its child processes and ends the run with no verdict. The timeout applies only during declaration analysis, so Lake project builds can take as long as they need.
+
 ## 0.4.30 - Completion, trace and caller contract checks, and runner fixes
 
 A Lean mutation that edits the text of any theorem now reaches no verdict when a proof or check fails, not only when the edited theorem fails. A mutation that deleted a private helper lemma, or weakened its statement, broke the property proofs that used it while every definition stayed the same, and those proofs counted as detected and covered.

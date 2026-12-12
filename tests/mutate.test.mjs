@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { command, elanListsPin, excludes, fakeEverystate, fakeTlc, fixture, includes, leanPin, logs, removeFixtures, run, scripts, writeLeanProject } from "./helpers.mjs";
+import { assertProcessStopped, command, elanListsPin, excludes, fakeEverystate, fakeTlc, fixture, includes, leanPin, logs, removeFixtures, run, scripts, writeLeanProject } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -302,10 +302,11 @@ function leanMutations(model, frozen, baseline, mutations, outcomes, env = {}, l
   command(dir, "lean", "exit 0");
   const config = join(dir, "analysis.json");
   writeFileSync(config, JSON.stringify({ baseline, mutations: outcomes }));
+  writeFileSync(join(dir, "calls"), "");
   command(dir, "elan", [
     elanListsPin,
     '[ "$4" = "--version" ] && { echo version >> "$TASK_TRACE"; exit 0; }',
-    '[ "$6" = query ] && { echo "$TASK_PROJECT/.lake/build/lib/lean/Model/Step.olean"; exit 0; }',
+    '[ "$6" = query ] && { sleep "${TASK_LEAN_BUILD_DELAY:-0}"; echo "$TASK_PROJECT/.lake/build/lib/lean/Model/Step.olean"; exit 0; }',
     '[[ "$9" == */lean-analysis.lean && "${10}" == audit ]] && { echo "$TASK_AUDIT"; echo "AUDITED 1 declarations"; exit 0; }',
     '[[ "$8" == */lean-replay.lean ]] && { sed "s/^/replaying /" "$AFV_REPLAY_MODULES"; exit 0; }',
     `[ "$4" = --print-prefix ] && { echo "${dir}"; exit 0; }`,
@@ -315,7 +316,14 @@ function leanMutations(model, frozen, baseline, mutations, outcomes, env = {}, l
     '[ -z "${TASK_LEAN_DELAY-}" ] || sleep "$TASK_LEAN_DELAY"',
     '[ -z "${TASK_LEAN_NOTE-}" ] || echo "$TASK_LEAN_NOTE"',
     '[ -z "${TASK_LEAN_FAIL-}" ] || exit 1',
-    'python3 "$TASK_LEAN_DRIVER" "$TASK_LEAN_CONFIG" "${11}"',
+    'python3 "$TASK_LEAN_DRIVER" "$TASK_LEAN_CONFIG" "${11}" || exit "$?"',
+    'kind=mutant',
+    '[ "${11}" -ef "$TASK_PROJECT/Model/Step.lean" ] && kind=original',
+    'if [ "${TASK_LEAN_HANG-}" = "$kind" ]; then',
+    '  sleep 8 &',
+    '  printf "%s\\n" "$$" "$!" "${11}" > "$TASK_TRACE.hang"',
+    '  wait',
+    'fi',
   ].join("\n"));
   const result = launch(dir, "mutate.py", [join(project, "Model/Step.mutations")], {
     TASK_PROJECT: project, TASK_AUDIT: audit, LEAN_PATH: join(project, ".lake/build/lib/lean"),
@@ -325,7 +333,7 @@ function leanMutations(model, frozen, baseline, mutations, outcomes, env = {}, l
   return {
     ...result,
     modelPath: realpathSync(join(project, "Model/Step.lean")),
-    calls: readFileSync(join(dir, "calls"), "utf8").trim().split("\n"),
+    calls: readFileSync(join(dir, "calls"), "utf8").trim().split("\n").filter(Boolean),
   };
 }
 
@@ -441,6 +449,58 @@ test("long Lean mutant checks report their elapsed time on stderr without changi
     assert.match(slow.stderr, new RegExp(`^\\[lean\\] ${label}: \\d+s elapsed$`, "m"));
   }
   excludes(quick.stderr, "elapsed");
+});
+
+const leanTimeoutDetail = "Lean declaration analysis timed out after 1s; set LEAN_MUTATION_TIMEOUT to change the limit";
+
+for (const kind of ["original", "mutant"]) {
+  test(`Lean mutation checking stops a timed-out ${kind} analysis and its child without a verdict`, () => {
+    const decls = [leanDecl("Step.property", 2)];
+    const launch = (dir, script, args, env) => {
+      const result = runWithShortProgress(dir, script, args, env);
+      const [parent, child, analyzed] = readFileSync(join(dir, "calls.hang"), "utf8").trim().split("\n");
+      assertProcessStopped(Number(parent));
+      assertProcessStopped(Number(child));
+      assert.equal(existsSync(analyzed), kind === "original");
+      return result;
+    };
+    const result = leanMutations("def step (n : Nat) : Nat := n + 1\n", ["Step.property"], leanAnalysis(decls), noStep,
+      [{ text: ":= n\n", analysis: leanAnalysis(decls, [leanError(2)]) }],
+      { LEAN_MUTATION_TIMEOUT: "1", TASK_LEAN_HANG: kind, TASK_LEAN_BUILD_DELAY: kind === "mutant" ? "1.1" : "0" }, launch);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const label = kind === "original" ? "unmutated model" : "mutation 'no step'";
+    assert.equal(result.stdout, `FAIL ${label} did not reach a verdict:\n${leanTimeoutDetail}\n`);
+    assert.deepEqual(result.calls, kind === "original" ? ["version", "analyse"] : ["version", "analyse", "analyse"]);
+    assert.match(result.stderr, kind === "original"
+      ? /^\[lean\] unmutated model: \d+s elapsed$/m
+      : /^\[lean\] mutation no step: \d+s elapsed$/m);
+  });
+}
+
+test("Lean completion records a mutant analysis timeout as an error without coverage", () => {
+  const decls = [leanDecl("Step.property", 2)];
+  const launch = (dir, _script, [mutations], env) => {
+    command(dir, "leanchecker", "exit 0");
+    return completeLean(dir, mutations, env, ["Step.property"], "--json");
+  };
+  const result = leanMutations("def step (n : Nat) : Nat := n + 1\n", ["Step.property"], leanAnalysis(decls), noStep,
+    [{ text: ":= n\n", analysis: leanAnalysis(decls, [leanError(2)]) }],
+    { LEAN_MUTATION_TIMEOUT: "1s", TASK_LEAN_HANG: "mutant" }, launch);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  const mutations = JSON.parse(result.stdout).checks.mutations;
+  assert.equal(mutations.status, "fail");
+  assert.deepEqual(mutations.results, [{ label: "no step", outcome: "error", detail: leanTimeoutDetail }]);
+});
+
+test("invalid LEAN_MUTATION_TIMEOUT settings are unavailable before Lean mutation checking starts", () => {
+  const decls = [leanDecl("Step.property", 2)];
+  for (const value of ["0", "1.5", "bogus", "4294967296"]) {
+    const result = leanMutations("def step (n : Nat) : Nat := n + 1\n", ["Step.property"], leanAnalysis(decls), noStep,
+      [], { LEAN_MUTATION_TIMEOUT: value });
+    assert.equal(result.status, 3, result.stdout + result.stderr);
+    assert.ok(result.stdout.startsWith(`UNAVAILABLE LEAN_MUTATION_TIMEOUT='${value}'`), result.stdout);
+    assert.deepEqual(result.calls, []);
+  }
 });
 
 test("Lean mutation coverage preserves fully qualified identities and private exemptions", () => {

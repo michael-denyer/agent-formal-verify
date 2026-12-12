@@ -240,29 +240,36 @@ def report_progress(line):
             print(line, file=stream, flush=True)
 
 
-def communicate(process, label=None):
-    """Return process.communicate(); with a label, write '<label>: <N>s elapsed' to stderr while the process runs."""
+def communicate(process, label=None, *, timeout=None):
+    """Capture output within the optional timeout, writing elapsed time to stderr when labelled."""
     if label is None or sys.stderr is None:
-        return process.communicate()
+        return process.communicate(timeout=timeout)
     start = time.monotonic()
+    deadline = start + timeout if timeout is not None else None
     next_report = start + PROGRESS_DELAY
     while True:
+        now = time.monotonic()
+        wait = max(0.05, next_report - now)
+        if deadline is not None:
+            wait = max(0, min(wait, deadline - now))
         try:
             # A timed-out communicate keeps what it has read, so the next call loses no output.
-            return process.communicate(timeout=max(0.05, next_report - time.monotonic()))
+            return process.communicate(timeout=wait)
         except subprocess.TimeoutExpired:
             now = time.monotonic()
+            if deadline is not None and now >= deadline:
+                raise
             if now >= next_report:
                 report_progress(f"{label}: {int(now - start)}s elapsed")
                 next_report = now + PROGRESS_INTERVAL
 
 
-def run_captured(command, *, label=None, **kwargs):
-    """Run a command in the caller's process group and terminate it cleanly on interruption.
+def run_captured(command, *, label=None, timeout=None, **kwargs):
+    """Capture a command's output and stop it and its descendants on interruption or timeout.
 
     With a label, report the elapsed time on stderr while the command runs, as communicate does.
     """
     def collect(process):
-        stdout, stderr = communicate(process, label)
+        stdout, stderr = communicate(process, label, timeout=timeout)
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     return guarded(command, collect, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kwargs)
