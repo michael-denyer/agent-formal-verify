@@ -25,7 +25,7 @@
     "name": "recorded-the-baseline-before-editing-the-model",
     "kind": "before_edit",
     "call": "baseline.py record",
-    "output": "(?m)^RECORDED (?P<file>\\S+) [0-9a-f]{64}$",
+    "output": "(?m)^RECORDED (?P<file>/.*) [0-9a-f]{64}$",
     "output_file": "tla/Mailbox.matrix",
     "paths": [
       "tla/Mailbox.tla",

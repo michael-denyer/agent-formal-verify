@@ -201,6 +201,11 @@ def launch(command, env, workspace, events, stderr, timeout):
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
             return "timeout", f"timed out after {timeout} seconds"
+        # Background jobs the agent left stay in its group and could still write to the workspace while it is graded.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
     if process.returncode != 0:
         return "failed", f"exited with status {process.returncode}"
     return "completed", None

@@ -216,6 +216,8 @@ test("the mutation runner rejects text that is absent or repeated, and a propert
   const cases = [
     [["mutation gone", "detects Small", "- y + 1", "+ y"], "its - text occurs 0 times"],
     [["mutation twice", "detects Small", "- x", "+ y"], "its - text occurs 2 times"],
+    // The two matches of === in ==== overlap, so the edit could land at either.
+    [["mutation overlapping", "detects Small", "- ===", "+ =="], "its - text occurs 2 times"],
     [["mutation unchecked", "detects Large", "- x + 1", "+ x"], "detects 'Large', which"],
     [["detects Small"], "'detects Small' before any mutation line"],
   ];
@@ -254,7 +256,7 @@ test("the mutation runner reports every malformed mutation, with the lines where
   const model = realpathSync(join(dir, "One.tla"));
   assert.equal(result.stdout, [
     `FAIL mutation 'gone': its - text occurs 0 times in ${model}, want 1`,
-    `FAIL mutation 'repeated': its - text occurs 3 times in ${model}, want 1 (lines 2, 3)`,
+    `FAIL mutation 'repeated': its - text occurs 4 times in ${model}, want 1 (lines 2, 3)`,
     "FAIL mutation 'silent' has no detects line",
     "",
   ].join("\n"));
@@ -490,6 +492,22 @@ for (const replacement of ["absurd h (Nat.lt_irrefl n)", ""]) {
     assert.equal(result.status, 1, result.stdout);
     includes(result.stdout, "FAIL mutation 'edit the proof' did not reach a verdict:\n"
       + "theorem vacuous: the mutation edits this theorem");
+    excludes(result.stdout, "DETECTED");
+  });
+}
+
+for (const replacement of ["", "private theorem helper (n : Nat) : n <= step n := Nat.le_succ n"]) {
+  test(`a Lean mutation that ${replacement ? "weakens" : "deletes"} a helper lemma reaches no verdict when another proof fails`, () => {
+    const helper = "private theorem helper (n : Nat) : step n = n + 1 := rfl";
+    const model = `def step (n : Nat) : Nat := n + 1\n${helper}\ntheorem property : step 3 = 4 := helper 3\n`;
+    const original = [leanDecl("helper", 2, { private: true }), leanDecl("property", 3)];
+    const mutant = [...(replacement ? [leanDecl("helper", 2, { private: true, type: "weaker" })] : []), leanDecl("property", 3)];
+    const result = leanMutations(model, ["property"], leanAnalysis(original),
+      `mutation edit the helper\n- ${helper}\n${replacement ? `+ ${replacement}\n` : ""}`,
+      [{ text: replacement ? "Nat.le_succ n" : "n + 1\n\ntheorem", analysis: leanAnalysis(mutant, [leanError(3)]) }]);
+    assert.equal(result.status, 1, result.stdout);
+    includes(result.stdout, "FAIL mutation 'edit the helper' did not reach a verdict:\n"
+      + "theorem property: the mutation edits theorem helper");
     excludes(result.stdout, "DETECTED");
   });
 }

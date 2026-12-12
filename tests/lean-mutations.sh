@@ -462,4 +462,20 @@ bash "$scripts/lean-check.sh" "$work" --freeze Model/Step.lean > /dev/null
 rejected python3 "$scripts/mutate.py" "$work/Model/Step.mutations" > "$work/result"
 cat "$work/result"
 grep -q '^theorem Step.t: the mutation changes its statement' "$work/result"
+# Deleting or weakening a helper lemma changes no definition, so the property whose proof then fails is not covered.
+cat > "$work/Model/Step.lean" <<'EOF'
+namespace Step
+def step (n : Nat) : Nat := n + 1
+private theorem helper (n : Nat) : step n = n + 1 := rfl
+theorem property : step 3 = 4 := helper 3
+end Step
+EOF
+bash "$scripts/lean-check.sh" "$work" --freeze Model/Step.lean > /dev/null
+helper='private theorem helper (n : Nat) : step n = n + 1 := rfl'
+for replacement in '' '+ private theorem helper (n : Nat) : n <= step n := Nat.le_succ n'; do
+  printf 'mutation edit the helper\n- %s\n%s\n' "$helper" "$replacement" > "$work/Model/Step.mutations"
+  rejected python3 "$scripts/mutate.py" "$work/Model/Step.mutations" > "$work/result"
+  grep -q '^theorem Step.property: the mutation edits theorem Step.helper' "$work/result" || { cat "$work/result"; exit 1; }
+done
+
 echo 'ok: qualified coverage and proof-sensitivity reporting checked with real Lean'

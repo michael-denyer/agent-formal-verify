@@ -1,12 +1,6 @@
-#!/usr/bin/env python3
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Run checkers so that a signal or an error stops each one and every process it started.
-
-Usage: processes.py run <command> [<argument> ...]
-  Run a command on this process's streams; a shell script runs a long step through here so that its
-  signal trap can stop the step's whole process tree. Exits with the command's status as a shell reports it.
-"""
+"""Run checkers so that a signal or an error stops each one and every process it started."""
 import os
 import signal
 import subprocess
@@ -272,35 +266,3 @@ def run_captured(command, *, label=None, **kwargs):
         stdout, stderr = communicate(process, label)
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     return guarded(command, collect, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kwargs)
-
-
-def run_inherited(command):
-    """Run a command on this process's streams and return its exit status as a shell reports it."""
-    started = []
-
-    def wait(process):
-        started.append(process)
-        return process.wait()
-    try:
-        status = guarded(command, wait)
-    except OSError as error:
-        if started:
-            raise
-        print(f"cannot run {command[0]}: {error}", file=sys.stderr)
-        return 127
-    return 128 - status if status < 0 else status
-
-
-def main():
-    if len(sys.argv) < 3 or sys.argv[1] != "run":
-        print("usage: processes.py run <command> [<argument> ...]", file=sys.stderr)
-        return 2
-    try:
-        with signal_cleanup():
-            return run_inherited(sys.argv[2:])
-    except SignalTerminated as error:
-        error.exit()
-
-
-if __name__ == "__main__":
-    sys.exit(main())

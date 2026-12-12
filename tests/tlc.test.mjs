@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { assertProcessStopped, command, disconnectProgress, excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, root, run, scripts, untimed } from "./helpers.mjs";
@@ -131,6 +131,21 @@ test("TLC setup reports a Java that does not run, and a JAR from which TLC does 
   const timeout = run(dir, "setup.sh", ["tla"], { TLC_JAR: join(dir, "tools.jar"), TLC_TIMEOUT: "bogus" });
   assert.equal(timeout.status, 3, timeout.stdout + timeout.stderr);
   assert.ok(timeout.stdout.startsWith("UNAVAILABLE TLC_TIMEOUT="), timeout.stdout);
+});
+
+test("setup and the matrix runner refuse a TLC_WORKERS that is neither auto nor a worker count, with either engine", () => {
+  const { dir } = matrixFixture(["spec a/One.tla", "run n=1 | N=1"]);
+  for (const workers of ["two", "0", "-1", "2147483648"]) {
+    const setup = run(dir, "setup.sh", ["tla"], { TLC_JAR: join(dir, "tools.jar"), TLC_WORKERS: workers });
+    assert.equal(setup.status, 3, `${workers}: ${setup.stdout}${setup.stderr}`);
+    assert.ok(setup.stdout.startsWith(`UNAVAILABLE TLC_WORKERS='${workers}'`), setup.stdout);
+    for (const engineName of ["tlc", "everystate"]) {
+      const result = run(dir, "tlc-matrix.sh", [join(dir, "checks.matrix")], { ...engineEnv(dir, engineName), TLC_WORKERS: workers });
+      assert.equal(result.status, 3, `${engineName} ${workers}: ${result.stdout}${result.stderr}`);
+      assert.ok(result.stdout.startsWith(`UNAVAILABLE TLC_WORKERS='${workers}'`), result.stdout);
+      assert.equal(existsSync(join(dir, "calls")), false, `${engineName} ${workers}`);
+    }
+  }
 });
 
 test("TLC setup accepts a JAR whose TLC prints its help and exits non-zero", () => {
@@ -980,6 +995,8 @@ const cfgInjections = [
   ["run bad | N=1 PROPERTIES(**)Bogus(**)CONSTANT(**)FailAt={}",
     "constant name 'PROPERTIES(**)Bogus(**)CONSTANT(**)FailAt' in run 'bad' is not a TLA+ identifier"],
   ["run bad | PROPERTIES=1", "constant name 'PROPERTIES' in run 'bad' is a cfg keyword"],
+  // TLC 1.7.4 and everystate 0.4.6 both keep the last value, so N=5 N=1 ran as N=1.
+  ["run bad | N=5 N=1", "constant name 'N' in run 'bad' is set more than once"],
 ];
 
 test("the matrix runner exits 2 before any run on a name or constant that could change the cfg, with either engine", () => {
@@ -992,6 +1009,16 @@ test("the matrix runner exits 2 before any run on a name or constant that could 
       assert.equal(result.stdout, `FAIL ${matrix}:2: ${problem}\n`);
       assert.equal(existsSync(join(dir, "calls")), false, `${engineName}: ${line}`);
     }
+  }
+});
+
+test("a dangling .tla link beside the spec, such as an Emacs lock file, does not stop the run", () => {
+  const { dir } = matrixFixture(["spec a/One.tla", "run n=1 | N=1"]);
+  symlinkSync("user@host.123:1700000000", join(dir, "a/.#One.tla"));
+  for (const engineName of ["tlc", "everystate"]) {
+    const result = run(dir, "tlc-matrix.sh", [join(dir, "checks.matrix")], engineEnv(dir, engineName));
+    assert.equal(result.status, 0, `${engineName}: ${result.stdout}${result.stderr}`);
+    assert.match(result.stdout, /^PASS One n=1 4 distinct states found/m);
   }
 });
 
