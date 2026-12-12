@@ -1151,10 +1151,11 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
 
     runs holds the spec's passing (task, distinct states) pairs. Each lists its steps first, since a step quantified
     over a constant set shows only in the runs whose set holds a value. The runs that list a step not yet seen to
-    fire are then explored, smallest first. everystate also lists a quantifier over an empty set, as a step at the
-    quantifier, and nothing in a listing tells it from a real step that starts at one. So a step at a quantifier that
-    never fired fails only when every run lists it, and otherwise gets a NOTE. A step that fired, but that the engine
-    cannot tell from another, gets a NOTE in place of a PASS.
+    fire are then explored, smallest first. An exploration that ends with states on the queue still shows which
+    steps fired. Other steps it lists can still be witnessed in later runs. everystate lists a quantifier over an
+    empty set the same way it lists a real step at that quantifier. A step at a quantifier that never fired fails
+    only when every run lists it, and otherwise gets a NOTE. A step that fired, but that the engine cannot tell
+    from another, gets a NOTE in place of a PASS.
     """
     ordered = sorted(runs, key=lambda entry: entry[1])
     name = Path(ordered[0][0].spec).name.removesuffix(".tla")
@@ -1162,16 +1163,19 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
     def verdict(outcome, detail):
         return [Result(outcome, name, detail=detail, kind="actions")]
 
-    def failure(task, seen):
+    def exploration_status(seen):
+        """Return whether firings can be read and why the search is incomplete, if it is."""
         if seen.timed_out:
-            reason = f"{checker.name} timed out after {checker.limit}"
-        elif seen.status == 0 and (search := _completed_search(seen.log)) is not None:
-            _, problem = search
-            if not problem:
-                return None
-            reason = f"{checker.name} did not complete the search: {problem}"
-        else:
-            reason = next((line for line in seen.log.split("\n") if line.startswith("Error:")), f"{checker.name} exited {seen.status}")
+            return False, f"{checker.name} timed out after {checker.limit}"
+        if seen.status == 0 and (search := _completed_search(seen.log)) is not None:
+            states, problem = search
+            reason = f"{checker.name} did not complete the search: {problem}" if problem else ""
+            # A final count, including "0" distinct states, confirms an engine summary is present.
+            return bool(states), reason
+        return False, next((line for line in seen.log.split("\n") if line.startswith("Error:")),
+                           f"{checker.name} exited {seen.status}")
+
+    def failure(task, reason):
         return verdict(Outcome.FAIL, f"not collected in run '{task.run.label}': {reason}")
 
     limit = checker.explore_limit
@@ -1180,8 +1184,9 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
     listings = []
     for task, _ in ordered:
         seen = _without_checks(checker.list_actions, matrix_dir, task, work)
-        if failed := failure(task, seen):
-            return failed
+        _, reason = exploration_status(seen)
+        if reason:
+            return failure(task, reason)
         listings.append(seen.listed)
     listed = frozenset.union(*listings)
     if not listed:
@@ -1191,17 +1196,28 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
     doubtful = frozenset(step for step in listed - in_every_run if step.quantified)
     judged = frozenset(step for step in listed - doubtful if step.name not in exempt)
     unseen = judged | doubtful
+    stopped = []
     for listing, (task, states) in zip(listings, ordered):
         if limit and states > limit:
             break
         if not unseen & listing:
             continue
         seen = _without_checks(checker.fired_actions, matrix_dir, task, work)
-        if failed := failure(task, seen):
-            return failed
+        usable, reason = exploration_status(seen)
+        if not usable:
+            return failure(task, reason)
+        if reason:
+            stopped.append((listing, task.run.label, reason))
         unseen = frozenset(step for step in unseen if step.seen_as not in seen.fired)
-    unproven = [step for step in unseen & doubtful if step.name not in exempt]
-    failing = unseen & judged
+    results = []
+    unresolved = set()
+    for listing, label, reason in stopped:
+        pending = {step for step in unseen & listing if step.name not in exempt}
+        if pending:
+            unresolved.update(pending)
+            results += verdict(Outcome.INCOMPLETE, f"could not decide {_named(pending, name)} in run '{label}': {reason}")
+    unproven = [step for step in (unseen & doubtful) - unresolved if step.name not in exempt]
+    failing = (unseen & judged) - unresolved
     capped = bool(failing and limit and ordered[-1][1] > limit)
     undecided = []
     if capped:
@@ -1220,7 +1236,7 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
     at_quantifier = {step.name for step in failing if step.quantified}
     hint = (f"; {checker.name} also lists a quantifier over an empty set as a step, "
             "so check with TLC_ENGINE=tlc if this set can be empty")
-    results = [] if capped else [
+    results += [] if capped else [
         Result(Outcome.FAIL, name, operator=action, kind="action",
                detail=f"never fired in any run ({_at(places, name)}){hint if action in at_quantifier else ''}")
         for action, places in _by_name(failing)]

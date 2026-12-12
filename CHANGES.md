@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-TLC and everystate runs with states left on the final queue, such as models that request an early exit, now report incomplete searches (#548). An incomplete search cannot pass a matrix run, establish unreachability, detect a mutation by an absent witness, or produce an exhaustive trace mismatch.
+TLC and everystate runs with states left on the final queue, such as models that request an early exit, now report incomplete searches (#548). An incomplete search cannot pass a matrix run, establish unreachability, detect a mutation by an absent witness, or produce an exhaustive trace mismatch. Action coverage keeps observed firings from a stopped rerun and continues with other eligible runs. Any still-unseen actions that the stopped rerun listed are inconclusive.
 
 ## 0.4.30 - Completion, trace and caller contract checks, and runner fixes
 
