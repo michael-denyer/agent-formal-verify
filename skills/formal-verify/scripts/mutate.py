@@ -41,8 +41,9 @@ Mutations file (a line starting with # is a comment):
                             consecutive lines must occur exactly once
   + <text>                  a line of the replacement; none deletes the text
 
-A TLA+ or Rust mutation needs one detects line, and a Lean mutation takes
-none. The runner reads every mutation and applies it to the model's text
+A TLA+ or Rust mutation needs one detects line. It must leave that operator
+or harness, including the harness's attributes, intact. A Lean mutation takes
+no detects line. The runner reads every mutation and applies it to the model's text
 before it runs any tool, so a malformed mutation stops the run first. It
 prints a FAIL line for each malformed mutation, and names the lines where
 - text that occurs more than once starts.
@@ -78,6 +79,8 @@ import lean_mutations
 import runner
 import storage
 import tlc
+from kani_reader import function_sources, item_path
+from tla_source import detector_sources, imported_detector
 
 LEAN_NOTE = "NOTE Lean detections mean existing proofs fail, not that theorem statements are false or hypotheses satisfiable."
 
@@ -277,13 +280,29 @@ def tla_runner(spec, mutations, run, *, matrix_plan=None):
         raise Stopped(str(error), 2) from None
     except ValueError as error:
         stop(str(error))
+    selected = {}
     for mutation in mutations:
         if mutation.detects not in plan.detectors:
             stop(f"mutation '{mutation.label}': detects '{mutation.detects}', which {matrix} does not check")
         try:
-            plan.selected(mutation.detects, mutation.only)
+            selected[mutation.detects, mutation.only] = plan.selected(mutation.detects, mutation.only)
         except ValueError as error:
             stop(f"mutation '{mutation.label}': {error}")
+    try:
+        original, imports = detector_sources(mutations[0].original, {m.detects.removeprefix("reach:") for m in mutations})
+        imported = {}
+        for mutation in mutations:
+            name = mutation.detects.removeprefix("reach:")
+            edited, new_imports = detector_sources(mutation.apply(), {name})
+            if edited.get(name) != original.get(name) or name not in original and imports != new_imports:
+                stop(f"mutation '{mutation.label}' changes TLA+ detector '{mutation.detects}'")
+            if name not in original:
+                modules = {task.module for task in selected[mutation.detects, mutation.only]}
+                for module in sorted(modules):
+                    if not imported_detector(module, name, imports, imported):
+                        stop(f"mutation '{mutation.label}': cannot locate TLA+ detector '{mutation.detects}' in {module} or its imports")
+    except ValueError as error:
+        stop(str(error))
     checker = tlc.engine()
     with tempfile.TemporaryDirectory(prefix="formal-tlc-originals-", dir=storage.ensure_temp_root()) as temporary:
         print(f"ENGINE {checker.label}", flush=True)
@@ -319,14 +338,31 @@ def rust_runner(model, mutations, run):
                 stop(f"mutation '{mutation.label}': unknown harness '{mutation.detects}'")
         selected = {mutation.detects for mutation in mutations}
         kani.reject_should_panic(bounds, sorted(selected))
+        staged_model = (copy / model.relative_to(project)).resolve()
+        local = {name for name in selected if bounds[name].source == staged_model}
+        original = function_sources(mutations[0].original, local) if local else []
+        for mutation in mutations:
+            name = mutation.detects
+            if name not in local:
+                continue
+            line = bounds[name].line
+            qualified = "::" + item_path(name)
+            owners = [site.owner for site in original if site.first <= line <= site.last and qualified.endswith(site.owner)]
+            if len(owners) != 1:
+                stop(f"mutation '{mutation.label}': cannot locate Rust harness '{name}' unambiguously at "
+                     f"{model}:{line}; put the harness on its own lines outside macro definitions")
+            owner = owners[0]
+            edited = function_sources(mutation.apply(), {name})
+            if ([(site.text, site.context) for site in edited if site.owner == owner]
+                    != [(site.text, site.context) for site in original if site.owner == owner]):
+                stop(f"mutation '{mutation.label}' changes Rust harness '{name}'")
         for name in sorted(selected):
             outcome = kani.verify(copy, work, verifier, name, bounds[name].unwind, cwd=project, playback=True)
             if outcome.verdict is not kani.Verdict.PASS:
                 stop(f"unmutated Rust harness '{name}' did not pass: "
                      + "; ".join(outcome.failures) + "\n" + outcome.output)
-    except kani.CheckError as error:
+    except (kani.CheckError, ValueError) as error:
         stop(str(error))
-    staged_model = copy / model.relative_to(project)
     targets = {name for name, harness in bounds.items() if harness.source == staged_model} | selected
     return Prepared(targets, partial(check_rust, model, project, verifier, bounds, sources, work))
 

@@ -69,7 +69,7 @@ test("TLC verification reports a supplied JAR that does not exist", () => {
 test("TLC that cannot listen on a local port is unavailable to setup and to the matrix and mutation runners", () => {
   const dir = fixture();
   writeFileSync(join(dir, "tools.jar"), "user supplied");
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x' = x + 1\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x' = x + 1\nSmall == TRUE\n====\n");
   writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small\nrun n=4 | N=4\nrun n=5 | N=5\n");
   writeFileSync(join(dir, "One.mutations"), "mutation skip\ndetects Small\n- x + 1\n+ x + 2\n");
   // TLC 1.7.4's output when a sandbox denies binding a socket.
@@ -1052,7 +1052,7 @@ test("a dangling .tla link beside the spec, such as an Emacs lock file, does not
 
 test("mutate.py exits 2 and baseline.py fails on the issue's check line and run constant before TLC runs", () => {
   const dir = realpathSync(fixture());
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x' = x + 1\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x' = x + 1\nSmall == TRUE\n====\n");
   writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small PROPERTIES Bogus\nrun n=1 | N=1 FailAt={}PROPERTIES(**)Bogus\n");
   writeFileSync(join(dir, "One.mutations"), "mutation skip\ndetects Small\n- x + 1\n+ x + 2\n");
   writeFileSync(join(dir, "tools.jar"), "user supplied");
@@ -1076,7 +1076,7 @@ test("mutate.py exits 2 and baseline.py fails on the issue's check line and run 
 
 test("mutate.py exits 2 and baseline.py fails on a backslash in a string constant before TLC runs", () => {
   const dir = realpathSync(fixture());
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x' = x + 1\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x' = x + 1\nSmall == TRUE\n====\n");
   writeFileSync(join(dir, "One.matrix"), 'spec One.tla\ncheck INVARIANTS Small\nrun n=1 | N=1 Tag="a\\"b"\n');
   writeFileSync(join(dir, "One.mutations"), "mutation skip\ndetects Small\n- x + 1\n+ x + 2\n");
   writeFileSync(join(dir, "tools.jar"), "user supplied");
@@ -1161,7 +1161,7 @@ test("deeply nested set constants parse iteratively without RecursionError acros
 
 test("mutate.py exits 2 and baseline.py fails on backtick strings, 32-bit overflow, multi-token constants, and NBSP before TLC runs", () => {
   const dir = realpathSync(fixture());
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x' = x + 1\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x' = x + 1\nSmall == TRUE\n====\n");
   writeFileSync(
     join(dir, "One.matrix"),
     'spec One.tla\ncheck INVARIANTS Small\u00a0Other\nrun n=1 | A={1}B<-Alt C="a`b" D=2147483648\n',
@@ -1520,7 +1520,7 @@ test("tlc.Runner captures traces and metadata for multi-state and initial-state 
 
 test("invalid TLC_ENGINE values exit 3 with UNAVAILABLE across setup, matrix, and mutate before report checks", () => {
   const dir = fixture();
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\nSmall == TRUE\n====\n");
   writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small\nrun n=1 | N=1\n");
   writeFileSync(join(dir, "One.mutations"), "mutation m\ndetects Small\n- x + 1\n+ x\n");
   for (const [script, args] of [

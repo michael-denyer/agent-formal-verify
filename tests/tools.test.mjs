@@ -150,7 +150,7 @@ test("an explicitly configured TMPDIR that cannot be created fails cleanly witho
   const blocker = join(dir, "not-a-dir");
   writeFileSync(blocker, "file");
   const badTmp = join(blocker, "nested");
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\nSmall == TRUE\n====\n");
   writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small\nrun n=1 | N=1\n");
   writeFileSync(join(dir, "One.mutations"), "mutation m\ndetects Small\n- x + 1\n+ x\n");
   writeFileSync(join(dir, "tools.jar"), "user supplied");
@@ -172,7 +172,7 @@ test("an explicitly configured TMPDIR that cannot be created fails cleanly witho
 
 test("tlc-matrix warns on stderr once per run when FORMAL_MIN_FREE_GIB exceeds available temp space", () => {
   const dir = fixture();
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\nSmall == TRUE\n====\n");
   writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small\nrun n=1 | N=1\n");
   writeFileSync(join(dir, "One.mutations"), "mutation m\ndetects Small\n- x + 1\n+ x \\* BUG\n");
   writeFileSync(join(dir, "tools.jar"), "user supplied");

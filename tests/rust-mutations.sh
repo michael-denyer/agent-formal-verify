@@ -173,18 +173,13 @@ bash "$scripts/kani-check.sh" "$p" proofs::stubbed
 # A harness whose every check is unreachable must not pass.
 rejected bash "$scripts/kani-check.sh" "$p" proofs::vacuous > "$work/vacuous"
 grep -q 'no satisfied kani::cover! witness' "$work/vacuous"
-# Both harnesses use the assertion; target only the broken harness's unique block.
+# A mutation of implementation code cannot get credit from a harness that already fails.
 cat > "$p/src/lib.mutations" <<'EOF'
-mutation changes an already broken harness
+mutation change the replacement value
 detects proofs::already_broken
-- fn already_broken() {
--         let n: u8 = kani::any();
--         assert!(n == 7);
-+ fn already_broken() {
-+         let n: u8 = kani::any();
-+         assert!(n == 8);
+- fn replacement() -> u8 { 1 }
++ fn replacement() -> u8 { 2 }
 EOF
-# A mutation of a harness that already fails must not count as detected.
 rejected python3 "$scripts/mutate.py" "$p/src/lib.mutations" > "$work/baseline"
 grep -q "unmutated Rust harness 'proofs::already_broken' did not pass" "$work/baseline"
 if grep -q '^DETECTED ' "$work/baseline"; then
@@ -192,6 +187,48 @@ if grep -q '^DETECTED ' "$work/baseline"; then
   exit 1
 fi
 echo 'ok: Kani supports stubs and rejects vacuous harnesses and broken mutation baselines'
+
+p=$work/switch
+mkdir -p "$p/src"
+printf '[package]\nname="switch-harness"\nversion="0.1.0"\nedition="2021"\n' > "$p/Cargo.toml"
+cat > "$p/src/lib.rs" <<'EOF'
+fn step(x: u8) -> u8 { x + 1 }
+#[cfg(kani)]
+mod checks {
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn check() {
+        assert_eq!(super::step(1), 2);
+        kani::cover!(true);
+    }
+}
+#[cfg(not(kani))]
+mod checks {
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn check() {
+        assert_eq!(super::step(1), 3);
+        kani::cover!(true);
+    }
+}
+EOF
+# Switch which proof compiles by changing its parent guards without touching either proof body.
+sed -e 's/#\[cfg(kani)\]/#[cfg(any())]/' -e 's/#\[cfg(not(kani))\]/#[cfg(kani)]/' "$p/src/lib.rs" > "$work/switched.rs"
+{
+  printf 'mutation switch guards\ndetects checks::check\n'
+  sed 's/^/- /' "$p/src/lib.rs"
+  sed 's/^/+ /' "$work/switched.rs"
+} > "$p/src/lib.mutations"
+rejected python3 "$scripts/mutate.py" "$p/src/lib.mutations" > "$work/switch-result"
+grep -qx "FAIL mutation 'switch guards' changes Rust harness 'checks::check'" "$work/switch-result"
+cat > "$p/src/lib.mutations" <<'MUTATIONS'
+mutation skip the addition
+detects checks::check
+- fn step(x: u8) -> u8 { x + 1 }
++ fn step(x: u8) -> u8 { x }
+MUTATIONS
+python3 "$scripts/mutate.py" "$p/src/lib.mutations" | tee "$work/switch-control"
+grep -q '^DETECTED skip the addition: assertion Failure:' "$work/switch-control"
 
 p=$work/order
 mkdir -p "$p/src"
@@ -233,6 +270,18 @@ cut -d: -f1 "$work/order-result" > "$work/order-verdicts"
 printf 'DETECTED no increment\nMISSED same increment\nDETECTED decrement\nSUMMARY 2 of 3 mutations detected\n' |
   diff - "$work/order-verdicts"
 echo 'ok: each Rust mutation builds its own copy in the shared target directory'
+
+cp "$p/src/lib.mutations" "$work/implementation.mutations"
+cat > "$p/src/lib.mutations" <<'EOF'
+mutation change the expected result
+detects proofs::increments
+- super::next(n) > n
++ super::next(n) < n
+EOF
+rejected python3 "$scripts/mutate.py" "$p/src/lib.mutations" > "$work/detector-result"
+grep -qx "FAIL mutation 'change the expected result' changes Rust harness 'proofs::increments'" "$work/detector-result"
+mv "$work/implementation.mutations" "$p/src/lib.mutations"
+echo 'ok: a compiled Kani harness cannot earn credit by changing its assertion'
 
 # A copy staged after a mutant's build keeps the original's older modification times and must still be rebuilt.
 python3 - "$scripts" "$work/order" "$work/freshness" <<'PY'

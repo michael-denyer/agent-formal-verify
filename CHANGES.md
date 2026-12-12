@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The TLA+ and Rust mutation runners reject edits to the named invariant, property, reach predicate or Kani proof harness, including its attributes. A detector edit earns neither mutation coverage nor historical replay credit. Changing only the implementation still runs the original detector.
+
 The Lean and Kani queue examples now check when claim and consume succeed, what each returned counter must be, and that success preserves the window invariant. New mutations refuse a valid call or return without moving its counter. CI compares the actual Lean and Rust functions on all 31 valid inputs with windows 1 and 2 and counters 0 through 6, then checks the concurrent TLA+ actions' counter updates on the same inputs when their readiness conditions match.
 
 - Derive completion summaries, JSON and exit codes from the same typed stage verdicts. Completion JSON also distinguishes finished TLA+ searches, property counterexamples, lost reach and cover witnesses, and changes that break Lean proofs, guards or examples.

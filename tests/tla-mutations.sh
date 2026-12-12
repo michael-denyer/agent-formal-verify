@@ -108,6 +108,94 @@ detects NoSkip
 MUTATIONS
 python3 "$scripts/mutate.py" "$work/Stall.mutations" | tee "$work/action.out"
 grep -q "^DETECTED advance past goal: NoSkip fails in run 'default' (Action property NoSkip is violated)$" "$work/action.out"
+cat > "$work/Stall.mutations" <<'MUTATIONS'
+mutation make the expected step impossible
+detects NoSkip
+- NoSkip == [][x' = 1]_x
++ NoSkip == [][x' = 2]_x
+MUTATIONS
+rejected python3 "$scripts/mutate.py" "$work/Stall.mutations" > "$work/detector.out"
+grep -qx "FAIL mutation 'make the expected step impossible' changes TLA+ detector 'NoSkip'" "$work/detector.out"
+
+# everystate also accepts the Unicode definition sign. Both checkers ignore prose before the header.
+definition='=='
+if [ "${TLC_ENGINE:-tlc}" = everystate ]; then
+  definition='≜'
+fi
+cat > "$work/Detector.tla" <<MODEL
+An informal 6" diagram and an example comment opener (*
+---- MODULE Detector ----
+EXTENDS Naturals
+VARIABLE x
+Init == x = 0
+Advance == x' = 1 - x
+Spec == Init /\ [][Advance]_x
+Safe $definition x <= 1
+Arrived $definition x = 1
+====
+MODEL
+cat > "$work/Detector.matrix" <<'MATRIX'
+spec Detector.tla
+check INVARIANT Safe
+reach Arrived | both
+run both |
+MATRIX
+bash "$scripts/tlc-matrix.sh" "$work/Detector.matrix" > "$work/detector-baseline.out"
+grep -q '^PASS Detector reach Arrived both:' "$work/detector-baseline.out"
+for detector in Safe reach:Arrived; do
+  if [ "$detector" = Safe ]; then
+    edit='- x <= 1
++ x < 1'
+  else
+    edit="- Arrived $definition x = 1
++ Arrived $definition x = 2"
+  fi
+  printf 'mutation change the detector\ndetects %s\n%s\n' "$detector" "$edit" > "$work/Detector.mutations"
+  rejected python3 "$scripts/mutate.py" "$work/Detector.mutations" > "$work/detector.out"
+  grep -qx "FAIL mutation 'change the detector' changes TLA+ detector '$detector'" "$work/detector.out"
+done
+cat > "$work/Detector.mutations" <<'MUTATIONS'
+mutation skip a value
+detects Safe
+- x' = 1 - x
++ x' = 2 - x
+MUTATIONS
+python3 "$scripts/mutate.py" "$work/Detector.mutations" | tee "$work/detector-implementation.out"
+grep -q "^DETECTED skip a value: Safe fails in run 'both'" "$work/detector-implementation.out"
+
+# The unqualified detector comes from a sibling. A named INSTANCE supplies implementation only.
+cat > "$work/Rules.tla" <<'MODEL'
+---- MODULE Rules ----
+EXTENDS Naturals
+VARIABLE x
+Safe == x <= 1
+====
+MODEL
+cat > "$work/Implementation.tla" <<'MODEL'
+---- MODULE Implementation ----
+EXTENDS Naturals
+CONSTANT Delta
+Incremented(value) == value + Delta
+====
+MODEL
+cat > "$work/Imported.tla" <<'MODEL'
+---- MODULE Imported ----
+EXTENDS Naturals, Rules
+Batch == INSTANCE Implementation WITH Delta <- 1
+Init == x = 0
+Next == (x = 0 /\ x' = Batch!Incremented(x)) \/ (x # 0 /\ UNCHANGED x)
+Spec == Init /\ [][Next]_x
+====
+MODEL
+printf 'spec Imported.tla\ncheck INVARIANT Safe\nrun default |\n' > "$work/Imported.matrix"
+cat > "$work/Imported.mutations" <<'MUTATIONS'
+mutation skip a step
+detects Safe
+- Delta <- 1
++ Delta <- 2
+MUTATIONS
+python3 "$scripts/mutate.py" "$work/Imported.mutations" | tee "$work/imported.out"
+grep -q "^DETECTED skip a step: Safe fails in run 'default' (Invariant Safe is violated)$" "$work/imported.out"
 
 # A harmless edit cannot claim an existing invariant failure or an already absent reach witness.
 cat > "$work/Scope.mutations" <<'MUTATIONS'

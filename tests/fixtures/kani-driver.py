@@ -52,7 +52,7 @@ if "--only-codegen" in args:
     (target / "crate.kani-metadata.json").write_text(json.dumps(metadata))
 else:
     playback = "--concrete-playback" in args
-    mutated = (crate / "src/lib.rs").is_file() and (crate / "src/lib.rs").read_text() == "new\n"
+    mutated = (crate / "src/lib.rs").is_file() and (crate / "src/lib.rs").read_text().startswith("const STEP: u8 = 2;")
     if config.get("compileError") and mutated:
         print("error: compilation failed")
         sys.exit(1)

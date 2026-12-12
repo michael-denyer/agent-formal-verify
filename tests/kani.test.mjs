@@ -24,12 +24,27 @@ function kaniFixture(outcome = "success", config = {}) {
   return { dir, name, report };
 }
 
+const originalStep = "const STEP: u8 = 1;";
+const mutatedStep = "const STEP: u8 = 2;";
+const stepEdit = `- ${originalStep}\n+ ${mutatedStep}\n`;
+const rustSource = (name) => `${originalStep}
+#[cfg(kani)]
+mod proofs {
+  #[kani::proof]
+  #[kani::unwind(3)]
+  fn ${name.split("::").at(-1)}() {
+    assert_eq!(super::STEP, 1);
+    kani::cover!(true);
+  }
+}
+`;
+
 function rustMutation(dir, name, label = "guard") {
   writeFileSync(join(dir, "baseline.json"), readFileSync(join(logs, "kani-success.json")));
   mkdirSync(join(dir, "src"), { recursive: true });
-  writeFileSync(join(dir, "src/lib.rs"), "old\n");
+  writeFileSync(join(dir, "src/lib.rs"), rustSource(name));
   const mutations = join(dir, "src/lib.mutations");
-  writeFileSync(mutations, `mutation ${label}\ndetects ${name}\n- old\n+ new\n`);
+  writeFileSync(mutations, `mutation ${label}\ndetects ${name}\n${stepEdit}`);
   return mutations;
 }
 
@@ -99,8 +114,7 @@ test("the Kani completion check distinguishes unavailable baseline evidence from
   const { dir, name } = kaniFixture("failure");
   rustMutation(dir, name);
   const target = join(dir, "src/lib.rs"), record = join(dir, "record.json");
-  const source = "// old\n#[cfg(kani)]\nmod proofs {\n  #[kani::proof]\n  #[kani::unwind(3)]\n" +
-    "  fn failure() { kani::cover!(true); }\n}\n";
+  const source = rustSource(name);
   writeFileSync(target, source);
   const recorded = runKani(dir, "baseline.py", ["record", record, target]);
   assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
@@ -441,10 +455,69 @@ for (const outcome of ["success", "failure"]) {
     const result = runKani(dir, "mutate.py", [mutations]);
     assert.equal(result.status, outcome === "success" ? 1 : 0, result.stdout + result.stderr);
     includes(result.stdout, `${outcome === "success" ? "MISSED" : "DETECTED"} guard`);
-    assert.equal(readFileSync(join(dir, "src/lib.rs"), "utf8"), "old\n");
+    assert.equal(readFileSync(join(dir, "src/lib.rs"), "utf8"), rustSource(name));
     excludes(calls(dir), "concrete-playback");
   });
 }
+
+test("Rust rejects body, header, attribute and spanning edits to the compiled harness", () => {
+  const { dir, name } = kaniFixture("failure");
+  const path = rustMutation(dir, name);
+  const doc = "  /// Proof docs with fn failure() { tokens }";
+  const raw = rustSource(name)
+    .replace("  #[kani::proof]", doc + "\n  #[cfg_attr(kani, kani::proof)]")
+    .replace("#[kani::unwind(3)]", "#[kani::unwind(\n    3\n  )]")
+    .replace("  fn failure() {", '  pub fn failure()\n  {\n    let _ = r#"not } /* a comment */"#;');
+  const line = raw.split("\n").findIndex((text) => text.includes("pub fn failure")) + 1;
+  writeFileSync(join(dir, "src/lib.rs"), raw);
+  writeJson(join(dir, "driver.json"), { version: KANI, harnesses: {}, metadata: { proof_harnesses: [
+    { pretty_name: name, original_file: "src/lib.rs", original_start_line: line, attributes: { kind: "Proof", unwind_value: 3 } },
+  ] } });
+  const cases = [
+    "- super::STEP, 1\n+ super::STEP, 2",
+    "- pub fn failure()\n+ fn failure()",
+    "-     3\n+     4",
+    "- cfg_attr(kani, kani::proof)\n+ kani::proof",
+    "- /// Proof docs\n+ /// Changed docs",
+    ["- " + originalStep, "- #[cfg(kani)]", "- mod proofs {", "- " + doc,
+      "+ " + mutatedStep, "+ #[cfg(kani)]", "+ mod proofs {", "+   /// changed"].join("\n"),
+  ];
+  for (const edit of cases) {
+    writeFileSync(path, ["mutation self edit", "detects " + name, edit, ""].join("\n"));
+    const result = runKani(dir, "mutate.py", [path]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    includes(result.stdout, "mutation 'self edit' changes Rust harness '" + name + "'");
+    excludes(result.stdout, "DETECTED");
+  }
+  excludes(calls(dir), "--export-json");
+});
+
+test("Rust uses the compiler's source line to distinguish a same-name implementation helper", () => {
+  const { dir, name } = kaniFixture("failure");
+  const mutations = rustMutation(dir, name);
+  const raw = rustSource(name).replace("mod proofs {", 'mod proofs {\n  const DOC: &str = r#"fn failure() {"#;')
+    .replace("    assert_eq!(super::STEP, 1);", "    assert_eq!(super::failure(), 1);")
+    + "fn failure() -> u8 { STEP }\n";
+  writeFileSync(join(dir, "src/lib.rs"), raw);
+  const line = raw.split("\n").findIndex((text) => text === "  fn failure() {") + 1;
+  const metadata = (start) => writeJson(join(dir, "driver.json"), { version: KANI, harnesses: {}, metadata: { proof_harnesses: [
+    { pretty_name: name, original_file: "src/lib.rs", original_start_line: start, attributes: { kind: "Proof", unwind_value: 3 } },
+  ] } });
+  metadata(line);
+  // The replacement matches the whole file and changes only the called implementation.
+  const mark = (sign, source) => source.trimEnd().split("\n").map((text) => sign + " " + text);
+  const edit = [...mark("-", raw), ...mark("+", raw.replace(originalStep, mutatedStep))];
+  writeFileSync(mutations, ["mutation implementation context", "detects " + name, ...edit, ""].join("\n"));
+  const result = runKani(dir, "mutate.py", [mutations]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  includes(result.stdout, "DETECTED implementation context");
+
+  metadata(1);
+  const unresolved = runKani(dir, "mutate.py", [mutations]);
+  assert.equal(unresolved.status, 1, unresolved.stdout + unresolved.stderr);
+  includes(unresolved.stdout, "cannot locate Rust harness '" + name + "' unambiguously");
+  excludes(unresolved.stdout, "DETECTED");
+});
 
 test("Rust mutations stage a workspace with its temporary root inside the crate", () => {
   const { dir, name } = kaniFixture("failure", { requiredCrateFiles: { "scratch/input": "keep" } });
@@ -497,7 +570,7 @@ test("Rust mutations copy a crate that holds a dangling symlink, such as an edit
 test("Rust mutations build each staged copy in one target directory, which the run removes", () => {
   const { dir, name } = kaniFixture("failure");
   const mutations = rustMutation(dir, name);
-  writeFileSync(mutations, `mutation first\ndetects ${name}\n- old\n+ new\n\nmutation second\ndetects ${name}\n- old\n+ new\n`);
+  writeFileSync(mutations, `mutation first\ndetects ${name}\n${stepEdit}\nmutation second\ndetects ${name}\n${stepEdit}`);
   const tmp = join(dir, "tmp");
   mkdirSync(tmp);
   const result = runKani(dir, "mutate.py", [mutations], { TMPDIR: tmp, FORMAL_MIN_FREE_GIB: "0" });
@@ -551,7 +624,7 @@ test("SIGTERM during a Rust mutation removes the shared target directory", async
   writeFileSync(join(bundle(dir), "bin/kani-driver"), `#!${python}
 import pathlib, sys, time
 args = sys.argv[1:]
-if "--harness" in args and (pathlib.Path(args[args.index("--manifest-path") + 1]).parent / "src/lib.rs").read_text() == "new\\n":
+if "--harness" in args and (pathlib.Path(args[args.index("--manifest-path") + 1]).parent / "src/lib.rs").read_text().startswith(${JSON.stringify(mutatedStep)}):
     pathlib.Path(${JSON.stringify(ready)}).write_text(args[args.index("--target-dir") + 1] + "\\n")
     time.sleep(30)
 ${DRIVER}`);
@@ -618,7 +691,7 @@ for (const workspace of [false, true]) {
       excludedCrateFiles: ["custom-output/stale", "target/debug/stale"],
       requiredCrateFiles: {
         "src/target/mod.rs": files["proof/src/target/mod.rs"],
-        "src/lib.rs": "new\n",
+        "src/lib.rs": rustSource(name).replace(originalStep, mutatedStep),
         "../logic/src/lib.rs": files["logic/src/lib.rs"],
         "../../shared/src/lib.rs": "pub fn step(n: u8) -> u8 { n + 1 }\n",
         ...(workspace ? { "../Cargo.toml": files["Cargo.toml"], "../Cargo.lock": files["Cargo.lock"] } : {}),
@@ -627,7 +700,7 @@ for (const workspace of [false, true]) {
     const result = runKani(dir, "mutate.py", [mutations]);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     includes(result.stdout, "DETECTED guard");
-    assert.equal(readFileSync(join(crate, "src/lib.rs"), "utf8"), "old\n");
+    assert.equal(readFileSync(join(crate, "src/lib.rs"), "utf8"), rustSource(name));
     for (const [path, text] of Object.entries(files)) assert.equal(readFileSync(join(root, path), "utf8"), text);
   });
 }
@@ -656,7 +729,7 @@ for (const [label, directives, error] of [
   test(`Rust mutation rejects ${label} before verifying any mutation`, () => {
     const { dir, name } = kaniFixture("failure");
     const mutations = rustMutation(dir, name);
-    writeFileSync(mutations, readFileSync(mutations, "utf8") + `mutation ${label}\n${directives(name)}\n- old\n+ new\n`);
+    writeFileSync(mutations, readFileSync(mutations, "utf8") + `mutation ${label}\n${directives(name)}\n${stepEdit}`);
     const result = runKani(dir, "mutate.py", [mutations]);
     assert.equal(result.status, 1, result.stdout + result.stderr);
     includes(result.stdout, error);
@@ -702,7 +775,7 @@ test("Kani requires an explicit unwind bound", () => {
 
 function withShouldPanicHarness(fixture) {
   const harness = (name, file, shouldPanic) =>
-    ({ pretty_name: name, original_file: file, original_start_line: 1, attributes: { kind: "Proof", should_panic: shouldPanic, unwind_value: 3 } });
+    ({ pretty_name: name, original_file: file, original_start_line: 6, attributes: { kind: "Proof", should_panic: shouldPanic, unwind_value: 3 } });
   writeJson(join(fixture.dir, "driver.json"), { version: KANI, harnesses: {}, metadata: { proof_harnesses: [
     harness(fixture.name, "src/lib.rs", false), harness("proofs::panics", "src/other.rs", true),
   ] } });

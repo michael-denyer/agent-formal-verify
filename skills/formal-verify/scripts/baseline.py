@@ -65,6 +65,7 @@ from lean_records import LEGACY_FORMAT as LEGACY_LEAN_FORMAT
 from lean_records import read_record as read_lean_record
 from rust_source import normalized, rust_masks
 from surface import STRING, Surface, collapse
+from tla_source import blank_tla_comments
 
 FORMAT = 5
 ENTRY_FIELDS = {"digest", "kind", "surface"}
@@ -86,40 +87,6 @@ def tla_text(text):
     """Columns can group TLA+ conjunctions and disjunctions across lines."""
     lines = [line.rstrip() for line in text.splitlines() if line.strip()]
     return "\n".join(lines) if len(lines) > 1 else collapse("".join(lines))
-
-
-def blank_tla_comments(text):
-    out, i = [], 0
-    while i < len(text):
-        if text[i] == '"':
-            string = STRING.match(text, i)
-            if string is None:
-                raise ValueError("unterminated TLA+ string")
-            out.append(string[0])
-            i = string.end()
-        elif text.startswith("(*", i):
-            start, depth = i, 0
-            while i < len(text):
-                if text.startswith("(*", i):
-                    depth += 1
-                    i += 2
-                elif text.startswith("*)", i):
-                    depth -= 1
-                    i += 2
-                    if not depth:
-                        break
-                else:
-                    i += 1
-            # A following token keeps its source column, even after a nested comment.
-            out.append(re.sub(r"[^\s]", " ", text[start:i]))
-        elif text.startswith("\\*", i):
-            end = text.find("\n", i)
-            i = len(text) if end < 0 else end
-            out.append(" ")
-        else:
-            out.append(text[i])
-            i += 1
-    return "".join(out)
 
 
 DEFINITION = re.compile(r"(?:LOCAL\s+)?(\w*[A-Za-z]\w*)\s*(?:\((?:[^()]|\([^()]*\))*\)|\[(?:[^\[\]]|\[[^\[\]]*\])*\])?\s*==")

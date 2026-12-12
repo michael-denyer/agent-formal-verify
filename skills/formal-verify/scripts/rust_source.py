@@ -12,7 +12,7 @@ class RustSource(NamedTuple):
     literals: list
 
 
-def rust_masks(source):
+def rust_masks(source, *, outer_docs=None):
     text, mask = list(source), list(source)
     literals = []
 
@@ -28,6 +28,8 @@ def rust_masks(source):
         if source.startswith("//", i):
             end = source.find("\n", i)
             end = len(source) if end < 0 else end
+            if outer_docs is not None and source.startswith("///", i) and not source.startswith("////", i):
+                outer_docs.append(i)
             blank(i, end, both=True)
             i = end
         elif source.startswith("/*", i):
@@ -41,6 +43,9 @@ def rust_masks(source):
                         break
                 else:
                     i += 1
+            if (outer_docs is not None and source.startswith("/**", start)
+                    and not source.startswith(("/***", "/**/"), start)):
+                outer_docs.append(start)
             blank(start, i, both=True)
         elif raw := re.compile(r'(?<!\w)[bc]?r(#*)"').match(source, i):
             close = source.find('"' + raw[1], raw.end())
