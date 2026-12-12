@@ -126,6 +126,27 @@ SPEC_ACTIONS = re.compile(rf"\[\]\[[^\]]*\]{SUBSCRIPT}|[WS]F{SUBSCRIPT}\s*\([^()
 SUBSCRIPT_PREFIX = re.compile(r"\b[WS]F_|\]_|>>_")
 
 
+MODULE_START = re.compile(r"\s*-{4,}\s*MODULE\b")
+MODULE_END = re.compile(r"\s*={4,}")
+
+
+def module_lines(text):
+    """Return the lines from the first module header to the line that closes it, which are all that TLA+ tools read."""
+    lines = text.split("\n")
+    start = next((number for number, line in enumerate(lines) if MODULE_START.match(line)), None)
+    if start is None:
+        return text
+    depth = 0
+    for number, line in enumerate(lines[start:], start):
+        if MODULE_START.match(line):
+            depth += 1
+        elif MODULE_END.match(line):
+            depth -= 1
+            if not depth:
+                return "\n".join(lines[start:number + 1])
+    return "\n".join(lines[start:])
+
+
 def begins_in_column_zero(line):
     return line[:1].strip() != ""
 
@@ -193,7 +214,7 @@ def tla_module_surface(directory, spec, operators):
         if path in visiting:
             raise ValueError(f"cyclic TLA+ import at {path}")
         visiting.add(path)
-        text = blank_tla_comments(tlc.read_raw(directory / path))
+        text = module_lines(blank_tla_comments(tlc.read_raw(directory / path)))
         texts[path] = text
         code = STRING.sub('""', text)
         if has_unplaced_definition(code):

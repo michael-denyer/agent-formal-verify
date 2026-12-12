@@ -251,6 +251,22 @@ test("a TLA+ operator that only a function definition's domain references is cha
   assertChanged(outcome, "matrix", "changed definition BoundedQueue.tla Slots");
 });
 
+test("a TLA+ definition before the module header or after its closing line does not hide a change", () => {
+  const trailing = ({ spec }) => {
+    edit(spec, "next <= consumed + Window", "next <= consumed + Window + 1");
+    writeFileSync(spec, readFileSync(spec, "utf8") + "InWindow == consumed <= next /\\ next <= consumed + Window\n");
+  };
+  assertChanged(recordedThenEdited(null, "matrix", trailing), "matrix", "changed definition BoundedQueue.tla InWindow");
+  const leading = (files) => {
+    edit(files.spec, "EXTENDS Naturals", "EXTENDS Naturals, Limits");
+    edit(files.spec, "AllConsumed == <>(consumed = Items)", "AllConsumed == <>Equal(consumed, Items)");
+    writeFileSync(files.spec, "Equal(n, m) == n = m\n" + readFileSync(files.spec, "utf8"));
+    writeFileSync(join(files.dir, "tla/Limits.tla"), "---- MODULE Limits ----\nEqual(n, m) == n = m\n====\n");
+  };
+  const change = ({ dir }) => edit(join(dir, "tla/Limits.tla"), "n = m", "TRUE");
+  assertChanged(recordedThenEdited(leading, "matrix", change), "matrix", "changed definition Limits.tla Equal");
+});
+
 test("TLA+ properties follow transitive local imports and leave unrelated action bodies free to change", () => {
   function setup(files) {
     edit(files.spec, "EXTENDS Naturals", "EXTENDS Naturals,\n  Predicates");
