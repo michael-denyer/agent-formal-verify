@@ -81,7 +81,7 @@ def report_rejection(check, count, label):
         empty = check(0)
         if empty.outcome is not tlc.Outcome.WITNESS:
             print(f"INCONCLUSIVE {label}")
-            if empty.outcome is tlc.Outcome.UNREACHED:
+            if empty.outcome is tlc.Outcome.UNREACHED or empty.states == 0:
                 print("The adapter has no model witness for the empty prefix.")
             else:
                 print("Could not check the empty prefix.")

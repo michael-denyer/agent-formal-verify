@@ -104,6 +104,32 @@ test("completion JSON records unfinished everystate searches as incomplete", () 
   assert.deepEqual(reach.required, [{ operator: "Full", status: "failed" }]);
 });
 
+test("an empty matrix instance blocks completion even when another instance passes", () => {
+  const { dir, matrix, mutations, complete } = queue();
+  writeFileSync(matrix, section("One", "reach Full | n=4\nreach Full | n=0\n") + "run n=0 | N=0\n");
+  writeFileSync(mutations, mutation("change value").replace("detects Good\n", "detects Good\nonly n=4\n"));
+  const checker = fakeEverystate(dir, [
+    `if grep -q "N = 0" "$cfg"; then ${tlcSuccess(0)}; exit 0; fi`,
+    'for last; do :; done',
+    'inv=$(sed -n "s/^INVARIANT \\(Reach.*\\)/\\1/p" "$cfg")',
+    '[ -z "$inv" ] || { echo "Error: Invariant $inv is violated by the initial state:"; exit 12; }',
+    'if grep -q BUG "$last"; then echo "Error: Invariant Good is violated."; exit 12; fi',
+    tlcSuccess(),
+  ].join("\n"));
+  const args = ["--json", "--new", "--no-fixes", "--reach", "Full", ...noContract];
+  const payload = report(complete(args, { EVERYSTATE: checker }), 1);
+  assert.equal(payload.status, "incomplete");
+  const { checker: evidence, reach } = payload.checks;
+  assert.deepEqual(evidence.runs.map(({ status, states }) => [status, states]), [["pass", 4], ["incomplete", 0]]);
+  assert.deepEqual(evidence.reaches.map(({ status }) => status), ["witness", "incomplete"]);
+  for (const result of [evidence.runs[1], evidence.reaches[1]]) {
+    assert.equal(result.states, 0);
+    includes(result.detail, "found no initial states");
+  }
+  assert.deepEqual(reach.required, [{ operator: "Full", status: "failed" }]);
+  assert.equal(payload.checks.mutations.status, "pass");
+});
+
 test("completion checks the requested spec's reach, with a scoped opt-out", () => {
   const { dir, model, matrix, complete } = queue();
   const args = ["--new", "--no-fixes", ...noContract];

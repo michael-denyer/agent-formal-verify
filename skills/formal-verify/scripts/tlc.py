@@ -830,7 +830,8 @@ def violation(error):
 class Result:
     """One line of the runner's report and the output printed under it.
 
-    detail is the text printed after the label; states and violation hold what callers count and match on.
+    detail is the text printed after the label; states counts the distinct states in a finished search and
+    violation holds the error that mutation checks may match.
     symmetry is the operator of the section's symmetry line that the run used, or "".
     kind is "actions" for a spec's line on whether its actions fired, "action" for one that never did, whose name
     operator holds, and "" for a run or reach check.
@@ -841,7 +842,7 @@ class Result:
     operator: str = ""
     detail: str = ""
     lines: tuple = ()
-    states: int = 0
+    states: int | None = None
     violation: Violation | None = None
     constants: str = ""
     checks: tuple[str, ...] = ()
@@ -1298,7 +1299,8 @@ def _completed_search(log):
     if not summaries:
         return "", "final queue count is missing"
     states, queued = summaries[-1]
-    return states, f"{queued} state{'s' if queued != '1' else ''} left on queue" if queued != "0" else ""
+    queued_count = int(queued.replace(",", ""))
+    return states, f"{queued} state{'s' if queued_count != 1 else ''} left on queue" if queued_count else ""
 
 
 def ordinary(name, run, status, log, timeout_limit=None, traces=False, *, engine_name="TLC"):
@@ -1310,7 +1312,10 @@ def ordinary(name, run, status, log, timeout_limit=None, traces=False, *, engine
         states, problem = search
         if problem:
             return Result(Outcome.INCOMPLETE, name, run.label, detail=f"{engine_name} did not complete the search: {problem}")
-        return Result(Outcome.PASS, name, run.label, detail=f"{states} distinct states found", states=int(states.replace(",", "")))
+        count = int(states.replace(",", ""))
+        if count == 0:
+            return Result(Outcome.INCOMPLETE, name, run.label, detail=f"{engine_name} found no initial states", states=count)
+        return Result(Outcome.PASS, name, run.label, detail=f"{states} distinct states found", states=count)
     errors = [line for line in log.split("\n") if line.startswith("Error:")]
     first = errors[0] if errors else ""
     return Result(Outcome.FAIL, name, run.label, detail=first, lines=(*errors[1:5], *reduced_trace(log)),
@@ -1333,10 +1338,14 @@ def witness(name, run, operator, invariant, status, log, timeout_limit=None, tra
         return Result(Outcome.WITNESS, name, run.label, operator, f"{length} states ({length - 1} transitions)",
                       trace=tlc_trace.parse(re.split(r"\r\n|\r|\n", log)) if traces else None)
     if status == 0 and (search := _completed_search(log)) is not None:
-        _, problem = search
-        if not problem:
-            return Result(Outcome.UNREACHED, name, run.label, operator)
-        return Result(Outcome.INCOMPLETE, name, run.label, operator, detail=f"{incomplete}: {problem}")
+        states, problem = search
+        if problem:
+            return Result(Outcome.INCOMPLETE, name, run.label, operator, detail=f"{incomplete}: {problem}")
+        count = int(states.replace(",", ""))
+        if count == 0:
+            return Result(Outcome.INCOMPLETE, name, run.label, operator,
+                          detail=f"{engine_name} found no initial states", states=count)
+        return Result(Outcome.UNREACHED, name, run.label, operator, states=count)
     return Result(Outcome.INCOMPLETE, name, run.label, operator, detail=incomplete,
                   lines=tuple(log.removesuffix("\n").split("\n")) if log else ())
 

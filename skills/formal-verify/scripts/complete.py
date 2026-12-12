@@ -75,6 +75,8 @@ def record_tla(matrix, evidence, result):
         record["operator"] = result.operator
     if result.symmetry:
         record["symmetry"] = result.symmetry
+    if result.states is not None:
+        record["states"] = result.states
     if result.violation is not None:
         violation = result.violation
         record["violation"] = {"kind": violation.kind, "name": violation.name, "initial": violation.initial}
@@ -87,8 +89,6 @@ def record_tla(matrix, evidence, result):
         evidence["reaches"].append(record)
     else:
         record["checks"] = result.checks
-        if result.outcome is tlc.Outcome.PASS and result.detail:
-            record["states"] = result.states
         evidence["runs"].append(record)
 
 

@@ -793,12 +793,14 @@ test("reach mutations are detected by exhausted reach searches, including models
   includes(result.stdout, "DETECTED never full: reach:Full fails in run 'n=4' (the model never reaches this state)");
 });
 
-test("an unfinished reach search does not detect a mutation", () => {
-  const result = reachMutation(tlcSuccess(4, 4, 1));
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  includes(result.stdout, "did not reach a verdict");
-  includes(result.stdout, "1 state left on queue");
-  excludes(result.stdout, "DETECTED never full");
+test("an unfinished or empty reach search does not detect a mutation", () => {
+  for (const [body, detail] of [[tlcSuccess(4, 4, 1), "1 state left on queue"], [tlcSuccess(0), "found no initial states"]]) {
+    const result = reachMutation(body);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    includes(result.stdout, "did not reach a verdict");
+    includes(result.stdout, detail);
+    excludes(result.stdout, "DETECTED never full");
+  }
 });
 
 test("a deadlock alone does not detect a reach mutation", () => {
