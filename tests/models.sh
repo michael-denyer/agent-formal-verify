@@ -147,6 +147,55 @@ rejected bash "$scripts/lean-check.sh" "$p" | tee "$work/lean.out"
 grep -qF "AXIOMS '_bogus' depends on axioms: #[cheat]" "$work/lean.out"
 grep -qF "AXIOMS '_unfinished' depends on axioms: #[sorryAx]" "$work/lean.out"
 
+# A scoped, module-level or quoted setting can silence an example's only unfinished-proof diagnostic.
+lean_project "$work/lean-sorry-example"
+p="$work/lean-sorry-example"
+cat > "$p/Model/Benign.lean" <<'EOF'
+/-! set_option warn.sorry false -/
+/- outer /- nested -/ set_option warn.sorry false -/
+-- set_option warn.sorry false
+def ordinaryString := "text \"set_option warn.sorry false\""
+def rawString := r#"text "set_option warn.sorry false""#
+def interpolatedString := s!"text {"inner"} set_option warn.sorry false"
+example : True := trivial
+EOF
+cat > "$p/Model/Suppressed.lean" <<'EOF'
+namespace Hidden
+def step (n : Nat) := n + 1
+end Hidden
+EOF
+bash "$scripts/lean-check.sh" "$p" --freeze
+cp "$p/Model/Suppressed.statements" "$work/suppressed.statements"
+printf '\r\nset_option\r\n/- comment /- nested -/ comment -/ «warn».«sorry» false in\r\nexample : Hidden.step 1 = 7 := sorry\r\n' \
+  >> "$p/Model/Suppressed.lean"
+rejected bash "$scripts/lean-check.sh" "$p" | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:5:0: keep unfinished-proof warnings enabled' "$work/lean.out"
+bash "$scripts/lean-check.sh" "$p" Model/Benign.lean
+rejected bash "$scripts/lean-check.sh" "$p" --freeze "$p/Model/Suppressed.lean" | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:5:0: keep unfinished-proof warnings enabled' "$work/lean.out"
+cmp "$p/Model/Suppressed.statements" "$work/suppressed.statements"
+
+cat > "$p/Model/Suppressed.lean" <<'EOF'
+def step (n : Nat) := n + 1
+set_option warn.sorry false
+example : step 1 = 7 := sorry
+EOF
+rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:2:0: keep unfinished-proof warnings enabled' "$work/lean.out"
+
+cat > "$p/Model/Suppressed.lean" <<'EOF'
+import Lean
+def step (n : Nat) := n + 1
+macro "hide_warning" cmd:command : command => `(command| set_option warn.sorry false in $cmd)
+hide_warning example : step 1 = 7 := sorry
+EOF
+rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:3:[0-9]*: keep unfinished-proof warnings enabled' "$work/lean.out"
+
+printf '%s\n' 'def text := s!"{set_option warn.sorry false in "inner"}"' > "$p/Model/Suppressed.lean"
+rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:1:[0-9]*: keep unfinished-proof warnings enabled' "$work/lean.out"
+
 # A theorem that a command adds to the environment without a kernel check
 # builds and rests on no axiom; only the replay rejects it, also when the check
 # names only a module that imports it.

@@ -1,9 +1,9 @@
 -- Copyright (c) 2026 Michael Denyer
 -- SPDX-License-Identifier: GPL-3.0-only
 -- Read Lean's own record of a model, through the target project's pinned Lake environment.
---   audit [--freeze] <module-list>  import the built modules and print a record of each declaration
---                                   (STATEMENT), any added axiom (AXIOMS), each property's witness
---                                   check (WITNESS) and the count (AUDITED), for lean-check.sh
+--   audit [--freeze] <sources> <module-list>
+--       Import the built modules and report declaration records (STATEMENT), added axioms (AXIOMS),
+--       witnesses (WITNESS), the count (AUDITED) and any disabled sorry warnings (SORRY_OPTION).
 --   analyze <source.lean>           elaborate one source without building it and print its declarations,
 --                                   checks and errors as one AFV_LEAN JSON line, for the mutation runner
 -- Both describe a statement in the same position-free form, so a frozen record and a mutation agree on
@@ -335,8 +335,63 @@ private def printErrors (log : Lean.MessageLog) : IO Bool := do
     IO.eprint (← msg.toString)
   return !errors.isEmpty
 
+-- An example is discarded after elaboration. Its build warning is the only evidence of an unfinished
+-- proof, so look for an explicit setting that suppresses it, including inside quoted syntax.
+open Lean Parser in
+private def sorrySuppression (env : Environment) (text path : String) : Option Position := Id.run do
+  let inputCtx := mkInputContext text path
+  let moduleCtx : ParserModuleContext := { env, options := {} }
+  let tokens := getTokenTable env
+  let run := fun (fn : ParserFn) state => fn.run inputCtx moduleCtx tokens state
+  let matchChar := fun ch => satisfyFn (· == ch) ""
+  let initial := mkParserState text
+  let mut pos := initial.pos
+  let mut interpolated := false
+  repeat
+    let start := { initial with pos }
+    let next := run (satisfyFn (fun _ => true) "") start
+    if next.hasError then return none
+    let before := run whitespace start
+    if before.pos != pos then
+      pos := before.pos
+      continue
+    -- The lexer leaves documentation comment bodies to the command parser.
+    let comment := run (andthenFn (matchChar '/') (matchChar '-')) start
+    if !comment.hasError then
+      pos := (run (finishCommentBlock (pushMissingOnError := false) 1) comment).pos
+      continue
+    if interpolated then
+      let literal := run (interpolatedStrFn termParser.fn) start
+      if !literal.hasError then
+        if let some opt := literal.stxStack.back.find? (fun stx =>
+            stx[0].getAtomVal == "set_option" && stx[1].getId == `warn.sorry &&
+              (stx.getArgs.find? fun arg => arg.getAtomVal == "true" || arg.getAtomVal == "false").any
+                (·.getAtomVal == "false")) then
+          return some (inputCtx.fileMap.toPosition (opt.getPos?.getD pos))
+        pos := literal.pos
+        interpolated := false
+        continue
+    let current := run (tokenFn []) start
+    interpolated := false
+    if current.hasError then
+      -- Custom syntax may supply its own punctuation. The model has already parsed and built.
+      pos := next.pos
+      continue
+    let token := current.stxStack.back.getAtomVal
+    if token == "set_option" then
+      let name := run (tokenFn []) { initial with pos := current.pos }
+      if !name.hasError && name.stxStack.back.getId == `warn.sorry then
+        let value := run Command.optionValue.fn { initial with pos := name.pos }
+        if !value.hasError && value.stxStack.back.getAtomVal == "false" then
+          return some (inputCtx.fileMap.toPosition pos)
+    interpolated := #["s!", "f!", "m!", "println!", "throwError"].contains token
+    pos := current.pos
+  return none
+
 open Lean Elab in
-unsafe def runAudit (freezing : Bool) (moduleList : String) : IO UInt32 := do
+unsafe def runAudit (freezing : Bool) (sourceList moduleList : String) : IO UInt32 := do
+  let .ok (sources : Array String) := Json.parse (← IO.FS.readFile sourceList) >>= fromJson?
+    | throw <| IO.userError s!"cannot read the list of model sources: {sourceList}"
   let modules ← IO.FS.lines moduleList
   -- Types print as they would in a file that opens these namespaces, which the frozen records keep.
   let text := String.join ((#["Lean"] ++ modules).toList.map (s!"import {·}\n")) ++ "open Lean Elab Command\n"
@@ -347,6 +402,10 @@ unsafe def runAudit (freezing : Bool) (moduleList : String) : IO UInt32 := do
   if ← printErrors messages then return 1
   let state ← IO.processCommands inputCtx parserState (Command.mkState env messages {})
   if ← printErrors state.commandState.messages then return 1
+  for path in sources do
+    let source ← IO.FS.readFile path
+    if let some pos := sorrySuppression env source path then
+      IO.println s!"SORRY_OPTION {path}:{pos.line}:{pos.column}: keep unfinished-proof warnings enabled (remove set_option warn.sorry false)"
   let (_, state) ← (Frontend.runCommandElabM (audit freezing)).run { inputCtx } |>.run state
   return if ← printErrors state.commandState.messages then 1 else 0
 
@@ -389,7 +448,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   enableInitializersExecution
   Lean.initSearchPath (← Lean.findSysroot)
   match args with
-  | ["audit", moduleList] => runAudit false moduleList
-  | ["audit", "--freeze", moduleList] => runAudit true moduleList
+  | ["audit", sourceList, moduleList] => runAudit false sourceList moduleList
+  | ["audit", "--freeze", sourceList, moduleList] => runAudit true sourceList moduleList
   | ["analyze", path] => analyze path
-  | _ => throw <| IO.userError "usage: lean-analysis.lean audit [--freeze] <module-list> | analyze <source.lean>"
+  | _ => throw <| IO.userError "usage: lean-analysis.lean audit [--freeze] <sources> <module-list> | analyze <source.lean>"

@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Build a Lean 4 model with Lake, audit its declarations, check its frozen statements and witnesses, and replay it.
 
-Fails when the build fails, a declaration uses sorry or rests on an axiom beyond propext, Classical.choice and
-Quot.sound, no Lake library owns a .lean file in the project, a theorem named <Property>.witness does not state
+Fails when the build fails, a source disables unfinished-proof warnings, a declaration uses sorry or rests on an
+axiom beyond propext, Classical.choice and Quot.sound, no Lake library owns a .lean file in the project,
+a theorem named <Property>.witness does not state
 that the hypotheses of <Property> hold together, or the pin's leanchecker rejects a built module on kernel replay.
 Otherwise prints the build output, a WITNESS line for each property and PASS. A property without a witness passes,
 and so does a pin that ships no leanchecker; the PASS line counts the first and reports the replay as unavailable
@@ -575,8 +576,11 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
             return 1
         module_list = work / "modules"
         module_list.write_text("".join(name + "\n" for name in modules), encoding="utf-8")
+        source_list = work / "sources"
+        source_list.write_text(json.dumps(sources, ensure_ascii=False), encoding="utf-8")
         audit_exit, output, _ = step([*lake, "env", *analysis(toolchain),
-                                      "audit", *(["--freeze"] if freeze else []), str(module_list)], label="audit")
+                                      "audit", *(["--freeze"] if freeze else []), str(source_list), str(module_list)],
+                                     label="audit")
         audit_status = audit_exit
         audit = lines(output)
         if not any(AUDITED.fullmatch(line) for line in audit):
@@ -586,11 +590,12 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
             if freeze or not frozen:
                 audit_status = 1
     axioms = [line for line in audit if line.startswith("AXIOMS ")]
-    proof_failed = bool(status or not freeze and sorries or axioms or audit_status)
+    suppressions = [line.removeprefix("SORRY_OPTION ") for line in audit if line.startswith("SORRY_OPTION ")]
+    proof_failed = bool(status or not freeze and sorries or axioms or suppressions or audit_status)
     if evidence is not None:
         proof = {"status": "fail" if proof_failed else "pass", "lake_exit": status}
         evidence["proof"] = proof
-        if not status or sorries:
+        if not suppressions and (not status or sorries):
             proof["unfinished_proofs"] = len(sorries)
         if not status:
             proof["audit_exit"] = audit_exit
@@ -598,7 +603,8 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
             if not audit_status or axioms:
                 proof["declarations_with_added_axioms"] = len(axioms)
         if proof_failed:
-            evidence["reason"] = "the Lake build or Lean declaration audit failed"
+            evidence["reason"] = ("a Lean source disabled unfinished-proof warnings" if suppressions else
+                                  "the Lake build or Lean declaration audit failed")
 
     compared = []
 
@@ -616,9 +622,10 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
             evidence["statements"] = "fail" if status else "pass" if compared else "not_checked"
         return status, output
     if proof_failed:
-        out(f"FAIL {scope}: {len(sorries)} unfinished proofs (sorry), {len(axioms)} declarations on an added axiom, "
-            f"lake exit {status}")
-        for line in sorries + axioms:
+        sorry_status = "unfinished-proof warnings disabled" if suppressions else f"{len(sorries)} unfinished proofs (sorry)"
+        out(f"FAIL {scope}: {sorry_status}, "
+            f"{len(axioms)} declarations on an added axiom, lake exit {status}")
+        for line in sorries + axioms + suppressions:
             out(line)
         if status:
             for line in failed_build(log):
@@ -633,7 +640,7 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
                 out(line)
             if any("environment already contains" in line for line in audit):
                 out("two modules declare the same name; put each model in a namespace of its own")
-        # --freeze writes no record while an added axiom fails it.
+        # --freeze writes no records while the audit fails.
         if not (status or audit_status or freeze):
             statement_status, output = compare_frozen()
             if statement_status:
