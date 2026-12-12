@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.4.30 - Completion, trace and caller contract checks, and runner fixes
 
 A Lean mutation that edits the text of any theorem now reaches no verdict when a proof or check fails, not only when the edited theorem fails. A mutation that deleted a private helper lemma, or weakened its statement, broke the property proofs that used it while every definition stayed the same, and those proofs counted as detected and covered.
 
