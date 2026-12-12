@@ -125,6 +125,12 @@ TLC_COVERAGE = re.compile(
 # coverage of a next-state step, apart from 2773 for the initial predicate's, and the severity 1 is an error.
 TLC_NEXT_STEP = re.compile(r"^@!@!@STARTMSG 2772:\d+ @!@!@\r?\n(.*)", re.MULTILINE)
 TLC_ERROR = re.compile(r"^@!@!@STARTMSG \d+:1 @!@!@\r?\n", re.MULTILINE)
+# Both engines can print the success banner even when a model stops with states left to explore.
+# The final stats start with the number generated, unlike periodic Progress(...) lines.
+SEARCH_SUCCESS = re.compile(r"^Model checking completed\. No error has been found\.\r?$", re.MULTILINE)
+STATE_COUNT = r"[0-9]+(?:,[0-9]{3})*"
+SEARCH_STATS = re.compile(rf"^{STATE_COUNT} states generated, ({STATE_COUNT}) distinct states found, "
+                          rf"({STATE_COUNT}) states left on queue\.\r?$", re.MULTILINE)
 # The start of an unnamed INSTANCE statement, or of a definition such as I(y) == INSTANCE M.
 STATEMENT_HEAD = re.compile(r"INSTANCE\b|[A-Za-z0-9_]+\s*(?:\([^)]*\))?\s*==")
 # The modules whose definitions a module can use, as a list of names after either keyword, read once comments are gone.
@@ -1058,13 +1064,14 @@ def render(result, timed=False):
         subject = f"action {operator}" if result.kind == "action" else "actions"
         return [f"{result.outcome.value.upper()} {name} {subject}: {result.detail}"]
     took = f" in {result.duration_s:.1f}s" if timed else ""
+    subject = f"reach {operator} {label}{under}" if operator else f"{label}{under}{took}"
     head = {
         Outcome.PASS: f"PASS {name} {label} {result.detail}{under}{took}",
         Outcome.FAIL: f"FAIL {name} {label}{under}{took}: {result.detail}",
         Outcome.MISSING: f"FAIL {name} {label}: spec {result.detail} not found",
         Outcome.WITNESS: f"PASS {name} reach {operator} {label}{under}: shortest trace {result.detail}",
         Outcome.UNREACHED: f"FAIL {name} reach {operator} {label}{under}: the model never reaches this state",
-        Outcome.INCOMPLETE: f"FAIL {name} reach {operator} {label}{under}: {result.detail or 'TLC did not complete the reach check'}",
+        Outcome.INCOMPLETE: f"FAIL {name} {subject}: {result.detail}",
         Outcome.NO_RUN: f"FAIL {name} reach {operator}: no run matching '{result.detail}'",
         Outcome.MALFORMED: f"FAIL {result.detail}",
     }[result.outcome]
@@ -1144,10 +1151,11 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
 
     runs holds the spec's passing (task, distinct states) pairs. Each lists its steps first, since a step quantified
     over a constant set shows only in the runs whose set holds a value. The runs that list a step not yet seen to
-    fire are then explored, smallest first. everystate also lists a quantifier over an empty set, as a step at the
-    quantifier, and nothing in a listing tells it from a real step that starts at one. So a step at a quantifier that
-    never fired fails only when every run lists it, and otherwise gets a NOTE. A step that fired, but that the engine
-    cannot tell from another, gets a NOTE in place of a PASS.
+    fire are then explored, smallest first. An exploration that ends with states on the queue still shows which
+    steps fired. Other steps it lists can still be witnessed in later runs. everystate lists a quantifier over an
+    empty set the same way it lists a real step at that quantifier. A step at a quantifier that never fired fails
+    only when every run lists it, and otherwise gets a NOTE. A step that fired, but that the engine cannot tell
+    from another, gets a NOTE in place of a PASS.
     """
     ordered = sorted(runs, key=lambda entry: entry[1])
     name = Path(ordered[0][0].spec).name.removesuffix(".tla")
@@ -1155,11 +1163,19 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
     def verdict(outcome, detail):
         return [Result(outcome, name, detail=detail, kind="actions")]
 
-    def failure(task, seen):
-        if not seen.timed_out and not seen.status and "No error has been found" in seen.log:
-            return None
-        error = next((line for line in seen.log.split("\n") if line.startswith("Error:")), f"{checker.name} exited {seen.status}")
-        reason = f"{checker.name} timed out after {checker.limit}" if seen.timed_out else error
+    def exploration_status(seen):
+        """Return whether firings can be read and why the search is incomplete, if it is."""
+        if seen.timed_out:
+            return False, f"{checker.name} timed out after {checker.limit}"
+        if seen.status == 0 and (search := _completed_search(seen.log)) is not None:
+            states, problem = search
+            reason = f"{checker.name} did not complete the search: {problem}" if problem else ""
+            # A final count, including "0" distinct states, confirms an engine summary is present.
+            return bool(states), reason
+        return False, next((line for line in seen.log.split("\n") if line.startswith("Error:")),
+                           f"{checker.name} exited {seen.status}")
+
+    def failure(task, reason):
         return verdict(Outcome.FAIL, f"not collected in run '{task.run.label}': {reason}")
 
     limit = checker.explore_limit
@@ -1168,8 +1184,9 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
     listings = []
     for task, _ in ordered:
         seen = _without_checks(checker.list_actions, matrix_dir, task, work)
-        if failed := failure(task, seen):
-            return failed
+        _, reason = exploration_status(seen)
+        if reason:
+            return failure(task, reason)
         listings.append(seen.listed)
     listed = frozenset.union(*listings)
     if not listed:
@@ -1179,17 +1196,28 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
     doubtful = frozenset(step for step in listed - in_every_run if step.quantified)
     judged = frozenset(step for step in listed - doubtful if step.name not in exempt)
     unseen = judged | doubtful
+    stopped = []
     for listing, (task, states) in zip(listings, ordered):
         if limit and states > limit:
             break
         if not unseen & listing:
             continue
         seen = _without_checks(checker.fired_actions, matrix_dir, task, work)
-        if failed := failure(task, seen):
-            return failed
+        usable, reason = exploration_status(seen)
+        if not usable:
+            return failure(task, reason)
+        if reason:
+            stopped.append((listing, task.run.label, reason))
         unseen = frozenset(step for step in unseen if step.seen_as not in seen.fired)
-    unproven = [step for step in unseen & doubtful if step.name not in exempt]
-    failing = unseen & judged
+    results = []
+    unresolved = set()
+    for listing, label, reason in stopped:
+        pending = {step for step in unseen & listing if step.name not in exempt}
+        if pending:
+            unresolved.update(pending)
+            results += verdict(Outcome.INCOMPLETE, f"could not decide {_named(pending, name)} in run '{label}': {reason}")
+    unproven = [step for step in (unseen & doubtful) - unresolved if step.name not in exempt]
+    failing = (unseen & judged) - unresolved
     capped = bool(failing and limit and ordered[-1][1] > limit)
     undecided = []
     if capped:
@@ -1208,7 +1236,7 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
     at_quantifier = {step.name for step in failing if step.quantified}
     hint = (f"; {checker.name} also lists a quantifier over an empty set as a step, "
             "so check with TLC_ENGINE=tlc if this set can be empty")
-    results = [] if capped else [
+    results += [] if capped else [
         Result(Outcome.FAIL, name, operator=action, kind="action",
                detail=f"never fired in any run ({_at(places, name)}){hint if action in at_quantifier else ''}")
         for action, places in _by_name(failing)]
@@ -1262,15 +1290,27 @@ def run_task(checker, matrix_dir, task, work, source=None, traces=False):
 
 
 
+def _completed_search(log):
+    """Read the announced search's (distinct states, incompleteness reason), or None without a success banner."""
+    if (completed := SEARCH_SUCCESS.search(log)) is None:
+        return None
+    summaries = SEARCH_STATS.findall(log, completed.end())
+    if not summaries:
+        return "", "final queue count is missing"
+    states, queued = summaries[-1]
+    return states, f"{queued} state{'s' if queued != '1' else ''} left on queue" if queued != "0" else ""
+
+
 def ordinary(name, run, status, log, timeout_limit=None, traces=False, *, engine_name="TLC"):
     if timeout_limit:
         tail = tuple(line for line in log.split("\n") if line.strip())[-10:]
         return Result(Outcome.FAIL, name, run.label,
                       detail=f"{engine_name} timed out after {timeout_limit}; set TLC_TIMEOUT to change the limit", lines=tail)
-    if status == 0 and "No error has been found" in log:
-        found = re.findall(r"[0-9,]* distinct states found", log)
-        states = found[-1] if found else ""
-        return Result(Outcome.PASS, name, run.label, detail=states, states=int(states.partition(" ")[0].replace(",", "") or 0))
+    if status == 0 and (search := _completed_search(log)) is not None:
+        states, problem = search
+        if problem:
+            return Result(Outcome.INCOMPLETE, name, run.label, detail=f"{engine_name} did not complete the search: {problem}")
+        return Result(Outcome.PASS, name, run.label, detail=f"{states} distinct states found", states=int(states.replace(",", "")))
     errors = [line for line in log.split("\n") if line.startswith("Error:")]
     first = errors[0] if errors else ""
     return Result(Outcome.FAIL, name, run.label, detail=first, lines=(*errors[1:5], *reduced_trace(log)),
@@ -1292,8 +1332,11 @@ def witness(name, run, operator, invariant, status, log, timeout_limit=None, tra
     if length:
         return Result(Outcome.WITNESS, name, run.label, operator, f"{length} states ({length - 1} transitions)",
                       trace=tlc_trace.parse(re.split(r"\r\n|\r|\n", log)) if traces else None)
-    if status == 0 and "No error has been found" in log:
-        return Result(Outcome.UNREACHED, name, run.label, operator)
+    if status == 0 and (search := _completed_search(log)) is not None:
+        _, problem = search
+        if not problem:
+            return Result(Outcome.UNREACHED, name, run.label, operator)
+        return Result(Outcome.INCOMPLETE, name, run.label, operator, detail=f"{incomplete}: {problem}")
     return Result(Outcome.INCOMPLETE, name, run.label, operator, detail=incomplete,
                   lines=tuple(log.removesuffix("\n").split("\n")) if log else ())
 

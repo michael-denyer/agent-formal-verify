@@ -4,14 +4,14 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { covered, entry, excludes, explored, fakeEverystate, fakeTlc, fixture, includes, removeFixtures, run, untimed } from "./helpers.mjs";
+import { covered, entry, excludes, explored, fakeEverystate, fakeTlc, fixture, includes, removeFixtures, run, tlcSuccess, untimed } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
-const completed = 'echo "Model checking completed. No error has been found."';
+const completed = tlcSuccess();
 const constantN = 'n=$(sed -n "s/^  N = //p" "$(printf "%s\\n" "$@" | grep "MC.cfg$")")';
 // A run passes with ten states for each unit of N, so the runs of a matrix differ in size.
-const sized = `${constantN}\n${completed}\necho "$((n * 10)) distinct states found"`;
+const sized = `${constantN}\n${tlcSuccess("$((n * 10))")}`;
 // Records each call's N, as "list N" when it only lists the actions and as "N" when it explores.
 const traced = 'n=$(sed -n "s/^  N = //p" "$cfg"); grep -q "^CONSTRAINT NoStates" "$cfg" && n="list $n"; echo "$n" >> "$TASK_TRACE"';
 // Fake TLC coverage that depends on the run's N: each action as [name, generated, line].
@@ -113,6 +113,47 @@ test("an exploration that lists no action is noted, and one that fails fails the
 // A coverage entry at any place, with its generated states.
 const at = (name, place, generated, code) => `echo "${entry(name, place, generated, code)}"`;
 const oneRun = ["spec One.tla", "run n=1 | N=1"];
+
+test("an unfinished action exploration cannot establish that an action never fired", () => {
+  const result = tlc(model(oneRun), [
+    `echo "${covered("Step", 0, 5)}"`,
+    `if grep -q "^CONSTRAINT NoStates" "$cfg"; then ${completed}; else ${tlcSuccess(4, 4, 1)}; fi`,
+  ].join("\n"));
+  assert.equal(result.status, 1, result.stdout);
+  includes(result.stdout, "INCOMPLETE One actions: could not decide Step (line 5) in run 'n=1': TLC did not complete the search: 1 state left on queue");
+  excludes(result.stdout, "never fired");
+});
+
+const firstRunStops = (cases) => coverageByN(cases).replace(
+  completed, `if [ "$n" = 1 ]; then ${tlcSuccess(4, 4, 1)}; else ${completed}; fi`,
+);
+
+test("a stopped action exploration can witness every listed action", () => {
+  const result = tlc(model(oneRun), firstRunStops({ 1: [["Step", 1, 5]] }));
+  assert.equal(result.status, 0, result.stdout);
+  includes(result.stdout, "PASS One actions: every action TLC lists fired in some run");
+});
+
+test("later action explorations can witness an action missed in a stopped run", () => {
+  const dir = model(twoRuns);
+  const result = tlc(dir, firstRunStops({
+    1: [["Step", 1, 5], ["Reset", 0, 8]], 2: [["Reset", 1, 8]],
+  }));
+  assert.equal(result.status, 0, result.stdout);
+  includes(result.stdout, "PASS One actions: every action TLC lists fired in some run");
+  assert.equal(readFileSync(join(dir, "calls"), "utf8"), "list 1\nlist 2\n1\n2\n");
+});
+
+test("a stopped action exploration only leaves its own unseen actions undecided", () => {
+  const result = tlc(model(twoRuns), firstRunStops({
+    1: [["Step", 1, 5], ["Reset", 0, 8]], 2: [["CrashOne", 0, 6]],
+  }));
+  assert.equal(result.status, 1, result.stdout);
+  includes(result.stdout, "INCOMPLETE One actions: could not decide Reset (line 8) in run 'n=1'");
+  includes(result.stdout, "FAIL One action CrashOne: never fired in any run (line 6)");
+  includes(result.stdout, "1 action never fired");
+  excludes(result.stdout, "FAIL One action Reset");
+});
 
 test("TLC does not judge the conjuncts of the initial predicate", () => {
   // TLC gives each conjunct its own entry, and counts the states under the one that completes them.
@@ -344,7 +385,7 @@ test("a dead step is noted although a live inline step shares its name with an e
 });
 
 test("a step that only a run over everystate's state limit lists is noted", () => {
-  const body = `${constantN}\n${completed}\n[ "$n" = 2 ] && echo "600000 distinct states found" || echo "10 distinct states found"`;
+  const body = `${constantN}\nif [ "$n" = 2 ]; then ${tlcSuccess(600_000)}; else ${tlcSuccess(10)}; fi`;
   const result = nested({ body });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   includes(result.stdout, undecided("Corrupt (line 6), Next (line 7)"));
@@ -410,7 +451,7 @@ test("a step of another module than the spec's is named with that module", () =>
 });
 
 test("everystate does not explore a run over its state limit again, and says what it left undecided", () => {
-  const body = `${constantN}\n${completed}\n[ "$n" = 2 ] && echo "600000 distinct states found" || echo "10 distinct states found"`;
+  const body = `${constantN}\nif [ "$n" = 2 ]; then ${tlcSuccess(600_000)}; else ${tlcSuccess(10)}; fi`;
   const explore = [traced, explored([["Step", 5], ["Reset", 8]], ["Step"])].join("\n");
   const dir = model(twoRuns);
   const result = everystate(dir, explore, body);
