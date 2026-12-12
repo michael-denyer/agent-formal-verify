@@ -151,12 +151,18 @@ grep -qF "AXIOMS '_unfinished' depends on axioms: #[sorryAx]" "$work/lean.out"
 lean_project "$work/lean-sorry-example"
 p="$work/lean-sorry-example"
 cat > "$p/Model/Benign.lean" <<'EOF'
+import Lean
+open Lean
 /-! set_option warn.sorry false -/
 /- outer /- nested -/ set_option warn.sorry false -/
 -- set_option warn.sorry false
 def ordinaryString := "text \"set_option warn.sorry false\""
 def rawString := r#"text "set_option warn.sorry false""#
 def interpolatedString := s!"text {"inner"} set_option warn.sorry false"
+def explain (ref : Syntax) : MetaM Unit := throwErrorAt ref "message {"set_option warn.sorry false"}"
+syntax "keep_text " str : command
+macro_rules | `(keep_text $_:str) => `(command| def customSyntax := true)
+keep_text "set_option warn.sorry false"
 example : True := trivial
 EOF
 cat > "$p/Model/Suppressed.lean" <<'EOF'
@@ -182,6 +188,17 @@ example : step 1 = 7 := sorry
 EOF
 rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean | tee "$work/lean.out"
 grep -q 'Model/Suppressed.lean:2:0: keep unfinished-proof warnings enabled' "$work/lean.out"
+
+cat > "$p/Model/Suppressed.lean" <<'EOF'
+import Lean
+open Lean
+def explain (ref : Syntax) : MetaM Unit := throwErrorAt ref "message {"/-"}"
+set_option warn.sorry false in
+example : 1 = 7 := sorry
+-- -/
+EOF
+rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:4:0: keep unfinished-proof warnings enabled' "$work/lean.out"
 
 cat > "$p/Model/Suppressed.lean" <<'EOF'
 import Lean

@@ -591,11 +591,17 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
                 audit_status = 1
     axioms = [line for line in audit if line.startswith("AXIOMS ")]
     suppressions = [line.removeprefix("SORRY_OPTION ") for line in audit if line.startswith("SORRY_OPTION ")]
-    proof_failed = bool(status or not freeze and sorries or axioms or suppressions or audit_status)
+    warning_scan_errors = [line.removeprefix("SORRY_SCAN ") for line in audit if line.startswith("SORRY_SCAN ")]
+    warning_failure = ""
+    if suppressions:
+        warning_failure = "unfinished-proof warnings disabled"
+    elif warning_scan_errors:
+        warning_failure = "could not check unfinished-proof warnings"
+    proof_failed = bool(status or not freeze and sorries or axioms or warning_failure or audit_status)
     if evidence is not None:
         proof = {"status": "fail" if proof_failed else "pass", "lake_exit": status}
         evidence["proof"] = proof
-        if not suppressions and (not status or sorries):
+        if not warning_failure and (not status or sorries):
             proof["unfinished_proofs"] = len(sorries)
         if not status:
             proof["audit_exit"] = audit_exit
@@ -603,8 +609,7 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
             if not audit_status or axioms:
                 proof["declarations_with_added_axioms"] = len(axioms)
         if proof_failed:
-            evidence["reason"] = ("a Lean source disabled unfinished-proof warnings" if suppressions else
-                                  "the Lake build or Lean declaration audit failed")
+            evidence["reason"] = warning_failure or "the Lake build or Lean declaration audit failed"
 
     compared = []
 
@@ -622,10 +627,10 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
             evidence["statements"] = "fail" if status else "pass" if compared else "not_checked"
         return status, output
     if proof_failed:
-        sorry_status = "unfinished-proof warnings disabled" if suppressions else f"{len(sorries)} unfinished proofs (sorry)"
+        sorry_status = warning_failure or f"{len(sorries)} unfinished proofs (sorry)"
         out(f"FAIL {scope}: {sorry_status}, "
             f"{len(axioms)} declarations on an added axiom, lake exit {status}")
-        for line in sorries + axioms + suppressions:
+        for line in sorries + axioms + suppressions + warning_scan_errors:
             out(line)
         if status:
             for line in failed_build(log):

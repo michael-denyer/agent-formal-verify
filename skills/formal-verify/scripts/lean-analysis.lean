@@ -3,7 +3,7 @@
 -- Read Lean's own record of a model, through the target project's pinned Lake environment.
 --   audit [--freeze] <sources> <module-list>
 --       Import the built modules and report declaration records (STATEMENT), added axioms (AXIOMS),
---       witnesses (WITNESS), the count (AUDITED) and any disabled sorry warnings (SORRY_OPTION).
+--       witnesses (WITNESS), the count (AUDITED) and the sorry-warning source check (SORRY_OPTION, SORRY_SCAN).
 --   analyze <source.lean>           elaborate one source without building it and print its declarations,
 --                                   checks and errors as one AFV_LEAN JSON line, for the mutation runner
 -- Both describe a statement in the same position-free form, so a frozen record and a mutation agree on
@@ -338,55 +338,37 @@ private def printErrors (log : Lean.MessageLog) : IO Bool := do
 -- An example is discarded after elaboration. Its build warning is the only evidence of an unfinished
 -- proof, so look for an explicit setting that suppresses it, including inside quoted syntax.
 open Lean Parser in
-private def sorrySuppression (env : Environment) (text path : String) : Option Position := Id.run do
-  let inputCtx := mkInputContext text path
-  let moduleCtx : ParserModuleContext := { env, options := {} }
-  let tokens := getTokenTable env
-  let run := fun (fn : ParserFn) state => fn.run inputCtx moduleCtx tokens state
-  let matchChar := fun ch => satisfyFn (· == ch) ""
-  let initial := mkParserState text
-  let mut pos := initial.pos
-  let mut interpolated := false
+private def disablesSorryWarning (stx : Syntax) : Bool :=
+  (stx.isOfKind ``Command.set_option || stx.isOfKind ``Term.set_option || stx.isOfKind ``Tactic.set_option) &&
+    stx[1].getId == `warn.sorry &&
+    (stx.getArgs.find? fun arg => arg.getAtomVal == "true" || arg.getAtomVal == "false").any (·.getAtomVal == "false")
+
+open Lean Parser in
+private def auditSorryWarnings (env : Environment) (path : String) : IO Unit := do
+  let source ← IO.FS.readFile path
+  -- Only literal settings can match, including an identifier with either component escaped.
+  let mentions (text word : String) := (text.splitOn word).length > 1
+  let unquoted := (source.replace "«warn»" "warn").replace "«sorry»" "sorry"
+  unless mentions source "set_option" && mentions unquoted "warn.sorry" && mentions source "false" do return
+  let inputCtx := mkInputContext source path
+  let (_, parserState, headerMessages) ← parseHeader inputCtx
+  -- Use the built modules' exported parser extensions without rerunning source commands.
+  let mut state := parserState
+  let mut messages := headerMessages
   repeat
-    let start := { initial with pos }
-    let next := run (satisfyFn (fun _ => true) "") start
-    if next.hasError then return none
-    let before := run whitespace start
-    if before.pos != pos then
-      pos := before.pos
-      continue
-    -- The lexer leaves documentation comment bodies to the command parser.
-    let comment := run (andthenFn (matchChar '/') (matchChar '-')) start
-    if !comment.hasError then
-      pos := (run (finishCommentBlock (pushMissingOnError := false) 1) comment).pos
-      continue
-    if interpolated then
-      let literal := run (interpolatedStrFn termParser.fn) start
-      if !literal.hasError then
-        if let some opt := literal.stxStack.back.find? (fun stx =>
-            stx[0].getAtomVal == "set_option" && stx[1].getId == `warn.sorry &&
-              (stx.getArgs.find? fun arg => arg.getAtomVal == "true" || arg.getAtomVal == "false").any
-                (·.getAtomVal == "false")) then
-          return some (inputCtx.fileMap.toPosition (opt.getPos?.getD pos))
-        pos := literal.pos
-        interpolated := false
-        continue
-    let current := run (tokenFn []) start
-    interpolated := false
-    if current.hasError then
-      -- Custom syntax may supply its own punctuation. The model has already parsed and built.
-      pos := next.pos
-      continue
-    let token := current.stxStack.back.getAtomVal
-    if token == "set_option" then
-      let name := run (tokenFn []) { initial with pos := current.pos }
-      if !name.hasError && name.stxStack.back.getId == `warn.sorry then
-        let value := run Command.optionValue.fn { initial with pos := name.pos }
-        if !value.hasError && value.stxStack.back.getAtomVal == "false" then
-          return some (inputCtx.fileMap.toPosition pos)
-    interpolated := #["s!", "f!", "m!", "println!", "throwError"].contains token
-    pos := current.pos
-  return none
+    let (stx, next, log) := parseCommand inputCtx { env, options := {} } state messages
+    if let some pos := (stx.find? disablesSorryWarning).bind Syntax.getPos? then
+      let loc := inputCtx.fileMap.toPosition pos
+      IO.println s!"SORRY_OPTION {path}:{loc.line}:{loc.column}: keep unfinished-proof warnings enabled (remove set_option warn.sorry false)"
+      return
+    state := next
+    messages := log
+    if isTerminalCommand stx then break
+  -- Local extensions can be available only while elaborating the source. An incomplete parse
+  -- cannot show that a candidate source left the warning enabled.
+  if let some error := messages.toList.find? (·.severity == .error) then
+    let detail ← error.data.toString
+    IO.println s!"SORRY_SCAN {path}:{error.pos.line}:{error.pos.column}: could not check unfinished-proof warnings without elaborating the source ({oneLine detail})"
 
 open Lean Elab in
 unsafe def runAudit (freezing : Bool) (sourceList moduleList : String) : IO UInt32 := do
@@ -403,9 +385,7 @@ unsafe def runAudit (freezing : Bool) (sourceList moduleList : String) : IO UInt
   let state ← IO.processCommands inputCtx parserState (Command.mkState env messages {})
   if ← printErrors state.commandState.messages then return 1
   for path in sources do
-    let source ← IO.FS.readFile path
-    if let some pos := sorrySuppression env source path then
-      IO.println s!"SORRY_OPTION {path}:{pos.line}:{pos.column}: keep unfinished-proof warnings enabled (remove set_option warn.sorry false)"
+    auditSorryWarnings env path
   let (_, state) ← (Frontend.runCommandElabM (audit freezing)).run { inputCtx } |>.run state
   return if ← printErrors state.commandState.messages then 1 else 0
 
