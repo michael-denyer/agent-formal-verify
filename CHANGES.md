@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-A matrix run that sets one constant twice, such as `run n5 | N=5 N=1`, now gets `constant name 'N' in run 'n5' is set more than once` and exit status 2 before any run, from `tlc-matrix.sh`, `mutate.py` and `baseline.py`. Before this change, TLC and everystate both kept the last value, so that run passed as `N=1` under the label `n5`. `trace-check.py` already rejected a repeated constant.
+A matrix run that sets one constant twice, such as `run n5 | N=5 N=1`, now gets `constant name 'N' in run 'n5' is set more than once` before any run. `tlc-matrix.sh` and `mutate.py` exit with status 2, and `baseline.py record` refuses to record with status 1. Before this change, TLC and everystate both kept the last value, so that run passed as `N=1` under the label `n5`. `trace-check.py` already rejected a repeated constant.
 
 `scripts/contract.py` records a digest of caller expectations and checks observations from a probe against those expectations (#503). A check exits 0 for `PASS` when all cases match, 1 for `CONTRADICTION` when a value differs, 2 for `INVALID` input or a changed contract file, 3 for `INCONCLUSIVE` when the probe cannot run to completion, and 4 for `MISSING` when the cases file or observations are absent.
 
