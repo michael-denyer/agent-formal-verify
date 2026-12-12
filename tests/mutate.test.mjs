@@ -216,6 +216,8 @@ test("the mutation runner rejects text that is absent or repeated, and a propert
   const cases = [
     [["mutation gone", "detects Small", "- y + 1", "+ y"], "its - text occurs 0 times"],
     [["mutation twice", "detects Small", "- x", "+ y"], "its - text occurs 2 times"],
+    // The two matches of === in ==== overlap, so the edit could land at either.
+    [["mutation overlapping", "detects Small", "- ===", "+ =="], "its - text occurs 2 times"],
     [["mutation unchecked", "detects Large", "- x + 1", "+ x"], "detects 'Large', which"],
     [["detects Small"], "'detects Small' before any mutation line"],
   ];
@@ -254,7 +256,7 @@ test("the mutation runner reports every malformed mutation, with the lines where
   const model = realpathSync(join(dir, "One.tla"));
   assert.equal(result.stdout, [
     `FAIL mutation 'gone': its - text occurs 0 times in ${model}, want 1`,
-    `FAIL mutation 'repeated': its - text occurs 3 times in ${model}, want 1 (lines 2, 3)`,
+    `FAIL mutation 'repeated': its - text occurs 4 times in ${model}, want 1 (lines 2, 3)`,
     "FAIL mutation 'silent' has no detects line",
     "",
   ].join("\n"));

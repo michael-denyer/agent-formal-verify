@@ -161,12 +161,12 @@ def parse(path):
 
 
 def occurrences(text, old):
-    """Return the start of each occurrence of old in text that does not overlap an earlier one."""
+    """Return the start of each occurrence of old in text, including those that overlap another."""
     starts = []
     start = text.find(old) if old else -1
     while start >= 0:
         starts.append(start)
-        start = text.find(old, start + len(old))
+        start = text.find(old, start + 1)
     return starts
 
 
