@@ -110,6 +110,7 @@ def tla_layout(work):
     cases = [
         (grouped, grouped.replace("          \\/ x = 0", "    \\/ x = 0")),
         (helper, helper.replace("n = 1", "n = 0")),
+        ("Unused == 5 Limit == 1\nSafe == x = Limit\n", "Unused == 5 Limit == 0\nSafe == x = Limit\n"),
     ]
     for before, after in cases:
         spec.write_text(prefix + before + "====\n")

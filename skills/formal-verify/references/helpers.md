@@ -18,6 +18,7 @@ Run the helpers from the target repository with `bash` or `python3`. Set `<skill
   - `FAIL <reason>` exits 1 outside a Git repository, if any source has no commit, or if `git grep` fails.
 - **[Baseline helper](../scripts/baseline.py)** records and compares specifications. [Steps 2](../SKILL.md#2-prepare-the-tools) and [3](../SKILL.md#3-model-one-target-per-agent) cover when to run it and how to act on changes.
   - Format 5 digests bind the kind and all saved comparison inputs, including Kani's compiled copies, module paths and incomplete inventory state. The target path selects the entry.
+  - TLA+ layout version 2 tracks adjacent definitions. A changed or missing layout version requires a fresh baseline from the trusted pre-edit sources.
   - For earlier formats, preserve the old record. Make a new one from trusted pre-edit inputs and save the new digests in the target inventory. Older digests do not establish the Kani inventory.
   - `record <record-file> <model files>` prints `RECORDED <file> <digest>` and, for a changed digest, an indented `previous <digest>`.
   - `compare <record-file>` prints `UNCHANGED`, `CHANGED` or `NOT CHECKED` per file, then `SUMMARY <n> unchanged, <m> changed` with `, <k> not checked` if applicable. It exits 1 for any changed file. Indented change details give removed items, changed items with `old:` and `new:` values, `file is missing`, or `FAIL <reason>`. Kani's unchecked notes alone do not count as changes.
