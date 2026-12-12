@@ -116,8 +116,8 @@ def main():
 
             def check(length):
                 run = tlc.Run(f"operations={length}", (*bindings, ("TraceLength", str(length))))
-                task = tlc.Task(adapter.name, run, reach=tlc.Reach("TraceConsumed", ""))
-                return tlc.run_task(checker, snapshot, task, work)
+                task = tlc.Task(adapter.name, snapshot / adapter.name, run, reach=tlc.Reach("TraceConsumed", ""))
+                return tlc.run_task(checker, task, work)
 
             result = check(count)
             if result.outcome is tlc.Outcome.WITNESS:

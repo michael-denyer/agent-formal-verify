@@ -62,10 +62,11 @@ def requirement(name, evidence, check):
     return 3 if status == 3 else int(status != 0)
 
 
-def record_tla(matrix, evidence, result):
+def record_tla(evidence, result):
     record = {"status": result.outcome.value.replace(" ", "_")}
     if result.spec:
-        record["spec"] = str((matrix.parent / result.spec).resolve())
+        record["spec"] = result.spec
+        record["module_path"] = result.module_path
     if result.label:
         record["run"] = result.label
         record["constants"] = result.constants
@@ -99,7 +100,7 @@ def check_target(model, evidence, planned):
             return tlc.check_matrix(matrix, planned=planned)
         evidence.update(matrix=str(matrix), runs=[], reaches=[], actions=[], matrix_errors=[])
         return tlc.check_matrix(matrix, planned=planned, evidence=evidence,
-                                observed=lambda result: record_tla(matrix, evidence, result))
+                                observed=lambda result: record_tla(evidence, result))
     if model.suffix == ".lean":
         project = mutate.project_root(model, "lakefile.toml", "lakefile.lean")
         if project is None:
@@ -282,7 +283,7 @@ def check_all(args, model, probe, checks):
 
     mutation_status = requirement("MUTATIONS", mutations, lambda: mutate.check(
         model.with_suffix(".mutations").resolve(), expected_model=model, evidence=mutations,
-        observed=observed if args.fix or mutations is not None else None))
+        observed=observed if args.fix or mutations is not None else None, matrix_plan=matrix_plan))
     statuses.append(mutation_status)
     replay = checks.get("replay")
     if args.fix:

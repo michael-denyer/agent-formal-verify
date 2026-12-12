@@ -294,7 +294,7 @@ def _parse_and_verify_cfg(tlc, module, cfg, reach, wrapper_text):
 
 def _run_production_matrix(tlc, payload):
     """Run production tlc.MatrixPlan + tlc.run_task on raw bytes or str payload and validate every captured cfg."""
-    work_root, matrix_file, run_work = _ensure_work()
+    _, matrix_file, run_work = _ensure_work()
     if isinstance(payload, bytes):
         matrix_file.write_bytes(payload)
     else:
@@ -313,7 +313,7 @@ def _run_production_matrix(tlc, payload):
     for item in plan:
         if isinstance(item, tlc.Task):
             before = len(checker.captured)
-            tlc.run_task(checker, work_root, item, run_work)
+            tlc.run_task(checker, item, run_work)
             for module, cfg, reach, wrapper_text in checker.captured[before:]:
                 summary = _parse_and_verify_cfg(tlc, module, cfg, reach, wrapper_text)
                 parsed_cfgs.append(summary)

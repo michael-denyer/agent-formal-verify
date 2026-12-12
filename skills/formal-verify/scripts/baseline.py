@@ -305,10 +305,10 @@ def tla_surface(path):
             surface.add(f"symmetry {task.spec} {task.symmetry} | [{item}]")
             specs[task.spec].add(task.symmetry)
     for spec, operators in specs.items():
-        source = path.parent / spec
+        source = plan.module_path(spec)
         if not source.is_file():
             raise ValueError(f"{path}: spec {spec} not found")
-        surface.update(tla_module_surface(path.parent, spec, operators))
+        surface.update(tla_module_surface(plan.directory, spec, operators))
     return surface
 
 

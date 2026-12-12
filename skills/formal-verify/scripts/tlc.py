@@ -835,6 +835,7 @@ class Result:
     symmetry is the operator of the section's symmetry line that the run used, or "".
     kind is "actions" for a spec's line on whether its actions fired, "action" for one that never did, whose name
     operator holds, and "" for a run or reach check.
+    spec is the resolved source file. module_path keeps a spec link as the entry point beside its imports.
     """
     outcome: Outcome
     name: str = ""
@@ -851,6 +852,7 @@ class Result:
     symmetry: str = ""
     kind: str = ""
     spec: str = ""
+    module_path: str = ""
 
     @property
     def under_symmetry(self):
@@ -861,6 +863,7 @@ class Result:
 @dataclass(frozen=True)
 class Task:
     spec: str
+    module: Path
     run: Run
     checks: tuple = ()
     reach: Reach | None = None
@@ -871,8 +874,9 @@ class Task:
 class _Section:
     """A spec occurrence owns its declared checks and the runs to which each applies."""
 
-    def __init__(self, spec, directives):
+    def __init__(self, spec, module, directives):
         self.spec = spec
+        self.module = module
         self.properties = set()
         self.reaches = set()
         self.unfired = []
@@ -891,16 +895,16 @@ class _Section:
                 symmetries.append(directive.operator)
             elif isinstance(directive, Run):
                 runs.append(directive)
-                self.tasks.append(Task(spec, directive, tuple(checks)))
+                self.tasks.append(Task(spec, module, directive, tuple(checks)))
             else:
                 self.tasks.append(Result(Outcome.MALFORMED, detail=directive.message))
         for reach in reaches:
             run = next((run for run in runs if reach.match in run.label), None)
             if run is None:
-                self.tasks.append(Result(Outcome.NO_RUN, Path(spec).name.removesuffix(".tla"), operator=reach.operator,
-                                         detail=reach.match, spec=spec))
+                self.tasks.append(Result(Outcome.NO_RUN, module.name.removesuffix(".tla"), operator=reach.operator, detail=reach.match,
+                                         spec=str(module.resolve()), module_path=str(module)))
             else:
-                self.tasks.append(Task(spec, run, reach=reach))
+                self.tasks.append(Task(spec, module, run, reach=reach))
         if not symmetries:
             return
         liveness = [check.line for check in checks if check.kind.startswith("PROPERT")]
@@ -921,19 +925,26 @@ class MatrixPlan:
     def __init__(self, path):
         """Read the matrix at path; raise MatrixError naming each line it rejects, after reading every line."""
         self.path = Path(path)
-        self._sections = []
+        self.directory = self.path.resolve().parent
+        sections = []
         spec, body, rejected = None, [], []
         for directive in _directives(read_raw(self.path).split("\n")):
             if isinstance(directive, Rejected):
                 rejected.append(f"{self.path}:{directive.line}: {directive.message}")
             elif isinstance(directive, Spec):
-                self._sections.append(_Section(spec, body))
+                sections.append((spec, body))
                 spec, body = directive.path, []
             else:
                 body.append(directive)
         if rejected:
             raise MatrixError(rejected)
-        self._sections.append(_Section(spec, body))
+        sections.append((spec, body))
+        self._sections = [_Section(spec, self.module_path(spec) if spec else None, body) for spec, body in sections]
+
+    def module_path(self, spec):
+        """Resolve the directory of the entry module, keeping the path of any final spec link for its imports."""
+        path = self.directory / spec
+        return path.parent.resolve() / path.name
 
     def __iter__(self):
         for section in self._sections:
@@ -963,15 +974,14 @@ class MatrixPlan:
             if isinstance(task, Result) and task.outcome is Outcome.MALFORMED:
                 raise ValueError(f"{self.path}: {task.detail}")
         sections = [section for section in self._sections
-                    if section.spec and (self.path.parent / section.spec).resolve() == spec]
-        return MutationPlan(spec, sections)
+                    if section.module is not None and section.module.resolve() == spec]
+        return MutationPlan(sections)
 
 
 class MutationPlan:
     """Run a named detector on exactly the tasks selected for a copied spec."""
 
-    def __init__(self, spec, sections):
-        self._spec = spec
+    def __init__(self, sections):
         self.properties = {name for section in sections for name in section.properties}
         self.detectors = self.properties | {name for section in sections for name in section.reaches}
         self._tasks = [task for section in sections for task in section.tasks]
@@ -983,12 +993,12 @@ class MutationPlan:
                     yield task
             elif task.reach:
                 if f"reach:{task.reach.operator}" == detector:
-                    yield replace(task, spec=self._spec.name)
+                    yield task
             else:
                 checks = tuple(Check(f"{check.kind} {detector}", check.kind, (detector,))
                                for check in task.checks if detector in check.names)
                 if checks:
-                    yield replace(task, spec=self._spec.name, checks=checks,
+                    yield replace(task, checks=checks,
                                   check_deadlock=not any(check.kind.startswith("PROPERT") for check in checks))
 
     def selected(self, detector, only):
@@ -1012,7 +1022,7 @@ class MutationPlan:
         for detector, task in chosen:
             if task in passed:
                 continue
-            original = run_task(checker, self._spec.parent, task, work)
+            original = run_task(checker, task, work)
             if original.outcome not in (Outcome.PASS, Outcome.WITNESS):
                 raise ValueError(f"unmutated model did not pass {detector}: " + "\n".join(render(original)))
             passed.add(task)
@@ -1023,7 +1033,7 @@ class MutationPlan:
         A detection names the first run that fails; a miss names each run that passed under symmetry, or nothing.
         The caller has passed the same detector and only to check_originals.
         """
-        results = [(run_task(checker, self._spec.parent, task, work, source),
+        results = [(run_task(checker, task, work, source),
                     any(check.kind.startswith("PROPERT") for check in task.checks))
                    for task in self.selected(detector, only)]
         detections, errors = [], []
@@ -1136,18 +1146,18 @@ def _alike(steps):
     return frozenset(step for step in steps if sum(other.seen_as == step.seen_as for other in steps) > 1)
 
 
-def _without_checks(explore, matrix_dir, task, work):
+def _without_checks(explore, task, work):
     """Call explore on a copy of a run's modules with the run's cfg but none of its checks, none of which restricts the states."""
-    name = Path(task.spec).name.removesuffix(".tla")
+    name = task.module.name.removesuffix(".tla")
     directory = Path(tempfile.mkdtemp(prefix="actions.", dir=work))
     try:
-        _copy_modules(matrix_dir / task.spec, directory)
+        _copy_modules(task.module, directory)
         return explore(directory, name, _config(replace(task, check_deadlock=False)), f"{name} actions {task.run.label}")
     finally:
         shutil.rmtree(directory, ignore_errors=True)
 
 
-def action_verdicts(checker, matrix_dir, runs, exempt, work):
+def action_verdicts(checker, runs, exempt, work):
     """Return the results on whether each step of one spec fired in some run, but for those whose names exempt holds.
 
     runs holds the spec's passing (task, distinct states) pairs. Each lists its steps first, since a step quantified
@@ -1159,7 +1169,7 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
     from another, gets a NOTE in place of a PASS.
     """
     ordered = sorted(runs, key=lambda entry: entry[1])
-    name = Path(ordered[0][0].spec).name.removesuffix(".tla")
+    name = ordered[0][0].module.name.removesuffix(".tla")
 
     def verdict(outcome, detail):
         return [Result(outcome, name, detail=detail, kind="actions")]
@@ -1184,7 +1194,7 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
         return verdict(Outcome.NOTE, f"not checked, every run holds more than {limit} states; use TLC_ENGINE=tlc")
     listings = []
     for task, _ in ordered:
-        seen = _without_checks(checker.list_actions, matrix_dir, task, work)
+        seen = _without_checks(checker.list_actions, task, work)
         _, reason = exploration_status(seen)
         if reason:
             return failure(task, reason)
@@ -1203,7 +1213,7 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
             break
         if not unseen & listing:
             continue
-        seen = _without_checks(checker.fired_actions, matrix_dir, task, work)
+        seen = _without_checks(checker.fired_actions, task, work)
         usable, reason = exploration_status(seen)
         if not usable:
             return failure(task, reason)
@@ -1246,21 +1256,21 @@ def action_verdicts(checker, matrix_dir, runs, exempt, work):
     return results or verdict(Outcome.PASS, f"every action {checker.name} lists fired in some run{exempted}")
 
 
-def run_task(checker, matrix_dir, task, work, source=None, traces=False):
+def run_task(checker, task, work, source=None, traces=False):
     """Execute a resolved matrix task, optionally replacing its spec in the private run directory.
 
     With traces, a FAIL or WITNESS result holds the parsed trace for the HTML report.
     """
-    spec, run = task.spec, task.run
+    module, run = task.module, task.run
     operator = task.reach.operator if task.reach else ""
-    name = Path(spec).name.removesuffix(".tla")
+    name = module.name.removesuffix(".tla")
     run_constants = run.constants
     run_checks = tuple(check.line for check in task.checks)
-    if not (matrix_dir / spec).is_file():
-        return Result(Outcome.MISSING, name, run.label, operator=operator, detail=spec, constants=run_constants, checks=run_checks)
+    if not module.is_file():
+        return Result(Outcome.MISSING, name, run.label, operator=operator, detail=task.spec, constants=run_constants, checks=run_checks)
     directory = Path(tempfile.mkdtemp(prefix="run.", dir=work))
     try:
-        _copy_modules(matrix_dir / spec, directory, source)
+        _copy_modules(module, directory, source)
         config = _config(task)
         engine_name = getattr(checker, "name", "TLC")
         if not operator:
@@ -1353,8 +1363,8 @@ def witness(name, run, operator, invariant, status, log, timeout_limit=None, tra
 class Runner:
     """Run the selected tasks and report each result to emit."""
 
-    def __init__(self, tlc, matrix_dir, only, emit, work, keep_results=False):
-        self.tlc, self.matrix_dir, self.only, self.emit, self.work = tlc, matrix_dir, only, emit, work
+    def __init__(self, tlc, only, emit, work, keep_results=False):
+        self.tlc, self.only, self.emit, self.work = tlc, only, emit, work
         self.runs_total = self.passed = self.states = self.reach_total = self.reached = self.never_fired = 0
         self.failed = False
         # Only the HTML report reads the results and their traces.
@@ -1376,39 +1386,39 @@ class Runner:
             self.malformed |= task.outcome is Outcome.MALFORMED
             self.report(task)
             return
-        spec = (self.matrix_dir / task.spec).resolve()
+        module = task.module
         if self.only not in task.run.label:
             if not task.reach:
-                self.unjudged.add(spec)
+                self.unjudged.add(module)
             return
         if task.reach:
             self.reach_total += 1
         else:
             self.runs_total += 1
-        result = run_task(self.tlc, self.matrix_dir, task, self.work, traces=self.results is not None)
+        result = run_task(self.tlc, task, self.work, traces=self.results is not None)
         if result.outcome is Outcome.PASS:
             self.passed += 1
             self.states += result.states
-            self.passing.setdefault(spec, {})[task.run.bindings, task.symmetry] = (task, result.states)
+            self.passing.setdefault(module, {})[task.run.bindings, task.symmetry] = (task, result.states)
         elif result.outcome is Outcome.WITNESS:
             self.reached += 1
         elif not task.reach:
-            self.unjudged.add(spec)
-        self.report(replace(result, spec=task.spec))
+            self.unjudged.add(module)
+        self.report(replace(result, spec=str(module.resolve()), module_path=str(module)))
 
-    def check_actions(self, unfired):
-        """Report whether each action fired, for each spec whose runs all ran and passed; unfired holds (spec, action) exemptions."""
+    def check_actions(self, plan):
+        """Report whether each action fired in each module context whose runs all ran and passed."""
         if self.malformed:
             return
         exempt = {}
-        for spec, action in unfired:
-            exempt.setdefault((self.matrix_dir / spec).resolve(), set()).add(action)
-        for spec, runs in self.passing.items():
-            if spec in self.unjudged:
+        for spec, action in plan.unfired:
+            exempt.setdefault(plan.module_path(spec), set()).add(action)
+        for module, runs in self.passing.items():
+            if module in self.unjudged:
                 continue
-            for result in action_verdicts(self.tlc, self.matrix_dir, list(runs.values()), exempt.get(spec, set()), self.work):
+            for result in action_verdicts(self.tlc, list(runs.values()), exempt.get(module, set()), self.work):
                 self.never_fired += result.kind == "action"
-                self.report(replace(result, spec=str(spec)))
+                self.report(replace(result, spec=str(module.resolve()), module_path=str(module)))
 
 
 REPORT_REMEDY = "set it to a file in an existing directory that you can write to, or unset it to write no report"
@@ -1497,11 +1507,10 @@ def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None)
 
     with tempfile.TemporaryDirectory(dir=storage.ensure_temp_root()) as work:
         print(f"ENGINE {checker.label}", flush=True)
-        matrix_runner = Runner(checker, Path(matrix).resolve().parent, only, emit, Path(work),
-                               keep_results=report_path is not None)
+        matrix_runner = Runner(checker, only, emit, Path(work), keep_results=report_path is not None)
         for task in plan:
             matrix_runner.check(task)
-        matrix_runner.check_actions(plan.unfired)
+        matrix_runner.check_actions(plan)
     if matrix_runner.runs_total == 0:
         matching = f"matching '{only}' " if only else ""
         message = f"no run {matching}in {matrix}"

@@ -136,7 +136,6 @@ def check_close_witness(labels):
     except runner.Unavailable:
         return 3
     work = Path.cwd()
-    matrix_dir = work / "tla"
     source = (work / evidence.MODEL).read_text(encoding="utf-8")
     # Insert before the module terminator, after all submitted definitions.
     head, terminator, tail = source.rpartition("\n====")
@@ -146,7 +145,7 @@ def check_close_witness(labels):
     for task in evidence.mailbox_tasks(work):
         if not task.reach or evidence.reach_label(task) not in labels:
             continue
-        reached = tlc.run_task(checker, matrix_dir, task, work, traces=True)
+        reached = tlc.run_task(checker, task, work, traces=True)
         if reached.outcome is not tlc.Outcome.WITNESS or not reached.trace or not reached.trace.steps:
             continue
         witnessed = True
@@ -163,7 +162,7 @@ def check_close_witness(labels):
             guard = f"EvalWitnessWhileOpen{uuid.uuid4().hex}"
             guarded = replace(task, reach=replace(task.reach, operator=guard))
             guarded_source = f"{head}\n{guard} == {task.reach.operator} /\\ ({open_predicate}){terminator}{tail}"
-            result = tlc.run_task(checker, matrix_dir, guarded, work, source=guarded_source)
+            result = tlc.run_task(checker, guarded, work, source=guarded_source)
             if result.outcome is tlc.Outcome.UNREACHED:
                 return 0
     return 4 if witnessed and not supported else 1

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+TLA+ matrix runs, reach checks, baseline capture and mutations now use the modules beside the matrix's named spec path, including when it is a symbolic link. Action coverage and exemptions are evaluated per module path. Completion JSON identifies both the resolved spec and the entry module beside its imports.
+
 Baseline digests now include the model kind and all saved comparison inputs. A Kani record with a lost or renamed compiled copy, or with incomplete discovery evidence, has a different digest even when its Rust source is identical. To replace a format-4 baseline, record the trusted pre-edit inputs in a new file and save the new digests.
 
 TLA+ matrix runs and negative reach checks now require at least one reachable state as well as a finished search. Empty instances fail with an explicit diagnostic under either engine, and removing every initial state earns no reach mutation credit.
