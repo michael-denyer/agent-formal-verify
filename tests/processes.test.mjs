@@ -22,15 +22,21 @@ test("progress follows Python's redirected stderr", () => {
   assert.equal(result.stderr, "");
 });
 
-for (const interrupt of [false, true]) {
-  test(`timed captures stop a child holding the pipes after its launcher exits on ${interrupt ? "SIGTERM" : "timeout"}`, async () => {
+for (const [name, interrupt, separateGroup] of [
+  ["a child holding the pipes after its launcher exits on timeout", false, false],
+  ["a child holding the pipes after its launcher exits on SIGTERM", true, false],
+  ["a live launcher's child in a different process group on timeout", false, true],
+]) {
+  test(`timed captures stop ${name}`, async () => {
     const dir = fixture();
     const pidFile = join(dir, "pids");
     const launcher = [
       "import os, subprocess, sys",
       "from pathlib import Path",
-      "child = subprocess.Popen(['sleep', '6'])",
+      separateGroup ? "child = subprocess.Popen(['sleep', '6'], preexec_fn=os.setpgrp)"
+        : "child = subprocess.Popen(['sleep', '6'])",
       "Path(sys.argv[1]).write_text(f'{os.getpid()} {child.pid}\\n')",
+      ...(separateGroup ? ["assert os.getpgid(child.pid) != os.getpgrp()", "child.wait()"] : []),
     ].join("\n");
     const program = [
       "import subprocess, sys, processes",
@@ -43,17 +49,21 @@ for (const interrupt of [false, true]) {
       "    error.exit()",
     ].join("\n");
     const runner = spawn("python3", ["-B", "-c", program, pidFile, interrupt ? "3" : "1.2"], {
-      cwd: scripts, stdio: "ignore",
+      cwd: scripts, stdio: ["ignore", "ignore", "pipe"],
     });
+    let stderr = "";
+    runner.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
     const finished = new Promise((resolve) => runner.once("close", (status, signal) => resolve({ status, signal })));
     let child;
     try {
       assert.ok(waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").endsWith("\n")));
       const [leader, worker] = readFileSync(pidFile, "utf8").trim().split(" ").map(Number);
       child = worker;
-      assertProcessStopped(leader);
+      if (separateGroup) assert.ok(!isStopped(leader));
+      else assertProcessStopped(leader);
       if (interrupt) runner.kill("SIGTERM");
-      assert.deepEqual(await finished, interrupt ? { status: null, signal: "SIGTERM" } : { status: 4, signal: null });
+      assert.deepEqual(await finished, interrupt ? { status: null, signal: "SIGTERM" } : { status: 4, signal: null }, stderr);
+      assertProcessStopped(leader);
       assertProcessStopped(child);
     } finally {
       runner.kill();

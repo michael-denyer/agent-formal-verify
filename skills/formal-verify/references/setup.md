@@ -14,7 +14,9 @@ Every runner writes its temporary state into `TMPDIR` (failing cleanly with `FAI
 
 To stop a checker, a runner suspends the checker and every process it started, then sends them `SIGTERM` and resumes them, so none can start another process meanwhile. This takes a few `ps` calls, a few tens of milliseconds on an idle machine and longer under load. A runner ended in that time by a signal it does not handle, such as `SIGKILL` or `SIGQUIT`, cannot resume them. The checker and the processes suspended so far then stay suspended until something ends them, and the processes it started that were not yet suspended keep running. `SIGINT`, `SIGTERM` and `SIGHUP` do not cause this, because the runner holds them back until the stop finishes and then ends by the signal.
 
-The left-behind processes share the process group of the runner that ended. To find them, list the suspended processes, whose state starts with `T`, with their process group:
+Most checkers share the runner's process group. Each timed Lean declaration analysis starts its own session so the runner can stop its children after the launcher exits. A `SIGKILL` sent to the runner's process group can leave the analysis running in its separate group. Send `SIGTERM` to the runner to let it clean up.
+
+List the suspended processes, whose state starts with `T`, with their process group. To look for an analysis that is still running, omit the `grep`.
 
 ```shell
 ps -A -o stat,pid,ppid,pgid,command | grep '^T'

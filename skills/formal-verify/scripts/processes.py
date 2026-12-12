@@ -136,7 +136,7 @@ def stop_process(process):
 
 
 class _SessionProcess(subprocess.Popen):
-    """A timed capture owns a session whose leader stays unreaped until its output is drained or the session is killed."""
+    """A timed capture owns a session whose leader stays unreaped until its output is drained or its group is stopped."""
 
     def wait(self, timeout=None):
         if timeout is None:
@@ -157,19 +157,21 @@ class _SessionProcess(subprocess.Popen):
     def stop(self):
         with _block_termination_signals():
             if self.returncode is None:
-                # The leader may have exited while children kept the pipes open. Signal the group before reaping it.
-                with suppress(ProcessLookupError):
-                    os.killpg(self.pid, signal.SIGKILL)
-                self.wait()
+                _stop(self, own_group=True)
 
 
-def _stop(process):
+def _stop(process, *, own_group=False):
     # Freeze the tree before signalling it: a stopped process cannot start another or leave its children orphaned.
     frozen = [process.pid]
     listing_deadline = time.monotonic() + PS_TIMEOUT
     try:
-        with suppress(ProcessLookupError):
-            process.send_signal(signal.SIGSTOP)
+        if own_group:
+            # The leader may have exited while children kept the pipes open. Freeze the group without reaping it.
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGSTOP)
+        else:
+            with suppress(ProcessLookupError):
+                process.send_signal(signal.SIGSTOP)
         if process.returncode is not None:
             return
         for _ in range(MAX_LISTINGS):
@@ -196,6 +198,12 @@ def _stop(process):
             for pid in frozen:
                 with suppress(OSError):
                     os.kill(pid, signum)
+        if own_group:
+            # Traversal also stops descendants in other groups. Kill any reparented members of our group before
+            # waiting for the leader, so its unreaped PID still reserves the group ID. On macOS, a group whose
+            # members have already exited can return EPERM instead of ESRCH.
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
     survivors = [pid for pid in frozen if pid != process.pid]
     deadline = time.monotonic() + 2
     with suppress(subprocess.TimeoutExpired):
