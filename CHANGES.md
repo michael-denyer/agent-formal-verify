@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Baseline digests now include the model kind and all saved comparison inputs. A Kani record with a lost or renamed compiled copy, or with incomplete discovery evidence, has a different digest even when its Rust source is identical. To replace a format-4 baseline, record the trusted pre-edit inputs in a new file and save the new digests.
+
 TLA+ matrix runs and negative reach checks now require at least one reachable state as well as a finished search. Empty instances fail with an explicit diagnostic under either engine, and removing every initial state earns no reach mutation credit.
 
 The Lean checker rejects source-level settings that turn off unfinished-proof warnings, including scoped settings and settings in quoted commands (#550). An example is not kept in the environment for the declaration audit, so the checker needs Lean's warnings to detect its unfinished proof. Freezing still permits unfinished proofs with the warnings enabled.

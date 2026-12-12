@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { excludes, fakeEverystate, fixture, gitEnv, includes, removeFixtures, run, scripts, tlcSuccess } from "./helpers.mjs";
@@ -225,6 +225,25 @@ test("completion compares the target against the saved baseline digest", () => {
   assert.equal(comparison.outcome, "error");
   assert.match(comparison.issues[0], /unknown directive/);
   includes(invalid.stderr, `CHANGED ${matrix}`);
+});
+
+test("completion reports malformed cross-kind baseline evidence in JSON", () => {
+  const { dir, matrix, complete } = queue();
+  const record = join(dir, "baseline.json");
+  const recorded = run(dir, "baseline.py", ["record", record, matrix]);
+  assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
+  const data = JSON.parse(readFileSync(record, "utf8"));
+  const entry = data.models[matrix];
+  entry.copies = null;
+  writeFileSync(record, JSON.stringify(data));
+
+  const result = complete(["--json", "--no-fixes", "--reach", "Full", ...noContract, "--baseline", record, entry.digest]);
+  const payload = report(result, 1);
+  assert.equal(payload.status, "incomplete");
+  assert.equal(payload.checks.checker.status, "pass");
+  assert.equal(payload.checks.baseline.status, "fail");
+  assert.equal(payload.checks.baseline.reason, `${record}: malformed entry for ${matrix}`);
+  assert.doesNotMatch(result.stderr, /Traceback/);
 });
 
 test("completion reruns a caller contract with the reviewed argument vector", () => {

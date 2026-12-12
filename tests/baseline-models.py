@@ -298,6 +298,13 @@ def kani_compiled(work):
     (crate / "src/main.rs").write_text("fn main() {}\n")
     (crate / "src/lib.rs").write_text('mod proofs;\n#[path = "proofs.rs"]\nmod again;\n')
     assert "  compiled harness check as again::check instead of proofs::check\n" in run(1, "baseline.py", "compare", record)
+    new_record = work / "renamed.json"
+    source = (crate / "src/proofs.rs").resolve()
+    run(0, "baseline.py", "record", new_record, source)
+    before = json.loads(record.read_text())["models"][str(source)]
+    after = json.loads(new_record.read_text())["models"][str(source)]
+    assert before["surface"] == after["surface"] and before["compiled"] == after["compiled"]
+    assert before["copies"] != after["copies"] and before["digest"] != after["digest"]
     # A file that no target loads compiles nowhere, so it is recorded and compared as not checked against Kani.
     orphan, record = work / "orphan", work / "orphan.json"
     write_crate(orphan, {"lib.rs": "", "proofs.rs": HARNESS})
@@ -305,6 +312,45 @@ def kani_compiled(work):
         0, "baseline.py", "record", record, orphan / "src/proofs.rs")
     compared = run(0, "baseline.py", "compare", record)
     assert "NOT CHECKED " in compared and "  not compiled now harness check\n" in compared, compared
+
+
+def kani_completion_digest(work):
+    """The saved digest of a two-copy crate cannot attest to a replacement one-copy record."""
+    crate = work / "compiled-digest"
+    source = crate / "src/proofs.rs"
+    old_record, new_record = work / "two-copies.json", work / "one-copy.json"
+    primary = '#[path = "proofs.rs"] mod primary;\n'
+    proof = """pub fn step(x: u8) -> u8 { x.wrapping_add(1) }
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(2)]
+fn check() {
+    let x: u8 = kani::any();
+    kani::assume(x < 10);
+    kani::cover!(x == 9, "last input");
+    assert!(step(x) == x + 1);
+}
+"""
+    write_crate(crate, {"lib.rs": primary + '#[path = "proofs.rs"] mod secondary;\n', "proofs.rs": proof})
+    source.with_suffix(".mutations").write_text("""mutation overstep
+detects primary::check
+- x.wrapping_add(1)
++ x.wrapping_add(2)
+""")
+    run(0, "baseline.py", "record", old_record, source)
+    (crate / "src/lib.rs").write_text(primary)
+    assert "  not compiled harness check\n" in run(1, "baseline.py", "compare", old_record)
+    run(0, "baseline.py", "record", new_record, source)
+    old = json.loads(old_record.read_text())["models"][str(source.resolve())]
+    new = json.loads(new_record.read_text())["models"][str(source.resolve())]
+    assert old["surface"] == new["surface"]
+    assert old["compiled"] == ["harness check"] * 2 and new["compiled"] == ["harness check"]
+    assert old["digest"] != new["digest"]
+    args = (source, "--no-fixes", "--no-contract", "synthetic fixture", "--baseline", new_record)
+    rejected = run(1, "complete.py", *args, old["digest"])
+    assert "CHECKER PASS" in rejected and "MUTATIONS PASS" in rejected
+    assert "differs from the target inventory" in rejected and "BASELINE INCOMPLETE" in rejected
+    assert f"COMPLETE {source.resolve()}\n" in run(0, "complete.py", *args, new["digest"])
 
 
 with tempfile.TemporaryDirectory(prefix="formal-baseline-") as directory:
@@ -315,4 +361,5 @@ with tempfile.TemporaryDirectory(prefix="formal-baseline-") as directory:
     kani_ownership(Path(directory))
     kani_generator_width(Path(directory))
     kani_compiled(Path(directory))
+    kani_completion_digest(Path(directory))
 print("ok: the baseline rejects narrowed checks and assumptions even when the real verifiers pass")
