@@ -22,10 +22,11 @@ test("progress follows Python's redirected stderr", () => {
   assert.equal(result.stderr, "");
 });
 
-for (const [name, interrupt, separateGroup] of [
-  ["a child holding the pipes after its launcher exits on timeout", false, false],
-  ["a child holding the pipes after its launcher exits on SIGTERM", true, false],
-  ["a live launcher's child in a different process group on timeout", false, true],
+for (const [name, interrupt, separateGroup, launcherWaits] of [
+  ["a child holding the pipes after its launcher exits on timeout", false, false, false],
+  ["a child holding the pipes after its launcher exits on SIGTERM", true, false, false],
+  ["a live launcher's child in a different process group on timeout", false, true, true],
+  ["a child in a different process group after its launcher exits on timeout", false, true, false],
 ]) {
   test(`timed captures stop ${name}`, async () => {
     const dir = fixture();
@@ -35,8 +36,9 @@ for (const [name, interrupt, separateGroup] of [
       "from pathlib import Path",
       separateGroup ? "child = subprocess.Popen(['sleep', '6'], preexec_fn=os.setpgrp)"
         : "child = subprocess.Popen(['sleep', '6'])",
+      ...(separateGroup ? ["assert os.getpgid(child.pid) != os.getpgrp()", "assert os.getsid(child.pid) == os.getsid(0)"] : []),
       "Path(sys.argv[1]).write_text(f'{os.getpid()} {child.pid}\\n')",
-      ...(separateGroup ? ["assert os.getpgid(child.pid) != os.getpgrp()", "child.wait()"] : []),
+      ...(launcherWaits ? ["child.wait()"] : []),
     ].join("\n");
     const program = [
       "import subprocess, sys, processes",
@@ -48,6 +50,7 @@ for (const [name, interrupt, separateGroup] of [
       "except processes.SignalTerminated as error:",
       "    error.exit()",
     ].join("\n");
+    const bystander = separateGroup && !launcherWaits ? spawn("sleep", ["8"], { stdio: "ignore" }) : null;
     const runner = spawn("python3", ["-B", "-c", program, pidFile, interrupt ? "3" : "1.2"], {
       cwd: scripts, stdio: ["ignore", "ignore", "pipe"],
     });
@@ -59,13 +62,18 @@ for (const [name, interrupt, separateGroup] of [
       assert.ok(waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").endsWith("\n")));
       const [leader, worker] = readFileSync(pidFile, "utf8").trim().split(" ").map(Number);
       child = worker;
-      if (separateGroup) assert.ok(!isStopped(leader));
+      if (launcherWaits) assert.ok(!isStopped(leader));
       else assertProcessStopped(leader);
       if (interrupt) runner.kill("SIGTERM");
       assert.deepEqual(await finished, interrupt ? { status: null, signal: "SIGTERM" } : { status: 4, signal: null }, stderr);
       assertProcessStopped(leader);
       assertProcessStopped(child);
+      if (bystander) {
+        const state = spawnSync("ps", ["-o", "stat=", "-p", String(bystander.pid)], { encoding: "utf8" });
+        assert.match(state.stdout, /^\s*[IRS]/, state.stderr);
+      }
     } finally {
+      bystander?.kill("SIGKILL");
       runner.kill();
       if (child && !isStopped(child)) killAll(child);
     }
