@@ -114,7 +114,9 @@ impossible panic branches. Every passing harness, an existing coverless one
 included, needs a `Satisfied` cover after its assumptions. Successful assertions alone do not
 establish reachability: Kani also labels compiler safety checks as assertions,
 and one before contradictory assumptions can pass while the property is
-unreachable.
+unreachable. When a function can refuse an operation, assert when it succeeds
+and when it refuses, and check every returned field and state change on
+success. Cover both outcomes and mutate the guard and the successful update.
 
 ## Check
 

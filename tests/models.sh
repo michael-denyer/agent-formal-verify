@@ -35,8 +35,11 @@ grep -qF "VECTOR w=4 input=3,0 claim=some(4,0)" "$work/vectors.out"
 grep -q '^REPLAYED 1 modules through the Lean kernel$' "$work/vectors.out"
 grep -q '^WITNESS checked BoundedQueue.claim_keeps_invariant$' "$work/vectors.out"
 grep -q '^WITNESS checked BoundedQueue.consume_keeps_invariant$' "$work/vectors.out"
-grep -q '^PASS .* kernel replay passed, 2 witnesses checked, 0 absent, 0 unavailable, 1 properties without hypotheses$' "$work/vectors.out"
+grep -q '^WITNESS no-hypotheses BoundedQueue.claim_returns_some_iff$' "$work/vectors.out"
+grep -q '^WITNESS no-hypotheses BoundedQueue.consume_returns_some_iff$' "$work/vectors.out"
+grep -q '^PASS .* kernel replay passed, 2 witnesses checked, 0 absent, 0 unavailable, 3 properties without hypotheses$' "$work/vectors.out"
 grep -q 'VECTORS 9 hand-picked, 1000 generated$' "$work/vectors.out"
+bash "$ROOT/tests/queue-projection.sh" "$work/lean"
 # The generated vectors print from the built model, apart from the check. A pinned first line and a line at the
 # top of u16 show that the draws are seeded and reach the full width.
 printf 'import Model.BoundedQueue\ndef main : IO Unit := BoundedQueue.printVectors BoundedQueue.generated\n' > "$work/PrintVectors.lean"
@@ -65,7 +68,12 @@ grep -q '^AGREE 7 of 7$' "$work/in-flight.out"
 rejected compare_in_flight generated | tee "$work/in-flight.out"
 grep -q '^AGREE 499 of 1000$' "$work/in-flight.out"
 grep -q '501 mismatches, first next=15 consumed=43 model=0 production=65508$' "$work/in-flight.out"
-python3 "$scripts/mutate.py" "$work/lean/Model/BoundedQueue.mutations"
+python3 "$scripts/mutate.py" "$work/lean/Model/BoundedQueue.mutations" | tee "$work/lean-queue-mutations.out"
+grep -Eq '^DETECTED refuse a claim from the empty queue: .*theorem BoundedQueue.claim_returns_some_iff$' "$work/lean-queue-mutations.out"
+grep -Eq '^DETECTED refuse to consume the last pending item: .*theorem BoundedQueue.consume_returns_some_iff$' "$work/lean-queue-mutations.out"
+grep -Eq '^DETECTED claim without advancing the counter: .*theorem BoundedQueue.claim_returns_some_iff$' "$work/lean-queue-mutations.out"
+grep -Eq '^DETECTED consume without advancing the counter: .*theorem BoundedQueue.consume_returns_some_iff$' "$work/lean-queue-mutations.out"
+grep -qx 'SUMMARY 7 of 7 mutations detected' "$work/lean-queue-mutations.out"
 if [ -n "$lean_mutations" ]; then bash "$ROOT/tests/lean-mutations.sh"; fi
 
 # Sets p to a fresh copy of the checked project, build included, so that no
@@ -131,7 +139,7 @@ scenario lean-error-before-eval
 sed -i.orig 's|^  simp \[Invariant, init\]$|  exact foo_bar|' "$p/Model/BoundedQueue.lean"
 printf '%s\n' '#eval IO.println (String.intercalate "\n" ((List.range 50).map toString))' >> "$p/Model/BoundedQueue.lean"
 rejected bash "$scripts/lean-check.sh" "$p" | tee "$work/lean.out"
-grep -q '^error: Model/BoundedQueue.lean:76:[0-9]*: Unknown identifier .foo_bar.$' "$work/lean.out"
+grep -Eq '^error: Model/BoundedQueue.lean:[0-9]+:[0-9]+: Unknown identifier .foo_bar.$' "$work/lean.out"
 
 # A theorem resting on a declared axiom, with no #print axioms line to show it.
 scenario lean-axiom
@@ -538,7 +546,12 @@ done
 
 bash "$scripts/setup.sh" rust
 bash "$scripts/kani-check.sh" "$examples/kani-template"
-python3 "$scripts/mutate.py" "$examples/kani-template/src/lib.mutations"
+python3 "$scripts/mutate.py" "$examples/kani-template/src/lib.mutations" | tee "$work/kani-queue-mutations.out"
+grep -Eq '^DETECTED refuse a claim from the empty queue: .*assertion Failure: "claim enabledness"' "$work/kani-queue-mutations.out"
+grep -Eq '^DETECTED refuse to consume the last pending item: .*assertion Failure: "consume enabledness"' "$work/kani-queue-mutations.out"
+grep -Eq '^DETECTED claim without advancing the counter: .*assertion Failure: "claim counter update"' "$work/kani-queue-mutations.out"
+grep -Eq '^DETECTED consume without advancing the counter: .*assertion Failure: "consume counter update"' "$work/kani-queue-mutations.out"
+grep -qx 'SUMMARY 6 of 6 mutations detected' "$work/kani-queue-mutations.out"
 cp -R "$examples/kani-template" "$work/kani"
 sed -i.orig 's|state.next < state.consumed + window|state.next <= state.consumed + window|' "$work/kani/src/lib.rs"
 rejected bash "$scripts/kani-check.sh" "$work/kani" proofs::claim_keeps_invariant | tee "$work/kani.out"

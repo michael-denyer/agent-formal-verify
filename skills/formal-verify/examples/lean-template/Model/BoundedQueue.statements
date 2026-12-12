@@ -1,5 +1,5 @@
 {
-  "format": 1,
+  "format": 2,
   "toolchain": "leanprover/lean4:v4.35.0",
   "module": "Model.BoundedQueue",
   "declarations": [
@@ -15,7 +15,7 @@
       "kind": "inductive",
       "type": "Type",
       "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
-      "valueHash": null
+      "valueHash": "1302572830343cdc625adb224efb8c61e7c202075905a6815937798ede99af27"
     },
     {
       "name": "BoundedQueue.State.casesOn",
@@ -137,6 +137,13 @@
       "valueHash": null
     },
     {
+      "name": "BoundedQueue.claim_returns_some_iff",
+      "kind": "theorem",
+      "type": "∀ (w : Nat) (s t : BoundedQueue.State), BoundedQueue.claim w s = some t ↔ s.next < s.consumed + w ∧ t = { next := s.next + 1, consumed := s.consumed }",
+      "typeHash": "3d0611f4503c58be601a42af4dedcb672ea9695b7e40949c5e129444e176927a",
+      "valueHash": null
+    },
+    {
       "name": "BoundedQueue.consume",
       "kind": "definition",
       "type": "BoundedQueue.State → Option BoundedQueue.State",
@@ -155,6 +162,13 @@
       "kind": "theorem",
       "type": "∃ w s t, BoundedQueue.Invariant w s ∧ BoundedQueue.consume s = some t",
       "typeHash": "3667894d6b0a22c93ce6d8dae29d88713eb74e7f218a2f854d4272d41fb160ca",
+      "valueHash": null
+    },
+    {
+      "name": "BoundedQueue.consume_returns_some_iff",
+      "kind": "theorem",
+      "type": "∀ (s t : BoundedQueue.State), BoundedQueue.consume s = some t ↔ s.consumed < s.next ∧ t = { next := s.next, consumed := s.consumed + 1 }",
+      "typeHash": "be6a024e984f94eefbc901076c35bbf83ddc9d6f2b494c024b0c6ffbaea71eb7",
       "valueHash": null
     },
     {

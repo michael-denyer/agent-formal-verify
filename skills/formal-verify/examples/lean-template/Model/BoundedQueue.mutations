@@ -14,3 +14,19 @@ mutation claim one item past the window
 mutation consume an item that was never claimed
 -   if s.consumed < s.next then
 +   if s.consumed ≤ s.next then
+
+mutation refuse a claim from the empty queue
+-   if s.next < s.consumed + w then
++   if s.consumed < s.next ∧ s.next < s.consumed + w then
+
+mutation refuse to consume the last pending item
+-   if s.consumed < s.next then
++   if s.consumed + 1 < s.next then
+
+mutation claim without advancing the counter
+- some { s with next := s.next + 1 }
++ some s
+
+mutation consume without advancing the counter
+- some { s with consumed := s.consumed + 1 }
++ some s

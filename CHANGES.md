@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The Lean and Kani queue examples now check when claim and consume succeed, what each returned counter must be, and that success preserves the window invariant. New mutations refuse a valid call or return without moving its counter. CI compares the actual Lean and Rust functions on all 31 valid inputs with windows 1 and 2 and counters 0 through 6, then checks the concurrent TLA+ actions' counter updates on the same inputs when their readiness conditions match.
+
 - Derive completion summaries, JSON and exit codes from the same typed stage verdicts. Completion JSON also distinguishes finished TLA+ searches, property counterexamples, lost reach and cover witnesses, and changes that break Lean proofs, guards or examples.
 
 Lean statement freezes now include explicitly named declarations such as `Window._cap`, including private definitions and public theorems. A format 1 record missing one of these declarations prompts review of the pre-edit model before re-freezing. Re-record the baseline and capture its new digest when upgrading to format 2.
