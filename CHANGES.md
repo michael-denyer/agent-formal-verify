@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The Lean checker rejects source-level settings that turn off unfinished-proof warnings, including scoped settings and settings in quoted commands (#550). An example is not kept in the environment for the declaration audit, so the checker needs Lean's warnings to detect its unfinished proof. Freezing still permits unfinished proofs with the warnings enabled.
+
 The Lean checker now rejects axioms declared in the checked files, including private axioms and names that begin with an underscore (#551). An axiom used only by an example, or by nothing at all, could escape the dependency audit. Both check and freeze now report the declaration.
 
 The Lean mutation runner now limits declaration analysis of the original and each mutated copy to sixty minutes apiece (#549). Set `LEAN_MUTATION_TIMEOUT` to change the limit, for example to `90s`. A timeout stops the elaborator and its child processes and ends the run with no verdict. The timeout applies only during declaration analysis, so Lake project builds can take as long as they need.

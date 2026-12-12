@@ -1,9 +1,9 @@
 -- Copyright (c) 2026 Michael Denyer
 -- SPDX-License-Identifier: GPL-3.0-only
 -- Read Lean's own record of a model, through the target project's pinned Lake environment.
---   audit [--freeze] <module-list>  import the built modules and print a record of each declaration
---                                   (STATEMENT), any added axiom (AXIOMS), each property's witness
---                                   check (WITNESS) and the count (AUDITED), for lean-check.sh
+--   audit [--freeze] <sources> <module-list>
+--       Import the built modules and report declaration records (STATEMENT), added axioms (AXIOMS),
+--       witnesses (WITNESS), the count (AUDITED) and the sorry-warning source check (SORRY_OPTION, SORRY_SCAN).
 --   analyze <source.lean>           elaborate one source without building it and print its declarations,
 --                                   checks and errors as one AFV_LEAN JSON line, for the mutation runner
 -- Both describe a statement in the same position-free form, so a frozen record and a mutation agree on
@@ -339,8 +339,68 @@ private def printErrors (log : Lean.MessageLog) : IO Bool := do
     IO.eprint (← msg.toString)
   return !errors.isEmpty
 
+private def tokenText : Lean.Syntax → String
+  | .ident _ raw _ _ => raw.toString
+  | stx => stx.getAtomVal
+
+private def unquoteOptionParts (text : String) : String :=
+  (text.replace "«warn»" "warn").replace "«sorry»" "sorry"
+
+-- The warning is the only unfinished-proof signal for an example. A parser extension can change
+-- the option's node kind, so look for its leading tokens, including inside quoted syntax.
+open Lean in
+private partial def sorryWarningSetting (isOptionContext : SyntaxNodeKind → Bool) : Syntax → Array Syntax × Option Syntax
+  | .node _ kind children => Id.run do
+    let mut leadingTokens := #[]
+    let mut setting := none
+    for child in children do
+      let (tokens, nested) := sorryWarningSetting isOptionContext child
+      if leadingTokens.size < 3 then
+        leadingTokens := leadingTokens ++ tokens.extract 0 (3 - leadingTokens.size)
+      if nested.isSome then
+        setting := nested
+        break
+    if leadingTokens.size == 3 && tokenText leadingTokens[0]! == "set_option" &&
+        unquoteOptionParts (tokenText leadingTokens[1]!) == "warn.sorry" && tokenText leadingTokens[2]! == "false" &&
+        isOptionContext kind then
+      return (leadingTokens, some leadingTokens[0]!)
+    return (leadingTokens, setting)
+  | stx@(.atom (.original ..) _) | stx@(.ident (.original ..) _ _ _) => (#[stx], none)
+  | _ => (#[], none)
+
+open Lean Parser in
+private def auditSorryWarnings (env : Environment) (path : String) : IO Unit := do
+  let source ← IO.FS.readFile path
+  -- Only literal settings can match, including an identifier with either component escaped.
+  let mentions (text word : String) := (text.splitOn word).length > 1
+  unless mentions source "set_option" && mentions (unquoteOptionParts source) "warn.sorry" && mentions source "false" do return
+  let inputCtx := mkInputContext source path
+  let (_, parserState, headerMessages) ← parseHeader inputCtx
+  -- Use the built modules' exported parser extensions without rerunning source commands.
+  let categories := (parserExtension.getState env).categories
+  let optionCategories := #[`command, `term, `tactic].filterMap fun name => categories.find? name
+  let isOptionContext := fun kind => optionCategories.any (·.kinds.contains kind)
+  let mut state := parserState
+  let mut messages := headerMessages
+  repeat
+    let (stx, next, log) := parseCommand inputCtx { env, options := {} } state messages
+    if let some pos := (sorryWarningSetting isOptionContext stx).2.bind Syntax.getPos? then
+      let loc := inputCtx.fileMap.toPosition pos
+      IO.println s!"SORRY_OPTION {path}:{loc.line}:{loc.column}: keep unfinished-proof warnings enabled (remove set_option warn.sorry false)"
+      return
+    state := next
+    messages := log
+    if isTerminalCommand stx then break
+  -- Local extensions can be available only while elaborating the source. An incomplete parse
+  -- cannot show that a candidate source left the warning enabled.
+  if let some error := messages.toList.find? (·.severity == .error) then
+    let detail ← error.data.toString
+    IO.println s!"SORRY_SCAN {path}:{error.pos.line}:{error.pos.column}: could not check unfinished-proof warnings without elaborating the source ({oneLine detail})"
+
 open Lean Elab in
-unsafe def runAudit (freezing : Bool) (moduleList : String) : IO UInt32 := do
+unsafe def runAudit (freezing : Bool) (sourceList moduleList : String) : IO UInt32 := do
+  let .ok (sources : Array String) := Json.parse (← IO.FS.readFile sourceList) >>= fromJson?
+    | throw <| IO.userError s!"cannot read the list of model sources: {sourceList}"
   let modules ← IO.FS.lines moduleList
   -- Types print as they would in a file that opens these namespaces, which the frozen records keep.
   let text := String.join ((#["Lean"] ++ modules).toList.map (s!"import {·}\n")) ++ "open Lean Elab Command\n"
@@ -351,6 +411,8 @@ unsafe def runAudit (freezing : Bool) (moduleList : String) : IO UInt32 := do
   if ← printErrors messages then return 1
   let state ← IO.processCommands inputCtx parserState (Command.mkState env messages {})
   if ← printErrors state.commandState.messages then return 1
+  for path in sources do
+    auditSorryWarnings env path
   let (_, state) ← (Frontend.runCommandElabM (audit freezing)).run { inputCtx } |>.run state
   return if ← printErrors state.commandState.messages then 1 else 0
 
@@ -393,7 +455,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   enableInitializersExecution
   Lean.initSearchPath (← Lean.findSysroot)
   match args with
-  | ["audit", moduleList] => runAudit false moduleList
-  | ["audit", "--freeze", moduleList] => runAudit true moduleList
+  | ["audit", sourceList, moduleList] => runAudit false sourceList moduleList
+  | ["audit", "--freeze", sourceList, moduleList] => runAudit true sourceList moduleList
   | ["analyze", path] => analyze path
-  | _ => throw <| IO.userError "usage: lean-analysis.lean audit [--freeze] <module-list> | analyze <source.lean>"
+  | _ => throw <| IO.userError "usage: lean-analysis.lean audit [--freeze] <sources> <module-list> | analyze <source.lean>"

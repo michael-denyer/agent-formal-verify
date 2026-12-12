@@ -147,6 +147,105 @@ rejected bash "$scripts/lean-check.sh" "$p" | tee "$work/lean.out"
 grep -qF "AXIOMS '_bogus' depends on axioms: #[cheat]" "$work/lean.out"
 grep -qF "AXIOMS '_unfinished' depends on axioms: #[sorryAx]" "$work/lean.out"
 
+# A scoped, module-level or quoted setting can silence an example's only unfinished-proof diagnostic.
+lean_project "$work/lean-sorry-example"
+p="$work/lean-sorry-example"
+cat > "$p/Model/Benign.lean" <<'EOF'
+import Lean
+open Lean
+/-! set_option warn.sorry false -/
+/- outer /- nested -/ set_option warn.sorry false -/
+-- set_option warn.sorry false
+def ordinaryString := "text \"set_option warn.sorry false\""
+def rawString := r#"text "set_option warn.sorry false""#
+def interpolatedString := s!"text {"inner"} set_option warn.sorry false"
+def explain (ref : Syntax) : MetaM Unit := throwErrorAt ref "message {"set_option warn.sorry false"}"
+syntax "keep_text " str : command
+macro_rules | `(keep_text $_:str) => `(command| def customSyntax := true)
+keep_text "set_option warn.sorry false"
+example : True := trivial
+EOF
+cat > "$p/Model/Suppressed.lean" <<'EOF'
+namespace Hidden
+def step (n : Nat) := n + 1
+end Hidden
+EOF
+bash "$scripts/lean-check.sh" "$p" --freeze
+cp "$p/Model/Suppressed.statements" "$work/suppressed.statements"
+printf '\r\nset_option\r\n/- comment /- nested -/ comment -/ «warn».«sorry» false in\r\nexample : Hidden.step 1 = 7 := sorry\r\n' \
+  >> "$p/Model/Suppressed.lean"
+rejected bash "$scripts/lean-check.sh" "$p" | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:5:0: keep unfinished-proof warnings enabled' "$work/lean.out"
+bash "$scripts/lean-check.sh" "$p" Model/Benign.lean
+rejected bash "$scripts/lean-check.sh" "$p" --freeze "$p/Model/Suppressed.lean" | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:5:0: keep unfinished-proof warnings enabled' "$work/lean.out"
+cmp "$p/Model/Suppressed.statements" "$work/suppressed.statements"
+
+cat > "$p/Model/Suppressed.lean" <<'EOF'
+def step (n : Nat) := n + 1
+set_option warn.sorry false
+example : step 1 = 7 := sorry
+EOF
+rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:2:0: keep unfinished-proof warnings enabled' "$work/lean.out"
+
+cat > "$p/Model/Suppressed.lean" <<'EOF'
+import Lean
+open Lean
+def explain (ref : Syntax) : MetaM Unit := throwErrorAt ref "message {"/-"}"
+set_option warn.sorry false in
+example : 1 = 7 := sorry
+-- -/
+EOF
+rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:4:0: keep unfinished-proof warnings enabled' "$work/lean.out"
+
+cat > "$p/Model/Suppressed.lean" <<'EOF'
+import Lean
+def step (n : Nat) := n + 1
+macro "hide_warning" cmd:command : command => `(command| set_option warn.sorry false in $cmd)
+hide_warning example : step 1 = 7 := sorry
+EOF
+rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:3:[0-9]*: keep unfinished-proof warnings enabled' "$work/lean.out"
+
+printf '%s\n' 'def text := s!"{set_option warn.sorry false in "inner"}"' > "$p/Model/Suppressed.lean"
+rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:1:[0-9]*: keep unfinished-proof warnings enabled' "$work/lean.out"
+
+# A syntax extension from another module or a later command can change the audit's parse tree.
+cat > "$p/Model/Suppressed.lean" <<'EOF'
+def step (n : Nat) := n + 1
+set_option warn.sorry false in
+example : step 1 = 7 := sorry
+EOF
+cat > "$p/Model/Extra.lean" <<'EOF'
+syntax (priority := high) "set_option " ident " false " "in " command : command
+def grammarMarker := true
+EOF
+rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean Model/Extra.lean | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:2:0: keep unfinished-proof warnings enabled' "$work/lean.out"
+cat >> "$p/Model/Suppressed.lean" <<'EOF'
+syntax (priority := high) "set_option " "warn.sorry " "false " "in " command : command
+EOF
+rejected bash "$scripts/lean-check.sh" "$p" Model/Suppressed.lean | tee "$work/lean.out"
+grep -q 'Model/Suppressed.lean:2:0: keep unfinished-proof warnings enabled' "$work/lean.out"
+
+# These command macros use the words as metadata without setting an option.
+cat > "$p/Model/Metadata.lean" <<'EOF'
+import Lean
+macro "#metadata " "set_option " "warn.sorry " "false" : command => `(command| def metadataOk := true)
+macro "#groupedMetadata " group("set_option " "warn.sorry " "false") : command =>
+  `(command| def groupedMetadataOk := true)
+declare_syntax_cat metadataEntry
+syntax "set_option " "warn.sorry " "false" : metadataEntry
+macro "#structuredMetadata " _entry:metadataEntry : command => `(command| def structuredMetadataOk := true)
+#metadata set_option warn.sorry false
+#groupedMetadata set_option warn.sorry false
+#structuredMetadata set_option warn.sorry false
+EOF
+bash "$scripts/lean-check.sh" "$p" Model/Metadata.lean
+
 # A theorem that a command adds to the environment without a kernel check
 # builds and rests on no axiom; only the replay rejects it, also when the check
 # names only a module that imports it.
