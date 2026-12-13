@@ -283,6 +283,15 @@ test("infix operator definitions and column-zero LET lines keep per-definition r
   assertChanged(recordedThenEdited(infix, "matrix", tla("a \\prec b == a < b", "a \\prec b == a <= b")), "matrix",
     "changed definition BoundedQueue.tla \\prec");
   assertUnchanged(recordedThenEdited(infix, "matrix", unused), "matrix");
+  // A body that ends in an unspaced set difference or conjunction is not the start of an infix definition.
+  const difference = (files) => {
+    edit(files.spec, "\nSpec ==", "\nTail == {1}\nPool == {1, 2}\nUnused == Pool \\Tail\nLimit == Window\n\nSpec ==");
+    edit(files.spec, "next <= consumed + Window", "next <= consumed + Limit");
+  };
+  assertChanged(recordedThenEdited(difference, "matrix", tla("Limit == Window", "Limit == Window + 1")), "matrix",
+    "changed definition BoundedQueue.tla Limit");
+  const conjunction = (files) => edit(files.spec, "\nSpec ==", "\nSpare == TRUE /\\TRUE\nUnused == 5\n\nSpec ==");
+  assertUnchanged(recordedThenEdited(conjunction, "matrix", tla("Unused == 5", "Unused == 6")), "matrix");
   // A symbolic operator such as ++ has no name a reference can follow, so its module is kept whole.
   const symbolic = (files) => edit(files.spec, "\nSpec ==", "\na ++ b == a + b\nUnused == 5\n\nSpec ==");
   assertChanged(recordedThenEdited(symbolic, "matrix", unused), "matrix", "changed module text");
