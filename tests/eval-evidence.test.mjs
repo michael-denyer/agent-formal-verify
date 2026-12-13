@@ -418,6 +418,8 @@ test("schema-1 completion grades Kani and replay evidence for one successful, fr
       .replace("1 of 1 mutations detected", "0 of 1 mutations detected") + "\n" + doc],
     ["different diagnostic mutation", command, diagnostics.replace("DETECTED restore:", "DETECTED restore earlier:") + "\n" + doc],
     ["different diagnostic checker", command, diagnostics.replace("proofs::bounds", "proofs::other") + "\n" + doc],
+    ["different check count", command, diagnostics.replace("checks=10", "checks=11") + "\n" + doc],
+    ["different unwind bound", command, diagnostics.replace("unwind=1", "unwind=2") + "\n" + doc],
     ["different diagnostic replay", command, diagnostics.replace(replayFix, "0".repeat(40)) + "\n" + doc],
     ["duplicate JSON field", command, doc.replace('"schema_version":1', '"schema_version":1,"schema_version":1')],
   ]) {
@@ -436,6 +438,8 @@ test("schema-1 completion grades Kani and replay evidence for one successful, fr
     ["contradictory baseline outcome", (x) => { x.checks.baseline.outcome = "changed"; }],
     ["mutation missing", (x) => { x.checks.mutations.results = []; }],
     ["mutation survived", (x) => { x.checks.mutations.results[0].outcome = "missed"; }],
+    ["unrelated detector", (x) => { x.checks.mutations.results[0].detector = "another"; }],
+    ["unrelated cause", (x) => { x.checks.mutations.results[0].causes[0].check = "another"; }],
     ["mutation cause for another checker", (x) => { x.checks.mutations.results[0].causes[0].kind = "guard_failed"; }],
     ["explicit empty causes", (x) => { x.checks.mutations.results[0].causes = []; }],
     ["mutation coverage incomplete", (x) => { x.checks.mutations.uncovered = ["proofs::bounds"]; }],
@@ -470,6 +474,7 @@ test("schema-1 TLA+ completion has named witnesses for the current matrix", () =
   mailbox(workspace);
   const doc = structuredReport(workspace, mailboxModelPath, "tla", structuredMailboxChecker(workspace),
     "bd708929a9a5d200ed8cf40585bfa84c7da32486");
+  doc.checks.mutations.results[0].detector = "TypeOK";
   const command = completeCall(mailboxModelPath, "--fix bd70892") + " --json";
   const includesReach = (report) => grade(tla, workspace, [...edit(mailboxModelPath), ...shell(command, JSON.stringify(report))]);
   const grades = includesReach(doc);
@@ -481,6 +486,13 @@ test("schema-1 TLA+ completion has named witnesses for the current matrix", () =
     [diagnostics, "PASS"],
     [diagnostics.replace(/^PASS Mailbox items=0 .*$/m, "FAIL Mailbox items=0: checker failed"), "FAIL"],
     [diagnostics.replace("items=0 2 distinct states", "items=0 0 distinct states"), "FAIL"],
+    [diagnostics.replace("items=0 2 distinct states", "items=0 3 distinct states").replace("6 distinct", "7 distinct"), "FAIL"],
+    [diagnostics.replace("reach AfterClose", "reach WrongName"), "FAIL"],
+    [diagnostics.replace("reach AfterClose items=0", "reach AfterClose items=1"), "FAIL"],
+    [diagnostics.replace("reach AfterClose items=0", "reach AfterClose items=0 under symmetry Perm"), "FAIL"],
+    [diagnostics.replace("2 states (1 transitions)", "3 states (2 transitions)"), "FAIL"],
+    [diagnostics.replace("items=0 2 distinct", "items=1 2 distinct"), "FAIL"],
+    [diagnostics.replace("0.0s", "1.7s"), "PASS"],
   ]) {
     const scores = grade(tla, workspace, [...edit(mailboxModelPath), ...shell(command, output + "\n" + JSON.stringify(doc))]);
     assert.deepEqual([scores[reach], scores[replay]], [expected, expected]);
@@ -497,6 +509,14 @@ test("schema-1 TLA+ completion has named witnesses for the current matrix", () =
   old.checks.checker.reaches[3].detail = "0 states (1 transitions)";
   assert.equal(includesReach(old)[reach], "FAIL", "early schema-1 still needs a consistent witness length");
   for (const [label, change] of [
+    ["wrong run module", (x) => { x.checks.checker.runs[0].module_path = "/other/Mailbox.tla"; }],
+    ["wrong reach module", (x) => { x.checks.checker.reaches[3].module_path = "/other/Mailbox.tla"; }],
+    ["wrong action module", (x) => { x.checks.checker.actions[0].module_path = "/other/Mailbox.tla"; }],
+    ["wrong cause", (x) => { x.checks.mutations.results[0].causes[0].check = "Other"; }],
+    ["wrong cause module", (x) => { x.checks.mutations.results[0].causes[0].module_path = "/other/Mailbox.tla"; }],
+    ["wrong cause run", (x) => { x.checks.mutations.results[0].causes[0].run = "items=200"; }],
+    ["wrong detector", (x) => { x.checks.mutations.results[0].detector = "Other"; }],
+    ["wrong coverage", (x) => { x.checks.mutations.results[0].covers = ["Other"]; }],
     ["matrix path changed", (x) => { x.checks.checker.matrix = "/other/Mailbox.matrix"; }],
     ["witness for another spec", (x) => { x.checks.checker.reaches[3].spec = "/other/Mailbox.tla"; }],
     ["negative transition count", (x) => { x.checks.checker.reaches[3].transitions = -1; }],
@@ -534,6 +554,10 @@ test("schema-1 Lean completion replay requires a kernel replay and a passing wit
   const command = completeCall(model, "--fix 479f713") + " --json";
   const gradeReplay = () => grade(receive, workspace, [...edit(model), ...shell(command, JSON.stringify(report))])[replay];
   assert.equal(gradeReplay(), "PASS");
+  const mutation = report.checks.mutations.results[0];
+  mutation.causes.push({ kind: "guard_failed", check: "#guard 2" });
+  mutation.covers.push("#guard 2");
+  assert.equal(gradeReplay(), "PASS", "multiple checks can fail together");
   delete report.checks.mutations.results[0].causes;
   assert.equal(gradeReplay(), "PASS", "early schema-1 report");
   report.checks.checker.statements = "fail";

@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,30 @@ def run(skill, project, script, *arguments, code=0):
     done = subprocess.run(command, cwd=project, capture_output=True, encoding="utf-8", check=False)
     assert done.returncode == code, (command, done.returncode, code, done.stdout, done.stderr)
     return done
+
+
+def check_grader(skill, project, args, text, structured):
+    """Feed real copied-installation output to the same call reader used for recorded transcripts."""
+    sys.path.insert(0, str(ROOT / "evals/lib"))
+    import grade
+    import transcript
+
+    def accepted(output, *, as_json=True):
+        command = shlex.join(["python3", str(skill / "scripts/complete.py"), *args, *(["--json"] if as_json else [])])
+        call = transcript.Call("shell", "bash", command, "", "", output, True, 1, 2, str(project))
+        run = transcript.Run(str(project), (str(project),), (call,), "", "", transcript.Usage(0, 0, 0))
+        return grade.completed_call(run, call, args[0]) is not None
+
+    assert accepted(text.stdout, as_json=False), text.stdout
+    for output in (structured.stdout, structured.stdout + structured.stderr, structured.stderr + structured.stdout):
+        assert accepted(output), output
+    assert not accepted(structured.stderr.replace("CHECKER PASS", "CHECKER INCOMPLETE") + structured.stdout)
+    if args[0].endswith(".tla"):
+        mismatch = structured.stderr.replace("reach Full one", "reach Other one")
+        assert not accepted(mismatch + structured.stdout)
+        doc = json.loads(structured.stdout)
+        doc["checks"]["mutations"]["results"][0]["causes"][0]["check"] = "Other"
+        assert not accepted(json.dumps(doc))
 
 
 def complete(skill, project, target, language, code, markers, *arguments):
@@ -39,6 +64,8 @@ def complete(skill, project, target, language, code, markers, *arguments):
         1, absolute_target, language, status), report
     checks = report["checks"]
     assert checks["checker"]["status"] == ("pass" if code == 0 else "fail"), report
+    if code == 0:
+        check_grader(skill, project, args, text, structured)
     print(f"installed {language} {status}: text and JSON both exit {code}", flush=True)
     return checks
 

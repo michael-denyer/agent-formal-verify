@@ -129,6 +129,54 @@ class Result:
 
 
 @dataclass(frozen=True)
+class Observation:
+    """Keep replay and reporting facts without retaining the mutant source or tool log."""
+
+    label: str
+    detector: str
+    verdict: Verdict
+    detail: str
+    covers: frozenset
+    causes: tuple
+
+    def report(self):
+        record = {"label": self.label, "outcome": self.verdict.value.lower()}
+        if self.detector:
+            record["detector"] = self.detector
+        if self.detail:
+            record["detail"] = self.detail
+        if self.verdict is Verdict.DETECTED:
+            if self.covers:
+                record["covers"] = sorted(self.covers)
+            record["causes"] = self.causes
+        return record
+
+
+class Suite:
+    """One invocation, including partial results when a tool stops early."""
+
+    def __init__(self):
+        self.results = []
+        self.uncovered = None
+
+    @property
+    def finished(self):
+        return self.uncovered is not None
+
+    def observe(self, mutation, result):
+        self.results.append(Observation(mutation.label, mutation.detects, result.verdict,
+                                        result.detail.strip().partition("\n")[0], result.covers, result.causes))
+
+    def report(self):
+        report = {"results": [result.report() for result in self.results]}
+        if self.finished:
+            report["uncovered"] = self.uncovered
+            if self.uncovered or any(result.verdict is not Verdict.DETECTED for result in self.results):
+                report["reason"] = "mutation detection or property coverage is incomplete"
+        return report
+
+
+@dataclass(frozen=True)
 class Prepared:
     targets: set
     check: Callable
@@ -391,7 +439,7 @@ def main():
     return check(Path(sys.argv[1]).resolve())
 
 
-def check(path, *, expected_model=None, observed=None, evidence=None, matrix_plan=None, original=None):
+def check(path, *, expected_model=None, suite=None, matrix_plan=None, original=None):
     """Run the mutations, optionally requiring a specific model and reporting individual results."""
     if not path.is_file():
         stop(f"{path} does not exist")
@@ -431,18 +479,16 @@ def check(path, *, expected_model=None, observed=None, evidence=None, matrix_pla
         for mutation in mutations:
             with tempfile.TemporaryDirectory(dir=temp_root) as work:
                 result = prepared.check(mutation, Path(work))
-            if observed is not None:
-                observed(mutation, result)
+            if suite is not None:
+                suite.observe(mutation, result)
             if result.verdict is Verdict.ERROR:
                 stop(f"mutation '{mutation.label}' did not reach a verdict:\n{result.detail.strip()}")
             detected += result.verdict is Verdict.DETECTED
             covered |= result.covers
             print(f"{result.verdict.value} {mutation.label}" + (f": {result.detail}" if result.detail else ""), flush=True)
     uncovered = sorted(prepared.targets - covered)
-    if evidence is not None:
-        evidence["uncovered"] = uncovered
-        if detected != len(mutations) or uncovered:
-            evidence["reason"] = "mutation detection or property coverage is incomplete"
+    if suite is not None:
+        suite.uncovered = uncovered
     for name in uncovered:
         print(f"UNCOVERED {name}")
     if model.suffix == ".lean":
