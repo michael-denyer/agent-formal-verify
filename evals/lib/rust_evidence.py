@@ -31,6 +31,10 @@ def split_expressions(text, separator):
 
 COMMA = re.compile(",")
 COMPARISON = re.compile(r"==|!=")
+OR = re.compile(r"\|\|")
+AND = re.compile("&&")
+EQUAL = re.compile("==")
+UNEQUAL = re.compile("!=")
 ASSERT = r"\bassert(?P<comparison>_eq|_ne)?\s*!"
 CALL_PREFIX = r"(?:\w+\s*::\s*)*"
 SYMBOLIC = re.compile(r"kani\s*::\s*any\s*(?:::<\s*u16\s*>)?\s*\(\s*\)")
@@ -38,12 +42,106 @@ LET = re.compile(r"let\s+(\w+)\s*(?::\s*[^=]+)?=\s*(.*)", re.DOTALL)
 SOME = r"Some\s*\(\s*(\w+)\s*\)"
 LOOP = re.compile(r"for\s+(.*?)\s+in\b|while\s+let\s+(.*?)=|while\b|loop\b", re.DOTALL)
 INITIALIZER = re.compile(r"(?<![=!<>])=(?![=>])")
+INTEGER = r"(\d[\d_]*)(?:[iu](?:8|16|32|64|128|size))?"
+NEVER = re.compile(r"(?:if|while)\b\s*\(*\s*false\s*\)*|for\s+.*?\s+in\s*\(*\s*" + INTEGER + r"\s*\.\.(=?)\s*" + INTEGER + r"\s*\)*",
+                   re.DOTALL)
+JUMP = re.compile(r"\b(?:break|continue|return)\b")
+ASSIGNMENT = re.compile(r"(?<![\w.])(\w+)\s*(?:[+\-*/%&|^]|<<|>>)?=(?![=>])")
+LABELED = re.compile(r"(?:('\w+)\s*:\s*)?(.*)", re.DOTALL)
+ATTRIBUTE = re.compile(r"#\s*(!?)\s*\[")
+# Lint and tool attributes cannot remove or rewrite a statement; cfg, cfg_attr and attribute macros can.
+INERT = re.compile(r"\s*(?:(?:allow|warn|deny|forbid|expect)\s*\(.*\)|(?:rustfmt|clippy)\s*::.*)\s*", re.DOTALL)
+# cfg keeps a statement as written or removes it, and kani:: attributes guide the checker; any other attribute can be a macro.
+VERBATIM = re.compile(r"\s*(?:::\s*)?(?:cfg\s*\(.*\)|kani\s*::.*)\s*", re.DOTALL)
+# A | after an operand, or after another |, is an operator; anywhere else, keywords included, it opens a closure's parameters.
+CLOSURE = re.compile(r"(?:(?<=[^\w)\]'\"\s|])|(?<=\bmut)|(?<=\bmove)|(?<=\basync)|(?<=\bstatic)|^)\s*(?:move\s*)?\|")
+MATCHES = re.compile(r"\bmatches\s*!\s*[(\[{]")
+MACRO = re.compile(r"\b(\w+)\s*!\s*[(\[{]")
+LONE_PIPE = re.compile(r"(?<!\|)\|(?!\|)")
+BITWISE_OR = re.compile(r"\|")
 
 
 def forget(pattern, scope):
     """Drop from scope only the names bound by a pattern the reader cannot follow."""
     for name in re.findall(r"\b[^\W\d]\w*", pattern):
         scope.pop(name, None)
+
+
+def forget_let(text, inner, scope):
+    pattern, *initializer = INITIALIZER.split(text, maxsplit=1)
+    # Before any =, the braces belong to the pattern, as in let P { i, n } = p;
+    forget(pattern if initializer or inner is None else pattern + " " + inner, scope)
+
+
+def without_attributes(text):
+    """Split off a statement's leading attributes, keeping the kinds of those that can remove code.
+
+    ! marks an inner attribute, and macro one that can also rewrite the code.
+    """
+    removing = set()
+    while match := ATTRIBUTE.match(text):
+        end = after_closing(text, match.end() - 1)
+        if not INERT.fullmatch(text, match.end(), end - 1):
+            removing.add(match[1])
+            if not VERBATIM.fullmatch(text, match.end(), end - 1):
+                removing.add("macro")
+        text = text[end:].lstrip()
+    return removing, text
+
+
+def without_bindings(expression):
+    """Drop closure arguments and matches! patterns: the names they bind can shadow others, and closure bodies may never run."""
+    while match := CLOSURE.search(expression):
+        end = match.end()
+        # An or-pattern among the parameters sits inside parentheses or brackets.
+        while end < len(expression) and expression[end] != "|":
+            end = after_closing(expression, end) if expression[end] in "([" else end + 1
+        end += 1
+        while end < len(expression) and expression[end] not in ",)]}":
+            end = after_closing(expression, end) if expression[end] in "([{" else end + 1
+        expression = expression[:match.start()] + expression[end:]
+    start = 0
+    while match := MATCHES.search(expression, start):
+        end = after_closing(expression, match.end() - 1)
+        subject = split_expressions(expression[match.end():end - 1], COMMA)[0]
+        expression = expression[:match.end()] + subject + expression[end - 1:]
+        start = match.end()
+    return expression
+
+
+def macro_pattern(expression):
+    """Tell whether a macro other than matches! holds a lone |, which could be the pattern of an alias such as matches as m."""
+    return any(match[1] != "matches" and LONE_PIPE.search(expression, match.end(), after_closing(expression, match.end() - 1))
+               for match in MACRO.finditer(expression))
+
+
+def escapes(jump, label):
+    """Tell whether a jump that ends a block also ends the block around it: any jump but a break to the block's own label."""
+    return bool(jump) and not (label and re.match(r"break\s*" + re.escape(label) + r"\b", jump))
+
+
+def never_runs(header):
+    """Recognize an if or loop header with a literal false condition or an empty literal range."""
+    if not (match := NEVER.fullmatch(header)):
+        return False
+    if match[1] is None:
+        return True
+    start, inclusive, end = int(match[1].replace("_", "")), match[2], int(match[3].replace("_", ""))
+    return start > end if inclusive else start >= end
+
+
+def always_true(expression):
+    """Recognize literal true and the ||, &&, ==, != and | expressions that literal true operands decide."""
+    expression = normalized_operand(expression)
+    if len(parts := split_expressions(expression, OR)) > 1:
+        return any(map(always_true, parts))
+    if len(parts := split_expressions(expression, AND)) > 1 or len(parts := split_expressions(expression, EQUAL)) == 2:
+        return all(map(always_true, parts))
+    if len(parts := split_expressions(expression, UNEQUAL)) == 2:
+        return any(always_true(a) and normalized_operand(b) == "false" for a, b in (parts, parts[::-1]))
+    if len(parts := split_expressions(expression, BITWISE_OR)) > 1:
+        return any(map(always_true, parts))
+    return expression == "true"
 
 
 def normalized_operand(operand):
@@ -54,9 +152,12 @@ def normalized_operand(operand):
 
 
 def assertions(body):
-    """Yield assertion operands without format arguments or self-comparisons."""
+    """Yield assertion operands without format arguments, self-comparisons or always-true operands."""
     for match, _, expression in arguments(body, ASSERT):
         operands = split_expressions(expression, COMMA)
+        # A bare true operand, as in assert_eq!(x, true), still checks x.
+        if any(always_true(o) and normalized_operand(o) != "true" for o in operands[:2 if match["comparison"] else 1]):
+            continue
         if match["comparison"]:
             if len(operands) < 2 or normalized_operand(operands[0]) == normalized_operand(operands[1]):
                 continue
@@ -143,9 +244,9 @@ class Symbol:
 
 
 def checked_calls(text, scope):
-    for expression in assertions(text):
+    for expression in map(without_bindings, assertions(text)):
         # Do not infer uses across a binding introduced inside an assertion.
-        if re.search(r"[{}|]|\blet\b", expression.replace("||", "")):
+        if re.search(r"[{}]|\blet\b", expression) or macro_pattern(expression):
             continue
         for match, end, _ in arguments(expression, r"\brecord_offset"):
             if call := offset(expression[match.start():end], scope):
@@ -159,9 +260,37 @@ def qualifies(body, boundary):
     checked, covers = set(), []
 
     def walk(block, scope):
-        for text, inner in statements(block):
+        """Read a block's statements in order and return the statement that ends it early, if any."""
+        removed = False
+        for statement, inner in statements(block):
+            removing, text = without_attributes(statement)
+            if JUMP.match(text):
+                return text
+            if "macro" in removing and ("!" in removing or inner is not None):
+                # An attribute macro can rewrite a block into anything, a jump included.
+                return statement
+            if "!" in removing:
+                # An inner attribute such as cfg can remove the rest of the block or keep it.
+                return statement if JUMP.search(block) else None
+            removed = bool(removing) or (removed and bool(re.match(r"else\b", text)))
+            if removed:
+                # cfg can remove a statement, with any else after it, or keep it: read none of it, forget what it binds
+                # or assigns, and end the read where it could jump, in its header or its block.
+                if JUMP.search(f"{text} {inner or ''}"):
+                    return statement
+                if text.startswith("let "):
+                    forget_let(text, inner, scope)
+                if inner is not None:
+                    for name in ASSIGNMENT.findall(f"{text} {inner}"):
+                        scope.pop(name, None)
+                elif assignment := ASSIGNMENT.match(text):
+                    # Without a block only a leading name = assigns; a later one sits inside, as a macro's named argument.
+                    scope.pop(assignment[1], None)
+                continue
             if inner is not None:
-                text = re.sub(r"^else\s+(?=if\b)", "", text)
+                label, text = LABELED.fullmatch(re.sub(r"^else\s+(?=if\b)", "", text)).groups()
+                if never_runs(text):
+                    continue
                 if binding := re.fullmatch(r"if\s+let\s+" + SOME + r"\s*=\s*(.*)", text, re.DOTALL):
                     walk(inner, {**scope, binding[1]: offset(binding[2], scope)})
                 elif binding := re.fullmatch(r"let\s+" + SOME + r"\s*=\s*(.*?)\s+else", text, re.DOTALL):
@@ -172,22 +301,27 @@ def qualifies(body, boundary):
                         if binding := re.fullmatch(r"\s*" + SOME + r"\s*=>\s*(.*)", arm, re.DOTALL):
                             walk(binding[2], {**scope, binding[1]: result})
                 elif not text or text == "else" or re.match(r"if\b(?!.*\blet\b)", text, re.DOTALL):
-                    walk(inner, scope.copy())
+                    # A jump inside a bare block also ends the block around it.
+                    if escapes(jump := walk(inner, scope.copy()), label) and not text:
+                        return jump
                 elif loop := LOOP.match(text):
                     inside = scope.copy()
                     forget(loop[1] or loop[2] or "", inside)
                     walk(inner, inside)
                 elif text.startswith("let "):
-                    pattern, *initializer = INITIALIZER.split(text, maxsplit=1)
-                    # Before any =, the braces belong to the pattern, as in let P { i, n } = p;
-                    forget(pattern if initializer else pattern + " " + inner, scope)
+                    _, *initializer = INITIALIZER.split(text, maxsplit=1)
+                    if initializer and (value := LABELED.fullmatch(initializer[0].strip()))[2] in ("", "loop"):
+                        jump = walk(inner, scope.copy())
+                        if escapes(jump, value[1]) and not value[2]:
+                            return jump
+                    forget_let(text, inner, scope)
                 continue
             if binding := LET.fullmatch(text):
                 name, value = binding.groups()
                 scope[name] = Symbol() if SYMBOLIC.fullmatch(value) else offset(value, scope)
             elif text.startswith("let "):
-                forget(INITIALIZER.split(text, maxsplit=1)[0], scope)
-            elif assignment := re.match(r"(\w+)\s*(?:[+\-*/%&|^]|<<|>>)?=(?!=)", text):
+                forget_let(text, inner, scope)
+            elif assignment := ASSIGNMENT.match(text):
                 scope.pop(assignment[1], None)
             elif re.match(ASSERT, text):
                 checked.update(checked_calls(text, scope))
