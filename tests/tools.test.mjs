@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, excludes, fakeTlc, fixture, includes, leanPin, removeFixtures, root, run, scripts, tlcSuccess, writeLeanProject } from "./helpers.mjs";
+import { assertProcessStopped, command, excludes, fakeTlc, fixture, includes, leanPin, removeFixtures, run, runPython, scripts, tlcSuccess, writeLeanProject } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -78,7 +78,7 @@ test("the mutation runner reports a Python older than 3.9 as unavailable when ru
     `sys.argv = ['mutate.py', 'Name.mutations']`,
     `runpy.run_path(${JSON.stringify(join(scripts, "mutate.py"))}, run_name='__main__')`,
   ].join("\n");
-  const result = spawnSync("python3", ["-B", "-c", script], { cwd: root, encoding: "utf8" });
+  const result = runPython(script);
   assert.equal(result.status, 3, result.stdout + result.stderr);
   assert.equal(result.stdout, "UNAVAILABLE python3 is Python 3.8.20; install Python 3.9 or later\n");
 });
@@ -130,7 +130,7 @@ test("storage.parse_df_mounts selects only writable larger local volume director
     "report = storage.format_report(storage.StorageReport('/Volumes/ExternalLarge/.tmp', 300*storage.GIB, 20*storage.GIB, False, 64, (('/Volumes/Big Disk', 400*storage.GIB),)))",
     "print(json.dumps({'mounts': out, 'report': report}))",
   ].join("; ");
-  const result = spawnSync("python3", ["-B", "-c", script], { cwd: root, encoding: "utf8" });
+  const result = runPython(script);
   assert.equal(result.status, 0, result.stderr);
   const parsed = JSON.parse(result.stdout);
   assert.deepEqual(parsed.mounts, [

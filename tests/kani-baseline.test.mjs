@@ -909,3 +909,30 @@ test("a Kani form or import outside the recorded modules that the record cannot 
     assert.ok(result.stdout.includes(named), result.stdout);
   }
 });
+
+test("a helper narrowed beside a harness is changed when its signature holds const arguments or a braced type macro", () => {
+  const prefix = [
+    "struct Token<const N: usize> { ok: bool }",
+    "trait Limit<const N: usize> {}",
+    "impl Limit<2> for () {}",
+    "macro_rules! token { () => { Token<2> }; }",
+    "#[cfg(kani)] mod proofs { use super::*;",
+  ].join("\n");
+  for (const signature of [
+    "fn input() -> Token<{ 1 + 1 }>",
+    "fn input() -> Token<2> where (): Limit<{ 1 + 1 }>,",
+    "fn input() -> token!{}",
+  ]) {
+    const setup = ({ rust: path }) => writeFileSync(path,
+      prefix + "\n" + signature + " { Token { ok: true } }\n#[kani::proof] fn run() { assert!(input().ok); } }\n");
+    assertChanged(recordedThenEdited(setup, "rust", rust("Token { ok: true }", "Token { ok: false }")),
+      "rust", "changed module proofs", `+${signature} { Token { ok: false } }`);
+  }
+});
+
+test("a never-returning helper narrowed beside a harness is changed", () => {
+  const setup = ({ rust: path }) => writeFileSync(path,
+    "#[cfg(kani)] mod proofs { fn stop() -> ! { panic!(\"stop\") } #[kani::proof] fn run() { kani::cover!(true); } }\n");
+  assertChanged(recordedThenEdited(setup, "rust", rust('panic!("stop")', "loop {}")),
+    "rust", "changed module proofs", "fn stop() -> ! { loop {} }");
+});

@@ -1,19 +1,13 @@
 // Copyright (c) 2026 Michael Denyer
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import vm from "node:vm";
-import { excludes, fixture, includes, logs, removeFixtures, root, scripts } from "./helpers.mjs";
+import { excludes, fixture, includes, logs, removeFixtures, runPython, scripts } from "./helpers.mjs";
 
 afterEach(removeFixtures);
-
-function runPython(code, ...args) {
-  const result = spawnSync("python3", ["-B", "-c", code, ...args], { cwd: root, encoding: "utf8" });
-  return result;
-}
 
 function callMermaid(logFile, options = {}) {
   const script = [
