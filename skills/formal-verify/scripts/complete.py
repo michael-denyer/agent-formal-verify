@@ -118,10 +118,6 @@ def requirement(name, evidence, check):
     return StageOutcome(verdict, evidence)
 
 
-def record_tla(evidence, result):
-    evidence[result.category.section].append(result.record())
-
-
 @dataclass
 class Preparation:
     # The unmutated model as the checker prepared it, for the mutation runner: the MatrixPlan TLC ran or the
@@ -133,7 +129,7 @@ class Preparation:
         if isinstance(result, RunResult) and result.task.reach:
             key = result.task.module.resolve(), result.task.reach.operator
             self.reaches.setdefault(key, []).append(result.outcome)
-        record_tla(evidence, result)
+        evidence[result.category.section].append(result.record())
 
     def planned(self, plan):
         self.original = plan

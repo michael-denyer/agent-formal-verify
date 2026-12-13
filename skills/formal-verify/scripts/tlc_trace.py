@@ -112,10 +112,14 @@ def _first_behavior(lines):
         elif (not current or after_blank) and not line.startswith("Error:") and not LASSO.match(line):
             printed = True
         else:
-            if not current:
-                return found, None
-            return [*found, current], line if LASSO.match(line) else None
-    return [*found, current] if current else found, None
+            if current:
+                found.append(current)
+                if LASSO.match(line):
+                    return found, line
+            return found, None
+    if current:
+        found.append(current)
+    return found, None
 
 
 def _trace(found, back):

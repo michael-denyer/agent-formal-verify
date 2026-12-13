@@ -281,7 +281,7 @@ def check_mutation(plan, checker, detector, only, source, work):
         temporal = any(check.kind.startswith("PROPERT") for check in result.task.checks)
         if result.outcome is Outcome.UNREACHED:
             detections.append((result, "the model never reaches this state"))
-        elif result.outcome is Outcome.FAIL and result.violation and detects(result.violation, detector, temporal):
+        elif result.outcome is Outcome.FAIL and result.violation and shows_detector_failing(result.violation, detector, temporal):
             detections.append((result, result.detail.removeprefix("Error: ").rstrip(".")))
         elif not result.outcome.passed:
             errors.extend(result.render())
@@ -294,7 +294,7 @@ def check_mutation(plan, checker, detector, only, source, work):
     return (), "; ".join(f"run '{result.task.run.label}' passes{result.task.under_symmetry}" for result in results if result.task.symmetry)
 
 
-def detects(found, detector, temporal):
+def shows_detector_failing(found, detector, temporal):
     """Return whether TLC's violation shows the detector failing, in the forms TLC reports for each kind."""
     if found.kind == "Temporal":
         return True

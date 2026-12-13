@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { removeFixtures } from "./helpers.mjs";
-import { models, baseline, lines, edit, rewriteStatements, assertChanged, assertUnchanged, harness, compared } from "./baseline-fixture.mjs";
+import { models, baseline, lines, edit, rewriteStatements, assertChanged, assertUnchanged, compared } from "./baseline-fixture.mjs";
 
 afterEach(removeFixtures);
 
