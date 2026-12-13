@@ -187,10 +187,6 @@ def record_harnesses(workspace, boundary):
     return rust_evidence.record_harnesses(source, boundary)
 
 
-def kani_passed(checker):
-    return {name for name, _, _ in checker.harnesses}
-
-
 def completion_stages(has_reach):
     return ["CHECKER", *(["REACH"] if has_reach else []), "MUTATIONS", "REPLAY", "BASELINE", "CONTRACT"]
 

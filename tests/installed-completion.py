@@ -26,6 +26,7 @@ def run(skill, project, script, *arguments, code=0):
 def check_grader(skill, project, args, text, structured):
     """Feed real copied-installation output to the same call reader used for recorded transcripts."""
     sys.path.insert(0, str(ROOT / "evals/lib"))
+    import evidence
     import grade
     import transcript
 
@@ -33,7 +34,7 @@ def check_grader(skill, project, args, text, structured):
         command = shlex.join(["python3", str(skill / "scripts/complete.py"), *args, *(["--json"] if as_json else [])])
         call = transcript.Call("shell", "bash", command, "", "", output, True, 1, 2, str(project))
         run = transcript.Run(str(project), (str(project),), (call,), "", "", transcript.Usage(0, 0, 0))
-        return grade.completed_call(run, call, args[0]) is not None
+        return grade.completed_call(run, call, args[0], evidence.COMPLETION_LANGUAGE[Path(args[0]).suffix]) is not None
 
     assert accepted(text.stdout, as_json=False), text.stdout
     for output in (structured.stdout, structured.stdout + structured.stderr, structured.stderr + structured.stdout):
