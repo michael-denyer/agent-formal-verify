@@ -217,6 +217,13 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     [`{ #![cfg(all())] return; } ${call}`, "FAIL"],
     [`#[cfg(all())] let v: u16 = { return; }; ${call}`, "FAIL"],
     [`#[cfg(any())] foo(); ${call}`, "PASS"],
+    [`#[cfg(kani)] { let _z = 1; } ${call}`, "PASS"],
+    [`#[cfg(not(kani))] { let _z = 1; } ${call}`, "PASS"],
+    [`#[cfg(kani)] if n > 0 { let _z = 1; } else { let _y = 2; } ${call}`, "PASS"],
+    [`${call} #[cfg(kani)] { let _z = 1; }`, "PASS"],
+    [`#[kani::unwind(3)] { let _z = 1; } ${call}`, "PASS"],
+    [`#[kani::unwind(3)] for _ in 0..2 { let _z = 1; } ${call}`, "PASS"],
+    [`#[cfg(kani)] if n > 0 {} else { return; } ${call}`, "FAIL"],
     [`'outer: loop { ${call} break 'outer; }`, "PASS"],
     [`'o: for _ in 0..1 { ${call} }`, "PASS"],
     [`'b: { ${call} }`, "PASS"],
@@ -232,6 +239,13 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, |actual| actual > 0));", "FAIL"],
     ["assert!(Some(0u16).map_or(false, |i| record_offset(i, n, width).is_some()));", "FAIL"],
     ["let actual = record_offset(i, n, width); assert!(actual.is_some() | true);", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_none() == (i >= n) && (n | 1) != 0);", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(n == 0 || actual.is_some()||i >= n);", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(matches!(actual, None | Some(_)) && actual.is_none() == (i >= n));", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(matches!(Some(4u32), Some(actual) if actual > 0));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!([|actual: Option<u32>| actual.is_some()][0](None));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, &mut |actual| actual > 0));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, async move |actual| actual > 0));", "FAIL"],
   ]) {
     const text = valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement);
     write(workspace, path, text);

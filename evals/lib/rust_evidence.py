@@ -45,12 +45,16 @@ INITIALIZER = re.compile(r"(?<![=!<>])=(?![=>])")
 INTEGER = r"(\d[\d_]*)(?:[iu](?:8|16|32|64|128|size))?"
 NEVER = re.compile(r"(?:if|while)\b\s*\(*\s*false\s*\)*|for\s+.*?\s+in\s*\(*\s*" + INTEGER + r"\s*\.\.(=?)\s*" + INTEGER + r"\s*\)*",
                    re.DOTALL)
-JUMP = re.compile(r"(?:break|continue|return)\b")
+JUMP = re.compile(r"\b(?:break|continue|return)\b")
+ASSIGNMENT = re.compile(r"(?<![\w.])(\w+)\s*(?:[+\-*/%&|^]|<<|>>)?=(?![=>])")
 LABELED = re.compile(r"(?:('\w+)\s*:\s*)?(.*)", re.DOTALL)
 ATTRIBUTE = re.compile(r"#\s*(!?)\s*\[")
 # Lint and tool attributes cannot remove or rewrite a statement; cfg, cfg_attr and attribute macros can.
 INERT = re.compile(r"\s*(?:(?:allow|warn|deny|forbid|expect)\s*\(.*\)|(?:rustfmt|clippy)\s*::.*)\s*", re.DOTALL)
-CLOSURE = re.compile(r"(?:(?<=[(,=])|^)\s*(?:move\s*)?\|[^|]*\|")
+# A | after an operand, or after another |, is an operator; anywhere else, keywords included, it opens a closure's parameters.
+CLOSURE = re.compile(r"(?:(?<=[^\w)\]'\"\s|])|(?<=\bmut)|(?<=\bmove)|(?<=\basync)|(?<=\bstatic)|^)\s*(?:move\s*)?\|[^|]*\|")
+MATCHES = re.compile(r"\bmatches\s*!\s*\(")
+BITWISE_OR = re.compile(r"\|")
 
 
 def forget(pattern, scope):
@@ -76,13 +80,19 @@ def without_attributes(text):
     return removing, text
 
 
-def without_closures(expression):
-    """Drop closure arguments: their parameters can shadow names, and their bodies may never run."""
+def without_bindings(expression):
+    """Drop closure arguments and matches! patterns: the names they bind can shadow others, and closure bodies may never run."""
     while match := CLOSURE.search(expression):
         end = match.end()
         while end < len(expression) and expression[end] not in ",)]}":
             end = after_closing(expression, end) if expression[end] in "([{" else end + 1
         expression = expression[:match.start()] + expression[end:]
+    start = 0
+    while match := MATCHES.search(expression, start):
+        end = after_closing(expression, match.end() - 1)
+        subject = split_expressions(expression[match.end():end - 1], COMMA)[0]
+        expression = expression[:match.end()] + subject + expression[end - 1:]
+        start = match.end()
     return expression
 
 
@@ -102,7 +112,7 @@ def never_runs(header):
 
 
 def always_true(expression):
-    """Recognize literal true and the ||, &&, == and != expressions that literal true operands decide."""
+    """Recognize literal true and the ||, &&, ==, != and | expressions that literal true operands decide."""
     expression = normalized_operand(expression)
     if len(parts := split_expressions(expression, OR)) > 1:
         return any(map(always_true, parts))
@@ -110,6 +120,8 @@ def always_true(expression):
         return all(map(always_true, parts))
     if len(parts := split_expressions(expression, UNEQUAL)) == 2:
         return any(always_true(a) and normalized_operand(b) == "false" for a, b in (parts, parts[::-1]))
+    if len(parts := split_expressions(expression, BITWISE_OR)) > 1:
+        return any(map(always_true, parts))
     return expression == "true"
 
 
@@ -213,9 +225,9 @@ class Symbol:
 
 
 def checked_calls(text, scope):
-    for expression in map(without_closures, assertions(text)):
+    for expression in map(without_bindings, assertions(text)):
         # Do not infer uses across a binding introduced inside an assertion.
-        if re.search(r"[{}|]|\blet\b", expression.replace("||", "")):
+        if re.search(r"[{}]|\blet\b", expression):
             continue
         for match, end, _ in arguments(expression, r"\brecord_offset"):
             if call := offset(expression[match.start():end], scope):
@@ -230,16 +242,24 @@ def qualifies(body, boundary):
 
     def walk(block, scope):
         """Read a block's statements in order and return the statement that ends it early, if any."""
+        removed = False
         for statement, inner in statements(block):
             removing, text = without_attributes(statement)
             if JUMP.match(text):
                 return text
-            if removing:
-                # cfg can remove a statement or keep it, so read none of it: a block, which could jump, ends the read.
-                if "!" in removing or inner is not None:
+            if "!" in removing:
+                # An inner attribute such as cfg can remove the rest of the block or keep it.
+                return statement if JUMP.search(block) else None
+            removed = bool(removing) or (removed and bool(re.match(r"else\b", text)))
+            if removed:
+                # cfg can remove a statement, with any else after it, or keep it: read none of it, forget what it binds
+                # or assigns, and end the read where it could jump.
+                if JUMP.search(inner or ""):
                     return statement
                 if text.startswith("let "):
                     forget_let(text, inner, scope)
+                for name in ASSIGNMENT.findall(f"{text} {inner or ''}"):
+                    scope.pop(name, None)
                 continue
             if inner is not None:
                 label, text = LABELED.fullmatch(re.sub(r"^else\s+(?=if\b)", "", text)).groups()
@@ -275,7 +295,7 @@ def qualifies(body, boundary):
                 scope[name] = Symbol() if SYMBOLIC.fullmatch(value) else offset(value, scope)
             elif text.startswith("let "):
                 forget_let(text, inner, scope)
-            elif assignment := re.match(r"(\w+)\s*(?:[+\-*/%&|^]|<<|>>)?=(?!=)", text):
+            elif assignment := ASSIGNMENT.match(text):
                 scope.pop(assignment[1], None)
             elif re.match(ASSERT, text):
                 checked.update(checked_calls(text, scope))
