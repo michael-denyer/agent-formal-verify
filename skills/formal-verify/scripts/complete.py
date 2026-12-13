@@ -150,20 +150,29 @@ def record_tla(evidence, result):
             evidence["runs"].append(record)
 
 
-def check_target(model, evidence, planned):
+@dataclass
+class Preparation:
+    matrix: tlc.MatrixPlan | None = None
+    original: lean.Original | None = None
+
+    def planned(self, plan):
+        self.matrix = plan
+
+
+def check_target(model, evidence, preparation):
     if model.suffix == ".tla":
         matrix = model.with_suffix(".matrix")
         if evidence is None:
-            return tlc.check_matrix(matrix, planned=planned)
+            return tlc.check_matrix(matrix, planned=preparation.planned)
         evidence.update(matrix=str(matrix), runs=[], reaches=[], actions=[], matrix_errors=[])
-        return tlc.check_matrix(matrix, planned=planned, evidence=evidence,
+        return tlc.check_matrix(matrix, planned=preparation.planned, evidence=evidence,
                                 observed=lambda result: record_tla(evidence, result))
     if model.suffix == ".lean":
         project = mutate.project_root(model, "lakefile.toml", "lakefile.lean")
         if project is None:
             return fail(f"{model} is in no Lake project", evidence)
-        return lean.check(str(project), [str(model)], False, print,
-                          require_witnesses=True, require_replay=True, evidence=evidence)
+        status, preparation.original = lean.verify_original(project, model, print, evidence)
+        return status
     crate = mutate.project_root(model, "Cargo.toml")
     if crate is None:
         return fail(f"{model} is in no Rust crate", evidence)
@@ -312,17 +321,12 @@ def check_all(args, model, probe, checks):
         fail(problem, checker)
         return stages
 
-    matrix_plan = None
-
-    def planned(plan):
-        nonlocal matrix_plan
-        matrix_plan = plan
-
-    stages["checker"] = requirement("CHECKER", checker, lambda: check_target(model, checker, planned))
+    preparation = Preparation()
+    stages["checker"] = requirement("CHECKER", checker, lambda: check_target(model, checker, preparation))
     reach = checks.get("reach")
     if args.reach:
         stages["reach"] = requirement("REACH", reach, lambda: check_reach(
-            model, matrix_plan, args.reach, stages["checker"].status, checker, reach))
+            model, preparation.matrix, args.reach, stages["checker"].status, checker, reach))
     elif args.no_reach:
         stages["reach"] = not_required("REACH", args.no_reach, reach)
     verdicts = []
@@ -346,7 +350,8 @@ def check_all(args, model, probe, checks):
 
     stages["mutations"] = requirement("MUTATIONS", mutations, lambda: mutate.check(
         model.with_suffix(".mutations").resolve(), expected_model=model, evidence=mutations,
-        observed=observed if args.fix or mutations is not None else None, matrix_plan=matrix_plan))
+        observed=observed if args.fix or mutations is not None else None,
+        matrix_plan=preparation.matrix, original=preparation.original))
     replay = checks.get("replay")
     if args.fix:
         suite_finished = mutations is not None and "uncovered" in mutations

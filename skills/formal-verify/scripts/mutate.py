@@ -313,12 +313,13 @@ def tla_runner(spec, mutations, run, *, matrix_plan=None):
     return Prepared(plan.properties, partial(check_tla, plan, checker), checker.summary_suffix)
 
 
-def lean_runner(model, mutations, run, *, require_frozen_properties=False):
+def lean_runner(model, mutations, run, *, require_frozen_properties=False, original=None):
     """Target the frozen theorems that Lean finds public in the source, including their namespaces."""
     project = project_root(model, "lakefile.toml", "lakefile.lean")
     if project is None:
         stop(f"{model} is in no Lake project")
-    targets, broken_checks = lean_mutations.prepare(model, project, require_frozen_properties=require_frozen_properties)
+    targets, broken_checks = lean_mutations.prepare(
+        model, project, require_frozen_properties=require_frozen_properties, verified=original)
     return Prepared(targets, partial(check_lean, broken_checks))
 
 
@@ -390,7 +391,7 @@ def main():
     return check(Path(sys.argv[1]).resolve())
 
 
-def check(path, *, expected_model=None, observed=None, evidence=None, matrix_plan=None):
+def check(path, *, expected_model=None, observed=None, evidence=None, matrix_plan=None, original=None):
     """Run the mutations, optionally requiring a specific model and reporting individual results."""
     if not path.is_file():
         stop(f"{path} does not exist")
@@ -419,7 +420,7 @@ def check(path, *, expected_model=None, observed=None, evidence=None, matrix_pla
         if model.suffix == ".tla":
             prepare = partial(prepare, matrix_plan=matrix_plan)
         elif expected_model is not None and model.suffix == ".lean":
-            prepare = partial(prepare, require_frozen_properties=True)
+            prepare = partial(prepare, require_frozen_properties=True, original=original)
         prepared = prepare(model, mutations, run)
         if expected_model is not None and not prepared.targets:
             stop(f"{expected_model} has no checked property requiring mutation coverage")

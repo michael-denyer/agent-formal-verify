@@ -533,9 +533,19 @@ test("freezing does not replay", () => {
   excludes(readFileSync(join(dir, "calls"), "utf8"), "replay");
 });
 
+const witness = (status, theorem, reason = "") => "WITNESS " + JSON.stringify({ status, theorem, reason });
+
+test("a malformed Lean witness never contributes to a completion count", () => {
+  const { result } = leanFixture("lake-search.log", { audit: statementAudit(witness("checked", "ok"), "WITNESS checked bad") });
+  assert.equal(result.status, 1, result.stdout);
+  includes(result.stdout, "invalid witness record from Lean");
+  excludes(result.stdout, "PASS ");
+});
+
 test("the Lean checker fails a witness that does not state its property's hypotheses, except when freezing", () => {
   const failed = "WITNESS failed Model.step: Model.step.witness must state ∃ (n : Nat), n < 3";
-  const audit = statementAudit(statement("property"), "WITNESS checked Model.other", failed);
+  const audit = statementAudit(statement("property"), witness("checked", "Model.other"),
+    witness("failed", "Model.step", "Model.step.witness must state ∃ (n : Nat), n < 3"));
   const { project, check, result } = leanFixture("lake-search.log", { audit });
   assert.equal(result.status, 1);
   includes(result.stdout, `FAIL ${project}: 1 witnesses do not state their property's hypotheses\n`);
@@ -553,7 +563,10 @@ test("the Lean checker passes properties without a checked witness and counts ea
     "WITNESS no-hypotheses Model.c",
     "WITNESS unavailable Model.d: the type of hz uses the proof of a hypothesis",
   ];
-  const { result } = leanFixture("lake-search.log", { audit: [...lines, audited].join("\n") });
+  const audit = statementAudit(witness("absent", "Model.a", "no theorem Model.a.witness states ∃ (n : Nat), n < 3"),
+    witness("checked", "Model.b"), witness("no-hypotheses", "Model.c"),
+    witness("unavailable", "Model.d", "the type of hz uses the proof of a hypothesis"));
+  const { result } = leanFixture("lake-search.log", { audit });
   assert.equal(result.status, 0, result.stdout);
   for (const line of lines) includes(result.stdout, line + "\n");
   includes(result.stdout, "kernel replay unavailable, 1 witnesses checked, 1 absent, 1 unavailable, 1 properties without hypotheses\n");
@@ -563,7 +576,7 @@ test("the Lean completion check requires a witness verdict from the target's aud
   const { dir, complete } = leanFixture("lake-search.log");
   command(dir, "leanchecker", "exit 0");
   for (const verdict of ["checked", "no-hypotheses", "absent", "unavailable", "failed", ""]) {
-    const result = complete(`${verdict ? `WITNESS ${verdict} Model.step\n` : ""}${audited}`);
+    const result = complete(`${verdict ? witness(verdict, "Model.step") + "\n" : ""}${audited}`);
     const passing = verdict === "checked" || verdict === "no-hypotheses";
     includes(result.stdout, passing ? "CHECKER PASS" : "CHECKER INCOMPLETE");
     assert.equal(result.status, 1, result.stdout);
@@ -578,13 +591,13 @@ test("Lean completion JSON distinguishes a built proof from its witnesses and ke
     assert.equal(result.status, 1, result.stdout + result.stderr);
     return JSON.parse(result.stdout).checks.checker;
   };
-  const checked = evidence("WITNESS checked Model.step");
+  const checked = evidence(witness("checked", "Model.step"));
   assert.equal(checked.status, "unavailable");
   assert.equal(checked.proof.status, "pass");
   assert.equal(checked.statements, "not_checked");
   assert.equal(checked.kernel_replay, "unavailable");
   assert.deepEqual(checked.witnesses, [{ theorem: "Model.step", status: "checked" }]);
-  const absent = evidence("WITNESS absent Model.«step: claim»: no hypothesis witness");
+  const absent = evidence(witness("absent", "Model.«step: claim»", "no hypothesis witness"));
   assert.equal(absent.status, "fail");
   assert.equal(absent.proof.status, "pass");
   assert.equal(absent.kernel_replay, undefined);

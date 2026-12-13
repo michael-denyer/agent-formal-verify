@@ -212,28 +212,33 @@ private def oneLine (s : String) : String :=
   (s.foldl (fun (acc, gap) c =>
     if c.isWhitespace then (acc, true) else ((if gap then acc.push ' ' else acc).push c, false)) ("", false)).1
 
+open Lean in
+private def witnessRecord (name : Name) (status : String) (reason := "") : String :=
+  let record := Json.mkObj [("theorem", toJson name.toString), ("status", toJson status), ("reason", toJson reason)]
+  s!"WITNESS {record.compress}"
+
 open Lean Meta in
 private def witnessLine (property : ConstantInfo) (witness? : Option ConstantInfo) : MetaM String :=
   forallTelescope property.type fun xs _ => do
     let name := property.name
     let binders ← xs.mapM fun x => return (x, ← inferType x)
     let hyps ← binders.filterM fun (_, type) => isProp type
-    if hyps.isEmpty then return s!"WITNESS no-hypotheses {name}"
+    if hyps.isEmpty then return witnessRecord name "no-hypotheses"
     let proofs := hyps.map (·.1.fvarId!)
     for (x, type) in binders do
       if type.hasAnyFVar proofs.contains then
-        return s!"WITNESS unavailable {name}: the type of {← ppExpr x} uses the proof of a hypothesis"
+        return witnessRecord name "unavailable" s!"the type of {← ppExpr x} uses the proof of a hypothesis"
     let vars := binders.filter fun (x, _) => !proofs.contains x.fvarId!
     let all := hyps.pop.foldr (fun (_, hyp) rest => mkAnd hyp rest) hyps.back!.2
     -- Explicit binders printed with their types let the statement be copied into the model.
     let expected ← vars.foldrM (fun (x, type) body => do
       mkAppM ``Exists #[.lam (← x.fvarId!.getUserName) type (body.abstract #[x]) .default]) all
     let shown := oneLine (← withOptions (·.setBool `pp.funBinderTypes true) (ppExpr expected)).pretty
-    let some witness := witness? | return s!"WITNESS absent {name}: no theorem {name}.witness states {shown}"
+    let some witness := witness? | return witnessRecord name "absent" s!"no theorem {name}.witness states {shown}"
     let levels ← mkFreshLevelMVars property.levelParams.length
     if ← isDefEq witness.type (expected.instantiateLevelParams property.levelParams levels) then
-      return s!"WITNESS checked {name}"
-    return s!"WITNESS failed {name}: {name}.witness must state {shown}"
+      return witnessRecord name "checked"
+    return witnessRecord name "failed" s!"{name}.witness must state {shown}"
 
 open Lean Elab Command in
 private def audit (freezing : Bool) : CommandElabM Unit := do
@@ -310,7 +315,7 @@ private def audit (freezing : Bool) : CommandElabM Unit := do
     let witness? := theorems.find? fun (_, user, owner) => owner == idx && user == userName ++ `witness
     let line ← liftTermElabM <| tryCatchRuntimeEx
       (witnessLine (env.find? name).get! (witness?.bind (env.find? ·.1)))
-      fun error => return s!"WITNESS unavailable {name}: {oneLine (← error.toMessageData.toString)}"
+      fun error => return witnessRecord name "unavailable" s!"{oneLine (← error.toMessageData.toString)}"
     IO.println line
   IO.println s!"AUDITED {audited} declarations"
 

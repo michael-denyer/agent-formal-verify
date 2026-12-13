@@ -87,11 +87,54 @@ function leanMutations(model, frozen, baseline, mutations, outcomes, env = {}, l
 const noStep = "mutation no step\n- n + 1\n+ n\n";
 
 function completeLean(dir, mutations, env, properties, ...args) {
-  const witnesses = properties.map((name) => "WITNESS no-hypotheses " + name);
+  const witnesses = properties.map((theorem) => "WITNESS " + JSON.stringify({ status: "no-hypotheses", theorem, reason: "" }));
   return run(dir, "complete.py",
     [mutations.replace(/\.mutations$/, ".lean"), "--new", "--no-fixes", "--no-contract", "checker fixture", ...args],
     { ...env, TASK_AUDIT: [env.TASK_AUDIT, ...witnesses].join("\n") });
 }
+
+test("a successful strict Lean check serves the original once and leaves both source analyses intact", () => {
+  const model = "def step (n : Nat) : Nat := n + 1\n";
+  const decls = [leanDecl("Step.property", 2)];
+  const outcomes = [{ text: ":= n\n", analysis: leanAnalysis(decls, [leanError(2)]) }];
+  for (const args of [[], ["--json"]]) {
+    const result = leanMutations(model, ["Step.property"], leanAnalysis(decls), noStep, outcomes, {},
+      (dir, _script, [mutations], env) => {
+        command(dir, "leanchecker", "exit 0");
+        return completeLean(dir, mutations, env, ["Step.property"], ...args);
+      });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(result.calls, ["version", "analyse", "analyse"]);
+  }
+});
+
+test("Lean preparation rejects a changed source, frozen record, pin or project after verification", () => {
+  const { project } = leanProject();
+  const path = join(project, "Model/Step.lean");
+  writeFileSync(path, "def step := 1\n");
+  freezeRecord(join(project, "Model/Step.statements"), ["Step.property"]);
+  const program = `
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import lean, lean_mutations
+project, model = map(Path, sys.argv[2:])
+verified = lean.Original.capture(project, model)
+assert lean_mutations._checked_record(model, project, verified)["module"] == "Model.Step"
+for path in (model, model.with_suffix(".statements"), project / "lean-toolchain", project / "lakefile.toml"):
+    before = path.read_bytes()
+    path.write_bytes(before + b" ")
+    try:
+        lean_mutations._checked_record(model, project, verified)
+    except lean_mutations.AnalysisError as exc:
+        assert "inputs changed" in str(exc), exc
+    else:
+        raise AssertionError(path)
+    path.write_bytes(before)
+`;
+  const result = spawnSync("python3", ["-B", "-c", program, scripts, project, path], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+});
 
 test("Lean completion requires a kernel replayer even when standalone checking and mutation coverage pass", () => {
   const model = "def step (n : Nat) : Nat := n + 1\n";

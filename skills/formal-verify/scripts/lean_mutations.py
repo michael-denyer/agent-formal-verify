@@ -27,7 +27,7 @@ class AnalysisTimeout(ValueError):
     """The elaborator reached its time limit before it could report a verdict."""
 
 
-def _checked_record(model, project):
+def _checked_record(model, project, verified):
     """Check the original once with the same frozen declaration audit as lean-check."""
     path = model.with_suffix(".statements")
     if not path.is_file():
@@ -36,6 +36,10 @@ def _checked_record(model, project):
         record = read_record(path)
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise AnalysisError(f"FAIL invalid statements record {path}: {error}") from error
+    if verified is not None:
+        if verified != lean.Original.capture(project, model):
+            raise AnalysisError(f"FAIL {model}: Lean inputs changed since verification")
+        return record
     output = []
     status = lean.check(str(project), [str(model)], False, output.append)
     if status:
@@ -203,11 +207,11 @@ class OriginalChecks:
         return failed
 
 
-def prepare(model, project, *, require_frozen_properties=False):
+def prepare(model, project, *, require_frozen_properties=False, verified=None):
     """Elaborate the original once and return its coverage targets and a check for each mutant."""
     timeout_raw = os.environ.get("LEAN_MUTATION_TIMEOUT", "").strip() or "3600"
     limit, timeout = runner.parse_limit("LEAN_MUTATION_TIMEOUT", timeout_raw, "mutation time limit", "sixty minutes")
-    record = _checked_record(model, project)
+    record = _checked_record(model, project, verified)
     pin = record["toolchain"]
     frozen = {entry["name"] for entry in record["declarations"] if entry["kind"] == "theorem"}
     try:
