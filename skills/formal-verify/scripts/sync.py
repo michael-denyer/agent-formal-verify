@@ -65,6 +65,9 @@ KANI_CFG = re.compile(
 )
 # The fallback reads at most this many commits of the model files, since each costs a parse of the file twice.
 FALLBACK_COMMITS = 100
+# Visit both branches and diff a merge against the parent used by held().
+# Traversing with --first-parent would hide commits on the merged branch.
+SOURCE_HISTORY = ("--full-history", "--diff-merges=first-parent")
 
 
 @functools.cache
@@ -300,7 +303,7 @@ def held(root, sync, name, pathspec):
     # read those files at each commit and its first parent. Without --no-renames, a rename that keeps the name's
     # count pairs the old path with the new one and -S skips both. A path holds no NUL, so the two NULs before each
     # header mark it, and -z puts one newline before the header's first path.
-    log = git(root, "log", "--no-renames", "--no-textconv", "-S", name, "--format=%x00%x00%H %P", "--name-only", "-z",
+    log = git(root, "log", *SOURCE_HISTORY, "--no-renames", "--no-textconv", "-S", name, "--format=%x00%x00%H %P", "--name-only", "-z",
               f"{sync}..HEAD", "--", *pathspec).stdout
     changed = {}
     for entry in re.split("\0\0+", log)[1:]:
@@ -387,10 +390,11 @@ def main():
     for path in sorted(paths):
         print(f"PATH {path}")
     for name in missing:
-        removed = git(root, "log", "-S", name, "--format=%h", f"{sync}..HEAD", "--", *sorted(paths)).stdout.split()
+        removed = git(root, "log", *SOURCE_HISTORY, "--no-patch", "-S", name, "--format=%h",
+                      f"{sync}..HEAD", "--", *sorted(paths)).stdout.split()
         print(f"MISSING {name}: " + (" ".join(removed) if removed else "no commit since the sync removed it"))
     if paths:
-        print("READ " + shlex.join(["git", "-C", str(root), "log", "-p", f"{sync}..HEAD", "--", *sorted(paths)]))
+        print("READ " + shlex.join(["git", "-C", str(root), "log", *SOURCE_HISTORY, "-p", f"{sync}..HEAD", "--", *sorted(paths)]))
     return 0
 
 

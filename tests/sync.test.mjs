@@ -51,6 +51,34 @@ function lines(output, tag) {
   return output.split("\n").filter((line) => line.startsWith(tag + " "));
 }
 
+test("sync shows a merge resolution, its parents and a name removed only in the resolution", () => {
+  const dir = fixture();
+  git(dir, "init", "-b", "main");
+  const source = n => "int limit(void) { return " + n + "; }\nint drain(void);\n";
+  const start = commit(dir, { "src.c": source(1), "extra.c": "void aux(void);\n" }, "source");
+  commit(dir, { "Target.tla": "Source read at " + start + "\n" }, "model");
+  git(dir, "checkout", "-b", "side");
+  commit(dir, { "src.c": source(2) }, "side");
+  git(dir, "checkout", "main");
+  commit(dir, { "src.c": source(3) }, "main");
+  const merge = spawnSync("git", ["-C", dir, "merge", "--no-edit", "side"], { encoding: "utf8", env: gitEnv });
+  assert.equal(merge.status, 1, merge.stderr);
+  const resolution = commit(dir, { "src.c": "int limit(void) { return 4; }\n", "extra.c": "int drain(void);\n" }, "resolve");
+  commit(dir, { "extra.c": "int drained(void);\n" }, "remove reference");
+  const result = sync(dir, ["Target.tla", "--source", "src.c", "--name", "limit", "--name", "drain"]);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.deepEqual(lines(result.stdout, "PATH"), ["PATH extra.c", "PATH src.c"]);
+  const [missing] = lines(result.stdout, "MISSING");
+  assert.ok(missing.split(" ").includes(git(dir, "rev-parse", "--short", resolution)), missing);
+  const [read] = lines(result.stdout, "READ");
+  const args = spawnSync("python3", ["-c", "import json, shlex, sys; print(json.dumps(shlex.split(sys.argv[1])))", read.slice(5)], { encoding: "utf8" });
+  const [command, ...argv] = JSON.parse(args.stdout);
+  assert.equal(command, "git");
+  const patch = spawnSync("git", argv, { encoding: "utf8", env: gitEnv });
+  assert.equal(patch.status, 0, patch.stderr);
+  for (const n of [2, 3, 4]) assert.ok(patch.stdout.includes("+int limit(void) { return " + n + "; }"), patch.stdout);
+});
+
 test("sync follows renames, finds where covered names live now, and names the commit that removed one", () => {
   const dir = fixture();
   git(dir, "init", "-b", "main");
@@ -68,7 +96,7 @@ test("sync follows renames, finds where covered names live now, and names the co
   assert.deepEqual(lines(result.stdout, "PATH"), ["PATH src/consume.c", "PATH src/core.c", "PATH src/queue.c"]);
   assert.deepEqual(lines(result.stdout, "MISSING"), [`MISSING drain: ${removed}`]);
   const root = git(dir, "rev-parse", "--show-toplevel");
-  assert.deepEqual(lines(result.stdout, "READ"), [`READ git -C ${root} log -p ${read}..HEAD -- src/consume.c src/core.c src/queue.c`]);
+  assert.deepEqual(lines(result.stdout, "READ"), [`READ git -C ${root} log --full-history --diff-merges=first-parent -p ${read}..HEAD -- src/consume.c src/core.c src/queue.c`]);
 });
 
 test("sync's search for files that held a name runs as many git commands for many commits as for a few", () => {
@@ -159,7 +187,7 @@ test("sync reads a file that held a covered name only between the sync and now",
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(lines(result.stdout, "PATH"), ["PATH src/claim.c", "PATH src/core.c", "PATH src/queue.c"]);
   const root = git(dir, "rev-parse", "--show-toplevel");
-  assert.deepEqual(lines(result.stdout, "READ"), [`READ git -C ${root} log -p ${read}..HEAD -- src/claim.c src/core.c src/queue.c`]);
+  assert.deepEqual(lines(result.stdout, "READ"), [`READ git -C ${root} log --full-history --diff-merges=first-parent -p ${read}..HEAD -- src/claim.c src/core.c src/queue.c`]);
   const log = git(dir, "log", "--format=%H", `${read}..HEAD`, "--", "src/claim.c", "src/core.c", "src/queue.c");
   assert.ok(log.split("\n").includes(changed), log);
 });
@@ -201,7 +229,7 @@ test("sync reports a name as missing when only documents and other models still 
   assert.deepEqual(lines(result.stdout, "PATH"), ["PATH src/queue.c"]);
   assert.deepEqual(lines(result.stdout, "MISSING"), [`MISSING drain: ${removed}`]);
   const root = git(dir, "rev-parse", "--show-toplevel");
-  assert.deepEqual(lines(result.stdout, "READ"), [`READ git -C ${root} log -p ${read}..HEAD -- src/queue.c`]);
+  assert.deepEqual(lines(result.stdout, "READ"), [`READ git -C ${root} log --full-history --diff-merges=first-parent -p ${read}..HEAD -- src/queue.c`]);
 });
 
 test("sync reports a name as missing when only extensionless documents and data files mention it, and reads the data files", () => {
@@ -322,7 +350,7 @@ test("sync falls back past production edits to a model file that is also a sourc
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(lines(result.stdout, "SYNC"), [`SYNC ${harness} from the last commit of the model files that changed no production code in lib.rs`]);
   const root = git(dir, "rev-parse", "--show-toplevel");
-  assert.deepEqual(lines(result.stdout, "READ"), [`READ git -C ${root} log -p ${harness}..HEAD -- src/lib.rs`]);
+  assert.deepEqual(lines(result.stdout, "READ"), [`READ git -C ${root} log --full-history --diff-merges=first-parent -p ${harness}..HEAD -- src/lib.rs`]);
 
   // A commit that changed another model file together with the production code is not one either.
   commit(dir, { "src/lib.rs": "pub fn claim() -> u8 { 3 }\n" + proofs, "tla/Queue.tla": "claim\n" }, "model and production");
@@ -517,7 +545,7 @@ test("sync's fallback follows a rename made in a merge commit into each of its p
   assert.equal(read.status, 0, read.stdout + read.stderr);
   assert.equal(lines(read.stdout, "SYNC")[0], `SYNC ${branch} from the last commit of the model files that changed no production code in core.rs`);
   assert.deepEqual(lines(read.stdout, "PATH"), ["PATH src/core.rs", "PATH src/lib.rs"]);
-  assert.deepEqual(lines(read.stdout, "READ"), [`READ git -C ${git(later, "rev-parse", "--show-toplevel")} log -p ${branch}..HEAD -- src/core.rs src/lib.rs`]);
+  assert.deepEqual(lines(read.stdout, "READ"), [`READ git -C ${git(later, "rev-parse", "--show-toplevel")} log --full-history --diff-merges=first-parent -p ${branch}..HEAD -- src/core.rs src/lib.rs`]);
 
   // A merge that changed only the harness against its first parent is not the sync commit, since it joins main's code.
   const body = Array.from({ length: 12 }, (_, at) => `pub fn step${at}() -> u8 { ${at} }\n`).join("");
