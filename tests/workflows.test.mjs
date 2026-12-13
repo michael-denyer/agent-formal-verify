@@ -11,6 +11,24 @@ import { read, shellCommands, loadWorkflow, jobStep } from "./workflow-source.mj
 
 afterEach(removeFixtures);
 
+test("CI resolves the pinned TLC version and cache path before downloading", () => {
+  const dir = fixture();
+  const cache = join(dir, "cache with spaces");
+  const step = jobStep("ci.yml", "examples", "Fetch the pinned TLC release");
+  // Stop at the download boundary and inspect each original argument.
+  command(dir, "curl", 'printf "%s\\n" "$@"\nexit 42');
+  const result = spawnSync("bash", ["-eo", "pipefail", "-c", step.run], {
+    cwd: root, encoding: "utf8",
+    env: { ...process.env, PATH: join(dir, "bin") + ":" + process.env.PATH, TLC_CACHE: cache },
+  });
+  assert.equal(result.status, 42, result.stderr);
+  const args = result.stdout.trimEnd().split("\n");
+  const url = /^https:\/\/github\.com\/tlaplus\/tlaplus\/releases\/download\/(v\d+\.\d+\.\d+)\/tla2tools\.jar$/.exec(args.at(-1));
+  assert.ok(url, result.stdout);
+  assert.ok(args.includes("-o"));
+  assert.equal(args[args.indexOf("-o") + 1], join(cache, "tla2tools-" + url[1] + ".jar"));
+});
+
 const mirror = "https://ftpmirror.gnu.org/bash/bash-3.2.57.tar.gz";
 const origin = "https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz";
 const urls = (calls) => calls.map((call) => call.split(" ").at(-1));

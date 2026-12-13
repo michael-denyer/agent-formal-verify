@@ -116,7 +116,7 @@ jobs:
       - name: Fetch the pinned TLC release
         run: |
           scripts=skills/formal-verify/scripts
-          pin=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import tlc; print(tlc.Tlc.version, tlc.Tlc.cached_jar())' "$scripts")
+          pin=$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from tlc_engines import Tlc; print(Tlc.version, Tlc.cached_jar())' "$scripts")
           read -r version jar <<< "$pin"
           mkdir -p "$(dirname "$jar")"
           curl -fL --proto '=https' --proto-redir '=https' --tlsv1.2 --no-progress-meter --connect-timeout 30 --max-time 120 --retry 3 -o "$jar" "https://github.com/tlaplus/tlaplus/releases/download/$version/tla2tools.jar"
