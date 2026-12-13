@@ -78,35 +78,56 @@ def _parse_initial(lines) -> Trace | None:
     return Trace((_build_step(1, "Initial predicate", values, None),)) if values else None
 
 
-def _parse_standard(lines) -> Trace | None:
-    steps, prev, current, var, lasso = [], None, None, None, None
+@dataclass(frozen=True)
+class _State:
+    number: int
+    action: str
+    values: dict[str, str]
+
+
+def _events(lines):
+    """Yield the first behavior, keeping just the pending state and the raw lasso."""
+    current = var = None
     for line in lines:
-        if m := STATE.match(line):
-            if current is not None:
-                steps.append(_build_step(current[0], current[1], current[2], prev))
-                prev = current[2] or prev
-            current, var = (int(m[1]), LOCATION.sub("", m[2]), {}), None
-        elif m := LASSO.match(line):
-            if current is not None:
-                steps.append(_build_step(current[0], current[1], current[2], prev))
-                current = None
-            lasso = Lasso(int(m[1]), LOCATION.sub("", m[2] or ""))
+        header = STATE.match(line)
+        if header:
+            if current:
+                yield current
+            current = _State(int(header[1]), LOCATION.sub("", header[2]), {})
+            var = None
+        elif current and (assignment := VAR.match(line)):
+            var = assignment[1]
+            current.values[var] = assignment[2]
+        elif current and var and line.startswith(" "):
+            current.values[var] += "\n" + line
+        elif not line.strip():
+            var = None
+        else:
+            if current:
+                yield current
+                if LASSO.match(line):
+                    yield line
+            return
+    if current:
+        yield current
+
+
+def _behavior(lines, *, keep, witness=False):
+    steps, prev, count, lasso = [], None, 0, None
+    for event in _events(lines):
+        if isinstance(event, str):
+            if witness:
+                return None, None
+            match = LASSO.match(event)
+            lasso = Lasso(int(match[1]), LOCATION.sub("", match[2] or ""))
             break
-        elif current is not None and (m := VAR.match(line)):
-            var = m[1]
-            current[2][var] = m[2]
-        elif current is not None and var and line.startswith(" "):
-            current[2][var] += "\n" + line
-        elif current is not None:
-            steps.append(_build_step(current[0], current[1], current[2], prev))
-            prev, current, var = current[2] or prev, None, None
-            if line.strip():
-                break
-        elif steps and line.strip():
-            break
-    if current is not None:
-        steps.append(_build_step(current[0], current[1], current[2], prev))
-    return Trace(tuple(steps), lasso) if steps else None
+        count += 1
+        if witness and (event.number != count or not event.values):
+            return None, None
+        if keep:
+            steps.append(_build_step(event.number, event.action, event.values, prev))
+            prev = event.values or prev
+    return count, Trace(tuple(steps), lasso) if steps else None
 
 
 def parse(lines) -> Trace | None:
@@ -114,34 +135,44 @@ def parse(lines) -> Trace | None:
     stripped = (line.rstrip("\r\n") for line in lines)
     for line in stripped:
         if any(marker in line for marker in START):
-            return _parse_standard(stripped)
+            return _behavior(stripped, keep=True)[1]
         if INITIAL_MARKER in line:
             return _parse_initial(stripped)
     return None
 
 
+def reach_witness(lines, invariant, *, keep):
+    """Return the transition count and optional trace for this invariant's first violation."""
+    lines = iter(lines)
+    error = f"Error: Invariant {invariant} is violated"
+    for line in lines:
+        if line == error + " by the initial state:":
+            return 0, _parse_initial(lines) if keep else None
+        if line == error + ".":
+            marker = next((row for row in lines if row.strip()), "")
+            if START[0] in marker:
+                count, trace = _behavior(lines, keep=keep, witness=True)
+                if count and count >= 2:
+                    return count - 1, trace
+            break
+        if line.startswith("Error:") or any(marker in line for marker in START):
+            break
+    return None, None
+
+
 def states(lines):
     """Yield (title, {var: value}) per state of the first error trace."""
-    lines = (line.rstrip("\n") for line in lines)
-    # any() stops on the marker line, so the loop below resumes just after it.
-    if not any(marker in line for line in lines for marker in START):
-        return
-    title, values, var = None, {}, None
-    for line in lines:
-        if m := STATE.match(line):
-            title, values, var = f"state {m[1]}: {LOCATION.sub('', m[2])}", {}, None
-        elif line.startswith("Back to state"):
-            yield line, {}
-        elif title and (m := VAR.match(line)):
-            var = m[1]
-            values[var] = m[2]
-        elif title and var and line.startswith(" "):
-            values[var] += "\n" + line
-        elif title:
-            yield title, values
-            title = None
-    if title:
-        yield title, values
+    stripped = (line.rstrip("\r\n") for line in lines)
+    for line in stripped:
+        if INITIAL_MARKER in line:
+            return
+        if any(marker in line for marker in START):
+            for event in _events(stripped):
+                if isinstance(event, str):
+                    yield event, {}
+                else:
+                    yield f"state {event.number}: {event.action}", event.values
+            return
 
 
 def reduce(lines):

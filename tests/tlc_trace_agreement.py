@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Compare the trace that tlc_trace.parse() reads for the HTML report with the one reduce() prints.
 
-parse() and reduce() walk a TLC log separately. They must agree on each state's number and action, on the
+parse() and reduce() render the same stream of trace events. They must agree on each state's number and action, on the
 variables of each state that lists them, and on the state that a liveness lasso goes back to. reduce() prints
 only the variables that change, so the variables are compared with states(), which reduce() prints from.
 They differ on purpose in three ways, which differences() names instead of reporting:

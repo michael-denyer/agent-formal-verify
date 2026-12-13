@@ -1345,18 +1345,12 @@ def witness(name, run, operator, invariant, status, log, timeout_limit=None, tra
         tail = tuple(line for line in log.split("\n") if line.strip())[-10:]
         return Result(Outcome.INCOMPLETE, name, run.label, operator, detail=incomplete, search_finished=False,
                       lines=(f"{engine_name} timed out after {timeout_limit}; set TLC_TIMEOUT to change the limit", *tail))
-    lines = log.split("\n")
-    transitions = None
-    if status == 12 and f"Error: Invariant {invariant} is violated by the initial state:" in lines:
-        transitions = 0
-    elif status == 12 and f"Error: Invariant {invariant} is violated." in lines:
-        length = sum(1 for line in lines if tlc_trace.STATE.match(line))
-        if length >= 2:
-            transitions = length - 1
-    if transitions is not None:
-        return Result(Outcome.WITNESS, name, run.label, operator, f"{transitions + 1} states ({transitions} transitions)",
-                      transitions=transitions, search_finished=False,
-                      trace=tlc_trace.parse(re.split(r"\r\n|\r|\n", log)) if traces else None)
+    lines = re.split(r"\r\n|\r|\n", log)
+    if status == 12:
+        transitions, trace = tlc_trace.reach_witness(lines, invariant, keep=traces)
+        if transitions is not None:
+            return Result(Outcome.WITNESS, name, run.label, operator, f"{transitions + 1} states ({transitions} transitions)",
+                          transitions=transitions, search_finished=False, trace=trace)
     if status == 0 and (search := _completed_search(log)) is not None:
         states, problem = search
         if problem:
