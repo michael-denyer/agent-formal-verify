@@ -184,6 +184,7 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     ["let actual = record_offset(i, n, width); assert!((actual.is_some() || true) && (actual.is_none() || true));", "FAIL"],
     ["let actual = record_offset(i, n, width); assert_eq!(actual.is_some() || true, true);", "FAIL"],
     ["let actual = record_offset(i, n, width); assert!(actual.is_none() || i < n);", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_none() == (i >= n) && (n == 0 || true));", "PASS"],
     [`if false { ${call} }`, "FAIL"],
     [`if n == 0 {} else if (false) { ${call} }`, "FAIL"],
     [`if false {} else { ${call} }`, "PASS"],

@@ -32,6 +32,7 @@ def split_expressions(text, separator):
 COMMA = re.compile(",")
 COMPARISON = re.compile(r"==|!=")
 OR = re.compile(r"\|\|")
+AND = re.compile("&&")
 ASSERT = r"\bassert(?P<comparison>_eq|_ne)?\s*!"
 CALL_PREFIX = r"(?:\w+\s*::\s*)*"
 SYMBOLIC = re.compile(r"kani\s*::\s*any\s*(?:::<\s*u16\s*>)?\s*\(\s*\)")
@@ -73,10 +74,14 @@ def never_runs(header):
     return start > end if inclusive else start >= end
 
 
-def true_disjunct(expression):
-    """Recognize an || with a literal true operand at any depth, since that disjunction cannot be false."""
-    groups = [expression, *(expression[m.end():after_closing(expression, m.start()) - 1] for m in re.finditer(r"\(", expression))]
-    return any(len(parts := split_expressions(group, OR)) > 1 and "true" in map(normalized_operand, parts) for group in groups)
+def always_true(expression):
+    """Recognize literal true, an || with an always-true operand, or an && whose operands are all always true."""
+    expression = normalized_operand(expression)
+    if len(parts := split_expressions(expression, OR)) > 1:
+        return any(map(always_true, parts))
+    if len(parts := split_expressions(expression, AND)) > 1:
+        return all(map(always_true, parts))
+    return expression == "true"
 
 
 def normalized_operand(operand):
@@ -87,10 +92,11 @@ def normalized_operand(operand):
 
 
 def assertions(body):
-    """Yield assertion operands without format arguments, self-comparisons or true disjuncts."""
+    """Yield assertion operands without format arguments, self-comparisons or always-true operands."""
     for match, _, expression in arguments(body, ASSERT):
         operands = split_expressions(expression, COMMA)
-        if any(map(true_disjunct, operands[:2] if match["comparison"] else operands[:1])):
+        # A bare true operand, as in assert_eq!(x, true), still checks x.
+        if any(always_true(o) and normalized_operand(o) != "true" for o in operands[:2 if match["comparison"] else 1]):
             continue
         if match["comparison"]:
             if len(operands) < 2 or normalized_operand(operands[0]) == normalized_operand(operands[1]):
