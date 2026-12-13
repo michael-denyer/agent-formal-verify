@@ -307,9 +307,8 @@ test("infix operator definitions and column-zero LET lines keep per-definition r
   }
   const conjunction = (files) => edit(files.spec, "\nSpec ==", "\nSpare == TRUE /\\TRUE\nUnused == 5\n\nSpec ==");
   assertUnchanged(recordedThenEdited(conjunction, "matrix", tla("Unused == 5", "Unused == 6")), "matrix");
-  // A symbolic operator such as ++ has no name a reference can follow, so its module is kept whole.
   const symbolic = (files) => edit(files.spec, "\nSpec ==", "\na ++ b == a + b\nUnused == 5\n\nSpec ==");
-  assertChanged(recordedThenEdited(symbolic, "matrix", unused), "matrix", "changed module text");
+  assertUnchanged(recordedThenEdited(symbolic, "matrix", unused), "matrix");
   const local = tla("InWindow == consumed <= next /\\ next <= consumed + Window", "InWindow ==\nLET d == consumed + Window IN\nconsumed <= next /\\ next <= d");
   assertChanged(recordedThenEdited(local, "matrix", tla("consumed + Window IN", "consumed + Window + 1 IN")), "matrix", "changed definition BoundedQueue.tla InWindow");
   const conjunct = (files) => {
@@ -318,6 +317,62 @@ test("infix operator definitions and column-zero LET lines keep per-definition r
   };
   assertUnchanged(recordedThenEdited(conjunct, "matrix", unused), "matrix");
   assertChanged(recordedThenEdited(conjunct, "matrix", tla("consumed + Window IN", "consumed + Window + 1 IN")), "matrix", "changed definition BoundedQueue.tla InWindow");
+});
+
+test("a symbolic TLA+ infix definition is its own record, kept whether or not a property uses it", () => {
+  const symbolic = (files) => {
+    edit(files.spec, "\nSpec ==", "\nPlus(a, b) == a + b\na ++ b == Plus(a, b)\nUnused == 5\na (+) b == a + b\n\nSpec ==");
+    edit(files.spec, "next <= consumed + Window", "next <= consumed ++ Window");
+  };
+  assertUnchanged(recordedThenEdited(symbolic, "matrix", tla("Unused == 5", "Unused == 6")), "matrix");
+  assertChanged(recordedThenEdited(symbolic, "matrix", tla("Plus(a, b)\n", "Plus(b, a)\n")), "matrix",
+    "changed definition BoundedQueue.tla ++");
+  assertChanged(recordedThenEdited(symbolic, "matrix", tla("Plus(a, b) == a + b", "Plus(a, b) == b + a")), "matrix",
+    "changed definition BoundedQueue.tla Plus");
+  assertChanged(recordedThenEdited(symbolic, "matrix", tla("a (+) b == a + b", "a (+) b == b + a")), "matrix",
+    "changed definition BoundedQueue.tla (+)");
+  const imported = (files) => {
+    edit(files.spec, "EXTENDS Naturals", "EXTENDS Naturals, Ops");
+    edit(files.spec, "next <= consumed + Window", "next <= Plus(consumed, Window) ** 1");
+    writeFileSync(join(files.dir, "tla/Ops.tla"),
+      "---- MODULE Ops ----\nEXTENDS Naturals\nLOCAL a ++ b == a + b\nPlus(a, b) == a ++ b\na ** b == a * b\n====\n");
+  };
+  const ops = (from, to) => ({ dir }) => edit(join(dir, "tla/Ops.tla"), from, to);
+  assertChanged(recordedThenEdited(imported, "matrix", ops("a + b", "b + a")), "matrix", "changed definition Ops.tla ++");
+  assertChanged(recordedThenEdited(imported, "matrix", ops("a * b", "b * a")), "matrix", "changed definition Ops.tla **");
+  // SANY starts the definition at a ++ b == even when the header is split over two lines or follows another definition.
+  for (const header of ["a ++\nb", "Unused == 5 a ++ b"]) {
+    const split = (files) => {
+      edit(files.spec, "\nSpec ==", `\n${header} == a + b\n\nSpec ==`);
+      edit(files.spec, "next <= consumed + Window", "next <= consumed ++ Window");
+    };
+    assertChanged(recordedThenEdited(split, "matrix", tla("== a + b", "== b + a")), "matrix",
+      "changed definition BoundedQueue.tla ++");
+  }
+});
+
+test("a (\\X) infix or -. prefix TLA+ definition is its own record wherever its header stands", () => {
+  // SANY 1.7.4 accepts each header. Each definition is named by its operator, not an operand: the X of (\X) is a word
+  // token, and -. has no left operand, so its header can touch the end of the definition before it.
+  const operators = {
+    "(\\X)": { from: "== a + b", to: "== b + a", use: "next <= consumed (\\X) Window",
+      headers: ["a (\\X) b", "a (\\X)\nb", "a\n(\\X) b", "Unused == 5 a (\\X) b", "Unused == 5 a(\\X)b"] },
+    "-.": { from: "== 0 - a", to: "== 1 - a", use: "next <= consumed - -Window",
+      headers: ["-. a", "-.\na", "Unused == 5 -. a", "Unused == 5-. a", "Unused == 5 -.a", "Unused == 5 LOCAL -. a"] },
+  };
+  for (const [operator, { from, to, use, headers }] of Object.entries(operators)) {
+    for (const header of headers) {
+      const setup = (files) => {
+        edit(files.spec, "\nSpec ==", `\n${header} ${from}\n\nSpec ==`);
+        edit(files.spec, "next <= consumed + Window", use);
+      };
+      assertChanged(recordedThenEdited(setup, "matrix", tla(from, to)), "matrix",
+        `changed definition BoundedQueue.tla ${operator}`);
+      if (header.startsWith("Unused")) {
+        assertUnchanged(recordedThenEdited(setup, "matrix", tla("Unused == 5", "Unused == 6")), "matrix");
+      }
+    }
+  }
 });
 
 test("a TLA+ comment edit and an added run line leave the model unchanged", () => {

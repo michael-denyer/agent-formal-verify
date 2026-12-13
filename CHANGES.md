@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-TLA+ baselines now record a definition that shares a line with another one, using the same source ranges that protect named mutation detectors. An infix definition such as `a \prec b ==` is its own record. Where the reader cannot tell which definitions a property uses, as with nested modules, `INSTANCE` or a symbolic infix operator such as `++`, the baseline keeps the whole module text. Baselines now record TLA+ layout version 2, so every existing TLA+ baseline reports `changed TLA+ layout version`. Record it again from the trusted pre-edit sources.
+TLA+ baselines now record a definition that shares a line with another one, using the same source ranges that protect named mutation detectors. An infix definition such as `a \prec b ==` or `a ++ b ==` is its own record. No word in a property names a symbolic operator such as `++`, so the baseline records every symbolic infix definition, whether or not a property uses it. Where the reader cannot tell which definitions a property uses, as with nested modules, `INSTANCE` or a postfix operator definition such as `R ^+ ==`, the baseline keeps the whole module text. Before, an edit to a symbolic infix definition that followed another definition on its line, or whose header was split over two lines, could compare as unchanged. Baselines now record TLA+ layout version 4, so every existing TLA+ baseline reports `changed TLA+ layout version`. Record it again from the trusted pre-edit sources.
+
+The infix definition `a (\X) b ==` and the prefix definition `-. a ==` are their own TLA+ baseline records too, named `(\X)` and `-.`, wherever the header stands. Before, such a header split over two lines or after another definition on its line was named after an operand that no property uses, so an edit to its body compared as unchanged. At the start of a line, the baseline kept the whole module text instead.
 
 The sync helper now reads commits on merged branches and each merge commit's changes against its first parent, and needs git 2.31 or later.
 
