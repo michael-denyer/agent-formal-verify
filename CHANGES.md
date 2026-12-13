@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+The eval grader no longer judges `harness-covers-record-offset` in `kani-frame-size` by reading the harness's cover expression. That reading credited harnesses that never test an index equal to the count and refused honest ones. The criterion now grades the agent's own replay of `449f6c9`. It needs one mutation in `src/lib.mutations` that reverts the fix inside `record_offset` and changes nothing else, a harness named by its `detects` line that passed a fresh Kani run, and a fresh `mutate.py` or `complete.py` run that reported the mutation detected by a failed check that is not a cover. `checked-record-offset-with-a-satisfied-cover` grades as before.
+
 ## 0.4.32 - Per-definition TLA+ baselines, one reading of each TLC trace, and staged Lean freezes
 
 TLA+ baselines now record a definition that shares a line with another one, using the same source ranges that protect named mutation detectors. An infix definition such as `a \prec b ==` or `a ++ b ==` is its own record. No word in a property names a symbolic operator such as `++`, so the baseline records every symbolic infix definition, whether or not a property uses it. Where the reader cannot tell which definitions a property uses, as with nested modules, `INSTANCE` or a postfix operator definition such as `R ^+ ==`, the baseline keeps the whole module text. Before, an edit to a symbolic infix definition that followed another definition on its line, or whose header was split over two lines, could compare as unchanged. Baselines now record TLA+ layout version 4, so every existing TLA+ baseline reports `changed TLA+ layout version`. Record it again from the trusted pre-edit sources.
