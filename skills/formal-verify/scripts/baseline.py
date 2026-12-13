@@ -65,7 +65,7 @@ from lean_records import LEGACY_FORMAT as LEGACY_LEAN_FORMAT
 from lean_records import read_record as read_lean_record
 from rust_source import normalized, rust_masks
 from surface import STRING, Surface, collapse
-from tla_source import IDENTIFIER, read_module
+from tla_source import IDENTIFIER, INFIX_NAME, read_module
 
 FORMAT = 5
 ENTRY_FIELDS = {"digest", "kind", "surface"}
@@ -171,7 +171,8 @@ def tla_module_surface(directory, spec, operators):
         if "[" in header:
             # A function definition such as F[x \in S] == ... references S in its header.
             body = f"{header} {body}"
-        required.update(scopes[owner][word] for word in IDENTIFIER.findall(body) if word in scopes[owner])
+        words = IDENTIFIER.findall(body) + INFIX_NAME.findall(body)
+        required.update(scopes[owner][word] for word in words if word in scopes[owner])
     return surface
 
 

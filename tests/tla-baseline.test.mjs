@@ -274,11 +274,26 @@ test("TLA+ definitions with nested brackets or a leading digit are their own rec
   assertChanged(recordedThenEdited(named, "matrix", tla("== r.a", "== 0")), "matrix", "changed definition BoundedQueue.tla Pair");
 });
 
-test("an infix header retains the module and a column-zero LET stays inside its property", () => {
-  const infix = (files) => edit(files.spec, "\nSpec ==", "\na \\prec b == a < b\n\nSpec ==");
-  assertChanged(recordedThenEdited(infix, "matrix", tla("a \\prec b == a < b", "a \\prec b == a <= b")), "matrix", "changed module text");
+test("infix operator definitions and column-zero LET lines keep per-definition records", () => {
+  const unused = tla("Unused == 5", "Unused == 6");
+  const infix = (files) => {
+    edit(files.spec, "\nSpec ==", "\na \\prec b == a < b\nUnused == 5\n\nSpec ==");
+    edit(files.spec, "next <= consumed + Window", "next \\prec consumed + Window + 1");
+  };
+  assertChanged(recordedThenEdited(infix, "matrix", tla("a \\prec b == a < b", "a \\prec b == a <= b")), "matrix",
+    "changed definition BoundedQueue.tla \\prec");
+  assertUnchanged(recordedThenEdited(infix, "matrix", unused), "matrix");
+  // A symbolic operator such as ++ has no name a reference can follow, so its module is kept whole.
+  const symbolic = (files) => edit(files.spec, "\nSpec ==", "\na ++ b == a + b\nUnused == 5\n\nSpec ==");
+  assertChanged(recordedThenEdited(symbolic, "matrix", unused), "matrix", "changed module text");
   const local = tla("InWindow == consumed <= next /\\ next <= consumed + Window", "InWindow ==\nLET d == consumed + Window IN\nconsumed <= next /\\ next <= d");
   assertChanged(recordedThenEdited(local, "matrix", tla("consumed + Window IN", "consumed + Window + 1 IN")), "matrix", "changed definition BoundedQueue.tla InWindow");
+  const conjunct = (files) => {
+    edit(files.spec, "InWindow == consumed <= next /\\ next <= consumed + Window", "InWindow ==\n/\\ LET d == consumed + Window IN next <= d\n/\\ consumed <= next");
+    edit(files.spec, "\nSpec ==", "\nUnused == 5\n\nSpec ==");
+  };
+  assertUnchanged(recordedThenEdited(conjunct, "matrix", unused), "matrix");
+  assertChanged(recordedThenEdited(conjunct, "matrix", tla("consumed + Window IN", "consumed + Window + 1 IN")), "matrix", "changed definition BoundedQueue.tla InWindow");
 });
 
 test("a TLA+ comment edit and an added run line leave the model unchanged", () => {

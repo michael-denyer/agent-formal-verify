@@ -67,6 +67,9 @@ DECLARATION = {"EXTENDS", "VARIABLE", "VARIABLES", "CONSTANT", "CONSTANTS", "ASS
 DECLARED_NAMES = {"VARIABLE", "VARIABLES", "CONSTANT", "CONSTANTS"}
 OPEN = {"(": ")", "[": "]", "{": "}"}
 MODULE_NAMES = re.compile(r"\w+(?:\s*,\s*\w+)*")
+# No module-level definition starts with LET or a junction bullet.
+CONTINUATION = re.compile(r"LET\s|/\\|\\/")
+INFIX_NAME = re.compile(r"\\[A-Za-z]\w*")
 
 
 @dataclass(frozen=True)
@@ -147,11 +150,16 @@ def read_module(source):
             line = code.rfind("\n", 0, token.start()) + 1
             if lets or groups:
                 # A new column-zero header within a continued LET is ambiguous.
-                if last_definition < line and code[line:line + 1].strip() and not code.startswith("LET ", line):
+                if last_definition < line and code[line:line + 1].strip() and not CONTINUATION.match(code, line):
                     conservative = True
                 continue
             # A function or operator can take parameters between its name and ==.
             name = openings.get(i - 1, i) - 1
+            declared = tokens[name][0]
+            if (name >= 3 and tokens[name - 2][0] == "\\" and tokens[name - 2].end() == tokens[name - 1].start()
+                    and IDENTIFIER.fullmatch(tokens[name - 1][0]) and IDENTIFIER.fullmatch(declared)):
+                # An infix definition such as a \prec b == is named by its operator and starts at its first operand.
+                declared, name = "\\" + tokens[name - 1][0], name - 3
             name_token = tokens[name]
             if name < 0 or not IDENTIFIER.fullmatch(name_token[0]):
                 conservative = True
@@ -165,7 +173,7 @@ def read_module(source):
                 conservative = True
             last_definition = token.start()
             finish(header)
-            active, start = name_token[0], header
+            active, start = declared, header
         elif lets or groups:
             continue
         elif word in DECLARATION or word == "INSTANCE" and tokens[i - 1][0] not in DEFINITION:
