@@ -283,6 +283,13 @@ test("infix operator definitions and column-zero LET lines keep per-definition r
   assertChanged(recordedThenEdited(infix, "matrix", tla("a \\prec b == a < b", "a \\prec b == a <= b")), "matrix",
     "changed definition BoundedQueue.tla \\prec");
   assertUnchanged(recordedThenEdited(infix, "matrix", unused), "matrix");
+  const shared = (files) => {
+    edit(files.spec, "\nSpec ==", "\nSpare == TRUE  a \\prec b == a < b\nUnused == 5\n\nSpec ==");
+    edit(files.spec, "next <= consumed + Window", "next \\prec consumed + Window + 1");
+  };
+  assertChanged(recordedThenEdited(shared, "matrix", tla("a \\prec b == a < b", "a \\prec b == a <= b")), "matrix",
+    "changed definition BoundedQueue.tla \\prec");
+  assertUnchanged(recordedThenEdited(shared, "matrix", unused), "matrix");
   // A body that ends in an unspaced set difference or conjunction is not the start of an infix definition.
   const difference = (files) => {
     edit(files.spec, "\nSpec ==", "\nTail == {1}\nPool == {1, 2}\nUnused == Pool \\Tail\nLimit == Window\n\nSpec ==");

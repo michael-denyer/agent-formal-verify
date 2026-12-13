@@ -165,13 +165,11 @@ def read_module(source):
             # A function or operator can take parameters between its name and ==.
             name = openings.get(i - 1, i) - 1
             declared = tokens[name][0]
-            if name >= 3 and tokens[name - 2][0] == "\\" and tokens[name - 2].end() == tokens[name - 1].start():
-                # An infix definition such as a \prec b == is named by its operator and starts at its first operand.
-                # That operand must open the line, since a previous body can end in S \T or P /\Q.
-                first = tokens[name - 3 - (name >= 4 and tokens[name - 4][0] == "LOCAL")].start()
-                if (tokens[name - 1][0] in INFIX_SYMBOLS and IDENTIFIER.fullmatch(declared)
-                        and first >= line and not code[line:first].strip()):
-                    declared, name = "\\" + tokens[name - 1][0], name - 3
+            # An infix definition such as a \prec b == is named by its operator and starts at its first operand.
+            # SANY starts one there even after another definition on the same line.
+            if (name >= 3 and tokens[name - 2][0] == "\\" and tokens[name - 2].end() == tokens[name - 1].start()
+                    and tokens[name - 1][0] in INFIX_SYMBOLS and IDENTIFIER.fullmatch(declared)):
+                declared, name = "\\" + tokens[name - 1][0], name - 3
             name_token = tokens[name]
             if name < 0 or not IDENTIFIER.fullmatch(name_token[0]):
                 conservative = True
