@@ -181,7 +181,7 @@ def tla_module_surface(directory, spec, operators):
 
 def tla_surface(path):
     surface = Surface()
-    surface.add("TLA+ layout version", 3)
+    surface.add("TLA+ layout version", 4)
     specs = {}
     plan = tlc_matrix.MatrixPlan(path)
     tasks = plan.checked_tasks()
