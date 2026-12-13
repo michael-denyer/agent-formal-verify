@@ -357,7 +357,7 @@ test("pre-commit hooks, Dependabot cooldowns, and tool version pins stay aligned
   assert.ok(kaniScriptVersion && kaniCiVersion);
   assert.equal(kaniCiVersion[1], kaniScriptVersion[1], "CI Kani version drifted from kani.py");
 
-  const everystateMin = read("skills/formal-verify/scripts/tlc.py").match(/min_version = \((\d+),\s*(\d+),\s*(\d+)\)/);
+  const everystateMin = read("skills/formal-verify/scripts/tlc_engines.py").match(/min_version = \((\d+),\s*(\d+),\s*(\d+)\)/);
   const everystateCi = ci.match(/EVERYSTATE_VERSION:\s*v(\d+)\.(\d+)\.(\d+)/);
   assert.ok(everystateMin && everystateCi);
   const minTuple = everystateMin.slice(1).map(Number);
@@ -365,5 +365,5 @@ test("pre-commit hooks, Dependabot cooldowns, and tool version pins stay aligned
   const ok = ciTuple[0] > minTuple[0]
     || (ciTuple[0] === minTuple[0] && ciTuple[1] > minTuple[1])
     || (ciTuple[0] === minTuple[0] && ciTuple[1] === minTuple[1] && ciTuple[2] >= minTuple[2]);
-  assert.ok(ok, `CI everystate ${ciTuple.join(".")} is older than tlc.py min_version ${minTuple.join(".")}`);
+  assert.ok(ok, `CI everystate ${ciTuple.join(".")} is older than tlc_engines.py min_version ${minTuple.join(".")}`);
 });

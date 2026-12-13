@@ -81,6 +81,9 @@ import storage
 import tlc
 from kani_reader import function_sources, item_path
 from tla_source import detector_sources, imported_detector
+from tlc_engines import engine
+from tlc_matrix import MatrixError, MatrixPlan
+from tlc_results import Outcome
 
 LEAN_NOTE = "NOTE Lean detections mean existing proofs fail, not that theorem statements are false or hypotheses satisfiable."
 
@@ -204,20 +207,17 @@ def make_mutation(label, directives, model, text, language):
 
 def check_tla(plan, checker, mutation, work):
     try:
-        detections, detail = plan.check(checker, mutation.detects, mutation.only, mutation.apply(), work)
+        detections, detail = tlc.check_mutation(plan, checker, mutation.detects, mutation.only, mutation.apply(), work)
     except ValueError as error:
         return Result(Verdict.ERROR, str(error))
     causes = []
     for result in detections:
-        kind = "reach_lost" if result.outcome is tlc.Outcome.UNREACHED else "property_counterexample"
-        cause = {"kind": kind, "check": mutation.detects, "run": result.label, "constants": result.constants,
-                 "spec": result.spec, "module_path": result.module_path, "search_finished": result.search_finished}
+        kind = "reach_lost" if result.outcome is Outcome.UNREACHED else "property_counterexample"
+        cause = {"kind": kind, "check": mutation.detects, **result.task.identity, "search_finished": result.search_finished}
         if result.states is not None:
             cause["states"] = result.states
         if result.violation is not None:
             cause["violation"] = asdict(result.violation)
-        if result.symmetry:
-            cause["symmetry"] = result.symmetry
         causes.append(cause)
     return Result(Verdict.DETECTED if causes else Verdict.MISSED, detail, frozenset({mutation.detects}), tuple(causes))
 
@@ -273,9 +273,9 @@ def tla_runner(spec, mutations, run, *, matrix_plan=None):
         if matrix_plan is None:
             if not matrix.is_file():
                 stop(f"{matrix} is missing; mutations use its checks and runs")
-            matrix_plan = tlc.MatrixPlan(matrix)
+            matrix_plan = MatrixPlan(matrix)
         plan = matrix_plan.mutations_for(spec)
-    except tlc.MatrixError as error:
+    except MatrixError as error:
         print("\n".join(f"FAIL {problem}" for problem in error.problems))
         raise Stopped(str(error), 2) from None
     except ValueError as error:
@@ -303,11 +303,11 @@ def tla_runner(spec, mutations, run, *, matrix_plan=None):
                         stop(f"mutation '{mutation.label}': cannot locate TLA+ detector '{mutation.detects}' in {module} or its imports")
     except ValueError as error:
         stop(str(error))
-    checker = tlc.engine()
+    checker = engine()
     with tempfile.TemporaryDirectory(prefix="formal-tlc-originals-", dir=storage.ensure_temp_root()) as temporary:
         print(f"ENGINE {checker.label}", flush=True)
         try:
-            plan.check_originals(checker, [(mutation.detects, mutation.only) for mutation in mutations], Path(temporary))
+            tlc.check_originals(plan, checker, [(mutation.detects, mutation.only) for mutation in mutations], Path(temporary))
         except ValueError as error:
             stop(str(error))
     return Prepared(plan.properties, partial(check_tla, plan, checker), checker.summary_suffix)

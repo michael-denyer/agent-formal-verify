@@ -37,6 +37,18 @@ function lastInlineScript(html) {
   return html.slice(start + "<script>".length, end);
 }
 
+const taskImports = [
+  "from pathlib import Path",
+  "from tlc_matrix import Check, Malformed, Reach, Run, Task",
+  "from tlc_results import Outcome, ProblemResult, RunResult",
+  "def sample(outcome, name, label, operator='', constants='', checks=(), **observations):",
+  "    module = Path(name + '.tla')",
+  "    run = Run(label, tuple(tuple(binding.split('=')) for binding in constants.split()))",
+  "    reach = Reach(operator, label) if operator else None",
+  "    task = Task(str(module), module, run, tuple(Check(c, c.split()[0], tuple(c.split()[1:])) for c in checks), reach)",
+  "    return RunResult(task, outcome, **observations)",
+];
+
 test("tlc_report.to_mermaid renders invariant trace with state declarations, transitions, and fail class", () => {
   const result = callMermaid("tlc-invariant.log", { kind: "fail", title: "One n=4" });
   assert.equal(result.status, 0, result.stderr);
@@ -297,7 +309,8 @@ test("tlc_report.render_html builds self-contained XSS-safe report with table, S
   const script = [
     "import json, sys",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
-    "import tlc, tlc_report, tlc_trace",
+    ...taskImports,
+    "import tlc_report, tlc_trace",
     "xss = sys.argv[1]",
     "fail_trace = tlc_trace.Trace((",
     "  tlc_trace.Step(1, 'Initial predicate', (('x', '0'), ('msg', xss)), (tlc_trace.VarDiff('x', None, '0'), tlc_trace.VarDiff('msg', None, xss))),",
@@ -305,11 +318,11 @@ test("tlc_report.render_html builds self-contained XSS-safe report with table, S
     "), tlc_trace.Lasso(1, 'Wrap'))",
     "reach_trace = tlc_trace.Trace((tlc_trace.Step(1, 'Initial predicate', (('x', '0'),), (tlc_trace.VarDiff('x', None, '0'),)),))",
     "results = [",
-    "  tlc.Result(tlc.Outcome.PASS, 'One', 'ok', detail='4 distinct states found', states=4, constants='N=1', checks=('INVARIANTS Small',), duration_s=0.25),",
-    "  tlc.Result(tlc.Outcome.FAIL, 'One', 'bad', detail='Error: Invariant Small is violated.', constants='N=2', checks=('INVARIANTS Small',), duration_s=1.5, trace=fail_trace),",
-    "  tlc.Result(tlc.Outcome.FAIL, 'One', 'no-trace', detail='TLC crashed', lines=('line A', 'line B'), constants='N=3', checks=('INVARIANTS Small',), duration_s=0.1),",
-    "  tlc.Result(tlc.Outcome.WITNESS, 'One', 'wit', operator='Full', detail='1 states (0 transitions)', constants='N=1', duration_s=0.05, trace=reach_trace),",
-    "  tlc.Result(tlc.Outcome.MALFORMED, detail='unknown directive: oops'),",
+    "  sample(Outcome.PASS, 'One', 'ok', detail='4 distinct states found', states=4, constants='N=1', checks=('INVARIANTS Small',), duration_s=0.25),",
+    "  sample(Outcome.FAIL, 'One', 'bad', detail='Error: Invariant Small is violated.', constants='N=2', checks=('INVARIANTS Small',), duration_s=1.5, trace=fail_trace),",
+    "  sample(Outcome.FAIL, 'One', 'no-trace', detail='TLC crashed', lines=('line A', 'line B'), constants='N=3', checks=('INVARIANTS Small',), duration_s=0.1),",
+    "  sample(Outcome.WITNESS, 'One', 'wit', operator='Full', transitions=0, detail='1 states (0 transitions)', constants='N=1', duration_s=0.05, trace=reach_trace),",
+    "  ProblemResult(Malformed('unknown directive: oops')),",
     "]",
     "html_doc = tlc_report.render_html('checks.matrix', results, 'SUMMARY 1 of 3 runs passed, 1 of 1 reach checks passed, 4 distinct states in total', only='n=', generated_at='2026-11-26T00:00:00Z')",
     "print(html_doc, end='')",
@@ -373,8 +386,9 @@ test("tlc_report.render_html handles all-PASS matrix with zero traces and write_
     "from pathlib import Path",
     "import sys",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
-    "import tlc, tlc_report",
-    "results = [tlc.Result(tlc.Outcome.PASS, 'One', 'ok', detail='4 distinct states found', states=4, constants='N=1', duration_s=0.1)]",
+    ...taskImports,
+    "import tlc_report",
+    "results = [sample(Outcome.PASS, 'One', 'ok', detail='4 distinct states found', states=4, constants='N=1', duration_s=0.1)]",
     "written = tlc_report.write_html(Path(sys.argv[1]), 'ok.matrix', results, 'SUMMARY 1 of 1 runs passed, 4 distinct states in total')",
     "print(str(written))",
   ].join("\n");
@@ -392,8 +406,9 @@ test("tlc_report.render_html handles empty Trace(()) without IndexError, trace l
   const script = [
     "import sys",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
-    "import tlc, tlc_report, tlc_trace",
-    "results = [tlc.Result(tlc.Outcome.FAIL, 'One', 'empty-trace', detail='TLC failed without states', lines=('err line',), trace=tlc_trace.Trace(()))]",
+    ...taskImports,
+    "import tlc_report, tlc_trace",
+    "results = [sample(Outcome.FAIL, 'One', 'empty-trace', detail='TLC failed without states', lines=('err line',), trace=tlc_trace.Trace(()))]",
     "print(tlc_report.render_html('empty.matrix', results, 'SUMMARY 0 of 1 runs passed, 0 distinct states in total'), end='')",
   ].join("\n");
   const result = runPython(script);
@@ -408,9 +423,10 @@ test("tlc_report inline copy-mermaid script falls back to execCommand on clipboa
   const py = [
     "import sys",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
-    "import tlc, tlc_report, tlc_trace",
+    ...taskImports,
+    "import tlc_report, tlc_trace",
     "trace = tlc_trace.Trace((tlc_trace.Step(1, 'Init', (('x', '0'),), (tlc_trace.VarDiff('x', None, '0'),)),))",
-    "results = [tlc.Result(tlc.Outcome.FAIL, 'One', 'n=1', detail='err', trace=trace)]",
+    "results = [sample(Outcome.FAIL, 'One', 'n=1', detail='err', trace=trace)]",
     "print(tlc_report.render_html('One.matrix', results, 'SUMMARY'), end='')",
   ].join("\n");
   const rendered = runPython(py);
@@ -482,9 +498,10 @@ test("tlc_report inline script renderStep updates counter, header, diff, snapsho
   const py = [
     "import sys",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
-    "import tlc, tlc_report, tlc_trace",
+    ...taskImports,
+    "import tlc_report, tlc_trace",
     "trace = tlc_trace.parse(sys.argv[1].splitlines())",
-    "results = [tlc.Result(tlc.Outcome.FAIL, 'One', 'stutter', detail='err', trace=trace)]",
+    "results = [sample(Outcome.FAIL, 'One', 'stutter', detail='err', trace=trace)]",
     "print(tlc_report.render_html('One.matrix', results, 'SUMMARY'), end='')",
   ].join("\n");
   // TLC 1.7.4 prints the stuttering step at the end of a liveness counter-example with no variables.

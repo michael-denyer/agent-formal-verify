@@ -17,7 +17,7 @@ function repository() {
   const dir = fixture();
   cpSync(join(root, "evals/lib"), join(dir, "evals/lib"), { recursive: true });
   mkdirSync(join(dir, "skills/formal-verify/scripts"), { recursive: true });
-  writeFileSync(join(dir, "skills/formal-verify/scripts/tlc.py"), `class Tlc:
+  writeFileSync(join(dir, "skills/formal-verify/scripts/tlc_engines.py"), `class Tlc:
     version = "v1.7.4"
     sha256 = "${jarSha256}"
 `);

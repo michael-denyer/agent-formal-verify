@@ -53,7 +53,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 import runner
-import tlc
+import tlc_matrix
 from kani_reader import (
     KANI_FORM,
     KANI_KEY,
@@ -113,7 +113,7 @@ def tla_module_surface(directory, spec, operators):
         if path in visiting:
             raise ValueError(f"cyclic TLA+ import at {path}")
         visiting.add(path)
-        module = read_module(tlc.read_raw(directory / path))
+        module = read_module(tlc_matrix.read_raw(directory / path))
         texts[path] = module.code
         code = STRING.sub('""', module.code)
         whole_modules |= module.conservative
@@ -179,7 +179,7 @@ def tla_surface(path):
     surface = Surface()
     surface.add("TLA+ layout version", 2)
     specs = {}
-    plan = tlc.MatrixPlan(path)
+    plan = tlc_matrix.MatrixPlan(path)
     tasks = plan.checked_tasks()
     for spec in plan.specs:
         surface.add(f"spec {spec}")

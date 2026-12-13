@@ -797,9 +797,9 @@ test("long TLC runs forward elapsed time and Progress updates to stderr without 
   const script = [
     "import sys",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
-    "import tlc",
-    "tlc.PROGRESS_DELAY = 0.05",
-    "tlc.PROGRESS_INTERVAL = 0.05",
+    "import tlc, tlc_engines",
+    "tlc_engines.PROGRESS_DELAY = 0.05",
+    "tlc_engines.PROGRESS_INTERVAL = 0.05",
     `sys.argv = ['tlc.py', ${JSON.stringify(join(dir, "One.matrix"))}]`,
     "sys.exit(tlc.main())",
   ].join("; ");

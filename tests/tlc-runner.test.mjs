@@ -17,23 +17,29 @@ function runTlcRunner(dir, javaBody, matrixLines, extraEnv = {}, keepResults = t
     "import dataclasses, json, sys, tempfile",
     "from pathlib import Path",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
-    "import storage, tlc",
+    "import storage, tlc, tlc_engines, tlc_matrix, tlc_results, tlc_trace",
     "keep = sys.argv[1] == 'keep'",
     "if not keep:",
     "    def parse(lines):",
     "        raise AssertionError('tlc_trace.parse ran without a report')",
-    "    tlc.tlc_trace.parse = parse",
-    "checker = tlc.Tlc()",
+    "    tlc_trace.parse = parse",
+    "checker = tlc_engines.Tlc()",
     "rendered = []",
     "with tempfile.TemporaryDirectory(dir=storage.ensure_temp_root()) as work:",
-    "    r = tlc.Runner(checker, '', lambda res: rendered.extend(tlc.render(res)), Path(work), keep_results=keep)",
-    `    for task in tlc.MatrixPlan(${JSON.stringify(join(dir, "checks.matrix"))}):`,
+    "    r = tlc.Runner(checker, '', lambda res: rendered.extend(tlc_results.render(res)), Path(work), keep_results=keep)",
+    `    for task in tlc_matrix.MatrixPlan(${JSON.stringify(join(dir, "checks.matrix"))}):`,
     "        r.check(task)",
+    "        if keep:",
+    "            assert r.results[-1].task is task",
     "def encode(obj):",
-    "    if isinstance(obj, tlc.Outcome):",
+    "    if isinstance(obj, tlc_results.Outcome):",
     "        return obj.value",
+    "    if isinstance(obj, Path):",
+    "        return str(obj)",
     "    raise TypeError(type(obj))",
-    "results = None if r.results is None else [dataclasses.asdict(res) for res in r.results]",
+    "def observed(res):",
+    "    return dict(dataclasses.asdict(res), constants=res.task.run.constants, checks=[c.line for c in res.task.checks])",
+    "results = None if r.results is None else [observed(res) for res in r.results]",
     "payload = {'failed': r.failed, 'rendered': rendered, 'results': results, 'report_loaded': 'tlc_report' in sys.modules}",
     "print(json.dumps(payload, default=encode))",
   ].join("\n");
@@ -82,10 +88,10 @@ test("tlc.main without TLC_HTML_REPORT parses no trace and does not load the rep
   const script = [
     "import sys",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
-    "import tlc",
+    "import tlc, tlc_trace",
     "def parse(lines):",
     "    raise AssertionError('tlc_trace.parse ran without a report')",
-    "tlc.tlc_trace.parse = parse",
+    "tlc_trace.parse = parse",
     "sys.argv = ['tlc.py', sys.argv[1]]",
     "status = tlc.main()",
     "print('STATUS', status, 'tlc_report' in sys.modules)",
@@ -194,6 +200,8 @@ test("tlc.Runner captures traces and metadata for multi-state and initial-state 
   const multiWitness = out.results[2];
   const initWitness = out.results[3];
   assert.equal(multiWitness.outcome, "witness");
+  assert.equal(multiWitness.task.reach.operator, "Multi");
+  assert.equal(multiWitness.task.run.label, "multi");
   assert.equal(multiWitness.constants, "N=1");
   assert.deepEqual(multiWitness.checks, []);
   assert.ok(multiWitness.duration_s >= 0);

@@ -28,6 +28,8 @@ import processes
 import runner
 import storage
 import tlc
+from tlc_matrix import MatrixError, MatrixPlan, Unresolved
+from tlc_results import ActionResult, ProblemResult, RunResult
 
 HASH = re.compile(r"[0-9a-fA-F]{7,64}")
 HASH_IN_LABEL = re.compile(r"\b[0-9a-fA-F]{7,64}\b")
@@ -104,7 +106,7 @@ def requirement(name, evidence, check):
         status, reason = error.status, str(error)
     except mutate.Stopped as error:
         status, reason = error.code, error.reason
-    except tlc.MatrixError as error:
+    except MatrixError as error:
         status = fail("\n".join(error.problems), evidence)
     except (storage.TempDirError, OSError, ValueError, KeyError, TypeError) as error:
         status = fail(error, evidence)
@@ -116,43 +118,35 @@ def requirement(name, evidence, check):
     return StageOutcome(verdict, evidence)
 
 
-def record_tla(evidence, result):
+def record_tla(evidence, result: RunResult | ProblemResult | ActionResult):
     record = {"status": result.outcome.value.replace(" ", "_")}
-    if result.spec:
-        record["spec"] = result.spec
-        record["module_path"] = result.module_path
     if result.detail:
         record["detail"] = result.detail
-    if result.operator:
-        record["operator"] = result.operator
-    if result.symmetry:
-        record["symmetry"] = result.symmetry
-    if result.states is not None:
-        record["states"] = result.states
-    if result.transitions is not None:
-        record["transitions"] = result.transitions
-    if result.search_finished is not None:
-        record["search_finished"] = result.search_finished
-    if result.violation is not None:
-        record["violation"] = asdict(result.violation)
-    if result.kind:
-        record["kind"] = result.kind
-        evidence["actions"].append(record)
-    elif result.outcome is tlc.Outcome.MALFORMED:
-        evidence["matrix_errors"].append(record)
-    else:
-        if result.outcome is not tlc.Outcome.NO_RUN:
-            record.update(run=result.label, constants=result.constants)
-        if result.operator:
-            evidence["reaches"].append(record)
+    if isinstance(result, RunResult):
+        record.update(result.task.identity)
+        if result.task.reach:
+            record["operator"] = result.task.reach.operator
         else:
-            record["checks"] = result.checks
-            evidence["runs"].append(record)
+            record["checks"] = tuple(check.line for check in result.task.checks)
+        for field in ("states", "transitions", "search_finished"):
+            value = getattr(result, field)
+            if value is not None:
+                record[field] = value
+        if result.violation is not None:
+            record["violation"] = asdict(result.violation)
+    elif isinstance(result, ActionResult):
+        record.update(kind=result.kind, spec=str(result.module.resolve()), module_path=str(result.module))
+        if result.operator:
+            record["operator"] = result.operator
+    elif isinstance(result.problem, Unresolved):
+        module = result.problem.module
+        record.update(spec=str(module.resolve()), module_path=str(module), operator=result.problem.reach.operator)
+    evidence[result.category.section].append(record)
 
 
 @dataclass
 class Preparation:
-    matrix: tlc.MatrixPlan | None = None
+    matrix: MatrixPlan | None = None
     original: lean.Original | None = None
 
     def planned(self, plan):
@@ -182,7 +176,7 @@ def check_target(model, evidence, preparation):
 def check_reach(model, matrix_plan, required, checker_status, checker, evidence):
     if evidence is not None:
         evidence["required"] = [{"operator": name, "status": "not_checked"} for name in required]
-    plan = (matrix_plan or tlc.MatrixPlan(model.with_suffix(".matrix"))).mutations_for(model)
+    plan = (matrix_plan or MatrixPlan(model.with_suffix(".matrix"))).mutations_for(model)
     missing = False
     for index, name in enumerate(required):
         result = evidence["required"][index] if evidence is not None else None

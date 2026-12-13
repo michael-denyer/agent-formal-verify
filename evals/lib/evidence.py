@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts"))
 import rust_evidence
-import tlc
+import tlc_matrix
 
 MODEL = "tla/Mailbox.tla"
 MATRIX = "tla/Mailbox.matrix"
@@ -69,7 +69,7 @@ def source_path(workspace, relative):
 
 def mailbox_tasks(workspace):
     source_path(workspace, MODEL)
-    plan = tlc.MatrixPlan(source_path(workspace, MATRIX))
+    plan = tlc_matrix.MatrixPlan(source_path(workspace, MATRIX))
     tasks = list(plan.checked_tasks())
     if not tasks or set(plan.specs) != {"Mailbox.tla"}:
         raise ValueError("expected a matrix for Mailbox.tla")

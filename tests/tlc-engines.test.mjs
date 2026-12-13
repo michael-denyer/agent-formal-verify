@@ -315,9 +315,9 @@ test("everystate timeouts stop the binary, report everystate in messages, and fo
   const script = [
     "import sys",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
-    "import tlc",
-    "tlc.PROGRESS_DELAY = 0.05",
-    "tlc.PROGRESS_INTERVAL = 0.05",
+    "import tlc, tlc_engines",
+    "tlc_engines.PROGRESS_DELAY = 0.05",
+    "tlc_engines.PROGRESS_INTERVAL = 0.05",
     `sys.argv = ['tlc.py', ${JSON.stringify(join(dir, "One.matrix"))}]`,
     "sys.exit(tlc.main())",
   ].join("; ");
@@ -332,18 +332,18 @@ test("everystate timeouts stop the binary, report everystate in messages, and fo
   assert.match(streamed.stderr, /\[everystate\] One n=1: \d+s elapsed: Progress\(9\)/);
 });
 
-test("tlc.violation accepts both TLC 2.19 and named temporal violation lines", () => {
+test("tlc_results.violation accepts both TLC 2.19 and named temporal violation lines", () => {
   const script = [
     "import json, sys",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
-    "import tlc",
+    "import tlc_results",
     "cases = [",
     "  'Error: Temporal properties were violated.',",
     "  'Error: Temporal property Live was violated.',",
     "  'Error: Temporal properties Live, Fair were violated.',",
     "  'Error: Temporal property was violated.',",
     "]",
-    "print(json.dumps([None if v is None else v.kind for v in (tlc.violation(c) for c in cases)]))",
+    "print(json.dumps([None if v is None else v.kind for v in (tlc_results.violation(c) for c in cases)]))",
   ].join("\n");
   const result = spawnSync("python3", ["-B", "-c", script], { cwd: root, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);

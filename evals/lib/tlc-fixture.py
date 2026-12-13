@@ -17,7 +17,7 @@ sys.dont_write_bytecode = True
 suite = Path(__file__).resolve().parents[1]
 root = suite.parent
 sys.path.insert(0, str(root / "skills/formal-verify/scripts"))
-Tlc = importlib.import_module("tlc").Tlc
+Tlc = importlib.import_module("tlc_engines").Tlc
 filename = f"tla2tools-{Tlc.version}.jar"
 
 
