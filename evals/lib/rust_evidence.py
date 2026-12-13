@@ -195,11 +195,13 @@ def qualifies(body, boundary):
 
     def walk(block, scope):
         for text, inner in statements(block):
+            attributed = text.startswith("#")
+            text = without_attributes(text)
             if JUMP.match(text):
-                return
-            if text.startswith("#"):
+                return True
+            if attributed:
                 # An attribute such as cfg can remove the statement, so follow none of it, but a let still hides its names.
-                if (text := without_attributes(text)).startswith("let "):
+                if text.startswith("let "):
                     forget_let(text, inner, scope)
                 continue
             if inner is not None:
@@ -216,7 +218,9 @@ def qualifies(body, boundary):
                         if binding := re.fullmatch(r"\s*" + SOME + r"\s*=>\s*(.*)", arm, re.DOTALL):
                             walk(binding[2], {**scope, binding[1]: result})
                 elif not text or text == "else" or re.match(r"if\b(?!.*\blet\b)", text, re.DOTALL):
-                    walk(inner, scope.copy())
+                    # A jump inside a bare block also ends the block around it.
+                    if walk(inner, scope.copy()) and not text:
+                        return True
                 elif loop := LOOP.match(text):
                     inside = scope.copy()
                     forget(loop[1] or loop[2] or "", inside)
