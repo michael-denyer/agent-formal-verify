@@ -27,7 +27,7 @@ class AnalysisTimeout(ValueError):
     """The elaborator reached its time limit before it could report a verdict."""
 
 
-def _checked_record(model, project, verified):
+def _checked_record(model, project, original):
     """Check the original once with the same frozen declaration audit as lean-check."""
     path = model.with_suffix(".statements")
     if not path.is_file():
@@ -36,8 +36,8 @@ def _checked_record(model, project, verified):
         record = read_record(path)
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise AnalysisError(f"FAIL invalid statements record {path}: {error}") from error
-    if verified is not None:
-        if verified != lean.Original.capture(project, model):
+    if original is not None:
+        if original != lean.Original.capture(project, model):
             raise AnalysisError(f"FAIL {model}: Lean inputs changed since verification")
         return record
     output = []
@@ -207,24 +207,24 @@ class OriginalChecks:
         return failed
 
 
-def prepare(model, project, *, require_frozen_properties=False, verified=None):
+def prepare(model, project, *, require_frozen_properties=False, original=None):
     """Elaborate the original once and return its coverage targets and a check for each mutant."""
     timeout_raw = os.environ.get("LEAN_MUTATION_TIMEOUT", "").strip() or "3600"
     limit, timeout = runner.parse_limit("LEAN_MUTATION_TIMEOUT", timeout_raw, "mutation time limit", "sixty minutes")
-    record = _checked_record(model, project, verified)
+    record = _checked_record(model, project, original)
     pin = record["toolchain"]
     frozen = {entry["name"] for entry in record["declarations"] if entry["kind"] == "theorem"}
     try:
         analysis = _analyze(model, project, pin, "unmutated model", limit, timeout)
     except AnalysisTimeout as error:
         raise AnalysisError(f"FAIL unmutated model did not reach a verdict:\n{error}") from error
-    original = OriginalChecks(model, frozen, analysis, require_frozen_properties=require_frozen_properties)
+    checks = OriginalChecks(model, frozen, analysis, require_frozen_properties=require_frozen_properties)
 
     def check(mutation, work):
         copy = work / model.name
         source = mutation.apply()
         copy.write_text(source, encoding="utf-8")
         analysis = _analyze(copy, project, pin, f"mutation {mutation.label}", limit, timeout)
-        return original.broken_checks(mutation, source, copy, analysis)
+        return checks.broken_checks(mutation, source, copy, analysis)
 
-    return original.targets, check
+    return checks.targets, check

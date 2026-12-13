@@ -124,8 +124,9 @@ def record_tla(evidence, result):
 
 @dataclass
 class Preparation:
-    matrix: MatrixPlan | None = None
-    original: lean.Original | None = None
+    # The unmutated model as the checker prepared it, for the mutation runner: the MatrixPlan TLC ran or the
+    # lean.Original that Lean verified.
+    original: MatrixPlan | lean.Original | None = None
     reaches: dict = field(default_factory=dict)
 
     def observe(self, result, evidence):
@@ -135,7 +136,7 @@ class Preparation:
         record_tla(evidence, result)
 
     def planned(self, plan):
-        self.matrix = plan
+        self.original = plan
 
 
 def check_target(model, evidence, preparation):
@@ -158,7 +159,7 @@ def check_target(model, evidence, preparation):
 
 def check_reach(model, preparation, required, checker_status, evidence):
     evidence["required"] = [{"operator": name, "status": "not_checked"} for name in required]
-    plan = (preparation.matrix or MatrixPlan(model.with_suffix(".matrix"))).mutations_for(model)
+    plan = (preparation.original or MatrixPlan(model.with_suffix(".matrix"))).mutations_for(model)
     missing = False
     for result in evidence["required"]:
         name = result["operator"]
@@ -307,7 +308,7 @@ def check_all(args, model, probe, checks):
     mutations = checks["mutations"]
     stages["mutations"] = requirement("MUTATIONS", mutations, lambda: mutate.check(
         model.with_suffix(".mutations").resolve(), expected_model=model, suite=suite,
-        matrix_plan=preparation.matrix, original=preparation.original))
+        original=preparation.original))
     mutations.update(suite.report())
     replay = checks["replay"]
     if args.fix:

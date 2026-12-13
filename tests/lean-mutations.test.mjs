@@ -119,13 +119,13 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import lean, lean_mutations
 project, model = map(Path, sys.argv[2:])
-verified = lean.Original.capture(project, model)
-assert lean_mutations._checked_record(model, project, verified)["module"] == "Model.Step"
+original = lean.Original.capture(project, model)
+assert lean_mutations._checked_record(model, project, original)["module"] == "Model.Step"
 for path in (model, model.with_suffix(".statements"), project / "lean-toolchain", project / "lakefile.toml"):
     before = path.read_bytes()
     path.write_bytes(before + b" ")
     try:
-        lean_mutations._checked_record(model, project, verified)
+        lean_mutations._checked_record(model, project, original)
     except lean_mutations.AnalysisError as exc:
         assert "inputs changed" in str(exc), exc
     else:
