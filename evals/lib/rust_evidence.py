@@ -52,10 +52,12 @@ ATTRIBUTE = re.compile(r"#\s*(!?)\s*\[")
 # Lint and tool attributes cannot remove or rewrite a statement; cfg, cfg_attr and attribute macros can.
 INERT = re.compile(r"\s*(?:(?:allow|warn|deny|forbid|expect)\s*\(.*\)|(?:rustfmt|clippy)\s*::.*)\s*", re.DOTALL)
 # cfg keeps a statement as written or removes it, and kani:: attributes guide the checker; any other attribute can be a macro.
-VERBATIM = re.compile(r"\s*(?:cfg\s*\(.*\)|kani\s*::.*)\s*", re.DOTALL)
+VERBATIM = re.compile(r"\s*(?:::\s*)?(?:cfg\s*\(.*\)|kani\s*::.*)\s*", re.DOTALL)
 # A | after an operand, or after another |, is an operator; anywhere else, keywords included, it opens a closure's parameters.
 CLOSURE = re.compile(r"(?:(?<=[^\w)\]'\"\s|])|(?<=\bmut)|(?<=\bmove)|(?<=\basync)|(?<=\bstatic)|^)\s*(?:move\s*)?\|")
-MATCHES = re.compile(r"\bmatches\s*!\s*\(")
+MATCHES = re.compile(r"\bmatches\s*!\s*[(\[{]")
+MACRO = re.compile(r"\b(\w+)\s*!\s*[(\[{]")
+LONE_PIPE = re.compile(r"(?<!\|)\|(?!\|)")
 BITWISE_OR = re.compile(r"\|")
 
 
@@ -105,6 +107,12 @@ def without_bindings(expression):
         expression = expression[:match.end()] + subject + expression[end - 1:]
         start = match.end()
     return expression
+
+
+def macro_pattern(expression):
+    """Tell whether a macro other than matches! holds a lone |, which could be the pattern of an alias such as matches as m."""
+    return any(match[1] != "matches" and LONE_PIPE.search(expression, match.end(), after_closing(expression, match.end() - 1))
+               for match in MACRO.finditer(expression))
 
 
 def escapes(jump, label):
@@ -238,7 +246,7 @@ class Symbol:
 def checked_calls(text, scope):
     for expression in map(without_bindings, assertions(text)):
         # Do not infer uses across a binding introduced inside an assertion.
-        if re.search(r"[{}]|\blet\b", expression):
+        if re.search(r"[{}]|\blet\b", expression) or macro_pattern(expression):
             continue
         for match, end, _ in arguments(expression, r"\brecord_offset"):
             if call := offset(expression[match.start():end], scope):
@@ -267,13 +275,17 @@ def qualifies(body, boundary):
             removed = bool(removing) or (removed and bool(re.match(r"else\b", text)))
             if removed:
                 # cfg can remove a statement, with any else after it, or keep it: read none of it, forget what it binds
-                # or assigns, and end the read where it could jump.
-                if JUMP.search(inner or ""):
+                # or assigns, and end the read where it could jump, in its header or its block.
+                if JUMP.search(f"{text} {inner or ''}"):
                     return statement
                 if text.startswith("let "):
                     forget_let(text, inner, scope)
-                for name in ASSIGNMENT.findall(f"{text} {inner or ''}"):
-                    scope.pop(name, None)
+                if inner is not None:
+                    for name in ASSIGNMENT.findall(f"{text} {inner}"):
+                        scope.pop(name, None)
+                elif assignment := ASSIGNMENT.match(text):
+                    # Without a block only a leading name = assigns; a later one sits inside, as a macro's named argument.
+                    scope.pop(assignment[1], None)
                 continue
             if inner is not None:
                 label, text = LABELED.fullmatch(re.sub(r"^else\s+(?=if\b)", "", text)).groups()
