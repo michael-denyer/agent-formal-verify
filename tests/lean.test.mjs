@@ -786,7 +786,7 @@ test("a failed second rename restores old records and removes newly created reco
 test("a file system without hard links still replaces and restores old records", () => {
   const dir = fixture();
   const result = spawnSync("python3", ["-B", "-c", [
-    "import errno, os, sys, lean_records",
+    "import errno, os, shutil, sys, lean_records",
     "from pathlib import Path",
     "from unittest.mock import patch",
     "root = Path(sys.argv[1])",
@@ -803,6 +803,14 @@ test("a file system without hard links still replaces and restores old records",
     "    except OSError as exc: assert str(exc) == 'second rename', exc",
     "    else: raise AssertionError('missing failure')",
     "assert a.read_text() == 'prior a' and b.read_text() == 'prior b'",
+    "def partial_copy(src, dst):",
+    "    Path(dst).write_text('pri')",
+    "    raise OSError(errno.ENOSPC, 'No space left on device')",
+    "with patch.object(os, 'link', no_links), patch.object(shutil, 'copy2', partial_copy):",
+    "    try: lean_records.publish([(a, 'new a'), (b, 'new b')])",
+    "    except OSError as exc: assert exc.errno == errno.ENOSPC, exc",
+    "    else: raise AssertionError('missing failure')",
+    "assert a.read_text() == 'prior a' and not list(root.glob('.*.statements.*'))",
     "with patch.object(os, 'link', no_links):",
     "    lean_records.publish([(a, 'new a'), (b, 'new b')])",
     "assert a.read_text() == 'new a' and b.read_text() == 'new b'",

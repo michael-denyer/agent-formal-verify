@@ -62,12 +62,13 @@ def publish(pending):
             staged[path] = temporary
             if path.exists():
                 backup = temporary.with_name(temporary.name + ".old")
+                # Registered first, so a copy that fails partway is discarded with the rest.
+                backups[path] = backup
                 try:
                     os.link(path, backup)
                 except OSError:
                     # FAT, exFAT and some network shares have no hard links.
                     shutil.copy2(path, backup)
-                backups[path] = backup
         replaced = []
         try:
             for path, temporary in staged.items():
