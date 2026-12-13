@@ -16,7 +16,7 @@ Caller contract probes receive their whole input even when progress reports arri
 
 The console summary, schema-1 JSON and the HTML report share one classification of TLA+ matrix runs. The eval grader checks that completion text and JSON agree on task identities, counts, witness lengths and named mutation causes. It also follows `record_offset` results through their Rust scopes, so an unused or shadowed result no longer counts as asserted.
 
-The eval grader gives a `record_offset` harness no credit for a call or assertion that cannot run or cannot fail: a body behind a literal `false` condition or an empty literal range, statements after `break`, `continue` or `return`, or an assertion that a literal `true` operand of `||` makes always true. A `let` with an attribute hides the names it binds, so `#[allow(unused)] let i = 0u16;` no longer leaves `i` symbolic.
+The eval grader gives a `record_offset` harness no credit for a call or assertion that cannot run or cannot fail: a body behind a literal `false` condition or an empty literal range, statements after `break`, `continue` or `return`, or an assertion that literal `true` operands make always true through `||`, `&&`, `==` and `!=`. A `let` with an attribute hides the names it binds, so `#[allow(unused)] let i = 0u16;` no longer leaves `i` symbolic.
 
 ## 0.4.31 - Stricter verification evidence and mutation checks
 

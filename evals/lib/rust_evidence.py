@@ -33,6 +33,8 @@ COMMA = re.compile(",")
 COMPARISON = re.compile(r"==|!=")
 OR = re.compile(r"\|\|")
 AND = re.compile("&&")
+EQUAL = re.compile("==")
+UNEQUAL = re.compile("!=")
 ASSERT = r"\bassert(?P<comparison>_eq|_ne)?\s*!"
 CALL_PREFIX = r"(?:\w+\s*::\s*)*"
 SYMBOLIC = re.compile(r"kani\s*::\s*any\s*(?:::<\s*u16\s*>)?\s*\(\s*\)")
@@ -75,12 +77,14 @@ def never_runs(header):
 
 
 def always_true(expression):
-    """Recognize literal true, an || with an always-true operand, or an && whose operands are all always true."""
+    """Recognize literal true and the ||, &&, == and != expressions that literal true operands decide."""
     expression = normalized_operand(expression)
     if len(parts := split_expressions(expression, OR)) > 1:
         return any(map(always_true, parts))
-    if len(parts := split_expressions(expression, AND)) > 1:
+    if len(parts := split_expressions(expression, AND)) > 1 or len(parts := split_expressions(expression, EQUAL)) == 2:
         return all(map(always_true, parts))
+    if len(parts := split_expressions(expression, UNEQUAL)) == 2:
+        return any(always_true(a) and normalized_operand(b) == "false" for a, b in (parts, parts[::-1]))
     return expression == "true"
 
 
