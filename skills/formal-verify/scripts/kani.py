@@ -346,6 +346,13 @@ def reject_should_panic(harnesses, names):
                              "support; remove the attribute and assert the condition that leads to the panic")
 
 
+@dataclass(frozen=True)
+class CheckedHarness:
+    checks: tuple[tuple[dict, Verdict], ...]
+    verdict: Verdict
+    failed_property: bool
+
+
 def harness_result(report, kani, name, returncode):
     """Return the one harness result in report after checking it agrees with itself and the process."""
     if report.get("metadata", {}).get("version") != "1.0" or report["metadata"].get("kani_version") != kani.version:
@@ -370,7 +377,17 @@ def harness_result(report, kani, name, returncode):
     failed = result["status"] == "Failure"
     if returncode != int(failed) or summary["failed"] != int(failed) or summary["successful"] != int(not failed):
         raise CheckError("Kani process and result disagree")
-    return result
+    checks = tuple((check, classify(check)) for check in result["checks"])
+    verdict = max(outcome for _, outcome in checks)
+    # Kani can succeed with an unreachable cover. An ordinary failed check
+    # contradicts success, even when another check also lost its cover.
+    failed_property = any(outcome is Verdict.REFUTED and check["category"] != "cover"
+                          for check, outcome in checks)
+    if failed_property and not failed:
+        raise CheckError("Kani reports success with a failed property")
+    if failed and verdict is Verdict.PASS:
+        raise CheckError("Kani reports a harness failure that no check explains")
+    return CheckedHarness(checks, verdict, failed_property)
 
 
 def classify(check):
@@ -451,10 +468,7 @@ def verify(crate, work, kani, name, bound, *, cwd=None, playback=False):
     covers = None
     try:
         result = harness_result(read_json(result_file), kani, name, done.returncode)
-        verdicts = [(check, classify(check)) for check in result["checks"]]
-        verdict = max(verdict for _, verdict in verdicts)
-        if verdict is Verdict.PASS and result["status"] != "Success":
-            raise CheckError("Kani reports a harness failure that no check explains")
+        verdicts, verdict = result.checks, result.verdict
         covers = tuple((check["status"], check.get("description", ""))
                        for check, _ in verdicts if check["category"] == "cover")
         if verdict is Verdict.PASS and not any(
@@ -484,10 +498,10 @@ def verify(crate, work, kani, name, bound, *, cwd=None, playback=False):
             failures += filter(None, [most_unwound(output, remedy=False)])
         return Outcome(Verdict.INCONCLUSIVE, 0, failures, output, covers)
     # A refuted cover has no trace to play back. A failed property has one, even beside an inconclusive check.
-    if playback and any(verdict is Verdict.REFUTED and check["status"] == "Failure" for check, verdict in verdicts):
+    if playback and result.failed_property:
         output = replay(crate, work, kani, arguments, name, output, cwd=cwd)
     refutations = tuple(Refutation(check["category"], check["status"], check["description"])
-                        for check, verdict in verdicts if verdict is Verdict.REFUTED)
+                        for check, outcome in verdicts if verdict is Verdict.REFUTED and outcome is Verdict.REFUTED)
     return Outcome(verdict, len(verdicts), failures, output, covers, refutations)
 
 

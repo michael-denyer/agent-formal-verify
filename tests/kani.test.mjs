@@ -110,6 +110,34 @@ test("Kani mutation evidence distinguishes assertion failure, cover loss and bot
   assert.deepEqual(complete(), [coverCause]);
 });
 
+test("successful harness counts cannot turn a contradictory failed assertion into detection evidence", () => {
+  const { dir, name, report } = kaniFixture("failure");
+  rustMutation(dir, name);
+  const { results: [result], summary } = report.verification_results;
+  result.status = "Success";
+  const cover = JSON.parse(readFileSync(join(logs, "kani-unreachable.json"), "utf8")).verification_results.results[0].checks[0];
+  const [assertion] = result.checks;
+  for (const [failed, checks, reason] of [
+    [1, [assertion], "process and result disagree"],
+    [0, [assertion], "success with a failed property"],
+    [0, [assertion, cover], "success with a failed property"],
+  ]) {
+    Object.assign(summary, { failed, successful: 1 - failed });
+    result.checks = checks;
+    writeJson(join(dir, "report.json"), report);
+    const done = runKani(dir, "complete.py", [join(dir, "src/lib.rs"), "--new", "--no-fixes", "--json", "--no-contract", "fixture"]);
+    assert.equal(done.status, 1, done.stdout + done.stderr);
+    const doc = JSON.parse(done.stdout);
+    assert.equal(doc.status, "incomplete");
+    const [row] = doc.checks.mutations.results;
+    assert.equal(row.outcome, "error");
+    assert.equal(row.causes, undefined);
+    includes(done.stderr, reason);
+    excludes(done.stderr, "DETECTED");
+  }
+  excludes(calls(dir), "--concrete-playback");
+});
+
 test("the Kani completion check distinguishes unavailable baseline evidence from a changed baseline", () => {
   const { dir, name } = kaniFixture("failure");
   rustMutation(dir, name);
