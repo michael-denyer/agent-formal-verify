@@ -79,6 +79,13 @@ INFIX_SYMBOLS = frozenset({
     "sqsupset", "sqsupseteq", "star", "subset", "subseteq", "succ", "succeq", "supset", "supseteq", "times", "union",
     "uplus", "wr",
 })
+# The other symbols that SANY in tla2tools 1.7.4 accepts in an infix definition such as a ++ b ==, except (\X), whose
+# X is a word token. None is a postfix or a closing bracket, such as ' or >>, that can end a body before a header.
+SYMBOLIC_INFIX = frozenset({
+    "!!", "##", "$", "$$", "%", "%%", "&", "&&", "(+)", "(-)", "(.)", "(/)", "*", "**", "+", "++", "-", "--", "-|", "..",
+    "...", "/", "//", "::=", ":=", ":>", "<", "<:", "<=", "=<", "=|", ">", ">=", "??", "@@", "^", "^^", "|", "|-", "|=",
+    "||",
+})
 
 
 @dataclass(frozen=True)
@@ -170,6 +177,15 @@ def read_module(source):
             if (name >= 3 and tokens[name - 2][0] == "\\" and tokens[name - 2].end() == tokens[name - 1].start()
                     and tokens[name - 1][0] in INFIX_SYMBOLS and IDENTIFIER.fullmatch(declared)):
                 declared, name = "\\" + tokens[name - 1][0], name - 3
+            elif name == i - 1 and IDENTIFIER.fullmatch(declared):
+                # A symbolic one such as a ++ b == is read the same way, when the touching tokens between its operands
+                # spell one symbol of SYMBOLIC_INFIX.
+                run = name - 1
+                while tokens[run - 1].end() == tokens[run].start() and not IDENTIFIER.fullmatch(tokens[run - 1][0]):
+                    run -= 1
+                symbol = code[tokens[run].start():tokens[name - 1].end()]
+                if symbol in SYMBOLIC_INFIX and IDENTIFIER.fullmatch(tokens[run - 1][0]):
+                    declared, name = symbol, run - 1
             name_token = tokens[name]
             if name < 0 or not IDENTIFIER.fullmatch(name_token[0]):
                 conservative = True

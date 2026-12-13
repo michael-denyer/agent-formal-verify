@@ -135,6 +135,9 @@ def tla_module_surface(directory, spec, operators):
             whole_modules |= key in bodies
             bodies[key] = tla_text(module.code[unit.start:unit.end])
             scope[unit.name] = key
+            if not (IDENTIFIER.fullmatch(unit.name) or INFIX_NAME.fullmatch(unit.name)):
+                # The reference scan below cannot find a use of a symbolic operator such as ++, so record it regardless.
+                required.add(key)
         scopes[path] = scope
         exports[path] = {name: key for name, key in scope.items() if not re.match(r"LOCAL\s", bodies[key])}
         visiting.remove(path)

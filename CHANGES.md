@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-TLA+ baselines now record a definition that shares a line with another one, using the same source ranges that protect named mutation detectors. An infix definition such as `a \prec b ==` is its own record. Where the reader cannot tell which definitions a property uses, as with nested modules, `INSTANCE` or a symbolic infix operator such as `++`, the baseline keeps the whole module text. Baselines now record TLA+ layout version 2, so every existing TLA+ baseline reports `changed TLA+ layout version`. Record it again from the trusted pre-edit sources.
+TLA+ baselines now record a definition that shares a line with another one, using the same source ranges that protect named mutation detectors. An infix definition such as `a \prec b ==` or `a ++ b ==` is its own record. No word in a property names a symbolic operator such as `++`, so the baseline records every symbolic infix definition, whether or not a property uses it. Where the reader cannot tell which definitions a property uses, as with nested modules, `INSTANCE` or a prefix or postfix operator definition such as `R ^+ ==`, the baseline keeps the whole module text. Before, an edit to a symbolic infix definition that followed another definition on its line, or whose header was split over two lines, could compare as unchanged. Baselines now record TLA+ layout version 2, so every existing TLA+ baseline reports `changed TLA+ layout version`. Record it again from the trusted pre-edit sources.
 
 The sync helper now reads commits on merged branches and each merge commit's changes against its first parent, and needs git 2.31 or later.
 
