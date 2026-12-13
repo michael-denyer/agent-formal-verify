@@ -783,6 +783,34 @@ test("a failed second rename restores old records and removes newly created reco
   assert.equal(result.status, 0, result.stderr);
 });
 
+test("a file system without hard links still replaces and restores old records", () => {
+  const dir = fixture();
+  const result = spawnSync("python3", ["-B", "-c", [
+    "import errno, os, sys, lean_records",
+    "from pathlib import Path",
+    "from unittest.mock import patch",
+    "root = Path(sys.argv[1])",
+    "a, b = (root / name for name in ['A.statements', 'B.statements'])",
+    "a.write_text('prior a')",
+    "b.write_text('prior b')",
+    "def no_links(src, dst): raise OSError(errno.ENOTSUP, 'Operation not supported')",
+    "replace = os.replace",
+    "def fail_second(src, dst):",
+    "    if dst == b: raise OSError('second rename')",
+    "    replace(src, dst)",
+    "with patch.object(os, 'link', no_links), patch.object(os, 'replace', fail_second):",
+    "    try: lean_records.publish([(a, 'new a'), (b, 'new b')])",
+    "    except OSError as exc: assert str(exc) == 'second rename', exc",
+    "    else: raise AssertionError('missing failure')",
+    "assert a.read_text() == 'prior a' and b.read_text() == 'prior b'",
+    "with patch.object(os, 'link', no_links):",
+    "    lean_records.publish([(a, 'new a'), (b, 'new b')])",
+    "assert a.read_text() == 'new a' and b.read_text() == 'new b'",
+    "assert not list(root.glob('.*.statements.*'))",
+  ].join("\n"), realpathSync(dir)], { cwd: scripts, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test("freezing rejects ambiguous private identities without replacing any source's record", () => {
   const audit = statementAudit(statement("property"), statement("other", "theorem", "type", null, "Model.Sub"));
   const { check, project } = leanFixture("lake-search.log", { audit });

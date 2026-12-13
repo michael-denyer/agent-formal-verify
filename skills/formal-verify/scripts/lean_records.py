@@ -4,6 +4,7 @@
 import fcntl
 import json
 import os
+import shutil
 from contextlib import ExitStack
 
 import runner
@@ -37,7 +38,8 @@ def publish(pending):
     """Stage a complete freeze and undo replacements on a recoverable failure.
 
     A directory lock serializes cooperating freezes. Keep a hard link to each
-    old inode until all replacements succeed. Crash recovery requires a separate journal.
+    old inode, or a copy where links are unsupported, until all replacements
+    succeed. Crash recovery requires a separate journal.
     """
     staged, backups = {}, {}
 
@@ -60,7 +62,11 @@ def publish(pending):
             staged[path] = temporary
             if path.exists():
                 backup = temporary.with_name(temporary.name + ".old")
-                os.link(path, backup)
+                try:
+                    os.link(path, backup)
+                except OSError:
+                    # FAT, exFAT and some network shares have no hard links.
+                    shutil.copy2(path, backup)
                 backups[path] = backup
         replaced = []
         try:
