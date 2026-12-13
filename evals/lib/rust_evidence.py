@@ -42,7 +42,7 @@ INITIALIZER = re.compile(r"(?<![=!<>])=(?![=>])")
 
 def forget(pattern, scope):
     """Drop from scope only the names bound by a pattern the reader cannot follow."""
-    for name in re.findall(r"\b[A-Za-z_]\w*", pattern):
+    for name in re.findall(r"\b[^\W\d]\w*", pattern):
         scope.pop(name, None)
 
 
@@ -178,7 +178,9 @@ def qualifies(body, boundary):
                     forget(loop[1] or loop[2] or "", inside)
                     walk(inner, inside)
                 elif text.startswith("let "):
-                    forget(INITIALIZER.split(text, maxsplit=1)[0], scope)
+                    pattern, *initializer = INITIALIZER.split(text, maxsplit=1)
+                    # Before any =, the braces belong to the pattern, as in let P { i, n } = p;
+                    forget(pattern if initializer else pattern + " " + inner, scope)
                 continue
             if binding := LET.fullmatch(text):
                 name, value = binding.groups()

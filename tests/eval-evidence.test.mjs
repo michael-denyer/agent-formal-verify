@@ -174,6 +174,9 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     ["let mut i = 1u16; let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);", "FAIL"],
     ["for i in 0..n { let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n); }", "FAIL"],
     ["let check = || { let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n); };", "FAIL"],
+    ["let P { i, n } = P { i: 0, n: 0 }; let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);", "FAIL"],
+    ["let P { i, n } = p else { return; }; let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);", "FAIL"],
+    ["let ñ: u16 = kani::any(); let (ñ, m) = (0u16, 1u16); let actual = record_offset(ñ, n, width); assert_eq!(actual.is_none(), ñ >= n);", "FAIL"],
   ]) {
     const text = valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement);
     write(workspace, path, text);
