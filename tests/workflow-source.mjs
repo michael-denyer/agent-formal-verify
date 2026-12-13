@@ -3,8 +3,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
-import { command, root } from "./helpers.mjs";
+import { root } from "./helpers.mjs";
 
 export const read = (path) => readFileSync(join(root, path), "utf8");
 export const workflows = () => readdirSync(join(root, ".github/workflows")).filter((name) => /\.ya?ml$/.test(name)).sort();
