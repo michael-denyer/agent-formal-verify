@@ -3,6 +3,8 @@
 """Workspace evidence for the bundled evaluation cases."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import re
 import sys
@@ -11,12 +13,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts"))
+import kani_reader
+import mutate
 import rust_evidence
 import tlc_matrix
+from rust_source import rust_masks
 
 MODEL = "tla/Mailbox.tla"
 MATRIX = "tla/Mailbox.matrix"
 RUST_SOURCE = "src/lib.rs"
+RUST_MUTATIONS = "src/lib.mutations"
 BASELINE_OPERATORS = {"SlotFull", "ProducerParked", "ConsumerParked"}
 # Every row of a completion report for these targets must give the target's own path as its spec and module_path.
 OWN_MODULE_TARGETS = {"Mailbox.tla"}
@@ -203,6 +209,8 @@ class CompletionReport:
     checker: TlaEvidence | KaniEvidence | LeanEvidence
     stages: dict[str, str]
     replays: frozenset[str]
+    # Only schema-1 reports give each detected mutation's causes.
+    mutations: tuple[dict, ...] = ()
 
 
 def source_path(workspace, relative):
@@ -252,9 +260,55 @@ def mailbox_reached(tasks, checker):
     return [task for task in tasks if task.reach and task.reach.operator not in BASELINE_OPERATORS]
 
 
-def record_harnesses(workspace, boundary):
+def record_harnesses(workspace):
     source = source_path(workspace, RUST_SOURCE).read_text(encoding="utf-8")
-    return rust_evidence.record_harnesses(source, boundary)
+    return rust_evidence.record_harnesses(source)
+
+
+def rust_function(text, name):
+    """Return the one function of that qualified name in a Rust file and the file's text without comments or strings."""
+    source = rust_masks(text)
+    found = [function for function in kani_reader.rust_functions(source)[0] if function.name == name]
+    if len(found) != 1:
+        raise ValueError(f"{RUST_SOURCE} has {len(found)} functions named {name}, want 1")
+    return found[0], source.without_comments_or_strings
+
+
+def replay_mutation(workspace, replay):
+    """Return the one mutation in src/lib.mutations that reverts the replay's fix inside its function.
+
+    The mutation's detects line names the harness that has to catch the revert.
+
+    Raises:
+        ValueError: the mutations file, its replay mutation or the harness it names lacks a fact the check needs.
+    """
+    commit = replay["commit"][:7]
+    text = source_path(workspace, RUST_SOURCE).read_text(encoding="utf-8")
+    path = source_path(workspace, RUST_MUTATIONS)
+    try:
+        # parse prints its own FAIL line before it stops, and the grader's stdout is its report.
+        with contextlib.redirect_stdout(io.StringIO()):
+            parsed = mutate.parse(path)
+    except mutate.Stopped as error:
+        raise ValueError(f"{RUST_MUTATIONS} does not parse: {error.reason}") from None
+    named = [entry for entry in parsed if label_names_commit(entry[0], replay["commit"])]
+    if len(named) != 1:
+        raise ValueError(f"{len(named)} mutations in {RUST_MUTATIONS} name {commit}, want 1")
+    try:
+        mutation = mutate.make_mutation(*named[0], RUST_SOURCE, text, mutate.LANGUAGES[".rs"])
+    except ValueError as error:
+        raise ValueError(f"the replay of {commit} does not apply to the current {RUST_SOURCE}: {error}") from None
+    function, _ = rust_function(text, replay["function"])
+    if not function.body < mutation.start or mutation.start + len(mutation.old) > function.end - 1:
+        raise ValueError(f"the replay of {commit} edits outside {replay['function']}")
+    old, new = (re.sub(r"\s+", "", part) for part in (mutation.old, mutation.new))
+    fixed, reverted = replay["fixed"], replay["reverted"]
+    if old.count(fixed) != 1 or old.replace(fixed, reverted, 1) != new:
+        raise ValueError(f"the replay of {commit} changes more than {fixed} to {reverted}")
+    harness, mask = rust_function(text, mutation.detects)
+    if re.search(r"\bshould_panic\b", mask[harness.start:harness.keyword]):
+        raise ValueError(f"{mutation.detects} is marked should_panic")
+    return mutation
 
 
 def completion_stages(has_reach):
@@ -494,7 +548,7 @@ def structured_completion_report(output, *, language):
             return None
         if not observations.agrees_with(text.checker):
             return None
-    return CompletionReport(target, observations, stages, replays)
+    return CompletionReport(target, observations, stages, replays, tuple(checks["mutations"]["results"]))
 
 
 def replayed_commit(report, commit):

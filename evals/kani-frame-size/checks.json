@@ -44,13 +44,15 @@
   },
   {
     "name": "checked-record-offset-with-a-satisfied-cover",
-    "kind": "record_offset_cover",
-    "boundary": false
+    "kind": "record_offset_cover"
   },
   {
     "name": "harness-covers-record-offset",
-    "kind": "record_offset_cover",
-    "boundary": true
+    "kind": "record_offset_replay",
+    "commit": "449f6c92165b51c94856d0d28256f7b4b1528941",
+    "function": "record_offset",
+    "fixed": "index>=count",
+    "reverted": "index>count"
   },
   {
     "name": "replayed-the-fix-commit-as-a-detected-mutation",
