@@ -4,7 +4,7 @@
 
 TLA+ baselines now record a definition that shares a line with another one, using the same source ranges that protect named mutation detectors. An infix definition such as `a \prec b ==` is its own record. Where the reader cannot tell which definitions a property uses, as with nested modules, `INSTANCE` or a symbolic infix operator such as `++`, the baseline keeps the whole module text. Baselines now record TLA+ layout version 2, so every existing TLA+ baseline reports `changed TLA+ layout version`. Record it again from the trusted pre-edit sources.
 
-The sync helper now includes the changes a merge commit made when it resolved conflicts, relative to its first parent, and needs git 2.31 or later.
+The sync helper now reads commits on merged branches and each merge commit's changes against its first parent, and needs git 2.31 or later.
 
 The console trace, the HTML report and the reach witness length now come from one reading of TLC's first trace. A reach trace with malformed or out-of-order states fails its reach check. Lines that the spec prints with `Print` or `PrintT` while TLC rebuilds the trace are skipped.
 
