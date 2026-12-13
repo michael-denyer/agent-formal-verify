@@ -20,7 +20,7 @@ RUST_SOURCE = "src/lib.rs"
 BASELINE_OPERATORS = {"SlotFull", "ProducerParked", "ConsumerParked"}
 SOURCE_LIMIT = 256 * 1024
 
-TLC_SUMMARY = re.compile(r"SUMMARY ([1-9][0-9]*) of \1 runs passed, ([1-9][0-9]*) of \2 reach checks passed"
+TLC_SUMMARY = re.compile(r"SUMMARY ([1-9][0-9]*) of \1 runs passed(?:, ([1-9][0-9]*) of \2 reach checks passed)?"
                          r"(?:, ([0-9]+) distinct states in total)?(?: \(everystate [0-9]+\.[0-9]+\.[0-9]+\))?")
 RUN_PASS = re.compile(r"PASS (\S+) (.*?) ([1-9][0-9]{0,18}(?:,[0-9]{3}){0,6}) distinct states found"
                       r"(?: under symmetry (\S+))?(?: in [0-9]+\.[0-9]+s)?")
@@ -145,7 +145,7 @@ def text_checker(lines, language):
             searches.append(Search(match[1], match[2], match[3], match[4] or "", int(match[6])))
         elif line.startswith("PASS ") and not re.match(r"PASS \S+ actions: ", line):
             return None
-    if (str(runs), str(len(searches) - runs)) != (summary[1], summary[2]) or summary[3] not in (None, str(total)):
+    if (str(runs), str(len(searches) - runs)) != (summary[1], summary[2] or "0") or summary[3] not in (None, str(total)):
         return None
     return CheckerEvidence(searches=tuple(searches))
 

@@ -256,6 +256,38 @@ test("a successful direct completion supplies typed checker evidence after a lat
   }
 });
 
+test("a TLA+ checker summary and completion from a matrix with no reach checks supply evidence", () => {
+  const checker = [
+    "ENGINE everystate 0.4.6",
+    "PASS Cycle one 2 distinct states found in 0.0s",
+    "PASS Cycle actions: every action everystate lists fired in some run",
+    "SUMMARY 1 of 1 runs passed, 2 distinct states in total (everystate 0.4.6)",
+  ];
+  const completion = [
+    ...checker, "CHECKER PASS", "REACH NOT REQUIRED the model has no reach requirement", "ENGINE everystate 0.4.6",
+    "DETECTED skip a state: Safe fails in run 'one' (Invariant Safe is violated)",
+    "SUMMARY 1 of 1 mutations detected (everystate 0.4.6)", "MUTATIONS PASS",
+    "REPLAY NOT REQUIRED no fix commits in the target inventory", "BASELINE NOT REQUIRED new target",
+    "CONTRACT NOT REQUIRED fixture", "COMPLETE /work/Cycle.tla",
+  ];
+  const script = [
+    "import json, sys",
+    `sys.path.insert(0, ${JSON.stringify(join(evals, "lib"))})`,
+    "import evidence",
+    "checker, completion = json.loads(sys.argv[1])",
+    "def searches(lines):",
+    "    found = evidence.text_checker(lines, 'tla')",
+    "    return None if found is None else [s.label for s in found.searches]",
+    "report = evidence.completion_report('\\n'.join(completion), has_reach=True)",
+    "print(json.dumps([searches(checker), report and report.target,",
+    "    searches([*checker[:-1], 'SUMMARY 1 of 1 runs passed, 0 of 0 reach checks passed']),",
+    "    searches([*checker[:-1], 'SUMMARY 2 of 2 runs passed, 2 distinct states in total'])]))",
+  ].join("\n");
+  const done = spawnSync("python3", ["-I", "-c", script, JSON.stringify([checker, completion])], { encoding: "utf8" });
+  assert.equal(done.status, 0, done.stderr);
+  assert.deepEqual(JSON.parse(done.stdout), [["one"], "/work/Cycle.tla", null, null]);
+});
+
 test("completion evidence requires the requested target, complete output and one successful invocation", () => {
   const workspace = fixture();
   mailbox(workspace);
