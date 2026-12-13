@@ -243,6 +243,24 @@ test("output a spec prints while TLC rebuilds its trace leaves every state of th
     "/\\ x = 5",
   ].join("\n"));
   assert.equal(restarted.steps.length, 1);
+  // A liveness counter-example prints the rebuilt behavior's output before its first state.
+  const liveness = reduce("tlc-print-liveness.log");
+  assert.equal(liveness.status, 0, liveness.stderr);
+  assert.equal(liveness.stdout, [
+    "--- state 1: Initial predicate", "    x = 0",
+    "--- state 2: Next", "    x = 1",
+    "--- state 3: Next", "    x = 2",
+    "--- state 4: Stuttering",
+    "",
+  ].join("\n"));
+  const late = parseTraceText([
+    "Error: The following behavior constitutes a counter-example:",
+    "",
+    '"init"',
+    "State 2: <Next>",
+    "/\\ x = 1",
+  ].join("\n"));
+  assert.equal(late, null);
 });
 
 test("tlc_trace.parse stops at post-trace text without appending trailing states or lassos", () => {
@@ -350,6 +368,7 @@ test("tlc_trace.parse and reduce read the same trace from every TLC log fixture,
     "tlc-invariant.log": [[], []],
     "tlc-liveness.log": [["lasso location"], []],
     "tlc-one-variable.log": [[], []],
+    "tlc-print-liveness.log": [["stuttering values"], []],
     "tlc-print.log": [[], []],
     "tlc-reach-initial.log": [["initial state"], []],
     "tlc-reach.log": [[], []],

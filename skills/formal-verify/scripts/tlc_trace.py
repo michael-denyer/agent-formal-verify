@@ -87,14 +87,15 @@ class _State:
 
 def _events(lines):
     """Yield the first behavior, keeping just the pending state and the raw lasso."""
-    # TLC reruns the spec's Print and PrintT calls while it rebuilds a trace and writes their output after the
-    # blank line that ends a state, so text there is skipped as long as the next header continues the numbering.
+    # TLC reruns the spec's Print and PrintT calls while it rebuilds a trace and writes their output before the
+    # first state or after the blank line that ends a state, so text there is skipped as long as the next header
+    # continues the numbering.
     current = var = None
     after_blank = printed = False
     for line in lines:
         header = STATE.match(line)
         if header:
-            if printed and int(header[1]) != current.number + 1:
+            if printed and int(header[1]) != (current.number if current else 0) + 1:
                 break
             if current:
                 yield current
@@ -108,7 +109,7 @@ def _events(lines):
             current.values[var] += "\n" + line
         elif not line.strip():
             var, after_blank = None, True
-        elif current and after_blank and not line.startswith("Error:") and not LASSO.match(line):
+        elif (not current or after_blank) and not line.startswith("Error:") and not LASSO.match(line):
             printed = True
         else:
             if current:
