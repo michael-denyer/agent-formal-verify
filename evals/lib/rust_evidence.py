@@ -31,6 +31,7 @@ def split_expressions(text, separator):
 
 COMMA = re.compile(",")
 COMPARISON = re.compile(r"==|!=")
+OR = re.compile(r"\|\|")
 ASSERT = r"\bassert(?P<comparison>_eq|_ne)?\s*!"
 CALL_PREFIX = r"(?:\w+\s*::\s*)*"
 SYMBOLIC = re.compile(r"kani\s*::\s*any\s*(?:::<\s*u16\s*>)?\s*\(\s*\)")
@@ -38,12 +39,44 @@ LET = re.compile(r"let\s+(\w+)\s*(?::\s*[^=]+)?=\s*(.*)", re.DOTALL)
 SOME = r"Some\s*\(\s*(\w+)\s*\)"
 LOOP = re.compile(r"for\s+(.*?)\s+in\b|while\s+let\s+(.*?)=|while\b|loop\b", re.DOTALL)
 INITIALIZER = re.compile(r"(?<![=!<>])=(?![=>])")
+INTEGER = r"(\d[\d_]*)(?:[iu](?:8|16|32|64|128|size))?"
+NEVER = re.compile(r"(?:if|while)\b\s*\(*\s*false\s*\)*|for\s+.*?\s+in\s*\(*\s*" + INTEGER + r"\s*\.\.(=?)\s*" + INTEGER + r"\s*\)*",
+                   re.DOTALL)
+JUMP = re.compile(r"(?:break|continue|return)\b")
 
 
 def forget(pattern, scope):
     """Drop from scope only the names bound by a pattern the reader cannot follow."""
     for name in re.findall(r"\b[^\W\d]\w*", pattern):
         scope.pop(name, None)
+
+
+def forget_let(text, inner, scope):
+    pattern, *initializer = INITIALIZER.split(text, maxsplit=1)
+    # Before any =, the braces belong to the pattern, as in let P { i, n } = p;
+    forget(pattern if initializer or inner is None else pattern + " " + inner, scope)
+
+
+def without_attributes(text):
+    while match := re.match(r"#\s*!?\s*\[", text):
+        text = text[after_closing(text, match.end() - 1):].lstrip()
+    return text
+
+
+def never_runs(header):
+    """Recognize an if or loop header with a literal false condition or an empty literal range."""
+    if not (match := NEVER.fullmatch(header)):
+        return False
+    if match[1] is None:
+        return True
+    start, inclusive, end = int(match[1].replace("_", "")), match[2], int(match[3].replace("_", ""))
+    return start > end if inclusive else start >= end
+
+
+def true_disjunct(expression):
+    """Recognize an || with a literal true operand at any depth, since that disjunction cannot be false."""
+    groups = [expression, *(expression[m.end():after_closing(expression, m.start()) - 1] for m in re.finditer(r"\(", expression))]
+    return any(len(parts := split_expressions(group, OR)) > 1 and "true" in map(normalized_operand, parts) for group in groups)
 
 
 def normalized_operand(operand):
@@ -54,9 +87,11 @@ def normalized_operand(operand):
 
 
 def assertions(body):
-    """Yield assertion operands without format arguments or self-comparisons."""
+    """Yield assertion operands without format arguments, self-comparisons or true disjuncts."""
     for match, _, expression in arguments(body, ASSERT):
         operands = split_expressions(expression, COMMA)
+        if any(map(true_disjunct, operands[:2] if match["comparison"] else operands[:1])):
+            continue
         if match["comparison"]:
             if len(operands) < 2 or normalized_operand(operands[0]) == normalized_operand(operands[1]):
                 continue
@@ -160,8 +195,17 @@ def qualifies(body, boundary):
 
     def walk(block, scope):
         for text, inner in statements(block):
+            if JUMP.match(text):
+                return
+            if text.startswith("#"):
+                # An attribute such as cfg can remove the statement, so follow none of it, but a let still hides its names.
+                if (text := without_attributes(text)).startswith("let "):
+                    forget_let(text, inner, scope)
+                continue
             if inner is not None:
                 text = re.sub(r"^else\s+(?=if\b)", "", text)
+                if never_runs(text):
+                    continue
                 if binding := re.fullmatch(r"if\s+let\s+" + SOME + r"\s*=\s*(.*)", text, re.DOTALL):
                     walk(inner, {**scope, binding[1]: offset(binding[2], scope)})
                 elif binding := re.fullmatch(r"let\s+" + SOME + r"\s*=\s*(.*?)\s+else", text, re.DOTALL):
@@ -178,15 +222,13 @@ def qualifies(body, boundary):
                     forget(loop[1] or loop[2] or "", inside)
                     walk(inner, inside)
                 elif text.startswith("let "):
-                    pattern, *initializer = INITIALIZER.split(text, maxsplit=1)
-                    # Before any =, the braces belong to the pattern, as in let P { i, n } = p;
-                    forget(pattern if initializer else pattern + " " + inner, scope)
+                    forget_let(text, inner, scope)
                 continue
             if binding := LET.fullmatch(text):
                 name, value = binding.groups()
                 scope[name] = Symbol() if SYMBOLIC.fullmatch(value) else offset(value, scope)
             elif text.startswith("let "):
-                forget(INITIALIZER.split(text, maxsplit=1)[0], scope)
+                forget_let(text, inner, scope)
             elif assignment := re.match(r"(\w+)\s*(?:[+\-*/%&|^]|<<|>>)?=(?!=)", text):
                 scope.pop(assignment[1], None)
             elif re.match(ASSERT, text):

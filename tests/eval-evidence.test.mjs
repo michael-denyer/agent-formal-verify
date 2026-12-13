@@ -149,6 +149,7 @@ test("record-offset covers link the checker result to a symbolic harness and rec
   }
   write(workspace, path, valid.replace("let actual = record_offset", "// let actual = record_offset"));
   assert.equal(grade(rust, workspace, shell(kaniCall, kaniReport))[boundary], "FAIL", "missing production call");
+  const call = "let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);";
   for (const [statement, expected] of [
     ["let actual = record_offset(i, n, width); let actual = Some(i); assert!(actual.is_some());", "FAIL"],
     ["let mut actual = record_offset(i, n, width); actual = Some(1); assert!(actual.is_some());", "FAIL"],
@@ -177,6 +178,26 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     ["let P { i, n } = P { i: 0, n: 0 }; let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);", "FAIL"],
     ["let P { i, n } = p else { return; }; let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);", "FAIL"],
     ["let ñ: u16 = kani::any(); let (ñ, m) = (0u16, 1u16); let actual = record_offset(ñ, n, width); assert_eq!(actual.is_none(), ñ >= n);", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_some() || true);", "FAIL"],
+    ["assert!(record_offset(i, n, width).is_some() || true);", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!((true) || actual.is_some());", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!((actual.is_some() || true) && (actual.is_none() || true));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert_eq!(actual.is_some() || true, true);", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_none() || i < n);", "PASS"],
+    [`if false { ${call} }`, "FAIL"],
+    [`if n == 0 {} else if (false) { ${call} }`, "FAIL"],
+    [`if false {} else { ${call} }`, "PASS"],
+    [`while false { ${call} }`, "FAIL"],
+    [`for _ in 0..0 { ${call} }`, "FAIL"],
+    [`for _ in 1u16..=0 { ${call} }`, "FAIL"],
+    [`for _ in 0..=0 { ${call} }`, "PASS"],
+    [`loop { break; ${call} }`, "FAIL"],
+    [`loop { ${call} break; }`, "PASS"],
+    [`return; ${call}`, "FAIL"],
+    [`#[allow(unused)] let i = 0u16; ${call}`, "FAIL"],
+    [`#[allow(unused)] let P { i, n } = P { i: 0, n: 0 }; ${call}`, "FAIL"],
+    [`#[allow(unused)] let scratch = 0u32; ${call}`, "PASS"],
+    ["#[cfg(any())] assert_eq!(record_offset(i, n, width).is_none(), i >= n);", "FAIL"],
   ]) {
     const text = valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement);
     write(workspace, path, text);
