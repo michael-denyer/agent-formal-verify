@@ -149,7 +149,14 @@ class KaniEvidence:
 
     @staticmethod
     def valid(checks, target):
-        return valid_kani_checker(checks["checker"])
+        harnesses = checks["checker"].get("harnesses")
+        return (rows(harnesses) and bool(harnesses)
+                and all(nonempty(row.get("name")) and not re.search(r"\s", row["name"]) and row.get("status") == "pass"
+                        and positive_count(row.get("checks")) and positive_count(row.get("unwind"))
+                        and rows(row.get("covers")) and bool(row["covers"])
+                        and all(cover.get("status") == "satisfied" for cover in row["covers"])
+                        for row in harnesses)
+                and len({row["name"] for row in harnesses}) == len(harnesses))
 
     @classmethod
     def from_json(cls, checks):
@@ -172,7 +179,11 @@ class LeanEvidence:
 
     @staticmethod
     def valid(checks, target):
-        return valid_lean_checker(checks["checker"])
+        checker = checks["checker"]
+        proof, witnesses = checker.get("proof"), checker.get("witnesses")
+        return (isinstance(proof, dict) and proof.get("status") == "pass" and checker.get("kernel_replay") == "pass"
+                and checker.get("statements") == "pass" and rows(witnesses) and bool(witnesses)
+                and all(nonempty(row.get("theorem")) and row.get("status") in ("checked", "no-hypotheses") for row in witnesses))
 
     @classmethod
     def from_json(cls, checks):
@@ -369,24 +380,6 @@ def valid_tla_checker(checker, target):
                     for row in runs)
             and all(witness_length(row) is not None for row in reaches)
             and all(row.get("status") in ("pass", "note") for row in actions))
-
-
-def valid_kani_checker(checker):
-    harnesses = checker.get("harnesses")
-    return (rows(harnesses) and bool(harnesses)
-            and all(nonempty(row.get("name")) and not re.search(r"\s", row["name"]) and row.get("status") == "pass"
-                    and positive_count(row.get("checks")) and positive_count(row.get("unwind"))
-                    and rows(row.get("covers")) and bool(row["covers"])
-                    and all(cover.get("status") == "satisfied" for cover in row["covers"])
-                    for row in harnesses)
-            and len({row["name"] for row in harnesses}) == len(harnesses))
-
-
-def valid_lean_checker(checker):
-    proof, witnesses = checker.get("proof"), checker.get("witnesses")
-    return (isinstance(proof, dict) and proof.get("status") == "pass" and checker.get("kernel_replay") == "pass"
-            and checker.get("statements") == "pass" and rows(witnesses) and bool(witnesses)
-            and all(nonempty(row.get("theorem")) and row.get("status") in ("checked", "no-hypotheses") for row in witnesses))
 
 
 def valid_mutation(row, language):
