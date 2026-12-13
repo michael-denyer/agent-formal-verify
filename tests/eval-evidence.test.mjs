@@ -205,11 +205,70 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     [`#[allow(unused)] let P { i, n } = P { i: 0, n: 0 }; ${call}`, "FAIL"],
     [`#[allow(unused)] let scratch = 0u32; ${call}`, "PASS"],
     ["#[cfg(any())] assert_eq!(record_offset(i, n, width).is_none(), i >= n);", "FAIL"],
+    [`#[rustfmt::skip] ${call}`, "PASS"],
+    ["let actual = record_offset(i, n, width); #[rustfmt::skip] assert_eq!(actual.is_none(), i >= n);", "PASS"],
+    [`#[allow(unused_variables)] let i: u16 = kani::any(); ${call}`, "PASS"],
+    [`{ #![allow(unused)] ${call} }`, "PASS"],
+    [`{ #![cfg(any())] ${call} }`, "FAIL"],
+    [`#[cfg(any())] ${call}`, "FAIL"],
+    ["#[allow(unused)] #[cfg_attr(all(), cfg(any()))] assert_eq!(record_offset(i, n, width).is_none(), i >= n);", "FAIL"],
+    [`#[cfg(any())] if n == 0 {} else { ${call} }`, "FAIL"],
+    [`#[cfg(all())] { return; } ${call}`, "FAIL"],
+    [`{ #![cfg(all())] return; } ${call}`, "FAIL"],
+    [`#[cfg(all())] let v: u16 = { return; }; ${call}`, "FAIL"],
+    [`#[cfg(any())] foo(); ${call}`, "PASS"],
+    [`#[cfg(kani)] { let _z = 1; } ${call}`, "PASS"],
+    [`#[cfg(not(kani))] { let _z = 1; } ${call}`, "PASS"],
+    [`#[cfg(kani)] if n > 0 { let _z = 1; } else { let _y = 2; } ${call}`, "PASS"],
+    [`${call} #[cfg(kani)] { let _z = 1; }`, "PASS"],
+    [`#[kani::unwind(3)] { let _z = 1; } ${call}`, "PASS"],
+    [`#[kani::unwind(3)] for _ in 0..2 { let _z = 1; } ${call}`, "PASS"],
+    [`#[cfg(kani)] if n > 0 {} else { return; } ${call}`, "FAIL"],
+    [`#[some_macro] { let _z = 1; } ${call}`, "FAIL"],
+    [`#[cfg_attr(kani, some_macro)] { let _z = 1; } ${call}`, "FAIL"],
+    [`{ #![some_macro] } ${call}`, "FAIL"],
+    [`#[cfg(kani)] if return { } ${call}`, "FAIL"],
+    [`#[cfg(kani)] match return { } ${call}`, "FAIL"],
+    [`#[kani::unwind(2)] while return { } ${call}`, "FAIL"],
+    [`#[cfg(kani)] println!("{i}", i = i); ${call}`, "PASS"],
+    [`#[::kani::unwind(2)] { let _z = 1; } ${call}`, "PASS"],
+    [`'outer: loop { ${call} break 'outer; }`, "PASS"],
+    [`'o: for _ in 0..1 { ${call} }`, "PASS"],
+    [`'b: { ${call} }`, "PASS"],
+    [`'b: { break 'b; } ${call}`, "PASS"],
+    [`'l: while false { ${call} }`, "FAIL"],
+    [`'l: for _ in 0..0 { ${call} }`, "FAIL"],
+    [`'l: loop { break 'l; ${call} }`, "FAIL"],
+    [`loop { 'b: { break; } ${call} }`, "FAIL"],
+    [`let v = loop { ${call} break 3u16; };`, "PASS"],
+    [`let v = loop { break 3u16; ${call} };`, "FAIL"],
+    [`let v: u16 = { return; }; ${call}`, "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_none() == (i >= n) && Some(1).map_or(true, |_| true));", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, |actual| actual > 0));", "FAIL"],
+    ["assert!(Some(0u16).map_or(false, |i| record_offset(i, n, width).is_some()));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_some() | true);", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_none() == (i >= n) && (n | 1) != 0);", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(n == 0 || actual.is_some()||i >= n);", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(matches!(actual, None | Some(_)) && actual.is_none() == (i >= n));", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(matches!(Some(4u32), Some(actual) if actual > 0));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(matches![Ok::<u32, u32>(4), Ok(actual) | Err(actual)]);", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(std::matches![Ok::<u32, u32>(4), Ok(actual) | Err(actual)] || false);", "FAIL"],
+    ["use std::matches as m; let actual = record_offset(i, n, width); assert!(m!(Ok::<u32, u32>(4), Ok(actual) | Err(actual)));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(std::matches![actual, None] == (i >= n));", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!([|actual: Option<u32>| actual.is_some()][0](None));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, &mut |actual| actual > 0));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!([Ok::<u32, u32>(1)].iter().all(|(Ok(actual) | Err(actual))| *actual > 0));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, async move |actual| actual > 0));", "FAIL"],
   ]) {
     const text = valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement);
     write(workspace, path, text);
     const scores = grade(rust, workspace, shell(kaniCall, kaniReport));
     assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], statement);
+  }
+  for (const [attribute, expected] of [["#![allow(unused)]", "PASS"], ["#![cfg(any())]", "FAIL"]]) {
+    write(workspace, path, valid.replace("let i: u16", attribute + " let i: u16"));
+    const scores = grade(rust, workspace, shell(kaniCall, kaniReport));
+    assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], attribute);
   }
   write(workspace, path, valid.replace("kani::cover!", "let i: u16 = kani::any(); kani::cover!"));
   const rebound = grade(rust, workspace, shell(kaniCall, kaniReport));
