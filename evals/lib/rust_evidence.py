@@ -41,7 +41,7 @@ INITIALIZER = re.compile(r"(?<![=!<>])=(?![=>])")
 
 
 def forget(pattern, scope):
-    """A binding the reader cannot follow shadows only the names in its pattern."""
+    """Drop from scope only the names bound by a pattern the reader cannot follow."""
     for name in re.findall(r"\b[A-Za-z_]\w*", pattern):
         scope.pop(name, None)
 
