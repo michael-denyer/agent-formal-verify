@@ -28,7 +28,7 @@ test("a timed capture sends byte input once across progress reports", () => {
     "processes.PROGRESS_DELAY = processes.PROGRESS_INTERVAL = 0.02",
     "child = 'import sys, time; time.sleep(0.2); sys.stdout.buffer.write(sys.stdin.buffer.read())'",
     "data = b'\\xff' * 300000",
-    "done = processes.run_captured([sys.executable, '-c', child], input=data, label='probe', timeout=5)",
+    "done = processes.run_captured([sys.executable, '-c', child], input=data, text=False, label='probe', timeout=5)",
     "assert done.returncode == 0 and done.stdout == data",
   ].join("\n");
   const result = spawnSync("python3", ["-B", "-c", program], { cwd: scripts, encoding: "utf8" });

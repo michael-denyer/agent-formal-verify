@@ -468,10 +468,10 @@ def verify(crate, work, kani, name, bound, *, cwd=None, playback=False):
     covers = None
     try:
         result = harness_result(read_json(result_file), kani, name, done.returncode)
-        verdicts, verdict = result.checks, result.verdict
+        verdicts, harness_verdict = result.checks, result.verdict
         covers = tuple((check["status"], check.get("description", ""))
                        for check, _ in verdicts if check["category"] == "cover")
-        if verdict is Verdict.PASS and not any(
+        if harness_verdict is Verdict.PASS and not any(
                 status == "Satisfied" for status, _ in covers):
             # Kani labels compiler safety checks as assertions too: an overflow check
             # before contradictory assumptions can succeed while the property is unreachable.
@@ -501,8 +501,8 @@ def verify(crate, work, kani, name, bound, *, cwd=None, playback=False):
     if playback and result.failed_property:
         output = replay(crate, work, kani, arguments, name, output, cwd=cwd)
     refutations = tuple(Refutation(check["category"], check["status"], check["description"])
-                        for check, outcome in verdicts if verdict is Verdict.REFUTED and outcome is Verdict.REFUTED)
-    return Outcome(verdict, len(verdicts), failures, output, covers, refutations)
+                        for check, outcome in verdicts if harness_verdict is Verdict.REFUTED and outcome is Verdict.REFUTED)
+    return Outcome(harness_verdict, len(verdicts), failures, output, covers, refutations)
 
 
 def main():

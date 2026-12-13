@@ -337,10 +337,10 @@ def communicate(process, label=None, *, timeout=None):
                 next_report = now + PROGRESS_INTERVAL
 
 
-def run_captured(command, *, label=None, timeout=None, input=None, stderr=subprocess.PIPE, **kwargs):
+def run_captured(command, *, label=None, timeout=None, input=None, text=True, stderr=subprocess.PIPE, **kwargs):
     """Capture a command's output and stop it and its descendants on interruption or timeout.
 
-    With a label, report elapsed time on stderr. Supplying input bytes selects byte output.
+    With a label, report elapsed time on stderr. input is bytes for stdin, and text=False captures bytes.
     """
     def collect(process):
         stdout, errors = communicate(process, label, timeout=timeout)
@@ -348,7 +348,7 @@ def run_captured(command, *, label=None, timeout=None, input=None, stderr=subpro
 
     def capture(**options):
         return guarded(command, collect, own_session=timeout is not None,
-                       stdout=subprocess.PIPE, stderr=stderr, text=input is None, **options)
+                       stdout=subprocess.PIPE, stderr=stderr, text=text, **options)
 
     if input is None:
         return capture(**kwargs)

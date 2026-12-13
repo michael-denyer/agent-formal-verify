@@ -84,7 +84,7 @@ def check(cases, command, *, evidence=None):
         return 3
 
     try:
-        probe = processes.run_captured(command, input=inputs, timeout=PROBE_TIMEOUT, stderr=None)
+        probe = processes.run_captured(command, input=inputs, text=False, timeout=PROBE_TIMEOUT, stderr=None)
         status, stdout = probe.returncode, probe.stdout
     except subprocess.TimeoutExpired:
         return inconclusive(f"probe timed out after {PROBE_TIMEOUT}s")
