@@ -46,6 +46,11 @@ INTEGER = r"(\d[\d_]*)(?:[iu](?:8|16|32|64|128|size))?"
 NEVER = re.compile(r"(?:if|while)\b\s*\(*\s*false\s*\)*|for\s+.*?\s+in\s*\(*\s*" + INTEGER + r"\s*\.\.(=?)\s*" + INTEGER + r"\s*\)*",
                    re.DOTALL)
 JUMP = re.compile(r"(?:break|continue|return)\b")
+LABELED = re.compile(r"(?:('\w+)\s*:\s*)?(.*)", re.DOTALL)
+ATTRIBUTE = re.compile(r"#\s*(!?)\s*\[")
+# Lint and tool attributes cannot remove or rewrite a statement; cfg, cfg_attr and attribute macros can.
+INERT = re.compile(r"\s*(?:(?:allow|warn|deny|forbid|expect)\s*\(.*\)|(?:rustfmt|clippy)\s*::.*)\s*", re.DOTALL)
+CLOSURE = re.compile(r"(?:(?<=[(,=])|^)\s*(?:move\s*)?\|[^|]*\|")
 
 
 def forget(pattern, scope):
@@ -61,9 +66,29 @@ def forget_let(text, inner, scope):
 
 
 def without_attributes(text):
-    while match := re.match(r"#\s*!?\s*\[", text):
-        text = text[after_closing(text, match.end() - 1):].lstrip()
-    return text
+    """Split off a statement's leading attributes, keeping the kinds of those that can remove code: ! marks an inner one."""
+    removing = set()
+    while match := ATTRIBUTE.match(text):
+        end = after_closing(text, match.end() - 1)
+        if not INERT.fullmatch(text, match.end(), end - 1):
+            removing.add(match[1])
+        text = text[end:].lstrip()
+    return removing, text
+
+
+def without_closures(expression):
+    """Drop closure arguments: their parameters can shadow names, and their bodies may never run."""
+    while match := CLOSURE.search(expression):
+        end = match.end()
+        while end < len(expression) and expression[end] not in ",)]}":
+            end = after_closing(expression, end) if expression[end] in "([{" else end + 1
+        expression = expression[:match.start()] + expression[end:]
+    return expression
+
+
+def escapes(jump, label):
+    """Tell whether a jump that ends a block also ends the block around it: any jump but a break to the block's own label."""
+    return bool(jump) and not (label and re.match(r"break\s*" + re.escape(label) + r"\b", jump))
 
 
 def never_runs(header):
@@ -188,7 +213,7 @@ class Symbol:
 
 
 def checked_calls(text, scope):
-    for expression in assertions(text):
+    for expression in map(without_closures, assertions(text)):
         # Do not infer uses across a binding introduced inside an assertion.
         if re.search(r"[{}|]|\blet\b", expression.replace("||", "")):
             continue
@@ -204,18 +229,20 @@ def qualifies(body, boundary):
     checked, covers = set(), []
 
     def walk(block, scope):
-        for text, inner in statements(block):
-            attributed = text.startswith("#")
-            text = without_attributes(text)
+        """Read a block's statements in order and return the statement that ends it early, if any."""
+        for statement, inner in statements(block):
+            removing, text = without_attributes(statement)
             if JUMP.match(text):
-                return True
-            if attributed:
-                # An attribute such as cfg can remove the statement, so follow none of it, but a let still hides its names.
+                return text
+            if removing:
+                # cfg can remove a statement or keep it, so read none of it: a block, which could jump, ends the read.
+                if "!" in removing or inner is not None:
+                    return statement
                 if text.startswith("let "):
                     forget_let(text, inner, scope)
                 continue
             if inner is not None:
-                text = re.sub(r"^else\s+(?=if\b)", "", text)
+                label, text = LABELED.fullmatch(re.sub(r"^else\s+(?=if\b)", "", text)).groups()
                 if never_runs(text):
                     continue
                 if binding := re.fullmatch(r"if\s+let\s+" + SOME + r"\s*=\s*(.*)", text, re.DOTALL):
@@ -229,13 +256,18 @@ def qualifies(body, boundary):
                             walk(binding[2], {**scope, binding[1]: result})
                 elif not text or text == "else" or re.match(r"if\b(?!.*\blet\b)", text, re.DOTALL):
                     # A jump inside a bare block also ends the block around it.
-                    if walk(inner, scope.copy()) and not text:
-                        return True
+                    if escapes(jump := walk(inner, scope.copy()), label) and not text:
+                        return jump
                 elif loop := LOOP.match(text):
                     inside = scope.copy()
                     forget(loop[1] or loop[2] or "", inside)
                     walk(inner, inside)
                 elif text.startswith("let "):
+                    _, *initializer = INITIALIZER.split(text, maxsplit=1)
+                    if initializer and (value := LABELED.fullmatch(initializer[0].strip()))[2] in ("", "loop"):
+                        jump = walk(inner, scope.copy())
+                        if escapes(jump, value[1]) and not value[2]:
+                            return jump
                     forget_let(text, inner, scope)
                 continue
             if binding := LET.fullmatch(text):
