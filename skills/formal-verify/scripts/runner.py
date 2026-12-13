@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -28,16 +29,23 @@ def parse_limit(setting, raw, kind, default):
     return limit[1] + (limit[2] or "s"), int(limit[1]) * SECONDS[limit[2]]
 
 
-def atomic_write(path, text):
-    """Replace a file's content in one step, so a reader never sees it half written."""
+@contextmanager
+def staged_text(path, text):
+    """Prepare a complete replacement on the destination filesystem."""
     path = Path(path)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             stream.write(text)
-        os.replace(temporary, path)
+        yield Path(temporary)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def atomic_write(path, text):
+    """Replace a file's content in one step, so a reader never sees it half written."""
+    with staged_text(path, text) as temporary:
+        os.replace(temporary, path)
 
 
 def run(main):

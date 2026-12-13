@@ -45,7 +45,7 @@ sys.dont_write_bytecode = True
 import processes
 import runner
 import storage
-from lean_records import FORMAT, LEGACY_FORMAT, read_record
+from lean_records import FORMAT, LEGACY_FORMAT, publish, read_record
 
 HERE = Path(__file__).parent
 USAGE = "usage: lean-check.sh <lake-project-dir> [--freeze] [<file.lean> ...]"
@@ -430,8 +430,8 @@ def freeze_statements(toolchain, modules, sources, out):
         record = {"format": FORMAT, "toolchain": toolchain, "module": module,
                   "declarations": [records[name] for name in sorted(records)]}
         pending.append((source.with_suffix(".statements"), json.dumps(record, ensure_ascii=False, indent=2) + "\n"))
-    for path, contents in pending:
-        runner.atomic_write(path, contents)
+    publish(pending)
+    for path, _ in pending:
         out(f"FROZEN {path}: statements recorded; proofs not checked")
     return 0
 

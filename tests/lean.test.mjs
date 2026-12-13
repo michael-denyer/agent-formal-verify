@@ -728,6 +728,48 @@ test("the Lean checker names every frozen declaration when a model becomes empty
   includes(result.stdout, "(deleted)");
 });
 
+test("a bad later destination leaves the previous freeze intact without a success message", () => {
+  const audit = statementAudit(statement("property"), statement("other", "theorem", "type", null, "Model.Sub"));
+  const { check, project } = leanFixture("lake-search.log", { audit });
+  assert.equal(check(["--freeze", "Model.lean"]).status, 0);
+  const path = join(project, "Model.statements");
+  const previous = readFileSync(path);
+  mkdirSync(join(project, "Model/Sub.statements"));
+  const result = check(["--freeze", "Model.lean", "Model/Sub.lean"],
+    statementAudit(statement("property", "theorem", "changed"), statement("other", "theorem", "type", null, "Model.Sub")));
+  assert.equal(result.status, 1);
+  includes(result.stdout, "invalid or repeated statements destination");
+  excludes(result.stdout, "statements recorded");
+  assert.deepEqual(readFileSync(path), previous);
+  assert.deepEqual(readdirSync(project).filter(name => name.startsWith(".Model.statements.")), []);
+});
+
+test("a failed second rename restores old records and removes newly created records", () => {
+  const dir = fixture();
+  const result = spawnSync("python3", ["-B", "-c", [
+    "import os, sys, lean_records",
+    "from pathlib import Path",
+    "from unittest.mock import patch",
+    "root = Path(sys.argv[1])",
+    "a, b = (root / name for name in ['A.statements', 'B.statements'])",
+    "replace = os.replace",
+    "def fail_second(src, dst):",
+    "    if dst == b: raise OSError('second rename')",
+    "    replace(src, dst)",
+    "for old in (False, True):",
+    "    if old: a.write_text('prior')",
+    "    with patch.object(os, 'replace', fail_second):",
+    "        try: lean_records.publish([(a, 'new a'), (b, 'new b')])",
+    "        except OSError as exc: assert str(exc) == 'second rename'",
+    "        else: raise AssertionError('missing failure')",
+    "    assert (a.read_text() == 'prior' if old else not a.exists())",
+    "    assert not b.exists() and not list(root.glob('.*.statements.*'))",
+    "for _ in range(2): lean_records.publish([(a, 'new a'), (b, 'new b')])",
+    "assert a.read_text() == 'new a' and b.read_text() == 'new b'",
+  ].join("\n"), realpathSync(dir)], { cwd: scripts, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test("freezing rejects ambiguous private identities without replacing any source's record", () => {
   const audit = statementAudit(statement("property"), statement("other", "theorem", "type", null, "Model.Sub"));
   const { check, project } = leanFixture("lake-search.log", { audit });

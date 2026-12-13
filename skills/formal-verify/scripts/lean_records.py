@@ -1,7 +1,12 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Read a frozen Lean statements record."""
+"""Read frozen Lean statements and publish a batch of records together."""
+import fcntl
 import json
+import os
+from contextlib import ExitStack
+
+import runner
 
 LEGACY_FORMAT = 1
 FORMAT = 2
@@ -26,3 +31,55 @@ def read_record(path):
             raise ValueError(f"{path}: duplicate declaration {entry['name']}")
         seen.add(entry["name"])
     return record
+
+
+def publish(pending):
+    """Stage a complete freeze and undo replacements on a recoverable failure.
+
+    A directory lock serializes cooperating freezes. Keep a hard link to each
+    old inode until all replacements succeed. Crash recovery requires a separate journal.
+    """
+    staged, backups = {}, {}
+
+    def discard_backups():
+        for backup in backups.values():
+            backup.unlink(missing_ok=True)
+
+    with ExitStack() as stack:
+        parents = {path.parent.resolve() for path, _ in pending}
+        for directory in sorted(parents):
+            fd = os.open(directory, os.O_RDONLY)
+            stack.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        stack.callback(discard_backups)
+        for path, text in pending:
+            path = path.parent.resolve() / path.name
+            if path in staged or path.is_symlink() or (path.exists() and not path.is_file()):
+                raise ValueError(f"invalid or repeated statements destination: {path}")
+            temporary = stack.enter_context(runner.staged_text(path, text))
+            staged[path] = temporary
+            if path.exists():
+                backup = temporary.with_name(temporary.name + ".old")
+                os.link(path, backup)
+                backups[path] = backup
+        replaced = []
+        try:
+            for path, temporary in staged.items():
+                replaced.append(path)
+                os.replace(temporary, path)
+        except BaseException as failure:
+            errors = []
+            for path in reversed(replaced):
+                if staged[path].exists():
+                    continue
+                backup = backups.pop(path, None)
+                try:
+                    if backup is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        os.replace(backup, path)
+                except OSError as error:
+                    errors.append(f"{path} (previous record at {backup}): {error}")
+            if errors:
+                raise OSError(f"{failure}. Could not restore " + ", ".join(errors)) from failure
+            raise
