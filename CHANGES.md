@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.4.32 - Per-definition TLA+ baselines, one reading of each TLC trace, and staged Lean freezes
 
 TLA+ baselines now record a definition that shares a line with another one, using the same source ranges that protect named mutation detectors. An infix definition such as `a \prec b ==` or `a ++ b ==` is its own record. No word in a property names a symbolic operator such as `++`, so the baseline records every symbolic infix definition, whether or not a property uses it. Where the reader cannot tell which definitions a property uses, as with nested modules, `INSTANCE` or a postfix operator definition such as `R ^+ ==`, the baseline keeps the whole module text. Before, an edit to a symbolic infix definition that followed another definition on its line, or whose header was split over two lines, could compare as unchanged. Baselines now record TLA+ layout version 4, so every existing TLA+ baseline reports `changed TLA+ layout version`. Record it again from the trusted pre-edit sources.
 
