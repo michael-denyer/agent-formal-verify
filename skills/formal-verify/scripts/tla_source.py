@@ -86,6 +86,14 @@ SYMBOLIC_INFIX = frozenset({
     "-|", "..", "...", "/", "//", "::=", ":=", ":>", "<", "<:", "<=", "=<", "=|", ">", ">=", "??", "@@", "^", "^^", "|",
     "|-", "|=", "||",
 })
+# The modules each EXTENDS or INSTANCE names, read in code whose comments and strings are blank.
+EXTENDS = re.compile(r"\bEXTENDS\s+(\w+(?:\s*,\s*\w+)*)")
+INSTANCE = re.compile(r"\bINSTANCE\s+(\w+)")
+# Why a baseline compares whole modules: the declaration ranges alone do not establish operator scope.
+NESTED_MODULE = "a nested module"
+HEADER_IN_GROUP = "a definition that starts a line inside a LET or a bracket"
+UNREAD_HEADER = "a definition header that cannot be read"
+HEADER_AFTER_TEXT = "a definition header after other text on its line"
 
 
 @dataclass(frozen=True)
@@ -105,13 +113,57 @@ class Module:
     source: str
     code: str
     declarations: tuple[Declaration, ...]
-    conservative: bool
+    # The reasons a baseline cannot rely on the declaration ranges, each once, in the order found.
+    fallbacks: tuple[str, ...]
+
+    @property
+    def conservative(self):
+        """Whether a baseline compares the whole module tree instead of the declarations."""
+        return bool(self.fallbacks)
+
+    @property
+    def extends(self):
+        """The module names after each EXTENDS, in order."""
+        return tuple(name for group in EXTENDS.findall(STRING.sub('""', self.code)) for name in IDENTIFIER.findall(group))
+
+    @property
+    def instances(self):
+        """The module name after each INSTANCE, named or not, in order."""
+        return tuple(INSTANCE.findall(STRING.sub('""', self.code)))
+
+
+def _definition_name(tokens, code, i, openings):
+    """Return the name that the definition whose == is token i declares, and the index of the header's first token.
+
+    The index is negative when no token stands before the header.
+    """
+    # A function or operator can take parameters between its name and ==.
+    name = openings.get(i - 1, i) - 1
+    declared = tokens[name][0]
+    # An infix definition such as a \prec b == is named by its operator and starts at its first operand.
+    # SANY starts one there even after another definition on the same line.
+    if (name >= 3 and tokens[name - 2][0] == "\\" and tokens[name - 2].end() == tokens[name - 1].start()
+            and tokens[name - 1][0] in INFIX_SYMBOLS and IDENTIFIER.fullmatch(declared)):
+        return "\\" + tokens[name - 1][0], name - 3
+    if name == i - 1 and IDENTIFIER.fullmatch(declared):
+        # A symbolic one such as a ++ b == is read the same way, when the touching tokens between its operands
+        # spell one symbol of SYMBOLIC_INFIX. The walk steps over the word X of (\X).
+        run = name - 1
+        if code.endswith("(\\X)", 0, tokens[run].end()):
+            run -= 3
+        while tokens[run - 1].end() == tokens[run].start() and not IDENTIFIER.fullmatch(tokens[run - 1][0]):
+            run -= 1
+        symbol = code[tokens[run].start():tokens[name - 1].end()]
+        if symbol in SYMBOLIC_INFIX and IDENTIFIER.fullmatch(tokens[run - 1][0]):
+            return symbol, run - 1
+        if code[tokens[name - 2].start():tokens[name - 1].end()] == "-.":
+            # The prefix definition -. a == has no left operand, so its header can touch the body before it.
+            return "-.", name - 2
+    return declared, name
 
 
 def read_module(source):
-    """Keep raw and comment-free text at identical offsets. A baseline retains the
-    full tree when the token ranges alone do not establish operator scope.
-    """
+    """Keep raw and comment-free text at identical offsets, and say why a baseline must compare whole modules."""
     header = HEADER.search(source)
     if header is None:
         raise ValueError("cannot locate the TLA+ module header")
@@ -119,7 +171,7 @@ def read_module(source):
     code = blank_tla_comments(source, module_only=True)
     tokens = list(TOKEN.finditer(code))
     declarations = []
-    conservative = False
+    fallbacks = []
     depth = lets = 0
     groups, openings = [], {}
     active, start = None, 0
@@ -141,7 +193,8 @@ def read_module(source):
             active = None
             if i + 1 < len(tokens) and tokens[i + 1][0] == "MODULE":
                 depth += 1
-                conservative |= depth > 1
+                if depth > 1:
+                    fallbacks.append(NESTED_MODULE)
             continue
         if not depth:
             continue
@@ -167,33 +220,11 @@ def read_module(source):
             if lets or groups:
                 # A new column-zero header within a continued LET is ambiguous.
                 if last_definition < line and code[line:line + 1].strip() and not CONTINUATION.match(code, line):
-                    conservative = True
+                    fallbacks.append(HEADER_IN_GROUP)
                 continue
-            # A function or operator can take parameters between its name and ==.
-            name = openings.get(i - 1, i) - 1
-            declared = tokens[name][0]
-            # An infix definition such as a \prec b == is named by its operator and starts at its first operand.
-            # SANY starts one there even after another definition on the same line.
-            if (name >= 3 and tokens[name - 2][0] == "\\" and tokens[name - 2].end() == tokens[name - 1].start()
-                    and tokens[name - 1][0] in INFIX_SYMBOLS and IDENTIFIER.fullmatch(declared)):
-                declared, name = "\\" + tokens[name - 1][0], name - 3
-            elif name == i - 1 and IDENTIFIER.fullmatch(declared):
-                # A symbolic one such as a ++ b == is read the same way, when the touching tokens between its operands
-                # spell one symbol of SYMBOLIC_INFIX. The walk steps over the word X of (\X).
-                run = name - 1
-                if code.endswith("(\\X)", 0, tokens[run].end()):
-                    run -= 3
-                while tokens[run - 1].end() == tokens[run].start() and not IDENTIFIER.fullmatch(tokens[run - 1][0]):
-                    run -= 1
-                symbol = code[tokens[run].start():tokens[name - 1].end()]
-                if symbol in SYMBOLIC_INFIX and IDENTIFIER.fullmatch(tokens[run - 1][0]):
-                    declared, name = symbol, run - 1
-                elif code[tokens[name - 2].start():tokens[name - 1].end()] == "-.":
-                    # The prefix definition -. a == has no left operand, so its header can touch the body before it.
-                    declared, name = "-.", name - 2
-            name_token = tokens[name]
-            if name < 0 or not (IDENTIFIER.fullmatch(name_token[0]) or declared == "-."):
-                conservative = True
+            declared, name = _definition_name(tokens, code, i, openings)
+            if name < 0 or not (IDENTIFIER.fullmatch(tokens[name][0]) or declared == "-."):
+                fallbacks.append(UNREAD_HEADER)
                 continue
             local = name > 0 and tokens[name - 1][0] == "LOCAL"
             header = tokens[name - local].start()
@@ -201,7 +232,7 @@ def read_module(source):
             # definition token counts, never an equals sign in a string.
             line = code.rfind("\n", 0, header) + 1
             if header > line and last_definition < line:
-                conservative = True
+                fallbacks.append(HEADER_AFTER_TEXT)
             last_definition = token.start()
             finish(header)
             active, start = declared, header
@@ -212,7 +243,7 @@ def read_module(source):
             finish(header)
             active, start = word, header
 
-    return Module(source, code, tuple(declarations), conservative)
+    return Module(source, code, tuple(declarations), tuple(dict.fromkeys(fallbacks)))
 
 
 def detector_sources(source, detectors):

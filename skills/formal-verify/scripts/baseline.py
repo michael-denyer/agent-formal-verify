@@ -95,10 +95,6 @@ SPEC_ACTIONS = re.compile(rf"\[\]\[[^\]]*\]{SUBSCRIPT}|[WS]F{SUBSCRIPT}\s*\([^()
 SUBSCRIPT_PREFIX = re.compile(r"\b[WS]F_|\]_|>>_")
 
 
-EXTENDS = re.compile(r"\bEXTENDS\s+(\w+(?:\s*,\s*\w+)*)")
-INSTANCE = re.compile(r"\bINSTANCE\s+(\w+)")
-
-
 def tla_module_surface(directory, spec, operators):
     """Resolve operator references in the module that defines them, including sibling imports."""
     root = Path(spec)
@@ -115,15 +111,13 @@ def tla_module_surface(directory, spec, operators):
         visiting.add(path)
         module = read_module(runner.read_raw(directory / path))
         texts[path] = module.code
-        code = STRING.sub('""', module.code)
         whole_modules |= module.conservative
         scope = {}
-        for group in EXTENDS.findall(code):
-            for name in IDENTIFIER.findall(group):
-                sibling = path.with_name(f"{name}.tla")
-                if (directory / sibling).is_file():
-                    scope.update(load(sibling))
-        for name in INSTANCE.findall(code):
+        for name in module.extends:
+            sibling = path.with_name(f"{name}.tla")
+            if (directory / sibling).is_file():
+                scope.update(load(sibling))
+        for name in module.instances:
             sibling = path.with_name(f"{name}.tla")
             if (directory / sibling).is_file():
                 whole_modules = True
@@ -240,6 +234,9 @@ class TlaKind:
 
     def changes(self, entry, path):
         # Symmetry merges states and unfired accepts a dead action, so an added line of either narrows what is checked.
+        # A record without the "TLA+ layout version" line predates the current layout, so the added line asks for
+        # a fresh baseline. differences matches the first word of a key, so any later key that starts with TLA+
+        # counts too.
         return differences(entry["surface"], tla_surface(path), ("symmetry", "unfired", "TLA+")), [], False
 
     def valid(self, entry):
