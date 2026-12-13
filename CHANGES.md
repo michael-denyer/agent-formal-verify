@@ -1,5 +1,21 @@
 # Changes
 
+## Unreleased
+
+TLA+ baselines now record a definition that shares a line with another one, using the same source ranges that protect named mutation detectors. An infix definition such as `a \prec b ==` is its own record. Where the reader cannot tell which definitions a property uses, as with nested modules, `INSTANCE` or a symbolic infix operator such as `++`, the baseline keeps the whole module text. Baselines now record TLA+ layout version 2, so every existing TLA+ baseline reports `changed TLA+ layout version`. Record it again from the trusted pre-edit sources.
+
+The sync helper now includes the changes a merge commit made when it resolved conflicts, relative to its first parent, and needs git 2.31 or later.
+
+The console trace, the HTML report and the reach witness length now come from one reading of TLC's first trace. A reach trace with malformed or out-of-order states fails its reach check. Lines that the spec prints with `Print` or `PrintT` while TLC rebuilds the trace are skipped.
+
+The Kani checker rejects a report that claims success but lists a failed property, and grants it no mutation credit or playback.
+
+A Lean freeze stages every statements record before it replaces any. If a later replacement fails, it restores the earlier records. On file systems without hard links, such as FAT and exFAT, it keeps a copy of each earlier record for that restore. Lean mutation runs reuse the strictly verified original and reject a source, project configuration, toolchain pin or frozen statements file that changed after it was verified.
+
+Caller contract probes receive their whole input even when progress reports arrive during the write. They keep their process session for the full timeout, so no probe process writes output after the check returns.
+
+The console summary, schema-1 JSON and the HTML report share one classification of TLA+ matrix runs. The eval grader checks that completion text and JSON agree on task identities, counts, witness lengths and named mutation causes. It also follows `record_offset` results through their Rust scopes, so an unused or shadowed result no longer counts as asserted.
+
 ## 0.4.31 - Stricter verification evidence and mutation checks
 
 The harness-neutral grader accepts schema-1 completion reports for historical mutation replays, TLA+ reach witnesses and Kani harness results. Legacy completion reports retain punctuation in mutation labels, and a commit hash in a diagnostic alone does not earn replay credit.
