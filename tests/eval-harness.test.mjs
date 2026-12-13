@@ -146,6 +146,27 @@ test("a before_edit check needs a file group in its output pattern", () => {
   assert.match(done.stderr, /needs a \(\?P<file>\.\.\.\) group/);
 });
 
+test("a record_offset_replay check needs a full commit, a function and distinct whitespace-free fragments", () => {
+  const dir = fixture();
+  const caseDir = join(dir, "case");
+  mkdirSync(caseDir, { recursive: true });
+  writeFileSync(join(dir, "events.jsonl"), "");
+  const check = { name: "x", kind: "record_offset_replay", commit: "a".repeat(40), function: "f", fixed: "a>=b", reverted: "a>b" };
+  const grade = (change) => {
+    writeFileSync(join(caseDir, "checks.json"), JSON.stringify([{ ...check, ...change }]));
+    return python([join(lib, "grade.py"), caseDir, "claude", join(dir, "events.jsonl")]);
+  };
+  assert.equal(grade({}).status, 0);
+  for (const change of [{ commit: "a".repeat(7) }, { function: "" }, { fixed: "a >= b" }, { reverted: "a>=b" }, { reverted: 1 }]) {
+    const done = grade(change);
+    assert.equal(done.status, 2, JSON.stringify(change));
+    assert.match(done.stderr, /needs a full commit/);
+  }
+  const { fixed, ...incomplete } = check;
+  writeFileSync(join(caseDir, "checks.json"), JSON.stringify([incomplete]));
+  assert.match(python([join(lib, "grade.py"), caseDir, "claude", join(dir, "events.jsonl")]).stderr, /lacks fixed/);
+});
+
 // --- checks --------------------------------------------------------------------------------------------------------
 
 const step = (name, input, output = "", error = false) => [name, input, output, error];

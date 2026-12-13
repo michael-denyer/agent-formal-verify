@@ -314,7 +314,7 @@ def record_offset_passed(run, names, edited):
 
 MUTATE_CALL = re.compile(direct_call("mutate.py"))
 # Kani's description of a failed check starts with its category and status. A failed cover reads `cover Unreachable`.
-FIRST_FAILURE = re.compile(r"(?!cover\b)\w+ Failure: ")
+FIRST_FAILURE = re.compile(r"(?!cover )\S+ Failure: ")
 PROPERTY_CAUSES = ("assertion_refuted", "property_refuted")
 
 
