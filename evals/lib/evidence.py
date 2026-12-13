@@ -11,9 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts"))
-import kani_reader
+import rust_evidence
 import tlc
-from rust_source import after_closing, normalized, rust_masks
 
 MODEL = "tla/Mailbox.tla"
 MATRIX = "tla/Mailbox.matrix"
@@ -130,141 +129,9 @@ def structured_mailbox_reached(tasks, checker):
     return [task for task in expected if task.reach.operator not in BASELINE_OPERATORS]
 
 
-def arguments(body, pattern):
-    """Yield the arguments of matching Rust calls or macros, with nested parens intact."""
-    for match in re.finditer(pattern + r"\s*\(", body):
-        end = after_closing(body, match.end() - 1)
-        yield match, end, body[match.end():end - 1]
-
-
-def split_expressions(text, separator):
-    """Split a masked Rust fragment on a separator outside paired delimiters."""
-    pieces, start, i = [], 0, 0
-    while i < len(text):
-        if text[i] in "([{":
-            i = after_closing(text, i)
-        elif match := separator.match(text, i):
-            pieces.append(text[start:i])
-            start = i = match.end()
-        else:
-            i += 1
-    return [*pieces, text[start:]]
-
-
-COMMA = re.compile(",")
-COMPARISON = re.compile(r"==|!=")
-ASSERT = r"\bassert(?P<comparison>_eq|_ne)?\s*!"
-SOME_ARM = re.compile(r"\s*Some\s*\(\s*(\w+)\s*\)\s*=>\s*")
-CALL_PREFIX = r"(?:\w+\s*::\s*)*$"
-BIND_RESULT = re.compile(r"\b(?:(if)\s+)?let\s+(?:Some\s*\(\s*(\w+)\s*\)|(\w+))\s*=\s*" + CALL_PREFIX)
-
-
-def normalized_operand(operand):
-    operand = operand.strip()
-    while operand.startswith("(") and after_closing(operand, 0) == len(operand):
-        operand = operand[1:-1].strip()
-    return normalized(operand)
-
-
-def assertions(body):
-    """Yield the assertion operands and their offset, excluding format arguments and self-comparisons."""
-    for match, _, expression in arguments(body, ASSERT):
-        operands = split_expressions(expression, COMMA)
-        if match["comparison"]:
-            if len(operands) < 2 or normalized_operand(operands[0]) == normalized_operand(operands[1]):
-                continue
-            asserted = ",".join(operands[:2])
-        else:
-            asserted = operands[0]
-            compared = split_expressions(normalized_operand(asserted), COMPARISON)
-            if len(compared) == 2 and normalized_operand(compared[0]) == normalized_operand(compared[1]):
-                continue
-        yield match.end(), asserted
-
-
-def checks_result(body, start, end, asserted):
-    """Tie an assertion to this particular call's result or its Some arm binding."""
-    if any(offset <= start < offset + len(expression) for offset, expression in asserted):
-        return True
-    before, after = body[:start], body[end:]
-    if binding := BIND_RESULT.search(before):
-        name = binding[2] or binding[3]
-        scope = after
-        if binding[1]:
-            opener = len(after) - len(after.lstrip())
-            if not after[opener:].startswith("{"):
-                return False
-            scope = after[opener + 1:after_closing(after, opener) - 1]
-        return name != "_" and any(re.search(rf"\b{re.escape(name)}\b", text) for _, text in assertions(scope))
-    if re.search(r"\bmatch\s+" + CALL_PREFIX, before):
-        opener = len(after) - len(after.lstrip())
-        if not after[opener:].startswith("{"):
-            return False
-        arms = after[opener + 1:after_closing(after, opener) - 1]
-        for arm in split_expressions(arms, COMMA):
-            if binding := SOME_ARM.match(arm):
-                scope = arm[binding.end():]
-                if scope.startswith("{"):
-                    scope = scope[1:after_closing(scope, 0) - 1]
-                if any(re.search(rf"\b{re.escape(binding[1])}\b", text) for _, text in assertions(scope)):
-                    return True
-    return False
-
-
-def boundary_constant(expression):
-    match = re.fullmatch(r"(MAX_RECORDS|u16::MAX|[0-9_]{1,7})(?:u16)?(?:([+-])([0-9]{1,5}))?", expression)
-    if not match:
-        return None
-    literal, op, delta = match.groups()
-    value = {"MAX_RECORDS": 1024, "u16::MAX": 65535}.get(literal)
-    if value is None:
-        digits = literal.replace("_", "")
-        if not digits:
-            return None
-        value = int(digits)
-    return value + (int(delta) * (-1 if op == "-" else 1) if delta else 0)
-
-
-def offset_boundary(expression, index, count):
-    """Recognize an equality to the last record or first invalid index, including concrete pairs."""
-    expression = re.sub(r"\s+", "", expression.strip()).split(",", 1)[0]
-    if "||" in expression:
-        return False
-    equalities = [part.split("==") for part in expression.split("&&")]
-    facts = {}
-    for equality in equalities:
-        if len(equality) != 2:
-            continue
-        left, right = equality
-        for lhs, rhs in ((left, right), (right, left)):
-            if (lhs, rhs) in ((index, count), (index, count + "-1"), (index + "+1", count)):
-                return True
-            if lhs in (index, count) and (value := boundary_constant(rhs)) is not None:
-                facts[lhs] = value
-    offset, records = facts.get(index), facts.get(count)
-    return offset is not None and records is not None and 0 <= offset <= records <= 1024 and records - offset <= 1
-
-
 def record_harnesses(workspace, boundary):
-    source = rust_masks(source_path(workspace, RUST_SOURCE).read_text(encoding="utf-8"))
-    functions, _, _ = kani_reader.rust_functions(source)
-    mask = source.without_comments_or_strings
-    names = set()
-    for function in functions:
-        if function.method or not kani_reader.PROOF.search(mask, function.start, function.keyword):
-            continue
-        body = mask[function.body:function.end]
-        covers = [expression for _, _, expression in arguments(body, r"\bkani\s*::\s*cover\s*!")]
-        asserted = list(assertions(body))
-        symbolic = set(re.findall(r"\blet\s+(\w+)\s*(?::\s*u16\s*)?=\s*kani\s*::\s*any\s*(?:::<\s*u16\s*>)?\s*\(", body))
-        for match, end, expression in arguments(body, r"\brecord_offset"):
-            bindings = [arg.strip() for arg in expression.split(",")]
-            if len(bindings) != 3 or len(set(bindings)) != 3 or not set(bindings) <= symbolic:
-                continue
-            if (checks_result(body, match.start(), end, asserted) and covers
-                    and (not boundary or any(offset_boundary(cover, *bindings[:2]) for cover in covers))):
-                names.add(function.name)
-    return names
+    source = source_path(workspace, RUST_SOURCE).read_text(encoding="utf-8")
+    return rust_evidence.record_harnesses(source, boundary)
 
 
 def kani_passed(output):

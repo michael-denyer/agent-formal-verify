@@ -150,6 +150,14 @@ test("record-offset covers link the checker result to a symbolic harness and rec
   write(workspace, path, valid.replace("let actual = record_offset", "// let actual = record_offset"));
   assert.equal(grade(rust, workspace, shell(kaniCall, kaniReport))[boundary], "FAIL", "missing production call");
   for (const [statement, expected] of [
+    ["let actual = record_offset(i, n, width); let actual = Some(i); assert!(actual.is_some());", "FAIL"],
+    ["let mut actual = record_offset(i, n, width); actual = Some(1); assert!(actual.is_some());", "FAIL"],
+    ["let actual = record_offset(i, n, width); { let actual = Some(i); assert!(actual.is_some()); }", "FAIL"],
+    ["let actual = record_offset(i, n, width); { let actual = Some(i); } assert!(actual.is_some());", "PASS"],
+    ["let i = 1; let actual = record_offset(i, n, width); assert!(actual.is_some());", "FAIL"],
+    ["if let Some(off) = record_offset(i, n, width) { assert!(off > 0); }", "PASS"],
+    ["if let Some(off) = record_offset(i, n, width) { let off = 1; assert!(off > 0); }", "FAIL"],
+    ["match record_offset(i, n, width) { Some(off) => { let off = 1; assert!(off > 0); }, None => {} }", "FAIL"],
     ["assert_eq!(record_offset(i, n, width).is_none(), i >= n);", "PASS"],
     ["match record_offset(i, n, width) { Some(off) => assert_eq!(off, 4 + u32::from(i) * u32::from(width)),"
       + " None => assert!(n > 1024 || i >= n) }", "PASS"],
@@ -164,6 +172,9 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     const scores = grade(rust, workspace, shell(kaniCall, kaniReport));
     assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], statement);
   }
+  write(workspace, path, valid.replace("kani::cover!", "let i: u16 = kani::any(); kani::cover!"));
+  const rebound = grade(rust, workspace, shell(kaniCall, kaniReport));
+  assert.deepEqual([rebound[kaniCheck], rebound[boundary]], ["PASS", "FAIL"], "boundary uses a different i");
   write(workspace, path, valid);
   const stale = grade(rust, workspace, [...shell(kaniCall, kaniReport), ...edit(path)]);
   assert.deepEqual([stale[kaniCheck], stale[boundary]], ["FAIL", "FAIL"], "stale proof");
