@@ -208,24 +208,22 @@ def main():
 
 def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None):
     """Run the matrix, optionally sending its typed results to an observer."""
+    evidence = {} if evidence is None else evidence
     if not Path(matrix).is_file():
         message = f"{matrix} does not exist"
-        if evidence is not None:
-            evidence["reason"] = message
+        evidence["reason"] = message
         print(f"FAIL {message}")
         return 1
     try:
         plan = MatrixPlan(matrix)
     except MatrixError as error:
-        if evidence is not None:
-            evidence["reason"] = str(error)
+        evidence["reason"] = str(error)
         print("\n".join(f"FAIL {problem}" for problem in error.problems))
         return 2
     if planned is not None:
         planned(plan)
     checker = engine()
-    if evidence is not None:
-        evidence["engine"] = checker.label
+    evidence["engine"] = checker.label
     report_path = validate_report_path(os.environ.get("TLC_HTML_REPORT", ""))
 
     def emit(result):
@@ -242,8 +240,7 @@ def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None)
     if matrix_runner.runs_total == 0:
         matching = f"matching '{only}' " if only else ""
         message = f"no run {matching}in {matrix}"
-        if evidence is not None:
-            evidence["reason"] = message
+        evidence["reason"] = message
         print(f"FAIL {message}")
         return 1
     summary = f"SUMMARY {matrix_runner.passed} of {matrix_runner.runs_total} runs passed"
@@ -261,11 +258,10 @@ def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None)
         except OSError as error:
             # A failed run's status wins over a report that could not be written.
             message = f"UNAVAILABLE TLC_HTML_REPORT={str(report_path)!r} could not be written: {error}; {REPORT_REMEDY}"
-            if evidence is not None:
-                evidence["reason"] = message
+            evidence["reason"] = message
             print(message)
             return 1 if matrix_runner.failed else 3
-    if matrix_runner.failed and evidence is not None:
+    if matrix_runner.failed:
         evidence["reason"] = "one or more matrix checks did not pass"
     return int(matrix_runner.failed)
 
