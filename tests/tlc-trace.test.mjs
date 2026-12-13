@@ -212,6 +212,39 @@ test("tlc_trace.parse parses single-variable initial-state violation with CRLF e
   });
 });
 
+test("output a spec prints while TLC rebuilds its trace leaves every state of that trace readable", () => {
+  const result = reduce("tlc-print.log");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, [
+    "--- state 1: Initial predicate", "    x = 0",
+    "--- state 2: Next", "    x = 1",
+    "--- state 3: Next", "    x = 2",
+    "--- state 4: Next", "    x = 3",
+    "",
+  ].join("\n"));
+  assert.equal(parseTraceFile(join(logs, "tlc-print.log")).steps.length, 4);
+  const script = [
+    "import sys",
+    `sys.path.insert(0, ${JSON.stringify(scripts)})`,
+    "import tlc_trace",
+    `with open(${JSON.stringify(join(logs, "tlc-print.log"))}, encoding="utf-8") as f:`,
+    "    print(tlc_trace.reach_witness(f.read().splitlines(), 'Inv', keep=False)[0])",
+  ].join("\n");
+  const witness = spawnSync("python3", ["-B", "-c", script], { cwd: root, encoding: "utf8" });
+  assert.equal(witness.stdout, "3\n", witness.stderr);
+  const restarted = parseTraceText([
+    "Error: Invariant Inv is violated.",
+    "Error: The behavior up to this point is:",
+    "State 1: <Init>",
+    "/\\ x = 0",
+    "",
+    '<<"step", 0>>',
+    "State 1: <Init>",
+    "/\\ x = 5",
+  ].join("\n"));
+  assert.equal(restarted.steps.length, 1);
+});
+
 test("tlc_trace.parse stops at post-trace text without appending trailing states or lassos", () => {
   const afterBlank = parseTraceText([
     "Error: Invariant Inv is violated.",
@@ -317,6 +350,7 @@ test("tlc_trace.parse and reduce read the same trace from every TLC log fixture,
     "tlc-invariant.log": [[], []],
     "tlc-liveness.log": [["lasso location"], []],
     "tlc-one-variable.log": [[], []],
+    "tlc-print.log": [[], []],
     "tlc-reach-initial.log": [["initial state"], []],
     "tlc-reach.log": [[], []],
     "tlc-stuttering.log": [["stuttering values"], []],
@@ -337,7 +371,7 @@ test("tlc_trace.parse and reduce read the same trace from the fuzzer's generated
   assert.equal(checked, 2000);
 });
 
-test("the text and HTML traces both stop before later state headers", () => {
+test("the text and HTML traces agree when TLC output separates two states", () => {
   const log = [
     "Error: Invariant Inv is violated.",
     "Error: The behavior up to this point is:",

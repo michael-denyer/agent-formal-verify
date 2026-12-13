@@ -87,21 +87,29 @@ class _State:
 
 def _events(lines):
     """Yield the first behavior, keeping just the pending state and the raw lasso."""
+    # TLC reruns the spec's Print and PrintT calls while it rebuilds a trace and writes their output after the
+    # blank line that ends a state, so text there is skipped as long as the next header continues the numbering.
     current = var = None
+    after_blank = printed = False
     for line in lines:
         header = STATE.match(line)
         if header:
+            if printed and int(header[1]) != current.number + 1:
+                break
             if current:
                 yield current
             current = _State(int(header[1]), LOCATION.sub("", header[2]), {})
             var = None
-        elif current and (assignment := VAR.match(line)):
+            after_blank = printed = False
+        elif not printed and current and (assignment := VAR.match(line)):
             var = assignment[1]
             current.values[var] = assignment[2]
-        elif current and var and line.startswith(" "):
+        elif not printed and current and var and line.startswith(" "):
             current.values[var] += "\n" + line
         elif not line.strip():
-            var = None
+            var, after_blank = None, True
+        elif current and after_blank and not line.startswith("Error:") and not LASSO.match(line):
+            printed = True
         else:
             if current:
                 yield current
@@ -149,7 +157,8 @@ def reach_witness(lines, invariant, *, keep):
         if line == error + " by the initial state:":
             return 0, _parse_initial(lines) if keep else None
         if line == error + ".":
-            marker = next((row for row in lines if row.strip()), "")
+            # The spec's printed output can come between the violation and the trace marker.
+            marker = next((row for row in lines if row.startswith("Error:")), "")
             if START[0] in marker:
                 count, trace = _behavior(lines, keep=keep, witness=True)
                 if count and count >= 2:
