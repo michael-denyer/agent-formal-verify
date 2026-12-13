@@ -79,12 +79,12 @@ INFIX_SYMBOLS = frozenset({
     "sqsupset", "sqsupseteq", "star", "subset", "subseteq", "succ", "succeq", "supset", "supseteq", "times", "union",
     "uplus", "wr",
 })
-# The other symbols that SANY in tla2tools 1.7.4 accepts in an infix definition such as a ++ b ==, except (\X), whose
-# X is a word token. None is a postfix or a closing bracket, such as ' or >>, that can end a body before a header.
+# The other symbols that SANY in tla2tools 1.7.4 accepts in an infix definition such as a ++ b ==. None is a postfix or
+# a closing bracket, such as ' or >>, that can end a body before a header.
 SYMBOLIC_INFIX = frozenset({
-    "!!", "##", "$", "$$", "%", "%%", "&", "&&", "(+)", "(-)", "(.)", "(/)", "*", "**", "+", "++", "-", "--", "-|", "..",
-    "...", "/", "//", "::=", ":=", ":>", "<", "<:", "<=", "=<", "=|", ">", ">=", "??", "@@", "^", "^^", "|", "|-", "|=",
-    "||",
+    "!!", "##", "$", "$$", "%", "%%", "&", "&&", "(+)", "(-)", "(.)", "(/)", "(\\X)", "*", "**", "+", "++", "-", "--",
+    "-|", "..", "...", "/", "//", "::=", ":=", ":>", "<", "<:", "<=", "=<", "=|", ">", ">=", "??", "@@", "^", "^^", "|",
+    "|-", "|=", "||",
 })
 
 
@@ -179,15 +179,20 @@ def read_module(source):
                 declared, name = "\\" + tokens[name - 1][0], name - 3
             elif name == i - 1 and IDENTIFIER.fullmatch(declared):
                 # A symbolic one such as a ++ b == is read the same way, when the touching tokens between its operands
-                # spell one symbol of SYMBOLIC_INFIX.
+                # spell one symbol of SYMBOLIC_INFIX. The walk steps over the word X of (\X).
                 run = name - 1
+                if code.endswith("(\\X)", 0, tokens[run].end()):
+                    run -= 3
                 while tokens[run - 1].end() == tokens[run].start() and not IDENTIFIER.fullmatch(tokens[run - 1][0]):
                     run -= 1
                 symbol = code[tokens[run].start():tokens[name - 1].end()]
                 if symbol in SYMBOLIC_INFIX and IDENTIFIER.fullmatch(tokens[run - 1][0]):
                     declared, name = symbol, run - 1
+                elif code[tokens[name - 2].start():tokens[name - 1].end()] == "-.":
+                    # The prefix definition -. a == has no left operand, so its header can touch the body before it.
+                    declared, name = "-.", name - 2
             name_token = tokens[name]
-            if name < 0 or not IDENTIFIER.fullmatch(name_token[0]):
+            if name < 0 or not (IDENTIFIER.fullmatch(name_token[0]) or declared == "-."):
                 conservative = True
                 continue
             local = name > 0 and tokens[name - 1][0] == "LOCAL"

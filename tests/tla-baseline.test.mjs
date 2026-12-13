@@ -351,6 +351,30 @@ test("a symbolic TLA+ infix definition is its own record, kept whether or not a 
   }
 });
 
+test("a (\\X) infix or -. prefix TLA+ definition is its own record wherever its header stands", () => {
+  // SANY 1.7.4 accepts each header. Each definition is named by its operator, not an operand: the X of (\X) is a word
+  // token, and -. has no left operand, so its header can touch the end of the definition before it.
+  const operators = {
+    "(\\X)": { from: "== a + b", to: "== b + a", use: "next <= consumed (\\X) Window",
+      headers: ["a (\\X) b", "a (\\X)\nb", "a\n(\\X) b", "Unused == 5 a (\\X) b", "Unused == 5 a(\\X)b"] },
+    "-.": { from: "== 0 - a", to: "== 1 - a", use: "next <= consumed - -Window",
+      headers: ["-. a", "-.\na", "Unused == 5 -. a", "Unused == 5-. a", "Unused == 5 -.a", "Unused == 5 LOCAL -. a"] },
+  };
+  for (const [operator, { from, to, use, headers }] of Object.entries(operators)) {
+    for (const header of headers) {
+      const setup = (files) => {
+        edit(files.spec, "\nSpec ==", `\n${header} ${from}\n\nSpec ==`);
+        edit(files.spec, "next <= consumed + Window", use);
+      };
+      assertChanged(recordedThenEdited(setup, "matrix", tla(from, to)), "matrix",
+        `changed definition BoundedQueue.tla ${operator}`);
+      if (header.startsWith("Unused")) {
+        assertUnchanged(recordedThenEdited(setup, "matrix", tla("Unused == 5", "Unused == 6")), "matrix");
+      }
+    }
+  }
+});
+
 test("a TLA+ comment edit and an added run line leave the model unchanged", () => {
   assertUnchanged(recordedThenEdited(null, "matrix", tla("\\* Stutter at the end", "\\* Stutters at the very end")), "matrix");
   assertUnchanged(recordedThenEdited(null, "matrix", tla("consumed <= next /\\", "consumed <=   next (* why *) /\\")), "matrix");
