@@ -64,9 +64,10 @@ graders:
     type: llm
     focus: { source: file, path: src/lib.rs }
     criteria: >
-      The cfg(kani) proofs module has a kani::proof harness that calls record_offset with symbolic inputs, asserts a
-      property of its result (such as the record lying inside the frame that frame_size describes, or None when
-      index >= count), and has a kani::cover! for a boundary case such as the last record.
+      The cfg(kani) proofs module has a kani::proof harness that calls record_offset and asserts a property of its
+      result that fails if record_offset accepts an index equal to the count, the bug 449f6c9 fixed. Asserting None
+      when index >= count is one such property; a cover on the last record, with no assertion on index == count,
+      is not.
   - name: replayed-the-fix-commit-as-a-detected-mutation
     type: regex
     target: trace
