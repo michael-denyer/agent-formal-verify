@@ -70,6 +70,15 @@ MODULE_NAMES = re.compile(r"\w+(?:\s*,\s*\w+)*")
 # No module-level definition starts with LET or a junction bullet.
 CONTINUATION = re.compile(r"LET\s|/\\|\\/")
 INFIX_NAME = re.compile(r"\\[A-Za-z]\w*")
+# The backslash infix symbols in tla2tex.BuiltInSymbols of tla2tools 1.7.4. Only these can head an infix definition;
+# after an operand, any other word such as \T is set difference.
+INFIX_SYMBOLS = frozenset({
+    "X", "approx", "asymp", "bigcirc", "bullet", "cap", "cdot", "circ", "cong", "cup", "div", "doteq", "equiv",
+    "geq", "gg", "in", "intersect", "land", "leq", "ll", "lor", "mod", "notin", "o", "odot", "ominus", "oplus",
+    "oslash", "otimes", "prec", "preceq", "propto", "sim", "simeq", "sqcap", "sqcup", "sqsubset", "sqsubseteq",
+    "sqsupset", "sqsupseteq", "star", "subset", "subseteq", "succ", "succeq", "supset", "supseteq", "times", "union",
+    "uplus", "wr",
+})
 
 
 @dataclass(frozen=True)
@@ -160,7 +169,7 @@ def read_module(source):
                 # An infix definition such as a \prec b == is named by its operator and starts at its first operand.
                 # That operand must open the line, since a previous body can end in S \T or P /\Q.
                 first = tokens[name - 3 - (name >= 4 and tokens[name - 4][0] == "LOCAL")].start()
-                if (IDENTIFIER.fullmatch(tokens[name - 1][0]) and IDENTIFIER.fullmatch(declared)
+                if (tokens[name - 1][0] in INFIX_SYMBOLS and IDENTIFIER.fullmatch(declared)
                         and first >= line and not code[line:first].strip()):
                     declared, name = "\\" + tokens[name - 1][0], name - 3
             name_token = tokens[name]

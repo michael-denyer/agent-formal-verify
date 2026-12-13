@@ -290,6 +290,11 @@ test("infix operator definitions and column-zero LET lines keep per-definition r
   };
   assertChanged(recordedThenEdited(difference, "matrix", tla("Limit == Window", "Limit == Window + 1")), "matrix",
     "changed definition BoundedQueue.tla Limit");
+  const wrapped = (files) => {
+    edit(files.spec, "\nSpec ==", "\nTail == {1}\nPool == {1, 2}\nUnused ==\nPool \\Tail Limit == Window\n\nSpec ==");
+    edit(files.spec, "next <= consumed + Window", "next <= consumed + Limit");
+  };
+  assertChanged(recordedThenEdited(wrapped, "matrix", tla("Limit == Window", "Limit == Window + 1")), "matrix");
   const conjunction = (files) => edit(files.spec, "\nSpec ==", "\nSpare == TRUE /\\TRUE\nUnused == 5\n\nSpec ==");
   assertUnchanged(recordedThenEdited(conjunction, "matrix", tla("Unused == 5", "Unused == 6")), "matrix");
   // A symbolic operator such as ++ has no name a reference can follow, so its module is kept whole.
