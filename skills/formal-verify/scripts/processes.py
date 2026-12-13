@@ -313,10 +313,10 @@ def report_progress(line):
             print(line, file=stream, flush=True)
 
 
-def communicate(process, label=None, *, timeout=None):
+def communicate(process, label=None, *, timeout=None, input=None):
     """Capture output within the optional timeout, writing elapsed time to stderr when labelled."""
     if label is None or sys.stderr is None:
-        return process.communicate(timeout=timeout)
+        return process.communicate(input=input, timeout=timeout)
     start = time.monotonic()
     deadline = start + timeout if timeout is not None else None
     next_report = start + PROGRESS_DELAY
@@ -326,9 +326,10 @@ def communicate(process, label=None, *, timeout=None):
         if deadline is not None:
             wait = max(0, min(wait, deadline - now))
         try:
-            # A timed-out communicate keeps what it has read, so the next call loses no output.
-            return process.communicate(timeout=wait)
+            return process.communicate(input=input, timeout=wait)
         except subprocess.TimeoutExpired:
+            # communicate retains both pending input and captured output on timeout.
+            input = None
             now = time.monotonic()
             if deadline is not None and now >= deadline:
                 raise
@@ -337,13 +338,16 @@ def communicate(process, label=None, *, timeout=None):
                 next_report = now + PROGRESS_INTERVAL
 
 
-def run_captured(command, *, label=None, timeout=None, **kwargs):
+def run_captured(command, *, label=None, timeout=None, input=None, stderr=subprocess.PIPE, **kwargs):
     """Capture a command's output and stop it and its descendants on interruption or timeout.
 
     With a label, report the elapsed time on stderr while the command runs, as communicate does.
     """
     def collect(process):
-        stdout, stderr = communicate(process, label, timeout=timeout)
-        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+        stdout, errors = communicate(process, label, timeout=timeout, input=input)
+        return subprocess.CompletedProcess(command, process.returncode, stdout, errors)
+
+    if input is not None:
+        kwargs["stdin"] = subprocess.PIPE
     return guarded(command, collect, own_session=timeout is not None,
-                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kwargs)
+                   stdout=subprocess.PIPE, stderr=stderr, text=not isinstance(input, bytes), **kwargs)
