@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from contextlib import contextmanager, suppress
@@ -313,10 +314,10 @@ def report_progress(line):
             print(line, file=stream, flush=True)
 
 
-def communicate(process, label=None, *, timeout=None, input=None):
+def communicate(process, label=None, *, timeout=None):
     """Capture output within the optional timeout, writing elapsed time to stderr when labelled."""
     if label is None or sys.stderr is None:
-        return process.communicate(input=input, timeout=timeout)
+        return process.communicate(timeout=timeout)
     start = time.monotonic()
     deadline = start + timeout if timeout is not None else None
     next_report = start + PROGRESS_DELAY
@@ -326,10 +327,8 @@ def communicate(process, label=None, *, timeout=None, input=None):
         if deadline is not None:
             wait = max(0, min(wait, deadline - now))
         try:
-            return process.communicate(input=input, timeout=wait)
+            return process.communicate(timeout=wait)
         except subprocess.TimeoutExpired:
-            # communicate retains both pending input and captured output on timeout.
-            input = None
             now = time.monotonic()
             if deadline is not None and now >= deadline:
                 raise
@@ -341,13 +340,22 @@ def communicate(process, label=None, *, timeout=None, input=None):
 def run_captured(command, *, label=None, timeout=None, input=None, stderr=subprocess.PIPE, **kwargs):
     """Capture a command's output and stop it and its descendants on interruption or timeout.
 
-    With a label, report the elapsed time on stderr while the command runs, as communicate does.
+    With a label, report elapsed time on stderr. Supplying input bytes selects byte output.
     """
     def collect(process):
-        stdout, errors = communicate(process, label, timeout=timeout, input=input)
+        stdout, errors = communicate(process, label, timeout=timeout)
         return subprocess.CompletedProcess(command, process.returncode, stdout, errors)
 
-    if input is not None:
-        kwargs["stdin"] = subprocess.PIPE
-    return guarded(command, collect, own_session=timeout is not None,
-                   stdout=subprocess.PIPE, stderr=stderr, text=not isinstance(input, bytes), **kwargs)
+    def capture(**options):
+        return guarded(command, collect, own_session=timeout is not None,
+                       stdout=subprocess.PIPE, stderr=stderr, text=input is None, **options)
+
+    if input is None:
+        return capture(**kwargs)
+    # A progress deadline can interrupt communicate before stdin drains. Some Python
+    # versions stop polling a partially written pipe on retry. Supply the complete
+    # byte stream up front so every retry only needs to drain output.
+    with tempfile.TemporaryFile() as stream:
+        stream.write(input)
+        stream.seek(0)
+        return capture(stdin=stream, **kwargs)
