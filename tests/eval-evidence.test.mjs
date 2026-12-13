@@ -224,6 +224,9 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     [`#[kani::unwind(3)] { let _z = 1; } ${call}`, "PASS"],
     [`#[kani::unwind(3)] for _ in 0..2 { let _z = 1; } ${call}`, "PASS"],
     [`#[cfg(kani)] if n > 0 {} else { return; } ${call}`, "FAIL"],
+    [`#[some_macro] { let _z = 1; } ${call}`, "FAIL"],
+    [`#[cfg_attr(kani, some_macro)] { let _z = 1; } ${call}`, "FAIL"],
+    [`{ #![some_macro] } ${call}`, "FAIL"],
     [`'outer: loop { ${call} break 'outer; }`, "PASS"],
     [`'o: for _ in 0..1 { ${call} }`, "PASS"],
     [`'b: { ${call} }`, "PASS"],
@@ -245,6 +248,7 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     ["let actual = record_offset(i, n, width); assert!(matches!(Some(4u32), Some(actual) if actual > 0));", "FAIL"],
     ["let actual = record_offset(i, n, width); assert!([|actual: Option<u32>| actual.is_some()][0](None));", "FAIL"],
     ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, &mut |actual| actual > 0));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!([Ok::<u32, u32>(1)].iter().all(|(Ok(actual) | Err(actual))| *actual > 0));", "FAIL"],
     ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, async move |actual| actual > 0));", "FAIL"],
   ]) {
     const text = valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement);

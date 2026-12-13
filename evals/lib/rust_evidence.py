@@ -51,8 +51,10 @@ LABELED = re.compile(r"(?:('\w+)\s*:\s*)?(.*)", re.DOTALL)
 ATTRIBUTE = re.compile(r"#\s*(!?)\s*\[")
 # Lint and tool attributes cannot remove or rewrite a statement; cfg, cfg_attr and attribute macros can.
 INERT = re.compile(r"\s*(?:(?:allow|warn|deny|forbid|expect)\s*\(.*\)|(?:rustfmt|clippy)\s*::.*)\s*", re.DOTALL)
+# cfg keeps a statement as written or removes it, and kani:: attributes guide the checker; any other attribute can be a macro.
+VERBATIM = re.compile(r"\s*(?:cfg\s*\(.*\)|kani\s*::.*)\s*", re.DOTALL)
 # A | after an operand, or after another |, is an operator; anywhere else, keywords included, it opens a closure's parameters.
-CLOSURE = re.compile(r"(?:(?<=[^\w)\]'\"\s|])|(?<=\bmut)|(?<=\bmove)|(?<=\basync)|(?<=\bstatic)|^)\s*(?:move\s*)?\|[^|]*\|")
+CLOSURE = re.compile(r"(?:(?<=[^\w)\]'\"\s|])|(?<=\bmut)|(?<=\bmove)|(?<=\basync)|(?<=\bstatic)|^)\s*(?:move\s*)?\|")
 MATCHES = re.compile(r"\bmatches\s*!\s*\(")
 BITWISE_OR = re.compile(r"\|")
 
@@ -70,12 +72,17 @@ def forget_let(text, inner, scope):
 
 
 def without_attributes(text):
-    """Split off a statement's leading attributes, keeping the kinds of those that can remove code: ! marks an inner one."""
+    """Split off a statement's leading attributes, keeping the kinds of those that can remove code.
+
+    ! marks an inner attribute, and macro one that can also rewrite the code.
+    """
     removing = set()
     while match := ATTRIBUTE.match(text):
         end = after_closing(text, match.end() - 1)
         if not INERT.fullmatch(text, match.end(), end - 1):
             removing.add(match[1])
+            if not VERBATIM.fullmatch(text, match.end(), end - 1):
+                removing.add("macro")
         text = text[end:].lstrip()
     return removing, text
 
@@ -84,6 +91,10 @@ def without_bindings(expression):
     """Drop closure arguments and matches! patterns: the names they bind can shadow others, and closure bodies may never run."""
     while match := CLOSURE.search(expression):
         end = match.end()
+        # An or-pattern among the parameters sits inside parentheses or brackets.
+        while end < len(expression) and expression[end] != "|":
+            end = after_closing(expression, end) if expression[end] in "([" else end + 1
+        end += 1
         while end < len(expression) and expression[end] not in ",)]}":
             end = after_closing(expression, end) if expression[end] in "([{" else end + 1
         expression = expression[:match.start()] + expression[end:]
@@ -247,6 +258,9 @@ def qualifies(body, boundary):
             removing, text = without_attributes(statement)
             if JUMP.match(text):
                 return text
+            if "macro" in removing and ("!" in removing or inner is not None):
+                # An attribute macro can rewrite a block into anything, a jump included.
+                return statement
             if "!" in removing:
                 # An inner attribute such as cfg can remove the rest of the block or keep it.
                 return statement if JUMP.search(block) else None
