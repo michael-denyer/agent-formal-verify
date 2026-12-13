@@ -18,6 +18,8 @@ MODEL = "tla/Mailbox.tla"
 MATRIX = "tla/Mailbox.matrix"
 RUST_SOURCE = "src/lib.rs"
 BASELINE_OPERATORS = {"SlotFull", "ProducerParked", "ConsumerParked"}
+# Every row of a completion report for these targets must give the target's own path as its spec and module_path.
+OWN_MODULE_TARGETS = {"Mailbox.tla"}
 SOURCE_LIMIT = 256 * 1024
 
 TLC_SUMMARY = re.compile(r"SUMMARY ([1-9][0-9]*) of \1 runs passed(?:, ([1-9][0-9]*) of \2 reach checks passed)?"
@@ -63,24 +65,131 @@ class Search:
         return self.module, self.operator, self.label, self.symmetry
 
 
+def one_summary(lines):
+    return sum(line.startswith("SUMMARY ") for line in lines) == 1
+
+
 @dataclass(frozen=True)
-class CheckerEvidence:
-    searches: tuple[Search, ...] = ()
-    harnesses: tuple[tuple[str, str, str], ...] = ()
-    witnesses: tuple[str, ...] = ()
-    # Only schema-1 identifies the cfg and checks attached to each task.
+class TlaEvidence:
+    """The runs and reaches TLC reported. Only schema-1 output has a plan, which identifies the cfg and checks of each task."""
+
+    searches: tuple[Search, ...]
     plan: Counter | None = None
 
+    @classmethod
+    def from_text(cls, lines):
+        if not one_summary(lines) or not (summary := TLC_SUMMARY.fullmatch(lines[-1])):
+            return None
+        searches = []
+        runs = total = 0
+        for line in lines:
+            if match := RUN_PASS.fullmatch(line):
+                count = int(match[3].replace(",", ""))
+                searches.append(Search(match[1], "", match[2], match[4] or "", count))
+                runs += 1
+                total += count
+            elif match := REACH_PASS.fullmatch(line):
+                if int(match[5]) != int(match[6]) + 1:
+                    return None
+                searches.append(Search(match[1], match[2], match[3], match[4] or "", int(match[6])))
+            elif line.startswith("PASS ") and not re.match(r"PASS \S+ actions: ", line):
+                return None
+        if (str(runs), str(len(searches) - runs)) != (summary[1], summary[2] or "0") or summary[3] not in (None, str(total)):
+            return None
+        return cls(tuple(searches))
+
+    @staticmethod
+    def valid(checks, target):
+        checker, reach = checks["checker"], checks["reach"]
+        if not valid_tla_checker(checker, target):
+            return False
+        if reach["status"] != "pass":
+            return True
+        required = reach.get("required")
+        witnesses = {row["operator"] for row in checker["reaches"] if row["spec"] == target}
+        return rows(required) and bool(required) and all(
+            row.get("status") == "witness" and nonempty(row.get("operator")) and row["operator"] in witnesses
+            for row in required)
+
+    @classmethod
+    def from_json(cls, checks):
+        """Read the runs and reaches, unless a mutation cause names one that the checker did not report."""
+        checker = checks["checker"]
+        if not valid_tla_causes(checks["mutations"]["results"], checker):
+            return None
+        searches, plan = [], Counter()
+        for group in ("runs", "reaches"):
+            for row in checker[group]:
+                reach = group == "reaches"
+                module = Path(row.get("module_path", row["spec"])).stem
+                operator = row["operator"] if reach else ""
+                count = witness_length(row) if reach else row["states"]
+                search = Search(module, operator, row["run"], row.get("symmetry", ""), count)
+                searches.append(search)
+                plan[search.key, row["constants"], () if reach else tuple(row["checks"])] += 1
+        return cls(tuple(searches), plan)
+
     def agrees_with(self, text):
-        return (Counter(self.searches) == Counter(text.searches)
-                and Counter(self.harnesses) == Counter(text.harnesses)
-                and (not text.witnesses or Counter(self.witnesses) == Counter(text.witnesses)))
+        return Counter(self.searches) == Counter(text.searches)
+
+
+@dataclass(frozen=True)
+class KaniEvidence:
+    harnesses: tuple[tuple[str, str, str], ...]  # name, unwind, checks
+
+    @classmethod
+    def from_text(cls, lines):
+        if not one_summary(lines):
+            return None
+        summary = KANI_SUMMARY.fullmatch(lines[-1])
+        harnesses = tuple(match.groups() for line in lines if (match := HARNESS_PASS.fullmatch(line)))
+        if not summary or str(len({row[0] for row in harnesses})) != summary[1] or str(len(harnesses)) != summary[1]:
+            return None
+        return cls(harnesses)
+
+    @staticmethod
+    def valid(checks, target):
+        return valid_kani_checker(checks["checker"])
+
+    @classmethod
+    def from_json(cls, checks):
+        return cls(tuple((row["name"], str(row["unwind"]), str(row["checks"])) for row in checks["checker"]["harnesses"]))
+
+    def agrees_with(self, text):
+        return Counter(self.harnesses) == Counter(text.harnesses)
+
+
+@dataclass(frozen=True)
+class LeanEvidence:
+    witnesses: tuple[str, ...]
+
+    @classmethod
+    def from_text(cls, lines):
+        witnesses = tuple(line for line in lines if line.startswith("WITNESS "))
+        if any(not line.startswith(("WITNESS checked ", "WITNESS no-hypotheses ")) for line in witnesses):
+            return None
+        return cls(witnesses)
+
+    @staticmethod
+    def valid(checks, target):
+        return valid_lean_checker(checks["checker"])
+
+    @classmethod
+    def from_json(cls, checks):
+        return cls(tuple(f"WITNESS {row['status']} {row['theorem']}" for row in checks["checker"]["witnesses"]))
+
+    def agrees_with(self, text):
+        return not text.witnesses or Counter(self.witnesses) == Counter(text.witnesses)
+
+
+# Each language reads its checker's text output and its schema-1 record into the same kind of evidence.
+EVIDENCE = {"tla": TlaEvidence, "kani": KaniEvidence, "lean": LeanEvidence}
 
 
 @dataclass(frozen=True)
 class CompletionReport:
     target: str
-    checker: CheckerEvidence
+    checker: TlaEvidence | KaniEvidence | LeanEvidence
     stages: dict[str, str]
     replays: frozenset[str]
 
@@ -115,58 +224,8 @@ def text_checker(lines, language):
     """Read direct checker output and the CHECKER section of a completion identically."""
     if not lines or any(line.startswith(("FAIL ", "UNAVAILABLE ")) for line in lines):
         return None
-    if language == "lean":
-        witnesses = tuple(line for line in lines if line.startswith("WITNESS "))
-        if any(not line.startswith(("WITNESS checked ", "WITNESS no-hypotheses ")) for line in witnesses):
-            return None
-        return CheckerEvidence(witnesses=witnesses)
-    if sum(line.startswith("SUMMARY ") for line in lines) != 1:
-        return None
-    if language == "kani":
-        summary = KANI_SUMMARY.fullmatch(lines[-1])
-        harnesses = tuple(match.groups() for line in lines if (match := HARNESS_PASS.fullmatch(line)))
-        if not summary or str(len({row[0] for row in harnesses})) != summary[1] or str(len(harnesses)) != summary[1]:
-            return None
-        return CheckerEvidence(harnesses=harnesses)
-    summary = TLC_SUMMARY.fullmatch(lines[-1])
-    if language != "tla" or not summary:
-        return None
-    searches = []
-    runs = total = 0
-    for line in lines:
-        if match := RUN_PASS.fullmatch(line):
-            count = int(match[3].replace(",", ""))
-            searches.append(Search(match[1], "", match[2], match[4] or "", count))
-            runs += 1
-            total += count
-        elif match := REACH_PASS.fullmatch(line):
-            if int(match[5]) != int(match[6]) + 1:
-                return None
-            searches.append(Search(match[1], match[2], match[3], match[4] or "", int(match[6])))
-        elif line.startswith("PASS ") and not re.match(r"PASS \S+ actions: ", line):
-            return None
-    if (str(runs), str(len(searches) - runs)) != (summary[1], summary[2] or "0") or summary[3] not in (None, str(total)):
-        return None
-    return CheckerEvidence(searches=tuple(searches))
-
-
-def structured_checker(checker, language):
-    if language == "kani":
-        return CheckerEvidence(harnesses=tuple((row["name"], str(row["unwind"]), str(row["checks"]))
-                                               for row in checker["harnesses"]))
-    if language == "lean":
-        return CheckerEvidence(witnesses=tuple(f"WITNESS {row['status']} {row['theorem']}" for row in checker["witnesses"]))
-    searches, plan = [], Counter()
-    for group in ("runs", "reaches"):
-        for row in checker[group]:
-            reach = group == "reaches"
-            module = Path(row.get("module_path", row["spec"])).stem
-            operator = row["operator"] if reach else ""
-            count = witness_length(row) if reach else row["states"]
-            search = Search(module, operator, row["run"], row.get("symmetry", ""), count)
-            searches.append(search)
-            plan[search.key, row["constants"], () if reach else tuple(row["checks"])] += 1
-    return CheckerEvidence(searches=tuple(searches), plan=plan)
+    evidence = EVIDENCE.get(language)
+    return evidence.from_text(lines) if evidence else None
 
 
 def mailbox_reached(tasks, checker):
@@ -301,7 +360,7 @@ def valid_tla_checker(checker, target):
     return (checker.get("matrix") == str(Path(target).with_suffix(".matrix"))
             and checker.get("matrix_errors") == [] and rows(runs) and bool(runs) and rows(reaches) and rows(actions)
             and all(absolute_path(row.get("module_path", row.get("spec"))) for row in [*runs, *reaches])
-            and (Path(target).name != "Mailbox.tla" or all(
+            and (Path(target).name not in OWN_MODULE_TARGETS or all(
                 row.get("spec", target) == target and row.get("module_path", target) == target for row in [*runs, *reaches, *actions]))
             and all(absolute_path(row.get("spec")) and isinstance(row.get("run"), str) and isinstance(row.get("constants"), str)
                     and isinstance(row.get("symmetry", ""), str) for row in [*runs, *reaches])
@@ -427,29 +486,12 @@ def structured_completion_report(output, *, language):
         expected = outcome if stages[name] == "pass" else None
         if checks[name].get("outcome") != expected:
             return None
-    checker = checks["checker"]
-    if language == "tla":
-        if not valid_tla_checker(checker, target):
-            return None
-        reach = checks["reach"]
-        if reach["status"] == "pass":
-            required = reach.get("required")
-            witnesses = {row["operator"] for row in checker["reaches"] if row["spec"] == target}
-            if not rows(required) or not required or not all(
-                    row.get("status") == "witness" and nonempty(row.get("operator")) and row["operator"] in witnesses
-                    for row in required):
-                return None
-    elif language == "kani":
-        if not valid_kani_checker(checker):
-            return None
-    elif not valid_lean_checker(checker):
+    evidence = EVIDENCE[language]
+    if not evidence.valid(checks, target):
         return None
     replays = structured_replays(checks, language)
-    if replays is None:
+    if replays is None or (observations := evidence.from_json(checks)) is None:
         return None
-    if language == "tla" and not valid_tla_causes(checks["mutations"]["results"], checker):
-        return None
-    observations = structured_checker(checker, language)
     diagnostics = lines[:index] + lines[index + 1:]
     if any(line.strip() for line in diagnostics):
         labels = [row["label"] for row in checks["mutations"]["results"]]
