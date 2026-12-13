@@ -82,7 +82,7 @@ from kani_reader import function_sources, item_path
 from tla_source import detector_sources, imported_detector
 from tlc_engines import engine
 from tlc_matrix import MatrixError, MatrixPlan
-from tlc_results import Outcome, render
+from tlc_results import Outcome
 from tlc_tasks import run_task
 
 LEAN_NOTE = "NOTE Lean detections mean existing proofs fail, not that theorem statements are false or hypotheses satisfiable."
@@ -265,7 +265,7 @@ def check_originals(plan, checker, selections, work):
             continue
         original = run_task(checker, task, work)
         if not original.outcome.passed:
-            raise ValueError(f"unmutated model did not pass {detector}: " + "\n".join(render(original)))
+            raise ValueError(f"unmutated model did not pass {detector}: " + "\n".join(original.render()))
         passed.add(task)
 
 
@@ -284,7 +284,7 @@ def check_mutation(plan, checker, detector, only, source, work):
         elif result.outcome is Outcome.FAIL and result.violation and detects(result.violation, detector, temporal):
             detections.append((result, result.detail.removeprefix("Error: ").rstrip(".")))
         elif not result.outcome.passed:
-            errors.extend(render(result))
+            errors.extend(result.render())
     if errors:
         raise ValueError("\n".join(errors))
     if detections:

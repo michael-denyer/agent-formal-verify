@@ -80,8 +80,8 @@ import runner
 import storage
 from tlc_actions import action_verdicts
 from tlc_engines import engine
-from tlc_matrix import Malformed, MatrixError, MatrixPlan, Task, Unresolved
-from tlc_results import Outcome, ProblemResult, render
+from tlc_matrix import Malformed, MatrixError, MatrixPlan, Unresolved
+from tlc_results import MalformedResult, Outcome, UnresolvedResult
 from tlc_tasks import run_task
 
 
@@ -106,10 +106,13 @@ class Runner:
         self.emit(result)
 
     def check(self, task):
-        if not isinstance(task, Task):
-            self.reach_total += isinstance(task, Unresolved)
-            self.malformed |= isinstance(task, Malformed)
-            self.report(ProblemResult(task))
+        if isinstance(task, Malformed):
+            self.malformed = True
+            self.report(MalformedResult(task))
+            return
+        if isinstance(task, Unresolved):
+            self.reach_total += 1
+            self.report(UnresolvedResult(task))
             return
         module = task.module
         if self.only not in task.run.label:
@@ -228,7 +231,7 @@ def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None)
     def emit(result):
         if observed is not None:
             observed(result)
-        print("\n".join(render(result, timed=True)), flush=True)
+        print("\n".join(result.render(timed=True)), flush=True)
 
     with tempfile.TemporaryDirectory(dir=storage.ensure_temp_root()) as work:
         print(f"ENGINE {checker.label}", flush=True)

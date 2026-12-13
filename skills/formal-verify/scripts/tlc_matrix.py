@@ -292,6 +292,11 @@ def _directives(lines):
             yield Malformed(f"unknown directive: {line}")
 
 
+def module_identity(module):
+    """Return how evidence records name a module: its resolved spec path and the path as the matrix gives it."""
+    return {"spec": str(module.resolve()), "module_path": str(module)}
+
+
 @dataclass(frozen=True)
 class Task:
     spec: str
@@ -312,8 +317,7 @@ class Task:
 
     @property
     def identity(self):
-        identity = {"spec": str(self.module.resolve()), "module_path": str(self.module),
-                    "run": self.run.label, "constants": self.run.constants}
+        identity = {**module_identity(self.module), "run": self.run.label, "constants": self.run.constants}
         if self.symmetry:
             identity["symmetry"] = self.symmetry
         return identity
