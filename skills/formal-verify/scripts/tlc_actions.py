@@ -3,12 +3,9 @@
 """Decide action coverage across a module’s passing runs."""
 from __future__ import annotations
 
-import shutil
-import tempfile
 from dataclasses import replace
-from pathlib import Path
 
-from tlc_engines import completed_search, config, copy_modules
+from tlc_engines import completed_search, config, run_directory
 from tlc_results import ActionResult, Outcome
 
 
@@ -42,12 +39,8 @@ def _alike(steps):
 def _without_checks(explore, task, work):
     """Call explore on a copy of a run's modules with the run's cfg but none of its checks, none of which restricts the states."""
     name = task.module.name.removesuffix(".tla")
-    directory = Path(tempfile.mkdtemp(prefix="actions.", dir=work))
-    try:
-        copy_modules(task.module, directory)
+    with run_directory(task.module, work, "actions.") as directory:
         return explore(directory, name, config(replace(task, check_deadlock=False)), f"{name} actions {task.run.label}")
-    finally:
-        shutil.rmtree(directory, ignore_errors=True)
 
 
 def action_verdicts(checker, runs, exempt, work):
@@ -73,10 +66,9 @@ def action_verdicts(checker, runs, exempt, work):
         if seen.timed_out:
             return False, f"{checker.name} timed out after {checker.limit}"
         if seen.status == 0 and (search := completed_search(seen.log)) is not None:
-            states, problem = search
-            reason = f"{checker.name} did not complete the search: {problem}" if problem else ""
-            # A final count, including "0" distinct states, confirms an engine summary is present.
-            return bool(states), reason
+            reason = f"{checker.name} did not complete the search: {search.problem}" if search.problem else ""
+            # A final count, including 0 distinct states, confirms an engine summary is present.
+            return search.states is not None, reason
         return False, next((line for line in seen.log.split("\n") if line.startswith("Error:")),
                            f"{checker.name} exited {seen.status}")
 

@@ -113,7 +113,7 @@ def tla_module_surface(directory, spec, operators):
         if path in visiting:
             raise ValueError(f"cyclic TLA+ import at {path}")
         visiting.add(path)
-        module = read_module(tlc_matrix.read_raw(directory / path))
+        module = read_module(runner.read_raw(directory / path))
         texts[path] = module.code
         code = STRING.sub('""', module.code)
         whole_modules |= module.conservative

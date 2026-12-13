@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""What the checker runners share: the unavailable-tool error, time limits, atomic writes and the entry point."""
+"""What the checker runners share: the unavailable-tool error, time limits, raw reads, atomic writes and the entry point."""
 import os
 import re
 import sys
@@ -27,6 +27,12 @@ def parse_limit(setting, raw, kind, default):
         raise Unavailable(f"UNAVAILABLE {setting}={raw!r} is not a {kind}; set a whole number from 1 to 4294967295 "
                           f"with an optional unit s, m or h, such as 90s or 20m, or unset it for {default}")
     return limit[1] + (limit[2] or "s"), int(limit[1]) * SECONDS[limit[2]]
+
+
+def read_raw(path):
+    """Return a file's text as bash reads it: line ends untouched, a byte that is not UTF-8 replaced."""
+    with open(path, encoding="utf-8", errors="replace", newline="") as stream:
+        return stream.read()
 
 
 @contextmanager

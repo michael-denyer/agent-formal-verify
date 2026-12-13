@@ -71,170 +71,18 @@ if __name__ == "__main__":
         signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 import os
-import re
-import shutil
 import sys
 import tempfile
-import time
-import uuid
-from dataclasses import replace
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 import runner
 import storage
-import tlc_trace
 from tlc_actions import action_verdicts
-from tlc_engines import completed_search, config, copy_modules, engine
+from tlc_engines import engine
 from tlc_matrix import Malformed, MatrixError, MatrixPlan, Task, Unresolved
-from tlc_results import Outcome, ProblemResult, RunResult, render, violation
-
-
-def check_originals(plan, checker, selections, work):
-    """Run every task that the (detector, only) selections name on the unmutated spec, each once.
-
-    Raise ValueError when a task does not pass, and before running any task when a selection has none to run.
-    """
-    chosen = [(detector, task) for detector, only in selections for task in plan.selected(detector, only)]
-    passed = set()
-    for detector, task in chosen:
-        if task in passed:
-            continue
-        original = run_task(checker, task, work)
-        if not original.outcome.passed:
-            raise ValueError(f"unmutated model did not pass {detector}: " + "\n".join(render(original)))
-        passed.add(task)
-
-
-def check_mutation(plan, checker, detector, only, source, work):
-    """Return the runs that confirm a detection and the verdict line, or raise on inconclusive evidence.
-
-    A detection names the first run that fails; a miss names each run that passed under symmetry, or nothing.
-    The caller has passed the same detector and only to check_originals.
-    """
-    results = [run_task(checker, task, work, source) for task in plan.selected(detector, only)]
-    detections, errors = [], []
-    for result in results:
-        temporal = any(check.kind.startswith("PROPERT") for check in result.task.checks)
-        if result.outcome is Outcome.UNREACHED:
-            detections.append((result, "the model never reaches this state"))
-        elif result.outcome is Outcome.FAIL and result.violation and detects(result.violation, detector, temporal):
-            detections.append((result, result.detail.removeprefix("Error: ").rstrip(".")))
-        elif not result.outcome.passed:
-            errors.extend(render(result))
-    if errors:
-        raise ValueError("\n".join(errors))
-    if detections:
-        result, reason = detections[0]
-        detail = f"{detector} fails in run '{result.task.run.label}'{result.task.under_symmetry} ({reason})"
-        return tuple(result for result, _ in detections), detail
-    return (), "; ".join(f"run '{result.task.run.label}' passes{result.task.under_symmetry}" for result in results if result.task.symmetry)
-
-
-def detects(found, detector, temporal):
-    """Return whether TLC's violation shows the detector failing, in the forms TLC reports for each kind."""
-    if found.kind == "Temporal":
-        return True
-    if found.kind == "Invariant":
-        # TLC checks a property such as []P as the invariant P and names P. The config holds only the detector.
-        return found.name == detector or temporal
-    if found.kind == "Property":
-        return found.name == detector and found.initial
-    return found.name == detector and not found.initial
-
-
-def reduced_trace(log):
-    """Return the error trace reduced to what each step changed, or the end of the log when it holds no trace."""
-    lines = tlc_trace.reduce(re.split(r"\r\n|\r|\n", log))
-    return lines if lines is not None else [line for line in log.split("\n") if line.strip()][-40:]
-
-
-def run_task(checker, task, work, source=None, traces=False):
-    """Execute a resolved matrix task, optionally replacing its spec in the private run directory.
-
-    With traces, a FAIL or WITNESS result holds the parsed trace for the HTML report.
-    """
-    module, run = task.module, task.run
-    operator = task.reach.operator if task.reach else ""
-    name = task.name
-    if not module.is_file():
-        return RunResult(task, Outcome.MISSING, detail=task.spec)
-    directory = Path(tempfile.mkdtemp(prefix="run.", dir=work))
-    try:
-        copy_modules(module, directory, source)
-        cfg = config(task)
-        engine_name = getattr(checker, "name", "TLC")
-        if not operator:
-            start = time.monotonic()
-            status, log, timed_out = checker.run(
-                directory, name, cfg + "\n".join(check.line for check in task.checks) + "\n",
-                reach=False, progress_label=f"{name} {run.label}",
-            )
-            elapsed = time.monotonic() - start
-            shutil.rmtree(directory / "states", ignore_errors=True)
-            result = ordinary(task, status, log, checker.limit if timed_out else None, traces, engine_name=engine_name)
-            return replace(result, duration_s=elapsed)
-        wrapper = f"Reach{uuid.uuid4().hex}"
-        invariant = f"{wrapper}Negated"
-        (directory / f"{wrapper}.tla").write_text(f"---- MODULE {wrapper} ----\nEXTENDS {name}\n{invariant} == ~{operator}\n====\n", encoding="utf-8")
-        # Exhaustive UNREACHED checks in reach: mutations do not depend on shortest-trace determinism.
-        reach_workers = checker.workers if source is not None else "1"
-        start = time.monotonic()
-        status, log, timed_out = checker.run(
-            directory, wrapper, cfg + f"INVARIANT {invariant}\n",
-            reach=True, workers=reach_workers, progress_label=f"{name} reach {operator} {run.label}",
-        )
-        elapsed = time.monotonic() - start
-        result = witness(task, invariant, status, log, checker.limit if timed_out else None, traces, engine_name=engine_name)
-        return replace(result, duration_s=elapsed)
-    finally:
-        shutil.rmtree(directory, ignore_errors=True)
-
-
-def ordinary(task, status, log, timeout_limit=None, traces=False, *, engine_name="TLC"):
-    if timeout_limit:
-        tail = tuple(line for line in log.split("\n") if line.strip())[-10:]
-        return RunResult(task, Outcome.FAIL, search_finished=False,
-                      detail=f"{engine_name} timed out after {timeout_limit}; set TLC_TIMEOUT to change the limit", lines=tail)
-    if status == 0 and (search := completed_search(log)) is not None:
-        states, problem = search
-        if problem:
-            return RunResult(task, Outcome.INCOMPLETE, search_finished=False,
-                          detail=f"{engine_name} did not complete the search: {problem}")
-        count = int(states.replace(",", ""))
-        if count == 0:
-            return RunResult(task, Outcome.INCOMPLETE, detail=f"{engine_name} found no initial states", states=count,
-                          search_finished=True)
-        return RunResult(task, Outcome.PASS, detail=f"{states} distinct states found", states=count, search_finished=True)
-    errors = [line for line in log.split("\n") if line.startswith("Error:")]
-    first = errors[0] if errors else ""
-    return RunResult(task, Outcome.FAIL, detail=first, lines=(*errors[1:5], *reduced_trace(log)), search_finished=False,
-                  violation=violation(first), trace=tlc_trace.parse(re.split(r"\r\n|\r|\n", log)) if traces else None)
-
-
-def witness(task, invariant, status, log, timeout_limit=None, traces=False, *, engine_name="TLC"):
-    incomplete = f"{engine_name} did not complete the reach check"
-    if timeout_limit:
-        tail = tuple(line for line in log.split("\n") if line.strip())[-10:]
-        return RunResult(task, Outcome.INCOMPLETE, detail=incomplete, search_finished=False,
-                      lines=(f"{engine_name} timed out after {timeout_limit}; set TLC_TIMEOUT to change the limit", *tail))
-    lines = re.split(r"\r\n|\r|\n", log)
-    if status == 12:
-        transitions, trace = tlc_trace.reach_witness(lines, invariant, keep=traces)
-        if transitions is not None:
-            return RunResult(task, Outcome.WITNESS, f"{transitions + 1} states ({transitions} transitions)",
-                          transitions=transitions, search_finished=False, trace=trace)
-    if status == 0 and (search := completed_search(log)) is not None:
-        states, problem = search
-        if problem:
-            return RunResult(task, Outcome.INCOMPLETE, detail=f"{incomplete}: {problem}", search_finished=False)
-        count = int(states.replace(",", ""))
-        if count == 0:
-            return RunResult(task, Outcome.INCOMPLETE,
-                          detail=f"{engine_name} found no initial states", states=count, search_finished=True)
-        return RunResult(task, Outcome.UNREACHED, states=count, search_finished=True)
-    return RunResult(task, Outcome.INCOMPLETE, detail=incomplete, search_finished=False,
-                  lines=tuple(log.removesuffix("\n").split("\n")) if log else ())
+from tlc_results import Outcome, ProblemResult, render
+from tlc_tasks import run_task
 
 
 class Runner:

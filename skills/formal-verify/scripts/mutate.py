@@ -78,12 +78,12 @@ import kani
 import lean_mutations
 import runner
 import storage
-import tlc
 from kani_reader import function_sources, item_path
 from tla_source import detector_sources, imported_detector
 from tlc_engines import engine
 from tlc_matrix import MatrixError, MatrixPlan
-from tlc_results import Outcome
+from tlc_results import Outcome, render
+from tlc_tasks import run_task
 
 LEAN_NOTE = "NOTE Lean detections mean existing proofs fail, not that theorem statements are false or hypotheses satisfiable."
 
@@ -253,9 +253,62 @@ def make_mutation(label, directives, model, text, language):
     return Mutation(label, detects, only, old, new, text, starts[0])
 
 
+def check_originals(plan, checker, selections, work):
+    """Run every task that the (detector, only) selections name on the unmutated spec, each once.
+
+    Raise ValueError when a task does not pass, and before running any task when a selection has none to run.
+    """
+    chosen = [(detector, task) for detector, only in selections for task in plan.selected(detector, only)]
+    passed = set()
+    for detector, task in chosen:
+        if task in passed:
+            continue
+        original = run_task(checker, task, work)
+        if not original.outcome.passed:
+            raise ValueError(f"unmutated model did not pass {detector}: " + "\n".join(render(original)))
+        passed.add(task)
+
+
+def check_mutation(plan, checker, detector, only, source, work):
+    """Return the runs that confirm a detection and the verdict line, or raise on inconclusive evidence.
+
+    A detection names the first run that fails; a miss names each run that passed under symmetry, or nothing.
+    The caller has passed the same detector and only to check_originals.
+    """
+    results = [run_task(checker, task, work, source) for task in plan.selected(detector, only)]
+    detections, errors = [], []
+    for result in results:
+        temporal = any(check.kind.startswith("PROPERT") for check in result.task.checks)
+        if result.outcome is Outcome.UNREACHED:
+            detections.append((result, "the model never reaches this state"))
+        elif result.outcome is Outcome.FAIL and result.violation and detects(result.violation, detector, temporal):
+            detections.append((result, result.detail.removeprefix("Error: ").rstrip(".")))
+        elif not result.outcome.passed:
+            errors.extend(render(result))
+    if errors:
+        raise ValueError("\n".join(errors))
+    if detections:
+        result, reason = detections[0]
+        detail = f"{detector} fails in run '{result.task.run.label}'{result.task.under_symmetry} ({reason})"
+        return tuple(result for result, _ in detections), detail
+    return (), "; ".join(f"run '{result.task.run.label}' passes{result.task.under_symmetry}" for result in results if result.task.symmetry)
+
+
+def detects(found, detector, temporal):
+    """Return whether TLC's violation shows the detector failing, in the forms TLC reports for each kind."""
+    if found.kind == "Temporal":
+        return True
+    if found.kind == "Invariant":
+        # TLC checks a property such as []P as the invariant P and names P. The config holds only the detector.
+        return found.name == detector or temporal
+    if found.kind == "Property":
+        return found.name == detector and found.initial
+    return found.name == detector and not found.initial
+
+
 def check_tla(plan, checker, mutation, work):
     try:
-        detections, detail = tlc.check_mutation(plan, checker, mutation.detects, mutation.only, mutation.apply(), work)
+        detections, detail = check_mutation(plan, checker, mutation.detects, mutation.only, mutation.apply(), work)
     except ValueError as error:
         return Result(Verdict.ERROR, str(error))
     causes = []
@@ -355,7 +408,7 @@ def tla_runner(spec, mutations, run, *, matrix_plan=None):
     with tempfile.TemporaryDirectory(prefix="formal-tlc-originals-", dir=storage.ensure_temp_root()) as temporary:
         print(f"ENGINE {checker.label}", flush=True)
         try:
-            tlc.check_originals(plan, checker, [(mutation.detects, mutation.only) for mutation in mutations], Path(temporary))
+            check_originals(plan, checker, [(mutation.detects, mutation.only) for mutation in mutations], Path(temporary))
         except ValueError as error:
             stop(str(error))
     return Prepared(plan.properties, partial(check_tla, plan, checker), checker.summary_suffix)

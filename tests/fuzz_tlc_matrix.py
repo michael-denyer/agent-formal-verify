@@ -128,7 +128,7 @@ def _ensure_work():
 
 
 class _CapturingChecker:
-    """Fake engine passed to production tlc.run_task() to capture the exact cfg text and reach wrapper it builds."""
+    """Fake engine passed to production tlc_tasks.run_task() to capture the exact cfg text and reach wrapper it builds."""
 
     name = "TLC"
     limit = "60m"
@@ -232,7 +232,7 @@ def _verify_ident(name, cfg_keywords, reserved_words):
 
 
 def _parse_and_verify_cfg(matrix, module, cfg, reach, wrapper_text):
-    """Parse and independently validate the exact cfg text (and reach wrapper module) produced by tlc.run_task()."""
+    """Parse and independently validate the exact cfg text (and reach wrapper module) produced by tlc_tasks.run_task()."""
     raw_lines = cfg.split("\n")
     assert raw_lines[-1] == "", raw_lines
     lines = [line for line in raw_lines[:-1] if line != ""]
@@ -292,8 +292,8 @@ def _parse_and_verify_cfg(matrix, module, cfg, reach, wrapper_text):
     return {"bindings": tuple(bindings), "symmetry": symmetry, "checks": tuple(checks), "reach": reach_operator}
 
 
-def _run_production_matrix(tlc, payload):
-    """Run production tlc_matrix.MatrixPlan + tlc.run_task on raw bytes or str payload and validate every captured cfg."""
+def _run_production_matrix(tasks, payload):
+    """Run production tlc_matrix.MatrixPlan + tlc_tasks.run_task on raw bytes or str payload and validate every captured cfg."""
     import tlc_matrix
 
     _, matrix_file, run_work = _ensure_work()
@@ -315,7 +315,7 @@ def _run_production_matrix(tlc, payload):
     for item in plan:
         if isinstance(item, tlc_matrix.Task):
             before = len(checker.captured)
-            tlc.run_task(checker, item, run_work)
+            tasks.run_task(checker, item, run_work)
             for module, cfg, reach, wrapper_text in checker.captured[before:]:
                 summary = _parse_and_verify_cfg(tlc_matrix, module, cfg, reach, wrapper_text)
                 parsed_cfgs.append(summary)
@@ -465,20 +465,20 @@ def _build_arbitrary_matrix(data):
     return "\n".join(lines) + "\n"
 
 
-def check_matrix(data, *, tlc=None):
-    if tlc is None:
-        import tlc
+def check_matrix(data, *, tasks=None):
+    if tasks is None:
+        import tlc_tasks as tasks
 
-    s1 = _run_production_matrix(tlc, data)
-    s1b = _run_production_matrix(tlc, b"spec Model.tla\n" + data)
+    s1 = _run_production_matrix(tasks, data)
+    s1b = _run_production_matrix(tasks, b"spec Model.tla\n" + data)
     skeleton_text, expected = _build_skeleton_matrix(data)
-    s2 = _run_production_matrix(tlc, skeleton_text)
+    s2 = _run_production_matrix(tasks, skeleton_text)
     if expected is None:
         assert s2["rejected"] >= 1 and s2["captured"] == [], (skeleton_text, s2)
     else:
         assert s2["rejected"] == 0, (skeleton_text, s2)
         assert s2["captured"] == expected, (skeleton_text, s2["captured"], expected)
-    s3 = _run_production_matrix(tlc, _build_arbitrary_matrix(data))
+    s3 = _run_production_matrix(tasks, _build_arbitrary_matrix(data))
     return {
         "nonempty_runs": s1["nonempty_runs"] + s1b["nonempty_runs"] + s2["nonempty_runs"] + s3["nonempty_runs"],
         "rejected": s1["rejected"] + s1b["rejected"] + s2["rejected"] + s3["rejected"],
@@ -487,7 +487,7 @@ def check_matrix(data, *, tlc=None):
     }
 
 
-def _check_expected_seeds(tlc):
+def _check_expected_seeds(tasks):
     # Positive seeds assert exact input-derived bindings, checks, reach wrappers, and symmetry (including post-run symmetry
     # and symmetry refusal alongside PROPERTY).
     positive = [
@@ -519,7 +519,7 @@ def _check_expected_seeds(tlc):
         ),
     ]
     for text, expected_cfgs in positive:
-        result = _run_production_matrix(tlc, text)
+        result = _run_production_matrix(tasks, text)
         assert result["rejected"] == 0, (text, result)
         assert result["captured"] == expected_cfgs, (text, result["captured"], expected_cfgs)
 
@@ -548,21 +548,21 @@ def _check_expected_seeds(tlc):
         "spec Model.tla\nreach CONSTANTS | bad\nrun bad | N=1\n",
     ]
     for text in negative:
-        result = _run_production_matrix(tlc, text)
+        result = _run_production_matrix(tasks, text)
         assert result["rejected"] >= 1, (text, result)
         assert result["captured"] == [], (text, result)
 
 
 def run_smoke(iterations=250):
-    import tlc
+    import tlc_tasks as tasks
 
-    _check_expected_seeds(tlc)
+    _check_expected_seeds(tasks)
     rng = random.Random(2026)
     totals = {"nonempty_runs": 0, "rejected": 0, "checks": 0, "reaches": 0}
     for _ in range(iterations):
         length = rng.randint(1, 64)
         sample = bytes(rng.getrandbits(8) for _ in range(length))
-        stats = check_matrix(sample, tlc=tlc)
+        stats = check_matrix(sample, tasks=tasks)
         for name in totals:
             totals[name] += stats[name]
     assert totals["nonempty_runs"] >= 40, f"too few nonempty accepted bindings fuzzed: {totals}"
@@ -578,12 +578,12 @@ if __name__ == "__main__":
         import atheris
 
         with atheris.instrument_imports():
-            import tlc as _tlc
+            import tlc_tasks as _tasks
 
-        _check_expected_seeds(_tlc)
+        _check_expected_seeds(_tasks)
 
         def _fuzz(data):
-            check_matrix(data, tlc=_tlc)
+            check_matrix(data, tasks=_tasks)
 
         atheris.Setup(sys.argv, _fuzz)
         atheris.Fuzz()

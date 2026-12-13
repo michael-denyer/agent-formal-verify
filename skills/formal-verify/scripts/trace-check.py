@@ -22,10 +22,10 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 import runner
 import storage
-import tlc
 import tlc_matrix
 from tlc_engines import engine
 from tlc_results import Outcome
+from tlc_tasks import run_task
 
 PREFIX_CHECK_LIMIT = 8
 INCONCLUSIVE = 4
@@ -124,7 +124,7 @@ def main():
             def check(length):
                 run = tlc_matrix.Run(f"operations={length}", (*bindings, ("TraceLength", str(length))))
                 task = tlc_matrix.Task(adapter.name, snapshot / adapter.name, run, reach=tlc_matrix.Reach("TraceConsumed", ""))
-                result = tlc.run_task(checker, task, work)
+                result = run_task(checker, task, work)
                 if result.outcome is Outcome.WITNESS:
                     transitions = result.transitions
                     if transitions is None:
