@@ -85,12 +85,12 @@ class _State:
     values: dict[str, str]
 
 
-def _events(lines):
-    """Yield the first behavior, keeping just the pending state and the raw lasso."""
+def _first_behavior(lines):
+    """Return the states of the first behavior and the line that closes its lasso, or None when it has none."""
     # TLC reruns the spec's Print and PrintT calls while it rebuilds a trace and writes their output before the
     # first state or after the blank line that ends a state, so text there is skipped as long as the next header
     # continues the numbering.
-    current = var = None
+    found, current, var = [], None, None
     after_blank = printed = False
     for line in lines:
         header = STATE.match(line)
@@ -98,7 +98,7 @@ def _events(lines):
             if printed and int(header[1]) != (current.number if current else 0) + 1:
                 break
             if current:
-                yield current
+                found.append(current)
             current = _State(int(header[1]), LOCATION.sub("", header[2]), {})
             var = None
             after_blank = printed = False
@@ -112,31 +112,23 @@ def _events(lines):
         elif (not current or after_blank) and not line.startswith("Error:") and not LASSO.match(line):
             printed = True
         else:
-            if current:
-                yield current
-                if LASSO.match(line):
-                    yield line
-            return
-    if current:
-        yield current
+            if not current:
+                return found, None
+            return [*found, current], line if LASSO.match(line) else None
+    return [*found, current] if current else found, None
 
 
-def _behavior(lines, *, keep, witness=False):
-    steps, prev, count, lasso = [], None, 0, None
-    for event in _events(lines):
-        if isinstance(event, str):
-            if witness:
-                return None, None
-            match = LASSO.match(event)
-            lasso = Lasso(int(match[1]), LOCATION.sub("", match[2] or ""))
-            break
-        count += 1
-        if witness and (event.number != count or not event.values):
-            return None, None
-        if keep:
-            steps.append(_build_step(event.number, event.action, event.values, prev))
-            prev = event.values or prev
-    return count, Trace(tuple(steps), lasso) if steps else None
+def _trace(found, back):
+    """Return the trace of a behavior's states and the line that closes its lasso, or None without states."""
+    steps, prev = [], None
+    for state in found:
+        steps.append(_build_step(state.number, state.action, state.values, prev))
+        prev = state.values or prev
+    lasso = None
+    if back is not None:
+        match = LASSO.match(back)
+        lasso = Lasso(int(match[1]), LOCATION.sub("", match[2] or ""))
+    return Trace(tuple(steps), lasso) if steps else None
 
 
 def parse(lines) -> Trace | None:
@@ -144,7 +136,7 @@ def parse(lines) -> Trace | None:
     stripped = (line.rstrip("\r\n") for line in lines)
     for line in stripped:
         if any(marker in line for marker in START):
-            return _behavior(stripped, keep=True)[1]
+            return _trace(*_first_behavior(stripped))
         if INITIAL_MARKER in line:
             return _parse_initial(stripped)
     return None
@@ -161,9 +153,11 @@ def reach_witness(lines, invariant, *, keep):
             # The spec's printed output can come between the violation and the trace marker.
             marker = next((row for row in lines if row.startswith("Error:")), "")
             if START[0] in marker:
-                count, trace = _behavior(lines, keep=keep, witness=True)
-                if count and count >= 2:
-                    return count - 1, trace
+                found, back = _first_behavior(lines)
+                # A witness is a path from an initial state: numbered from 1, every state printed, and no lasso.
+                if (back is None and len(found) >= 2
+                        and all(state.number == number and state.values for number, state in enumerate(found, 1))):
+                    return len(found) - 1, _trace(found, None) if keep else None
             break
         if line.startswith("Error:") or any(marker in line for marker in START):
             break
@@ -177,11 +171,11 @@ def states(lines):
         if INITIAL_MARKER in line:
             return
         if any(marker in line for marker in START):
-            for event in _events(stripped):
-                if isinstance(event, str):
-                    yield event, {}
-                else:
-                    yield f"state {event.number}: {event.action}", event.values
+            found, back = _first_behavior(stripped)
+            for state in found:
+                yield f"state {state.number}: {state.action}", state.values
+            if back is not None:
+                yield back, {}
             return
 
 
