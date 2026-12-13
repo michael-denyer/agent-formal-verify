@@ -81,6 +81,9 @@ import storage
 import tlc
 from kani_reader import function_sources, item_path
 from tla_source import detector_sources, imported_detector
+from tlc_engines import engine
+from tlc_matrix import MatrixError, MatrixPlan
+from tlc_results import Outcome
 
 LEAN_NOTE = "NOTE Lean detections mean existing proofs fail, not that theorem statements are false or hypotheses satisfiable."
 
@@ -123,6 +126,54 @@ class Result:
     detail: str = ""
     covers: frozenset = frozenset()
     causes: tuple = ()
+
+
+@dataclass(frozen=True)
+class Observation:
+    """Keep replay and reporting facts without retaining the mutant source or tool log."""
+
+    label: str
+    detector: str
+    verdict: Verdict
+    detail: str
+    covers: frozenset
+    causes: tuple
+
+    def report(self):
+        record = {"label": self.label, "outcome": self.verdict.value.lower()}
+        if self.detector:
+            record["detector"] = self.detector
+        if self.detail:
+            record["detail"] = self.detail
+        if self.verdict is Verdict.DETECTED:
+            if self.covers:
+                record["covers"] = sorted(self.covers)
+            record["causes"] = self.causes
+        return record
+
+
+class Suite:
+    """One invocation, including partial results when a tool stops early."""
+
+    def __init__(self):
+        self.results = []
+        self.uncovered = None
+
+    @property
+    def finished(self):
+        return self.uncovered is not None
+
+    def observe(self, mutation, result):
+        self.results.append(Observation(mutation.label, mutation.detects, result.verdict,
+                                        result.detail.strip().partition("\n")[0], result.covers, result.causes))
+
+    def report(self):
+        report = {"results": [result.report() for result in self.results]}
+        if self.finished:
+            report["uncovered"] = self.uncovered
+            if self.uncovered or any(result.verdict is not Verdict.DETECTED for result in self.results):
+                report["reason"] = "mutation detection or property coverage is incomplete"
+        return report
 
 
 @dataclass(frozen=True)
@@ -204,20 +255,17 @@ def make_mutation(label, directives, model, text, language):
 
 def check_tla(plan, checker, mutation, work):
     try:
-        detections, detail = plan.check(checker, mutation.detects, mutation.only, mutation.apply(), work)
+        detections, detail = tlc.check_mutation(plan, checker, mutation.detects, mutation.only, mutation.apply(), work)
     except ValueError as error:
         return Result(Verdict.ERROR, str(error))
     causes = []
     for result in detections:
-        kind = "reach_lost" if result.outcome is tlc.Outcome.UNREACHED else "property_counterexample"
-        cause = {"kind": kind, "check": mutation.detects, "run": result.label, "constants": result.constants,
-                 "spec": result.spec, "module_path": result.module_path, "search_finished": result.search_finished}
+        kind = "reach_lost" if result.outcome is Outcome.UNREACHED else "property_counterexample"
+        cause = {"kind": kind, "check": mutation.detects, **result.task.identity, "search_finished": result.search_finished}
         if result.states is not None:
             cause["states"] = result.states
         if result.violation is not None:
             cause["violation"] = asdict(result.violation)
-        if result.symmetry:
-            cause["symmetry"] = result.symmetry
         causes.append(cause)
     return Result(Verdict.DETECTED if causes else Verdict.MISSED, detail, frozenset({mutation.detects}), tuple(causes))
 
@@ -273,9 +321,9 @@ def tla_runner(spec, mutations, run, *, matrix_plan=None):
         if matrix_plan is None:
             if not matrix.is_file():
                 stop(f"{matrix} is missing; mutations use its checks and runs")
-            matrix_plan = tlc.MatrixPlan(matrix)
+            matrix_plan = MatrixPlan(matrix)
         plan = matrix_plan.mutations_for(spec)
-    except tlc.MatrixError as error:
+    except MatrixError as error:
         print("\n".join(f"FAIL {problem}" for problem in error.problems))
         raise Stopped(str(error), 2) from None
     except ValueError as error:
@@ -303,22 +351,23 @@ def tla_runner(spec, mutations, run, *, matrix_plan=None):
                         stop(f"mutation '{mutation.label}': cannot locate TLA+ detector '{mutation.detects}' in {module} or its imports")
     except ValueError as error:
         stop(str(error))
-    checker = tlc.engine()
+    checker = engine()
     with tempfile.TemporaryDirectory(prefix="formal-tlc-originals-", dir=storage.ensure_temp_root()) as temporary:
         print(f"ENGINE {checker.label}", flush=True)
         try:
-            plan.check_originals(checker, [(mutation.detects, mutation.only) for mutation in mutations], Path(temporary))
+            tlc.check_originals(plan, checker, [(mutation.detects, mutation.only) for mutation in mutations], Path(temporary))
         except ValueError as error:
             stop(str(error))
     return Prepared(plan.properties, partial(check_tla, plan, checker), checker.summary_suffix)
 
 
-def lean_runner(model, mutations, run, *, require_frozen_properties=False):
+def lean_runner(model, mutations, run, *, require_frozen_properties=False, original=None):
     """Target the frozen theorems that Lean finds public in the source, including their namespaces."""
     project = project_root(model, "lakefile.toml", "lakefile.lean")
     if project is None:
         stop(f"{model} is in no Lake project")
-    targets, broken_checks = lean_mutations.prepare(model, project, require_frozen_properties=require_frozen_properties)
+    targets, broken_checks = lean_mutations.prepare(
+        model, project, require_frozen_properties=require_frozen_properties, verified=original)
     return Prepared(targets, partial(check_lean, broken_checks))
 
 
@@ -390,7 +439,7 @@ def main():
     return check(Path(sys.argv[1]).resolve())
 
 
-def check(path, *, expected_model=None, observed=None, evidence=None, matrix_plan=None):
+def check(path, *, expected_model=None, suite=None, matrix_plan=None, original=None):
     """Run the mutations, optionally requiring a specific model and reporting individual results."""
     if not path.is_file():
         stop(f"{path} does not exist")
@@ -419,7 +468,7 @@ def check(path, *, expected_model=None, observed=None, evidence=None, matrix_pla
         if model.suffix == ".tla":
             prepare = partial(prepare, matrix_plan=matrix_plan)
         elif expected_model is not None and model.suffix == ".lean":
-            prepare = partial(prepare, require_frozen_properties=True)
+            prepare = partial(prepare, require_frozen_properties=True, original=original)
         prepared = prepare(model, mutations, run)
         if expected_model is not None and not prepared.targets:
             stop(f"{expected_model} has no checked property requiring mutation coverage")
@@ -430,18 +479,16 @@ def check(path, *, expected_model=None, observed=None, evidence=None, matrix_pla
         for mutation in mutations:
             with tempfile.TemporaryDirectory(dir=temp_root) as work:
                 result = prepared.check(mutation, Path(work))
-            if observed is not None:
-                observed(mutation, result)
+            if suite is not None:
+                suite.observe(mutation, result)
             if result.verdict is Verdict.ERROR:
                 stop(f"mutation '{mutation.label}' did not reach a verdict:\n{result.detail.strip()}")
             detected += result.verdict is Verdict.DETECTED
             covered |= result.covers
             print(f"{result.verdict.value} {mutation.label}" + (f": {result.detail}" if result.detail else ""), flush=True)
     uncovered = sorted(prepared.targets - covered)
-    if evidence is not None:
-        evidence["uncovered"] = uncovered
-        if detected != len(mutations) or uncovered:
-            evidence["reason"] = "mutation detection or property coverage is incomplete"
+    if suite is not None:
+        suite.uncovered = uncovered
     for name in uncovered:
         print(f"UNCOVERED {name}")
     if model.suffix == ".lean":

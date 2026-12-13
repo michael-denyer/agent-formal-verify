@@ -18,6 +18,8 @@ import evidence
 import kani
 import runner
 import tlc
+import tlc_engines
+from tlc_results import Outcome
 
 DRIVERS = Path(__file__).resolve().with_suffix("")
 FRAME_MANIFEST = DRIVERS.parents[1] / "kani-frame-size/commits/2-check-frame-size/Cargo.toml"
@@ -46,7 +48,7 @@ def probe_env(work):
     kani_home = os.environ.get("KANI_HOME") or Path.home() / ".kani"
     env["RUSTUP_HOME"] = str(Path(rustup).expanduser().resolve())
     env["KANI_HOME"] = str(Path(kani_home).expanduser().resolve())
-    env["TLC_CACHE"] = str(tlc.Tlc.cached_jar().parent.expanduser().resolve())
+    env["TLC_CACHE"] = str(tlc_engines.Tlc.cached_jar().parent.expanduser().resolve())
     if jar := os.environ.get("TLC_JAR"):
         env["TLC_JAR"] = str(Path(jar).expanduser().resolve())
     if java := os.environ.get("JAVA"):
@@ -132,7 +134,7 @@ def probe(workspace, name, reached=(), names=()):
 def check_close_witness(labels):
     """Recheck the declared witness and prove that it cannot hold before close."""
     try:
-        checker = tlc.engine()
+        checker = tlc_engines.engine()
     except runner.Unavailable:
         return 3
     work = Path.cwd()
@@ -146,7 +148,7 @@ def check_close_witness(labels):
         if not task.reach or evidence.reach_label(task) not in labels:
             continue
         reached = tlc.run_task(checker, task, work, traces=True)
-        if reached.outcome is not tlc.Outcome.WITNESS or not reached.trace or not reached.trace.steps:
+        if reached.outcome is not Outcome.WITNESS or not reached.trace or not reached.trace.steps:
             continue
         witnessed = True
         first = dict(reached.trace.steps[0].values)
@@ -163,7 +165,7 @@ def check_close_witness(labels):
             guarded = replace(task, reach=replace(task.reach, operator=guard))
             guarded_source = f"{head}\n{guard} == {task.reach.operator} /\\ ({open_predicate}){terminator}{tail}"
             result = tlc.run_task(checker, guarded, work, source=guarded_source)
-            if result.outcome is tlc.Outcome.UNREACHED:
+            if result.outcome is Outcome.UNREACHED:
                 return 0
     return 4 if witnessed and not supported else 1
 

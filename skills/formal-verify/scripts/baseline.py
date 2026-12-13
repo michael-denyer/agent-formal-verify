@@ -53,7 +53,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 import runner
-import tlc
+import tlc_matrix
 from kani_reader import (
     KANI_FORM,
     KANI_KEY,
@@ -65,7 +65,7 @@ from lean_records import LEGACY_FORMAT as LEGACY_LEAN_FORMAT
 from lean_records import read_record as read_lean_record
 from rust_source import normalized, rust_masks
 from surface import STRING, Surface, collapse
-from tla_source import blank_tla_comments
+from tla_source import IDENTIFIER, INFIX_NAME, read_module
 
 FORMAT = 5
 ENTRY_FIELDS = {"digest", "kind", "surface"}
@@ -89,87 +89,14 @@ def tla_text(text):
     return "\n".join(lines) if len(lines) > 1 else collapse("".join(lines))
 
 
-DEFINITION = re.compile(r"(?:LOCAL\s+)?(\w*[A-Za-z]\w*)\s*(?:\((?:[^()]|\([^()]*\))*\)|\[(?:[^\[\]]|\[[^\[\]]*\])*\])?\s*==")
-MODULE_LEVEL = re.compile(r"-{4,}|={4,}|(?:EXTENDS|VARIABLES?|CONSTANTS?|ASSUME|ASSUMPTION|AXIOM|THEOREM|LEMMA|PROPOSITION|COROLLARY|INSTANCE|RECURSIVE|USE|HIDE)\b")
-IDENTIFIER = re.compile(r"\w*[A-Za-z]\w*")
 SUBSCRIPT = r"_(\w+|<<[^>]*>>)"
 SPEC_ACTIONS = re.compile(rf"\[\]\[[^\]]*\]{SUBSCRIPT}|[WS]F{SUBSCRIPT}\s*\([^()]*\)")
 # The prefix that joins a subscript, such as vars in WF_vars, [A]_vars or <<A>>_vars, to one token.
 SUBSCRIPT_PREFIX = re.compile(r"\b[WS]F_|\]_|>>_")
 
 
-MODULE_START = re.compile(r"\s*-{4,}\s*MODULE\b")
-MODULE_END = re.compile(r"\s*={4,}")
-
-
-def module_lines(text):
-    """Return the lines from the first module header to the line that closes it, which are all that TLA+ tools read."""
-    lines = text.split("\n")
-    start = next((number for number, line in enumerate(lines) if MODULE_START.match(line)), None)
-    if start is None:
-        return text
-    depth = 0
-    for number, line in enumerate(lines[start:], start):
-        if MODULE_START.match(line):
-            depth += 1
-        elif MODULE_END.match(line):
-            depth -= 1
-            if not depth:
-                return "\n".join(lines[start:number + 1])
-    return "\n".join(lines[start:])
-
-
-def begins_in_column_zero(line):
-    return line[:1].strip() != ""
-
-
-DEFINITION_TOKENS = re.compile(r"\b(?:LET|IN)\b|(?<!=)==(?!=)")
-
-
-def has_unplaced_definition(code):
-    """Return whether a definition can lie outside the column-0 headers that tla_definitions splits on.
-
-    An indented `==` inside an open LET defines a LET-local operator. Any other indented `==`, a line
-    that starts with `==`, or a column-0 header while a LET is open can define a module operator.
-    """
-    open_lets = 0
-    for line in code.split("\n"):
-        indented = not begins_in_column_zero(line)
-        if open_lets and not indented and ("==" in line or MODULE_LEVEL.match(line)):
-            return True
-        for token in DEFINITION_TOKENS.finditer(line):
-            if token[0] == "LET":
-                open_lets += 1
-            elif token[0] == "IN":
-                open_lets = max(open_lets - 1, 0)
-            elif not open_lets and (indented or token.start() == 0):
-                return True
-    return False
-
-
-def tla_definitions(text):
-    found, unreadable, name, lines = {}, set(), None, []
-    for line in text.split("\n"):
-        if begins_in_column_zero(line):
-            match = DEFINITION.match(line)
-            header = None if match or MODULE_LEVEL.match(line) or "==" not in line else collapse(line.partition("==")[0])
-            if match or header or MODULE_LEVEL.match(line):
-                if name:
-                    found[name] = tla_text("\n".join(lines))
-                name, lines = (match[1] if match else header), ([line] if match or header else [])
-                if header:
-                    unreadable.add(header)
-                continue
-        if name:
-            lines.append(line)
-    if name:
-        found[name] = tla_text("\n".join(lines))
-    return found, unreadable
-
-
 EXTENDS = re.compile(r"\bEXTENDS\s+(\w+(?:\s*,\s*\w+)*)")
 INSTANCE = re.compile(r"\bINSTANCE\s+(\w+)")
-INDENTED_DEFINITION = re.compile(r"^[ \t]*" + DEFINITION.pattern, re.MULTILINE)
 
 
 def tla_module_surface(directory, spec, operators):
@@ -186,11 +113,10 @@ def tla_module_surface(directory, spec, operators):
         if path in visiting:
             raise ValueError(f"cyclic TLA+ import at {path}")
         visiting.add(path)
-        text = module_lines(blank_tla_comments(tlc.read_raw(directory / path)))
-        texts[path] = text
-        code = STRING.sub('""', text)
-        if has_unplaced_definition(code):
-            whole_modules = True
+        module = read_module(tlc_matrix.read_raw(directory / path))
+        texts[path] = module.code
+        code = STRING.sub('""', module.code)
+        whole_modules |= module.conservative
         scope = {}
         for group in EXTENDS.findall(code):
             for name in IDENTIFIER.findall(group):
@@ -202,12 +128,16 @@ def tla_module_surface(directory, spec, operators):
             if (directory / sibling).is_file():
                 whole_modules = True
                 load(sibling)
-        definitions, unreadable = tla_definitions(text)
-        for name, body in definitions.items():
-            key = (path, name)
-            bodies[key] = body
-            scope[name] = key
-        required.update((path, name) for name in unreadable)
+        for unit in module.declarations:
+            if not unit.definition:
+                continue
+            key = (path, unit.name)
+            whole_modules |= key in bodies
+            bodies[key] = tla_text(module.code[unit.start:unit.end])
+            scope[unit.name] = key
+            if not (IDENTIFIER.fullmatch(unit.name) or INFIX_NAME.fullmatch(unit.name)):
+                # The reference scan below cannot find a use of a symbolic operator such as ++, so record it regardless.
+                required.add(key)
         scopes[path] = scope
         exports[path] = {name: key for name, key in scope.items() if not re.match(r"LOCAL\s", bodies[key])}
         visiting.remove(path)
@@ -215,9 +145,7 @@ def tla_module_surface(directory, spec, operators):
 
     load(root)
     surface = {f"imports {spec}": sorted(str(path) for path in texts if path != root)}
-    fallback_names = set()
-    if whole_modules:
-        fallback_names = {match[1] for text in texts.values() for match in INDENTED_DEFINITION.finditer(text)}
+    fallback_names = {name for _, name in bodies} if whole_modules else set()
     for name in sorted({"Spec", *operators}):
         if name in scopes[root]:
             required.add(scopes[root][name])
@@ -237,7 +165,7 @@ def tla_module_surface(directory, spec, operators):
         seen.add(key)
         owner, name = key
         surface[f"definition {owner} {name}"] = bodies[key]
-        header, _, body = bodies[key].partition("==")
+        header, body = re.split(r"==|≜", bodies[key], maxsplit=1)
         body = STRING.sub('""', body)
         if key == scopes[root]["Spec"]:
             # Keep the subscript, such as vars: it decides which steps may stutter and what fairness requires.
@@ -246,15 +174,16 @@ def tla_module_surface(directory, spec, operators):
         if "[" in header:
             # A function definition such as F[x \in S] == ... references S in its header.
             body = f"{header} {body}"
-        required.update(scopes[owner][word] for word in IDENTIFIER.findall(body) if word in scopes[owner])
+        words = IDENTIFIER.findall(body) + INFIX_NAME.findall(body)
+        required.update(scopes[owner][word] for word in words if word in scopes[owner])
     return surface
 
 
 def tla_surface(path):
     surface = Surface()
-    surface.add("TLA+ layout version", 1)
+    surface.add("TLA+ layout version", 4)
     specs = {}
-    plan = tlc.MatrixPlan(path)
+    plan = tlc_matrix.MatrixPlan(path)
     tasks = plan.checked_tasks()
     for spec in plan.specs:
         surface.add(f"spec {spec}")
@@ -311,7 +240,7 @@ class TlaKind:
 
     def changes(self, entry, path):
         # Symmetry merges states and unfired accepts a dead action, so an added line of either narrows what is checked.
-        return differences(entry["surface"], tla_surface(path), ("symmetry", "unfired")), [], False
+        return differences(entry["surface"], tla_surface(path), ("symmetry", "unfired", "TLA+")), [], False
 
     def valid(self, entry):
         return entry.keys() <= ENTRY_FIELDS

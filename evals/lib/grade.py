@@ -251,7 +251,9 @@ def checker_calls(run, script, edited, target, *, model, crate=False):
         if crate:
             requested = posixpath.join(requested, target)
         if transcript.relative(requested, *run.roots) == target:
-            yield call.output, arguments
+            language = evidence.COMPLETION_LANGUAGE[Path(model).suffix]
+            if checker := evidence.text_checker(call.output.strip().splitlines(), language):
+                yield checker, arguments
 
 
 def completion_options(arguments):

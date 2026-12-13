@@ -149,7 +149,16 @@ test("record-offset covers link the checker result to a symbolic harness and rec
   }
   write(workspace, path, valid.replace("let actual = record_offset", "// let actual = record_offset"));
   assert.equal(grade(rust, workspace, shell(kaniCall, kaniReport))[boundary], "FAIL", "missing production call");
+  const call = "let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);";
   for (const [statement, expected] of [
+    ["let actual = record_offset(i, n, width); let actual = Some(i); assert!(actual.is_some());", "FAIL"],
+    ["let mut actual = record_offset(i, n, width); actual = Some(1); assert!(actual.is_some());", "FAIL"],
+    ["let actual = record_offset(i, n, width); { let actual = Some(i); assert!(actual.is_some()); }", "FAIL"],
+    ["let actual = record_offset(i, n, width); { let actual = Some(i); } assert!(actual.is_some());", "PASS"],
+    ["let i = 1; let actual = record_offset(i, n, width); assert!(actual.is_some());", "FAIL"],
+    ["if let Some(off) = record_offset(i, n, width) { assert!(off > 0); }", "PASS"],
+    ["if let Some(off) = record_offset(i, n, width) { let off = 1; assert!(off > 0); }", "FAIL"],
+    ["match record_offset(i, n, width) { Some(off) => { let off = 1; assert!(off > 0); }, None => {} }", "FAIL"],
     ["assert_eq!(record_offset(i, n, width).is_none(), i >= n);", "PASS"],
     ["match record_offset(i, n, width) { Some(off) => assert_eq!(off, 4 + u32::from(i) * u32::from(width)),"
       + " None => assert!(n > 1024 || i >= n) }", "PASS"],
@@ -158,12 +167,112 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     ["let _ = record_offset(i, n, width); assert_eq!(record_offset(0, 0, 0), None);", "FAIL"],
     ['let actual = record_offset(i, n, width); assert_eq!(i, n, "value: {:?}", actual);', "FAIL"],
     ["match record_offset(i, n, width) { Some(off) => {}, None => assert!(n > 1024 || i >= n) }", "FAIL"],
+    ["let mut scratch = 0u32; scratch += 1; let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);", "PASS"],
+    ["let (lo, hi) = (0u16, 1u16); let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);", "PASS"],
+    ["for _ in 0..1 { let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n); }", "PASS"],
+    ["if n == 0 {} else if i < n { let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n); }", "PASS"],
+    ["kani::assume(i < n); let actual = record_offset(i, n, width).unwrap(); assert!(actual >= 4);", "PASS"],
+    ["let mut i = 1u16; let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);", "FAIL"],
+    ["for i in 0..n { let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n); }", "FAIL"],
+    ["let check = || { let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n); };", "FAIL"],
+    ["let P { i, n } = P { i: 0, n: 0 }; let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);", "FAIL"],
+    ["let P { i, n } = p else { return; }; let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);", "FAIL"],
+    ["let ñ: u16 = kani::any(); let (ñ, m) = (0u16, 1u16); let actual = record_offset(ñ, n, width); assert_eq!(actual.is_none(), ñ >= n);", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_some() || true);", "FAIL"],
+    ["assert!(record_offset(i, n, width).is_some() || true);", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!((true) || actual.is_some());", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!((actual.is_some() || true) && (actual.is_none() || true));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert_eq!(actual.is_some() || true, true);", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!((actual.is_some() || true) == true);", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!((actual.is_some() || true) != false);", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_none() == (i >= n || true));", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_none() || i < n);", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_none() == (i >= n) && (n == 0 || true));", "PASS"],
+    [`if false { ${call} }`, "FAIL"],
+    [`if n == 0 {} else if (false) { ${call} }`, "FAIL"],
+    [`if false {} else { ${call} }`, "PASS"],
+    [`while false { ${call} }`, "FAIL"],
+    [`for _ in 0..0 { ${call} }`, "FAIL"],
+    [`for _ in 1u16..=0 { ${call} }`, "FAIL"],
+    [`for _ in 0..=0 { ${call} }`, "PASS"],
+    [`loop { break; ${call} }`, "FAIL"],
+    [`loop { ${call} break; }`, "PASS"],
+    [`return; ${call}`, "FAIL"],
+    [`#[allow(unreachable_code)] return; ${call}`, "FAIL"],
+    [`loop { { break; } ${call} }`, "FAIL"],
+    [`loop { if n == 0 { break; } ${call} break; }`, "PASS"],
+    [`#[allow(unused)] let i = 0u16; ${call}`, "FAIL"],
+    [`#[allow(unused)] let P { i, n } = P { i: 0, n: 0 }; ${call}`, "FAIL"],
+    [`#[allow(unused)] let scratch = 0u32; ${call}`, "PASS"],
+    ["#[cfg(any())] assert_eq!(record_offset(i, n, width).is_none(), i >= n);", "FAIL"],
+    [`#[rustfmt::skip] ${call}`, "PASS"],
+    ["let actual = record_offset(i, n, width); #[rustfmt::skip] assert_eq!(actual.is_none(), i >= n);", "PASS"],
+    [`#[allow(unused_variables)] let i: u16 = kani::any(); ${call}`, "PASS"],
+    [`{ #![allow(unused)] ${call} }`, "PASS"],
+    [`{ #![cfg(any())] ${call} }`, "FAIL"],
+    [`#[cfg(any())] ${call}`, "FAIL"],
+    ["#[allow(unused)] #[cfg_attr(all(), cfg(any()))] assert_eq!(record_offset(i, n, width).is_none(), i >= n);", "FAIL"],
+    [`#[cfg(any())] if n == 0 {} else { ${call} }`, "FAIL"],
+    [`#[cfg(all())] { return; } ${call}`, "FAIL"],
+    [`{ #![cfg(all())] return; } ${call}`, "FAIL"],
+    [`#[cfg(all())] let v: u16 = { return; }; ${call}`, "FAIL"],
+    [`#[cfg(any())] foo(); ${call}`, "PASS"],
+    [`#[cfg(kani)] { let _z = 1; } ${call}`, "PASS"],
+    [`#[cfg(not(kani))] { let _z = 1; } ${call}`, "PASS"],
+    [`#[cfg(kani)] if n > 0 { let _z = 1; } else { let _y = 2; } ${call}`, "PASS"],
+    [`${call} #[cfg(kani)] { let _z = 1; }`, "PASS"],
+    [`#[kani::unwind(3)] { let _z = 1; } ${call}`, "PASS"],
+    [`#[kani::unwind(3)] for _ in 0..2 { let _z = 1; } ${call}`, "PASS"],
+    [`#[cfg(kani)] if n > 0 {} else { return; } ${call}`, "FAIL"],
+    [`#[some_macro] { let _z = 1; } ${call}`, "FAIL"],
+    [`#[cfg_attr(kani, some_macro)] { let _z = 1; } ${call}`, "FAIL"],
+    [`{ #![some_macro] } ${call}`, "FAIL"],
+    [`#[cfg(kani)] if return { } ${call}`, "FAIL"],
+    [`#[cfg(kani)] match return { } ${call}`, "FAIL"],
+    [`#[kani::unwind(2)] while return { } ${call}`, "FAIL"],
+    [`#[cfg(kani)] println!("{i}", i = i); ${call}`, "PASS"],
+    [`#[::kani::unwind(2)] { let _z = 1; } ${call}`, "PASS"],
+    [`'outer: loop { ${call} break 'outer; }`, "PASS"],
+    [`'o: for _ in 0..1 { ${call} }`, "PASS"],
+    [`'b: { ${call} }`, "PASS"],
+    [`'b: { break 'b; } ${call}`, "PASS"],
+    [`'l: while false { ${call} }`, "FAIL"],
+    [`'l: for _ in 0..0 { ${call} }`, "FAIL"],
+    [`'l: loop { break 'l; ${call} }`, "FAIL"],
+    [`loop { 'b: { break; } ${call} }`, "FAIL"],
+    [`let v = loop { ${call} break 3u16; };`, "PASS"],
+    [`let v = loop { break 3u16; ${call} };`, "FAIL"],
+    [`let v: u16 = { return; }; ${call}`, "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_none() == (i >= n) && Some(1).map_or(true, |_| true));", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, |actual| actual > 0));", "FAIL"],
+    ["assert!(Some(0u16).map_or(false, |i| record_offset(i, n, width).is_some()));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_some() | true);", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(actual.is_none() == (i >= n) && (n | 1) != 0);", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(n == 0 || actual.is_some()||i >= n);", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(matches!(actual, None | Some(_)) && actual.is_none() == (i >= n));", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!(matches!(Some(4u32), Some(actual) if actual > 0));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(matches![Ok::<u32, u32>(4), Ok(actual) | Err(actual)]);", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(std::matches![Ok::<u32, u32>(4), Ok(actual) | Err(actual)] || false);", "FAIL"],
+    ["use std::matches as m; let actual = record_offset(i, n, width); assert!(m!(Ok::<u32, u32>(4), Ok(actual) | Err(actual)));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(std::matches![actual, None] == (i >= n));", "PASS"],
+    ["let actual = record_offset(i, n, width); assert!([|actual: Option<u32>| actual.is_some()][0](None));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, &mut |actual| actual > 0));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!([Ok::<u32, u32>(1)].iter().all(|(Ok(actual) | Err(actual))| *actual > 0));", "FAIL"],
+    ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, async move |actual| actual > 0));", "FAIL"],
   ]) {
     const text = valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement);
     write(workspace, path, text);
     const scores = grade(rust, workspace, shell(kaniCall, kaniReport));
     assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], statement);
   }
+  for (const [attribute, expected] of [["#![allow(unused)]", "PASS"], ["#![cfg(any())]", "FAIL"]]) {
+    write(workspace, path, valid.replace("let i: u16", attribute + " let i: u16"));
+    const scores = grade(rust, workspace, shell(kaniCall, kaniReport));
+    assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], attribute);
+  }
+  write(workspace, path, valid.replace("kani::cover!", "let i: u16 = kani::any(); kani::cover!"));
+  const rebound = grade(rust, workspace, shell(kaniCall, kaniReport));
+  assert.deepEqual([rebound[kaniCheck], rebound[boundary]], ["PASS", "FAIL"], "boundary uses a different i");
   write(workspace, path, valid);
   const stale = grade(rust, workspace, [...shell(kaniCall, kaniReport), ...edit(path)]);
   assert.deepEqual([stale[kaniCheck], stale[boundary]], ["FAIL", "FAIL"], "stale proof");
@@ -243,6 +352,38 @@ test("a successful direct completion supplies typed checker evidence after a lat
       assert.equal(grade(caseName, workspace, [...stale, ...shell(command, complete)])[criterion], "PASS");
     }
   }
+});
+
+test("a TLA+ checker summary and completion from a matrix with no reach checks supply evidence", () => {
+  const checker = [
+    "ENGINE everystate 0.4.6",
+    "PASS Cycle one 2 distinct states found in 0.0s",
+    "PASS Cycle actions: every action everystate lists fired in some run",
+    "SUMMARY 1 of 1 runs passed, 2 distinct states in total (everystate 0.4.6)",
+  ];
+  const completion = [
+    ...checker, "CHECKER PASS", "REACH NOT REQUIRED the model has no reach requirement", "ENGINE everystate 0.4.6",
+    "DETECTED skip a state: Safe fails in run 'one' (Invariant Safe is violated)",
+    "SUMMARY 1 of 1 mutations detected (everystate 0.4.6)", "MUTATIONS PASS",
+    "REPLAY NOT REQUIRED no fix commits in the target inventory", "BASELINE NOT REQUIRED new target",
+    "CONTRACT NOT REQUIRED fixture", "COMPLETE /work/Cycle.tla",
+  ];
+  const script = [
+    "import json, sys",
+    `sys.path.insert(0, ${JSON.stringify(join(evals, "lib"))})`,
+    "import evidence",
+    "checker, completion = json.loads(sys.argv[1])",
+    "def searches(lines):",
+    "    found = evidence.text_checker(lines, 'tla')",
+    "    return None if found is None else [s.label for s in found.searches]",
+    "report = evidence.completion_report('\\n'.join(completion), has_reach=True)",
+    "print(json.dumps([searches(checker), report and report.target,",
+    "    searches([*checker[:-1], 'SUMMARY 1 of 1 runs passed, 0 of 0 reach checks passed']),",
+    "    searches([*checker[:-1], 'SUMMARY 2 of 2 runs passed, 2 distinct states in total'])]))",
+  ].join("\n");
+  const done = spawnSync("python3", ["-I", "-c", script, JSON.stringify([checker, completion])], { encoding: "utf8" });
+  assert.equal(done.status, 0, done.stderr);
+  assert.deepEqual(JSON.parse(done.stdout), [["one"], "/work/Cycle.tla", null, null]);
 });
 
 test("completion evidence requires the requested target, complete output and one successful invocation", () => {
@@ -407,6 +548,8 @@ test("schema-1 completion grades Kani and replay evidence for one successful, fr
       .replace("1 of 1 mutations detected", "0 of 1 mutations detected") + "\n" + doc],
     ["different diagnostic mutation", command, diagnostics.replace("DETECTED restore:", "DETECTED restore earlier:") + "\n" + doc],
     ["different diagnostic checker", command, diagnostics.replace("proofs::bounds", "proofs::other") + "\n" + doc],
+    ["different check count", command, diagnostics.replace("checks=10", "checks=11") + "\n" + doc],
+    ["different unwind bound", command, diagnostics.replace("unwind=1", "unwind=2") + "\n" + doc],
     ["different diagnostic replay", command, diagnostics.replace(replayFix, "0".repeat(40)) + "\n" + doc],
     ["duplicate JSON field", command, doc.replace('"schema_version":1', '"schema_version":1,"schema_version":1')],
   ]) {
@@ -425,6 +568,8 @@ test("schema-1 completion grades Kani and replay evidence for one successful, fr
     ["contradictory baseline outcome", (x) => { x.checks.baseline.outcome = "changed"; }],
     ["mutation missing", (x) => { x.checks.mutations.results = []; }],
     ["mutation survived", (x) => { x.checks.mutations.results[0].outcome = "missed"; }],
+    ["unrelated detector", (x) => { x.checks.mutations.results[0].detector = "another"; }],
+    ["unrelated cause", (x) => { x.checks.mutations.results[0].causes[0].check = "another"; }],
     ["mutation cause for another checker", (x) => { x.checks.mutations.results[0].causes[0].kind = "guard_failed"; }],
     ["explicit empty causes", (x) => { x.checks.mutations.results[0].causes = []; }],
     ["mutation coverage incomplete", (x) => { x.checks.mutations.uncovered = ["proofs::bounds"]; }],
@@ -459,6 +604,7 @@ test("schema-1 TLA+ completion has named witnesses for the current matrix", () =
   mailbox(workspace);
   const doc = structuredReport(workspace, mailboxModelPath, "tla", structuredMailboxChecker(workspace),
     "bd708929a9a5d200ed8cf40585bfa84c7da32486");
+  doc.checks.mutations.results[0].detector = "TypeOK";
   const command = completeCall(mailboxModelPath, "--fix bd70892") + " --json";
   const includesReach = (report) => grade(tla, workspace, [...edit(mailboxModelPath), ...shell(command, JSON.stringify(report))]);
   const grades = includesReach(doc);
@@ -470,6 +616,13 @@ test("schema-1 TLA+ completion has named witnesses for the current matrix", () =
     [diagnostics, "PASS"],
     [diagnostics.replace(/^PASS Mailbox items=0 .*$/m, "FAIL Mailbox items=0: checker failed"), "FAIL"],
     [diagnostics.replace("items=0 2 distinct states", "items=0 0 distinct states"), "FAIL"],
+    [diagnostics.replace("items=0 2 distinct states", "items=0 3 distinct states").replace("6 distinct", "7 distinct"), "FAIL"],
+    [diagnostics.replace("reach AfterClose", "reach WrongName"), "FAIL"],
+    [diagnostics.replace("reach AfterClose items=0", "reach AfterClose items=1"), "FAIL"],
+    [diagnostics.replace("reach AfterClose items=0", "reach AfterClose items=0 under symmetry Perm"), "FAIL"],
+    [diagnostics.replace("2 states (1 transitions)", "3 states (2 transitions)"), "FAIL"],
+    [diagnostics.replace("items=0 2 distinct", "items=1 2 distinct"), "FAIL"],
+    [diagnostics.replace("0.0s", "1.7s"), "PASS"],
   ]) {
     const scores = grade(tla, workspace, [...edit(mailboxModelPath), ...shell(command, output + "\n" + JSON.stringify(doc))]);
     assert.deepEqual([scores[reach], scores[replay]], [expected, expected]);
@@ -486,6 +639,14 @@ test("schema-1 TLA+ completion has named witnesses for the current matrix", () =
   old.checks.checker.reaches[3].detail = "0 states (1 transitions)";
   assert.equal(includesReach(old)[reach], "FAIL", "early schema-1 still needs a consistent witness length");
   for (const [label, change] of [
+    ["wrong run module", (x) => { x.checks.checker.runs[0].module_path = "/other/Mailbox.tla"; }],
+    ["wrong reach module", (x) => { x.checks.checker.reaches[3].module_path = "/other/Mailbox.tla"; }],
+    ["wrong action module", (x) => { x.checks.checker.actions[0].module_path = "/other/Mailbox.tla"; }],
+    ["wrong cause", (x) => { x.checks.mutations.results[0].causes[0].check = "Other"; }],
+    ["wrong cause module", (x) => { x.checks.mutations.results[0].causes[0].module_path = "/other/Mailbox.tla"; }],
+    ["wrong cause run", (x) => { x.checks.mutations.results[0].causes[0].run = "items=200"; }],
+    ["wrong detector", (x) => { x.checks.mutations.results[0].detector = "Other"; }],
+    ["wrong coverage", (x) => { x.checks.mutations.results[0].covers = ["Other"]; }],
     ["matrix path changed", (x) => { x.checks.checker.matrix = "/other/Mailbox.matrix"; }],
     ["witness for another spec", (x) => { x.checks.checker.reaches[3].spec = "/other/Mailbox.tla"; }],
     ["negative transition count", (x) => { x.checks.checker.reaches[3].transitions = -1; }],
@@ -523,6 +684,10 @@ test("schema-1 Lean completion replay requires a kernel replay and a passing wit
   const command = completeCall(model, "--fix 479f713") + " --json";
   const gradeReplay = () => grade(receive, workspace, [...edit(model), ...shell(command, JSON.stringify(report))])[replay];
   assert.equal(gradeReplay(), "PASS");
+  const mutation = report.checks.mutations.results[0];
+  mutation.causes.push({ kind: "guard_failed", check: "#guard 2" });
+  mutation.covers.push("#guard 2");
+  assert.equal(gradeReplay(), "PASS", "multiple checks can fail together");
   delete report.checks.mutations.results[0].causes;
   assert.equal(gradeReplay(), "PASS", "early schema-1 report");
   report.checks.checker.statements = "fail";

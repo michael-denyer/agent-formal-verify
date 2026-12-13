@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Read the source of a TLA+ mutation's named detector."""
+"""Locate TLA+ declarations for both baseline comparison and mutation detectors."""
 import re
+from dataclasses import dataclass
 
 from surface import STRING
 
@@ -66,14 +67,50 @@ DECLARATION = {"EXTENDS", "VARIABLE", "VARIABLES", "CONSTANT", "CONSTANTS", "ASS
 DECLARED_NAMES = {"VARIABLE", "VARIABLES", "CONSTANT", "CONSTANTS"}
 OPEN = {"(": ")", "[": "]", "{": "}"}
 MODULE_NAMES = re.compile(r"\w+(?:\s*,\s*\w+)*")
+# No module-level definition starts with LET or a junction bullet.
+CONTINUATION = re.compile(r"LET\s|/\\|\\/")
+INFIX_NAME = re.compile(r"\\[A-Za-z]\w*")
+# The backslash infix symbols in tla2tex.BuiltInSymbols of tla2tools 1.7.4, less \mod, which SANY reads as set
+# difference. Only these can head an infix definition; after an operand, any other word such as \T is set difference.
+INFIX_SYMBOLS = frozenset({
+    "X", "approx", "asymp", "bigcirc", "bullet", "cap", "cdot", "circ", "cong", "cup", "div", "doteq", "equiv",
+    "geq", "gg", "in", "intersect", "land", "leq", "ll", "lor", "notin", "o", "odot", "ominus", "oplus",
+    "oslash", "otimes", "prec", "preceq", "propto", "sim", "simeq", "sqcap", "sqcup", "sqsubset", "sqsubseteq",
+    "sqsupset", "sqsupseteq", "star", "subset", "subseteq", "succ", "succeq", "supset", "supseteq", "times", "union",
+    "uplus", "wr",
+})
+# The other symbols that SANY in tla2tools 1.7.4 accepts in an infix definition such as a ++ b ==. None is a postfix or
+# a closing bracket, such as ' or >>, that can end a body before a header.
+SYMBOLIC_INFIX = frozenset({
+    "!!", "##", "$", "$$", "%", "%%", "&", "&&", "(+)", "(-)", "(.)", "(/)", "(\\X)", "*", "**", "+", "++", "-", "--",
+    "-|", "..", "...", "/", "//", "::=", ":=", ":>", "<", "<:", "<=", "=<", "=|", ">", ">=", "??", "@@", "^", "^^", "|",
+    "|-", "|=", "||",
+})
 
 
-def detector_sources(source, detectors):
-    """Read the direct declarations of these detectors from the edited module.
+@dataclass(frozen=True)
+class Declaration:
+    name: str
+    depth: int
+    start: int
+    end: int
 
-    Follow module and LET scope with comments and strings opaque. Use token offsets
-    so indented, multiline and adjacent headers do not misplace an edit. Imported
-    detectors have no local body; return the names and text of their potential imports.
+    @property
+    def definition(self):
+        return self.name not in DECLARATION and self.name != "INSTANCE"
+
+
+@dataclass(frozen=True)
+class Module:
+    source: str
+    code: str
+    declarations: tuple[Declaration, ...]
+    conservative: bool
+
+
+def read_module(source):
+    """Keep raw and comment-free text at identical offsets. A baseline retains the
+    full tree when the token ranges alone do not establish operator scope.
     """
     header = HEADER.search(source)
     if header is None:
@@ -81,10 +118,12 @@ def detector_sources(source, detectors):
     source = source[header.start():]
     code = blank_tla_comments(source, module_only=True)
     tokens = list(TOKEN.finditer(code))
-    units, imports = {}, []
+    declarations = []
+    conservative = False
     depth = lets = 0
     groups, openings = [], {}
     active, start = None, 0
+    last_definition = -1
 
     def finish(end):
         if active is None:
@@ -93,19 +132,7 @@ def detector_sources(source, detectors):
         line_start = code.rfind("\n", 0, start) + 1
         begin = line_start if not code[line_start:start].strip() else start
         stop = begin + len(code[begin:end].rstrip())
-        if active in DECLARED_NAMES:
-            names = set(IDENTIFIER.findall(code[start + len(active):stop])) & detectors
-        else:
-            names = {active} & detectors
-        for name in names:
-            units.setdefault(name, []).append(source[begin:stop])
-        if depth == 1 and active in {"EXTENDS", "INSTANCE"}:
-            _, _, rest = code[start:stop].partition(active)
-            match = MODULE_NAMES.match(rest.lstrip())
-            if match is None:
-                raise ValueError(f"cannot read the module name in {source[begin:stop]!r}")
-            modules = tuple(part.strip() for part in match[0].split(","))
-            imports.append((modules, source[begin:stop]))
+        declarations.append(Declaration(active, depth, begin, stop))
 
     for i, token in enumerate(tokens):
         word = token[0]
@@ -114,6 +141,7 @@ def detector_sources(source, detectors):
             active = None
             if i + 1 < len(tokens) and tokens[i + 1][0] == "MODULE":
                 depth += 1
+                conservative |= depth > 1
             continue
         if not depth:
             continue
@@ -134,23 +162,78 @@ def detector_sources(source, detectors):
             lets += 1
         elif word == "IN":
             lets = max(lets - 1, 0)
-        if lets or groups:
-            continue
         if word in DEFINITION and i:
+            line = code.rfind("\n", 0, token.start()) + 1
+            if lets or groups:
+                # A new column-zero header within a continued LET is ambiguous.
+                if last_definition < line and code[line:line + 1].strip() and not CONTINUATION.match(code, line):
+                    conservative = True
+                continue
             # A function or operator can take parameters between its name and ==.
             name = openings.get(i - 1, i) - 1
+            declared = tokens[name][0]
+            # An infix definition such as a \prec b == is named by its operator and starts at its first operand.
+            # SANY starts one there even after another definition on the same line.
+            if (name >= 3 and tokens[name - 2][0] == "\\" and tokens[name - 2].end() == tokens[name - 1].start()
+                    and tokens[name - 1][0] in INFIX_SYMBOLS and IDENTIFIER.fullmatch(declared)):
+                declared, name = "\\" + tokens[name - 1][0], name - 3
+            elif name == i - 1 and IDENTIFIER.fullmatch(declared):
+                # A symbolic one such as a ++ b == is read the same way, when the touching tokens between its operands
+                # spell one symbol of SYMBOLIC_INFIX. The walk steps over the word X of (\X).
+                run = name - 1
+                if code.endswith("(\\X)", 0, tokens[run].end()):
+                    run -= 3
+                while tokens[run - 1].end() == tokens[run].start() and not IDENTIFIER.fullmatch(tokens[run - 1][0]):
+                    run -= 1
+                symbol = code[tokens[run].start():tokens[name - 1].end()]
+                if symbol in SYMBOLIC_INFIX and IDENTIFIER.fullmatch(tokens[run - 1][0]):
+                    declared, name = symbol, run - 1
+                elif code[tokens[name - 2].start():tokens[name - 1].end()] == "-.":
+                    # The prefix definition -. a == has no left operand, so its header can touch the body before it.
+                    declared, name = "-.", name - 2
             name_token = tokens[name]
-            if IDENTIFIER.fullmatch(name_token[0]):
-                local = name > 0 and tokens[name - 1][0] == "LOCAL"
-                header = tokens[name - local].start()
-                finish(header)
-                active, start = name_token[0], header
+            if name < 0 or not (IDENTIFIER.fullmatch(name_token[0]) or declared == "-."):
+                conservative = True
+                continue
+            local = name > 0 and tokens[name - 1][0] == "LOCAL"
+            header = tokens[name - local].start()
+            # Multiple definitions may share a line. Only an actual preceding
+            # definition token counts, never an equals sign in a string.
+            line = code.rfind("\n", 0, header) + 1
+            if header > line and last_definition < line:
+                conservative = True
+            last_definition = token.start()
+            finish(header)
+            active, start = declared, header
+        elif lets or groups:
+            continue
         elif word in DECLARATION or word == "INSTANCE" and tokens[i - 1][0] not in DEFINITION:
             header = tokens[i - 1].start() if tokens[i - 1][0] == "LOCAL" else token.start()
             finish(header)
             active, start = word, header
 
-    finish(len(source))
+    return Module(source, code, tuple(declarations), conservative)
+
+
+def detector_sources(source, detectors):
+    """Use exact source slices including indentation for mutation comparisons."""
+    module = read_module(source)
+    units, imports = {}, []
+    for unit in module.declarations:
+        text = module.source[unit.start:unit.end]
+        code = module.code[unit.start:unit.end]
+        if unit.name in DECLARED_NAMES:
+            names = set(IDENTIFIER.findall(code)) & detectors
+        else:
+            names = {unit.name} & detectors
+        for name in names:
+            units.setdefault(name, []).append(text)
+        if unit.depth == 1 and unit.name in {"EXTENDS", "INSTANCE"}:
+            match = MODULE_NAMES.match(code.partition(unit.name)[2].lstrip())
+            if match is None:
+                raise ValueError(f"cannot read the module name in {text!r}")
+            imports.append((tuple(part.strip() for part in match[0].split(",")), text))
+
     for name, bodies in units.items():
         if len(bodies) != 1:
             raise ValueError(f"cannot locate TLA+ detector '{name}' unambiguously: multiple definitions in the edited module")

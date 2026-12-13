@@ -124,7 +124,8 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
         if stuttering:
             stutter_header = f"State {step}: <Stuttering>" if (byte & 0x01) else f"State {step}: Stuttering"
             lines.append(stutter_header)
-            lines.append("")
+            if byte & 2:
+                lines.append("")
             expected.append(f"--- state {step}: Stuttering")
             expected_changes.append([])
             expected_named.add("stuttering values")
@@ -154,7 +155,8 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
             elif previous.get(name) != value:
                 expected.extend(f"    {name} = {value}".split("\n"))
                 step_changes.append((name, previous.get(name), value))
-        lines.append("")
+        if byte & 2:
+            lines.append("")
         expected_changes.append(step_changes)
         previous = values
 

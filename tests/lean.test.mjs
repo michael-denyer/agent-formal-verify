@@ -533,9 +533,19 @@ test("freezing does not replay", () => {
   excludes(readFileSync(join(dir, "calls"), "utf8"), "replay");
 });
 
+const witness = (status, theorem, reason = "") => "WITNESS " + JSON.stringify({ status, theorem, reason });
+
+test("a malformed Lean witness never contributes to a completion count", () => {
+  const { result } = leanFixture("lake-search.log", { audit: statementAudit(witness("checked", "ok"), "WITNESS checked bad") });
+  assert.equal(result.status, 1, result.stdout);
+  includes(result.stdout, "invalid witness record from Lean");
+  excludes(result.stdout, "PASS ");
+});
+
 test("the Lean checker fails a witness that does not state its property's hypotheses, except when freezing", () => {
   const failed = "WITNESS failed Model.step: Model.step.witness must state ∃ (n : Nat), n < 3";
-  const audit = statementAudit(statement("property"), "WITNESS checked Model.other", failed);
+  const audit = statementAudit(statement("property"), witness("checked", "Model.other"),
+    witness("failed", "Model.step", "Model.step.witness must state ∃ (n : Nat), n < 3"));
   const { project, check, result } = leanFixture("lake-search.log", { audit });
   assert.equal(result.status, 1);
   includes(result.stdout, `FAIL ${project}: 1 witnesses do not state their property's hypotheses\n`);
@@ -553,7 +563,10 @@ test("the Lean checker passes properties without a checked witness and counts ea
     "WITNESS no-hypotheses Model.c",
     "WITNESS unavailable Model.d: the type of hz uses the proof of a hypothesis",
   ];
-  const { result } = leanFixture("lake-search.log", { audit: [...lines, audited].join("\n") });
+  const audit = statementAudit(witness("absent", "Model.a", "no theorem Model.a.witness states ∃ (n : Nat), n < 3"),
+    witness("checked", "Model.b"), witness("no-hypotheses", "Model.c"),
+    witness("unavailable", "Model.d", "the type of hz uses the proof of a hypothesis"));
+  const { result } = leanFixture("lake-search.log", { audit });
   assert.equal(result.status, 0, result.stdout);
   for (const line of lines) includes(result.stdout, line + "\n");
   includes(result.stdout, "kernel replay unavailable, 1 witnesses checked, 1 absent, 1 unavailable, 1 properties without hypotheses\n");
@@ -563,7 +576,7 @@ test("the Lean completion check requires a witness verdict from the target's aud
   const { dir, complete } = leanFixture("lake-search.log");
   command(dir, "leanchecker", "exit 0");
   for (const verdict of ["checked", "no-hypotheses", "absent", "unavailable", "failed", ""]) {
-    const result = complete(`${verdict ? `WITNESS ${verdict} Model.step\n` : ""}${audited}`);
+    const result = complete(`${verdict ? witness(verdict, "Model.step") + "\n" : ""}${audited}`);
     const passing = verdict === "checked" || verdict === "no-hypotheses";
     includes(result.stdout, passing ? "CHECKER PASS" : "CHECKER INCOMPLETE");
     assert.equal(result.status, 1, result.stdout);
@@ -578,13 +591,13 @@ test("Lean completion JSON distinguishes a built proof from its witnesses and ke
     assert.equal(result.status, 1, result.stdout + result.stderr);
     return JSON.parse(result.stdout).checks.checker;
   };
-  const checked = evidence("WITNESS checked Model.step");
+  const checked = evidence(witness("checked", "Model.step"));
   assert.equal(checked.status, "unavailable");
   assert.equal(checked.proof.status, "pass");
   assert.equal(checked.statements, "not_checked");
   assert.equal(checked.kernel_replay, "unavailable");
   assert.deepEqual(checked.witnesses, [{ theorem: "Model.step", status: "checked" }]);
-  const absent = evidence("WITNESS absent Model.«step: claim»: no hypothesis witness");
+  const absent = evidence(witness("absent", "Model.«step: claim»", "no hypothesis witness"));
   assert.equal(absent.status, "fail");
   assert.equal(absent.proof.status, "pass");
   assert.equal(absent.kernel_replay, undefined);
@@ -726,6 +739,84 @@ test("the Lean checker names every frozen declaration when a model becomes empty
   assert.equal(result.status, 1);
   includes(result.stdout, "FROZEN property: statement changed");
   includes(result.stdout, "(deleted)");
+});
+
+test("a bad later destination leaves the previous freeze intact without a success message", () => {
+  const audit = statementAudit(statement("property"), statement("other", "theorem", "type", null, "Model.Sub"));
+  const { check, project } = leanFixture("lake-search.log", { audit });
+  assert.equal(check(["--freeze", "Model.lean"]).status, 0);
+  const path = join(project, "Model.statements");
+  const previous = readFileSync(path);
+  mkdirSync(join(project, "Model/Sub.statements"));
+  const result = check(["--freeze", "Model.lean", "Model/Sub.lean"],
+    statementAudit(statement("property", "theorem", "changed"), statement("other", "theorem", "type", null, "Model.Sub")));
+  assert.equal(result.status, 1);
+  includes(result.stdout, "invalid or repeated statements destination");
+  excludes(result.stdout, "statements recorded");
+  assert.deepEqual(readFileSync(path), previous);
+  assert.deepEqual(readdirSync(project).filter(name => name.startsWith(".Model.statements.")), []);
+});
+
+test("a failed second rename restores old records and removes newly created records", () => {
+  const dir = fixture();
+  const result = spawnSync("python3", ["-B", "-c", [
+    "import os, sys, lean_records",
+    "from pathlib import Path",
+    "from unittest.mock import patch",
+    "root = Path(sys.argv[1])",
+    "a, b = (root / name for name in ['A.statements', 'B.statements'])",
+    "replace = os.replace",
+    "def fail_second(src, dst):",
+    "    if dst == b: raise OSError('second rename')",
+    "    replace(src, dst)",
+    "for old in (False, True):",
+    "    if old: a.write_text('prior')",
+    "    with patch.object(os, 'replace', fail_second):",
+    "        try: lean_records.publish([(a, 'new a'), (b, 'new b')])",
+    "        except OSError as exc: assert str(exc) == 'second rename'",
+    "        else: raise AssertionError('missing failure')",
+    "    assert (a.read_text() == 'prior' if old else not a.exists())",
+    "    assert not b.exists() and not list(root.glob('.*.statements.*'))",
+    "for _ in range(2): lean_records.publish([(a, 'new a'), (b, 'new b')])",
+    "assert a.read_text() == 'new a' and b.read_text() == 'new b'",
+  ].join("\n"), realpathSync(dir)], { cwd: scripts, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("a file system without hard links still replaces and restores old records", () => {
+  const dir = fixture();
+  const result = spawnSync("python3", ["-B", "-c", [
+    "import errno, os, shutil, sys, lean_records",
+    "from pathlib import Path",
+    "from unittest.mock import patch",
+    "root = Path(sys.argv[1])",
+    "a, b = (root / name for name in ['A.statements', 'B.statements'])",
+    "a.write_text('prior a')",
+    "b.write_text('prior b')",
+    "def no_links(src, dst): raise OSError(errno.ENOTSUP, 'Operation not supported')",
+    "replace = os.replace",
+    "def fail_second(src, dst):",
+    "    if dst == b: raise OSError('second rename')",
+    "    replace(src, dst)",
+    "with patch.object(os, 'link', no_links), patch.object(os, 'replace', fail_second):",
+    "    try: lean_records.publish([(a, 'new a'), (b, 'new b')])",
+    "    except OSError as exc: assert str(exc) == 'second rename', exc",
+    "    else: raise AssertionError('missing failure')",
+    "assert a.read_text() == 'prior a' and b.read_text() == 'prior b'",
+    "def partial_copy(src, dst):",
+    "    Path(dst).write_text('pri')",
+    "    raise OSError(errno.ENOSPC, 'No space left on device')",
+    "with patch.object(os, 'link', no_links), patch.object(shutil, 'copy2', partial_copy):",
+    "    try: lean_records.publish([(a, 'new a'), (b, 'new b')])",
+    "    except OSError as exc: assert exc.errno == errno.ENOSPC, exc",
+    "    else: raise AssertionError('missing failure')",
+    "assert a.read_text() == 'prior a' and not list(root.glob('.*.statements.*'))",
+    "with patch.object(os, 'link', no_links):",
+    "    lean_records.publish([(a, 'new a'), (b, 'new b')])",
+    "assert a.read_text() == 'new a' and b.read_text() == 'new b'",
+    "assert not list(root.glob('.*.statements.*'))",
+  ].join("\n"), realpathSync(dir)], { cwd: scripts, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test("freezing rejects ambiguous private identities without replacing any source's record", () => {

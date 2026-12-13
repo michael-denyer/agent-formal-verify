@@ -1,0 +1,41 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 37 and seed 4023437923228403426 with 1 worker on 18 cores with 14564MB heap and 64MB offheap memory [pid: 99986] (Mac OS X 27.0.1 aarch64, Homebrew 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/tmp/afv-probe/printlog/PrintTrace.tla
+Parsing file /private/var/folders/0m/h9ycnyfj1qn79hwmjhmg05v40000gn/T/Naturals.tla
+Parsing file /private/var/folders/0m/h9ycnyfj1qn79hwmjhmg05v40000gn/T/TLC.tla
+Parsing file /private/var/folders/0m/h9ycnyfj1qn79hwmjhmg05v40000gn/T/Sequences.tla
+Parsing file /private/var/folders/0m/h9ycnyfj1qn79hwmjhmg05v40000gn/T/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module PrintTrace
+Starting... (2026-12-13 01:35:18)
+Computing initial states...
+<<"init">>
+Finished computing initial states: 1 distinct state generated at 2026-12-13 01:35:18.
+<<"step", 0>>
+<<"step", 1>>
+<<"step", 2>>
+Error: Invariant Inv is violated.
+<<"init">>
+<<"step", 0>>
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Next line 5, col 9 to line 5, col 52 of module PrintTrace>
+x = 1
+
+<<"step", 1>>
+State 3: <Next line 5, col 9 to line 5, col 52 of module PrintTrace>
+x = 2
+
+<<"step", 2>>
+State 4: <Next line 5, col 9 to line 5, col 52 of module PrintTrace>
+x = 3
+
+4 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
+The average outdegree of the complete state graph is 1 (minimum is 1, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-12-13 01:35:18)

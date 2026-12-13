@@ -231,7 +231,7 @@ def _verify_ident(name, cfg_keywords, reserved_words):
     assert name not in cfg_keywords and name not in reserved_words, name
 
 
-def _parse_and_verify_cfg(tlc, module, cfg, reach, wrapper_text):
+def _parse_and_verify_cfg(matrix, module, cfg, reach, wrapper_text):
     """Parse and independently validate the exact cfg text (and reach wrapper module) produced by tlc.run_task()."""
     raw_lines = cfg.split("\n")
     assert raw_lines[-1] == "", raw_lines
@@ -247,8 +247,8 @@ def _parse_and_verify_cfg(tlc, module, cfg, reach, wrapper_text):
     while idx < len(lines) and lines[idx].startswith("  "):
         name, sep, value = lines[idx][2:].partition(" = ")
         assert sep == " = ", lines[idx]
-        _verify_ident(name, tlc.CFG_KEYWORDS, tlc.RESERVED_WORDS)
-        _verify_value_independently(value, tlc.CFG_KEYWORDS)
+        _verify_ident(name, matrix.CFG_KEYWORDS, matrix.RESERVED_WORDS)
+        _verify_value_independently(value, matrix.CFG_KEYWORDS)
         bindings.append((name, value))
         idx += 1
 
@@ -258,7 +258,7 @@ def _parse_and_verify_cfg(tlc, module, cfg, reach, wrapper_text):
     symmetry = ""
     if idx < len(lines) and lines[idx].startswith("SYMMETRY "):
         symmetry = lines[idx].removeprefix("SYMMETRY ")
-        _verify_ident(symmetry, tlc.CFG_KEYWORDS, tlc.RESERVED_WORDS)
+        _verify_ident(symmetry, matrix.CFG_KEYWORDS, matrix.RESERVED_WORDS)
         idx += 1
 
     if idx < len(lines) and lines[idx] == "CHECK_DEADLOCK FALSE":
@@ -276,13 +276,13 @@ def _parse_and_verify_cfg(tlc, module, cfg, reach, wrapper_text):
         assert wrap_match[1] == module and wrap_match[2] == inv_match[1], (module, inv_match[1], wrapper_text)
         reach_operator = wrap_match[3]
         # Reach operators live in a wrapper module, not in MC.cfg, so cfg keywords like INIT are allowed while reserved words are not.
-        _verify_ident(reach_operator, frozenset(), tlc.RESERVED_WORDS)
+        _verify_ident(reach_operator, frozenset(), matrix.RESERVED_WORDS)
     else:
         while idx < len(lines):
             parts = lines[idx].split(" ")
-            assert "" not in parts and len(parts) >= 2 and parts[0] in tlc.CHECK_KINDS, lines[idx]
+            assert "" not in parts and len(parts) >= 2 and parts[0] in matrix.CHECK_KINDS, lines[idx]
             for op in parts[1:]:
-                _verify_ident(op, tlc.CFG_KEYWORDS, tlc.RESERVED_WORDS)
+                _verify_ident(op, matrix.CFG_KEYWORDS, matrix.RESERVED_WORDS)
             checks.append((parts[0], tuple(parts[1:])))
             idx += 1
         # Symmetry must never coexist with PROPERTY/PROPERTIES (TLC can miss liveness violations under symmetry).
@@ -293,15 +293,17 @@ def _parse_and_verify_cfg(tlc, module, cfg, reach, wrapper_text):
 
 
 def _run_production_matrix(tlc, payload):
-    """Run production tlc.MatrixPlan + tlc.run_task on raw bytes or str payload and validate every captured cfg."""
+    """Run production tlc_matrix.MatrixPlan + tlc.run_task on raw bytes or str payload and validate every captured cfg."""
+    import tlc_matrix
+
     _, matrix_file, run_work = _ensure_work()
     if isinstance(payload, bytes):
         matrix_file.write_bytes(payload)
     else:
         matrix_file.write_bytes(payload.encode("utf-8"))
     try:
-        plan = tlc.MatrixPlan(matrix_file)
-    except tlc.MatrixError as error:
+        plan = tlc_matrix.MatrixPlan(matrix_file)
+    except tlc_matrix.MatrixError as error:
         assert error.problems, "MatrixError raised with no problems"
         return {"rejected": len(error.problems), "captured": [], "nonempty_runs": 0, "checks": 0, "reaches": 0}
 
@@ -311,11 +313,11 @@ def _run_production_matrix(tlc, payload):
     check_lines = 0
     reaches = 0
     for item in plan:
-        if isinstance(item, tlc.Task):
+        if isinstance(item, tlc_matrix.Task):
             before = len(checker.captured)
             tlc.run_task(checker, item, run_work)
             for module, cfg, reach, wrapper_text in checker.captured[before:]:
-                summary = _parse_and_verify_cfg(tlc, module, cfg, reach, wrapper_text)
+                summary = _parse_and_verify_cfg(tlc_matrix, module, cfg, reach, wrapper_text)
                 parsed_cfgs.append(summary)
                 if reach:
                     reaches += 1

@@ -19,6 +19,8 @@ Usage: lean.py ready <lake-project-dir>
   Installs the project's pinned toolchain unless it already runs, then reports it and the temporary directory's free
   space as storage.py report does. setup.sh lean runs it.
 """
+from __future__ import annotations
+
 import signal
 
 if __name__ == "__main__":
@@ -38,21 +40,23 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 import processes
 import runner
 import storage
-from lean_records import FORMAT, LEGACY_FORMAT, read_record
+from lean_records import FORMAT, LEGACY_FORMAT, publish, read_record
 
 HERE = Path(__file__).parent
 USAGE = "usage: lean-check.sh <lake-project-dir> [--freeze] [<file.lean> ...]"
 # Lean quotes sorry with backticks or straight quotes depending on the version.
 SORRY = re.compile(r"(warning|error): .*: declaration uses .sorry.")
 AUDITED = re.compile(r"AUDITED [0-9]+ declarations")
-WITNESS = re.compile(r"WITNESS (checked|absent|unavailable|failed|no-hypotheses) ((?:«[^»]*»|[^«:])+)(?:: (.*))?")
+WITNESS_STATUSES = {"checked", "absent", "unavailable", "failed", "no-hypotheses"}
 BLANK = re.compile(r"[ \t\n\r\f\v]*")
 # A Lake log line that starts a message or a build job; the lines up to the next one continue the message. Lean's
 # info and warning messages start with their position, so a message's own text, such as the info: [1, 2, 3] that a
@@ -430,8 +434,8 @@ def freeze_statements(toolchain, modules, sources, out):
         record = {"format": FORMAT, "toolchain": toolchain, "module": module,
                   "declarations": [records[name] for name in sorted(records)]}
         pending.append((source.with_suffix(".statements"), json.dumps(record, ensure_ascii=False, indent=2) + "\n"))
-    for path, contents in pending:
-        runner.atomic_write(path, contents)
+    publish(pending)
+    for path, _ in pending:
         out(f"FROZEN {path}: statements recorded; proofs not checked")
     return 0
 
@@ -525,6 +529,37 @@ def statements(action):
     return status, output
 
 
+@dataclass(frozen=True)
+class Original:
+    """Inputs to one successful, selected-file proof, witness and replay check. Never persisted."""
+
+    project: Path
+    model: Path
+    inputs: tuple
+
+    @classmethod
+    def capture(cls, project, model):
+        project, model = Path(project).resolve(), Path(model).resolve()
+        paths = [model, model.with_suffix(".statements"), project / "lean-toolchain",
+                 project / "lakefile.toml", project / "lakefile.lean"]
+        return cls(project, model, tuple((path.resolve(), hashlib.sha256(path.read_bytes()).digest())
+                                         if path.is_file() else None for path in paths))
+
+
+def verify_original(project, model, out, evidence):
+    """Only a strict success with matched frozen statements may serve mutation preparation."""
+    before = Original.capture(project, model)
+    report = {} if evidence is None else evidence
+    status = check(str(project), [str(model)], False, out, require_witnesses=True, require_replay=True, evidence=report)
+    if status:
+        return status, None
+    if Original.capture(project, model) != before:
+        report["reason"] = "Lean inputs changed during verification"
+        out(f"FAIL {model}: {report['reason']}")
+        return 1, None
+    return 0, before if report["statements"] == "pass" else None
+
+
 def check(project, files, freeze, out, *, require_witnesses=False, require_replay=False, evidence=None):
     """Check a Lake project, or only the named sources in it, writing each output line to out; return the exit status."""
     if not (Path(project) / "lakefile.toml").is_file() and not (Path(project) / "lakefile.lean").is_file():
@@ -546,43 +581,25 @@ def check(project, files, freeze, out, *, require_witnesses=False, require_repla
                        require_witnesses=require_witnesses, require_replay=require_replay, evidence=evidence)
 
 
-def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=False, require_replay=False, evidence=None):
-    """Build, audit, compare frozen statements, check witnesses and replay, in that order, stopping at the first failure.
+@dataclass(frozen=True)
+class Build:
+    status: int
+    log: list
+    audit_exit: int | None
+    audit_status: int
+    audit: list
+    modules: list
+    libraries: list
 
-    An unfinished proof or an added axiom fails the audit but still lets the check compare the frozen statements.
-    """
-    lake = ["elan", "run", toolchain, "lake", "--dir", project]
-    # Lake builds a module named by its source path and rejects a path that no library owns, so naming every
-    # source leaves no file unchecked. Its query command prints the .olean of each, which names the modules to
-    # audit without picking up a module left in the build directory by a deleted source.
-    scope = project
-    if files:
-        scope = f"{project} ({' '.join(files)} only)"
-        sources = [source if source.startswith("/") else f"{project}/{source}" for source in files]
-        for source in sources:
-            if not os.path.isfile(source):
-                out(f"FAIL {source} does not exist")
-                return 1
-    else:
-        sources, orphans = project_files(project)
-        if not freeze:
-            status, output = statements(lambda sink: check_orphans(orphans, sink))
-            if status:
-                out(f"FAIL {scope}: frozen model sources are missing or their records are invalid")
-                for line in output:
-                    out(line)
-                return status
-        if not sources:
-            out(f"FAIL {project} has no .lean file to check")
-            return 1
+
+def build_and_audit(lake, toolchain, sources, scope, work, freeze, out, evidence):
     status, objects, log = step([*lake, "query", *(f"{source}:olean" for source in sources)], merge=False, label="build")
     log = lines(log)
-    sorries = [line for line in log if SORRY.match(line)]
 
     # lean-analysis.lean audit imports those modules, finds axioms declared in them and collects the axioms under
     # their other declarations, so it needs no #print axioms line in the model. It skips the compiler's auxiliary
     # declarations, which older pins store with opaque placeholders that would read as axioms.
-    audit_status, audit, modules, libraries = 0, [], [], []
+    audit_exit, audit_status, audit, modules, libraries = None, 0, [], [], []
     if status == 0:
         # The module of each source, in source order, for the audit's imports and the frozen records.
         # Lake writes notices to stderr, such as one for a project with both lakefiles, so only stdout is the path.
@@ -597,7 +614,7 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
             out(f"FAIL {scope}: cannot resolve Lake's module layout")
             for line in lines(f"{error}\n"):
                 out(line)
-            return 1
+            return None
         module_list = work / "modules"
         module_list.write_text("".join(name + "\n" for name in modules), encoding="utf-8")
         source_list = work / "sources"
@@ -613,6 +630,13 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
             frozen = any(os.path.isfile(source.removesuffix(".lean") + ".statements") for source in sources)
             if freeze or not frozen:
                 audit_status = 1
+    return Build(status, log, audit_exit, audit_status, audit, modules, libraries)
+
+
+def check_proof(build, toolchain, scope, freeze, out, evidence):
+    status, log = build.status, build.log
+    audit, audit_status, audit_exit = build.audit, build.audit_status, build.audit_exit
+    sorries = [line for line in log if SORRY.match(line)]
     axioms = [line for line in audit if line.startswith("AXIOMS ")]
     suppressions = [line.removeprefix("SORRY_OPTION ") for line in audit if line.startswith("SORRY_OPTION ")]
     warning_scan_errors = [line.removeprefix("SORRY_SCAN ") for line in audit if line.startswith("SORRY_SCAN ")]
@@ -635,23 +659,6 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
         if proof_failed:
             evidence["reason"] = warning_failure or "the Lake build or Lean declaration audit failed"
 
-    compared = []
-
-    def compare(sink):
-        if len(modules) != len(sources):
-            raise ValueError("Lake did not return one module per source")
-        records, formerly_excluded, constructor_orders = declarations(audit)
-        selected = zip(modules, map(Path, sources))
-        if freeze:
-            return freeze_statements(toolchain, records, selected, sink)
-        return check_statements(toolchain, records, selected, sink, formerly_excluded=formerly_excluded,
-                                constructor_orders=constructor_orders, observed=compared.append)
-
-    def compare_frozen():
-        status, output = statements(compare)
-        if evidence is not None:
-            evidence["statements"] = "fail" if status else "pass" if compared else "not_checked"
-        return status, output
     if proof_failed:
         sorry_status = warning_failure or f"{len(sorries)} unfinished proofs (sorry)"
         out(f"FAIL {scope}: {sorry_status}, "
@@ -671,62 +678,75 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
                 out(line)
             if any("environment already contains" in line for line in audit):
                 out("two modules declare the same name; put each model in a namespace of its own")
-        # --freeze writes no records while the audit fails.
-        if not (status or audit_status or freeze):
-            statement_status, output = compare_frozen()
-            if statement_status:
-                out(f"FAIL {scope}: frozen statements differ or could not be checked")
-                for line in output:
-                    out(line)
-        return 1
-    statement_status, output = compare_frozen()
-    if statement_status:
-        if evidence is not None:
-            evidence["reason"] = "frozen statements differ or could not be checked"
-        out(f"FAIL {scope}: frozen statements differ or could not be checked")
-        for line in output:
-            out(line)
-        return statement_status
-    # #eval output arrives as info blocks that can span lines.
-    for line in output + [line for line in log if not BLANK.fullmatch(line)]:
-        out(line)
-    if freeze:
-        return 0
+    return not proof_failed
 
-    def witnesses(kind):
-        return sum(line.startswith(f"WITNESS {kind} ") for line in audit)
+
+def compare_records(build, toolchain, sources, freeze, evidence):
+    modules, audit = build.modules, build.audit
+    compared = []
+
+    def compare(sink):
+        if len(modules) != len(sources):
+            raise ValueError("Lake did not return one module per source")
+        records, formerly_excluded, constructor_orders = declarations(audit)
+        selected = zip(modules, map(Path, sources))
+        if freeze:
+            return freeze_statements(toolchain, records, selected, sink)
+        return check_statements(toolchain, records, selected, sink, formerly_excluded=formerly_excluded,
+                                constructor_orders=constructor_orders, observed=compared.append)
+
+    status, output = statements(compare)
     if evidence is not None:
-        evidence["witnesses"] = []
-        for line in audit:
-            match = WITNESS.fullmatch(line)
-            if match:
-                kind, theorem, reason = match.groups()
-                witness = {"theorem": theorem, "status": kind}
-                if reason:
-                    witness["reason"] = reason
-                evidence["witnesses"].append(witness)
-    failed = witnesses("failed")
+        evidence["statements"] = "fail" if status else "pass" if compared else "not_checked"
+    return status, output
+
+
+def check_witnesses(scope, audit, required, out, evidence):
+    """One structured witness per property drives diagnostics, policy and the schema-1 report."""
+    witnesses = []
+    for line in audit:
+        if not line.startswith("WITNESS "):
+            continue
+        try:
+            record = json.loads(line.removeprefix("WITNESS "))
+            kind, theorem, reason = record["status"], record["theorem"], record["reason"]
+            if kind not in WITNESS_STATUSES or not isinstance(theorem, str) or not theorem or not isinstance(reason, str):
+                raise ValueError("invalid witness fields")
+        except (ValueError, KeyError, TypeError):
+            if evidence is not None:
+                evidence["reason"] = "invalid witness record from Lean"
+            out(f"FAIL {scope}: invalid witness record from Lean")
+            return None
+        witness = {"theorem": theorem, "status": kind}
+        if reason:
+            witness["reason"] = reason
+        witnesses.append(witness)
+    if evidence is not None:
+        evidence["witnesses"] = witnesses
+    counts = Counter(witness["status"] for witness in witnesses)
+    failed = counts["failed"]
     if failed:
         out(f"FAIL {scope}: {failed} witnesses do not state their property's hypotheses")
-    for line in audit:
-        if line.startswith("WITNESS "):
-            out(line)
+    for witness in witnesses:
+        reason = ": " + witness["reason"] if "reason" in witness else ""
+        out(f"WITNESS {witness['status']} {witness['theorem']}{reason}")
     if failed:
-        if evidence is not None:
-            evidence["reason"] = "witnesses do not state their property's hypotheses"
-        return 1
-    if require_witnesses:
-        if witnesses("absent") or witnesses("unavailable"):
-            if evidence is not None:
-                evidence["reason"] = "a required hypothesis witness is absent or could not be checked"
-            out(f"FAIL {scope}: a required hypothesis witness is absent or could not be checked")
-            return 1
-        if not (witnesses("checked") or witnesses("no-hypotheses")):
-            if evidence is not None:
-                evidence["reason"] = "no public theorem with a witness verdict"
-            out(f"FAIL {scope}: no public theorem with a witness verdict")
-            return 1
+        problem = "witnesses do not state their property's hypotheses"
+    elif required and (counts["absent"] or counts["unavailable"]):
+        problem = "a required hypothesis witness is absent or could not be checked"
+    elif required and not (counts["checked"] or counts["no-hypotheses"]):
+        problem = "no public theorem with a witness verdict"
+    else:
+        return counts
+    if evidence is not None:
+        evidence["reason"] = problem
+    if not failed:
+        out(f"FAIL {scope}: {problem}")
+    return None
 
+
+def replay_modules(build, lake, toolchain, scope, work, counts, require_replay, out, evidence):
+    modules, libraries, audit = build.modules, build.libraries, build.audit
     # The build trusts a declaration that a command adds to the environment without a kernel check. leanchecker
     # replays every declaration of the built modules through the kernel and rejects it. Use its exact-module
     # replayer rather than its CLI's prefix search, which also finds deleted sources' cached objects. A named
@@ -775,9 +795,70 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
             return 3
     declared = "\n".join(line.split(" ")[1] for line in audit if line.startswith("AUDITED "))
     out(f"PASS {scope}: {declared} declarations checked, no unfinished proof (sorry), no added axiom, kernel replay "
-        f"{replay}, {witnesses('checked')} witnesses checked, {witnesses('absent')} absent, "
-        f"{witnesses('unavailable')} unavailable, {witnesses('no-hypotheses')} properties without hypotheses")
+        f"{replay}, {counts['checked']} witnesses checked, {counts['absent']} absent, "
+        f"{counts['unavailable']} unavailable, {counts['no-hypotheses']} properties without hypotheses")
     return 0
+
+
+def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=False, require_replay=False, evidence=None):
+    """Build, audit, compare frozen statements, check witnesses and replay, in that order, stopping at the first failure.
+
+    An unfinished proof or an added axiom fails the audit but still lets the check compare the frozen statements.
+    """
+    lake = ["elan", "run", toolchain, "lake", "--dir", project]
+    # Lake builds a module named by its source path and rejects a path that no library owns, so naming every
+    # source leaves no file unchecked. Its query command prints the .olean of each, which names the modules to
+    # audit without picking up a module left in the build directory by a deleted source.
+    scope = project
+    if files:
+        scope = f"{project} ({' '.join(files)} only)"
+        sources = [source if source.startswith("/") else f"{project}/{source}" for source in files]
+        for source in sources:
+            if not os.path.isfile(source):
+                out(f"FAIL {source} does not exist")
+                return 1
+    else:
+        sources, orphans = project_files(project)
+        if not freeze:
+            status, output = statements(lambda sink: check_orphans(orphans, sink))
+            if status:
+                out(f"FAIL {scope}: frozen model sources are missing or their records are invalid")
+                for line in output:
+                    out(line)
+                return status
+        if not sources:
+            out(f"FAIL {project} has no .lean file to check")
+            return 1
+    build = build_and_audit(lake, toolchain, sources, scope, work, freeze, out, evidence)
+    if build is None:
+        return 1
+    if not check_proof(build, toolchain, scope, freeze, out, evidence):
+        # A failed proof can still reveal a changed statement. Never freeze on failure.
+        if not (build.status or build.audit_status or freeze):
+            statement_status, output = compare_records(build, toolchain, sources, freeze, evidence)
+            if statement_status:
+                out(f"FAIL {scope}: frozen statements differ or could not be checked")
+                for line in output:
+                    out(line)
+        return 1
+    statement_status, output = compare_records(build, toolchain, sources, freeze, evidence)
+    if statement_status:
+        if evidence is not None:
+            evidence["reason"] = "frozen statements differ or could not be checked"
+        out(f"FAIL {scope}: frozen statements differ or could not be checked")
+        for line in output:
+            out(line)
+        return statement_status
+    # #eval output arrives as info blocks that can span lines.
+    for line in output + [line for line in build.log if not BLANK.fullmatch(line)]:
+        out(line)
+    if freeze:
+        return 0
+
+    counts = check_witnesses(scope, build.audit, require_witnesses, out, evidence)
+    if counts is None:
+        return 1
+    return replay_modules(build, lake, toolchain, scope, work, counts, require_replay, out, evidence)
 
 
 def ready(project):

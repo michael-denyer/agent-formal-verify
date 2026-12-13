@@ -15,6 +15,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 import runner
 import tlc_trace
+from tlc_matrix import Unresolved
+from tlc_results import ActionResult, Outcome, ProblemResult, RunResult
 
 
 def _esc(text: str) -> str:
@@ -354,42 +356,41 @@ def _safe_json(payload: object) -> str:
     )
 
 
-def _result_type(result: object) -> str:
-    if result.kind:
-        return "actions"
-    if result.outcome.value == "malformed":
-        return "error"
-    return "reach" if result.operator else "run"
-
-
-def _result_label(result: object) -> str:
-    if result.kind:
+def _result_label(result: RunResult | ActionResult | ProblemResult) -> str:
+    if isinstance(result, ActionResult):
         return result.operator or "-"
-    if result.operator:
-        return f"reach {result.operator} {result.label}{result.under_symmetry}".strip()
-    return f"{result.label}{result.under_symmetry}" or "-"
+    if isinstance(result, ProblemResult):
+        return f"reach {result.problem.reach.operator}" if isinstance(result.problem, Unresolved) else "-"
+    task = result.task
+    prefix = f"reach {task.reach.operator} " if task.reach else ""
+    return f"{prefix}{task.run.label}{task.under_symmetry}".strip() or "-"
 
 
-def _table_row(idx: int, result: object) -> str:
+def _table_row(idx: int, result: RunResult | ActionResult | ProblemResult) -> str:
     outcome_val = result.outcome.value
     badge_cls = f"badge-{outcome_val.replace(' ', '-')}"
-    checks = ", ".join(result.checks) if result.checks else "-"
+    checks = constants = "-"
+    duration = 0.0
     parts = []
-    if result.trace is not None and bool(result.trace.steps):
-        parts.append(f'<a href="#trace-{idx}">View trace ({len(result.trace.steps)})</a>')
-    if result.lines:
-        joined = _esc("\n".join(result.lines))
-        parts.append(f"<details><summary>Output ({len(result.lines)} lines)</summary><pre>{joined}</pre></details>")
+    if isinstance(result, RunResult):
+        duration = result.duration_s
+        checks = ", ".join(check.line for check in result.task.checks) or "-"
+        constants = result.task.run.constants or "-"
+        if result.trace is not None and result.trace.steps:
+            parts.append(f'<a href="#trace-{idx}">View trace ({len(result.trace.steps)})</a>')
+        if result.lines:
+            joined = _esc("\n".join(result.lines))
+            parts.append(f"<details><summary>Output ({len(result.lines)} lines)</summary><pre>{joined}</pre></details>")
     ref = " ".join(parts) or "-"
     cells = [
-        _esc(_result_type(result)),
+        _esc(result.category.title),
         _esc(result.name or "-"),
         _esc(_result_label(result)),
-        f"<code>{_esc(result.constants or '-')}</code>",
+        f"<code>{_esc(constants)}</code>",
         _esc(checks),
         f'<span class="badge {badge_cls}">{_esc(outcome_val.upper())}</span>',
         _esc(result.detail or "-"),
-        f"{result.duration_s:.2f}s",
+        f"{duration:.2f}s",
         ref,
     ]
     return "<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>"
@@ -409,9 +410,9 @@ def _snapshot_rows(step: tlc_trace.Step) -> str:
     return "".join(f"<tr><td><pre>{_esc(name)}</pre></td><td><pre>{_esc(val)}</pre></td></tr>" for name, val in step.values)
 
 
-def _trace_card(idx: int, result: object) -> str:
+def _trace_card(idx: int, result: RunResult) -> str:
     trace = result.trace
-    kind = "witness" if result.outcome.value == "witness" else "fail"
+    kind = "witness" if result.outcome is Outcome.WITNESS else "fail"
     title = f"{result.name} {_result_label(result)}".strip()
     last_idx = len(trace.steps) - 1
     last_step = trace.steps[last_idx]
@@ -467,10 +468,10 @@ def render_html(matrix_name: str, results: list, summary: str, *, only: str = ""
     # A file name argument that is not UTF-8 arrives with lone surrogates, which the UTF-8 page cannot hold.
     matrix_name = os.fsencode(matrix_name).decode("utf-8", "replace")
     timestamp = generated_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    has_failure = (not results) or any(r.outcome.value not in ("pass", "witness", "note") for r in results)
+    has_failure = (not results) or any(not r.outcome.passed for r in results)
     overall = "FAIL" if has_failure else "PASS"
     overall_cls = "badge-fail" if has_failure else "badge-pass"
-    total_s = sum(r.duration_s for r in results)
+    total_s = sum(r.duration_s for r in results if isinstance(r, RunResult))
     engine_title = "everystate" if engine.startswith("everystate") else "TLC"
     meta_items = []
     if engine:
@@ -482,7 +483,7 @@ def render_html(matrix_name: str, results: list, summary: str, *, only: str = ""
     if only:
         meta_items.append(f"        <span>Filter: <code>{_esc(only)}</code></span>")
     rows_html = "\n".join(_table_row(idx, r) for idx, r in enumerate(results))
-    trace_cards = [_trace_card(idx, r) for idx, r in enumerate(results) if r.trace is not None and bool(r.trace.steps)]
+    trace_cards = [_trace_card(idx, r) for idx, r in enumerate(results) if isinstance(r, RunResult) and r.trace is not None and r.trace.steps]
     traces_html = "\n".join(trace_cards) if trace_cards else '<p class="empty-note">There are no counter-example or witness traces for this run.</p>'
     return "\n".join([
         "<!DOCTYPE html>",

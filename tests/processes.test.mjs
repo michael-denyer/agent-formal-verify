@@ -22,7 +22,22 @@ test("progress follows Python's redirected stderr", () => {
   assert.equal(result.stderr, "");
 });
 
-for (const [name, interrupt, separateGroup, launcherWaits] of [
+test("a timed capture sends byte input once across progress reports", () => {
+  const program = [
+    "import processes, sys",
+    "processes.PROGRESS_DELAY = processes.PROGRESS_INTERVAL = 0.02",
+    "child = 'import sys, time; time.sleep(0.2); sys.stdout.buffer.write(sys.stdin.buffer.read())'",
+    "data = b'\\xff' * 300000",
+    "done = processes.run_captured([sys.executable, '-c', child], input=data, label='probe', timeout=5)",
+    "assert done.returncode == 0 and done.stdout == data",
+  ].join("\n");
+  const result = spawnSync("python3", ["-B", "-c", program], { cwd: scripts, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  includes(result.stderr, "probe:");
+});
+
+for (const [name, interrupt, separateGroup, launcherWaits, contract] of [
+  ["a contract child holding stdout after its launcher exits", false, false, false, true],
   ["a child holding the pipes after its launcher exits on timeout", false, false, false],
   ["a child holding the pipes after its launcher exits on SIGTERM", true, false, false],
   ["a live launcher's child in a different process group on timeout", false, true, true],
@@ -33,6 +48,7 @@ for (const [name, interrupt, separateGroup, launcherWaits] of [
     const pidFile = join(dir, "pids");
     const launcher = [
       "import os, subprocess, sys",
+      ...(contract ? ["import json", "assert json.load(sys.stdin) == {'sample': 1}"] : []),
       "from pathlib import Path",
       separateGroup ? "child = subprocess.Popen(['sleep', '6'], preexec_fn=os.setpgrp)"
         : "child = subprocess.Popen(['sleep', '6'])",
@@ -40,7 +56,12 @@ for (const [name, interrupt, separateGroup, launcherWaits] of [
       "Path(sys.argv[1]).write_text(f'{os.getpid()} {child.pid}\\n')",
       ...(launcherWaits ? ["child.wait()"] : []),
     ].join("\n");
-    const program = [
+    const program = (contract ? [
+      "import contract, sys",
+      "contract.PROBE_TIMEOUT = float(sys.argv[2])",
+      "cases = {'sample': {'input': 1, 'expected': 2}}",
+      "raise SystemExit(contract.check(cases, [sys.executable, '-c', sys.argv[3], sys.argv[1]]))",
+    ] : [
       "import subprocess, sys, processes",
       "try:",
       "    with processes.signal_cleanup():",
@@ -49,9 +70,9 @@ for (const [name, interrupt, separateGroup, launcherWaits] of [
       "    raise SystemExit(4)",
       "except processes.SignalTerminated as error:",
       "    error.exit()",
-    ].join("\n");
+    ]).join("\n");
     const bystander = separateGroup && !launcherWaits ? spawn("sleep", ["8"], { stdio: "ignore" }) : null;
-    const runner = spawn("python3", ["-B", "-c", program, pidFile, interrupt ? "3" : "1.2"], {
+    const runner = spawn("python3", ["-B", "-c", program, pidFile, interrupt ? "3" : "1.2", launcher], {
       cwd: scripts, stdio: ["ignore", "ignore", "pipe"],
     });
     let stderr = "";
@@ -65,7 +86,7 @@ for (const [name, interrupt, separateGroup, launcherWaits] of [
       if (launcherWaits) assert.ok(!isStopped(leader));
       else assertProcessStopped(leader);
       if (interrupt) runner.kill("SIGTERM");
-      assert.deepEqual(await finished, interrupt ? { status: null, signal: "SIGTERM" } : { status: 4, signal: null }, stderr);
+      assert.deepEqual(await finished, interrupt ? { status: null, signal: "SIGTERM" } : { status: contract ? 3 : 4, signal: null }, stderr);
       assertProcessStopped(leader);
       assertProcessStopped(child);
       if (bystander) {

@@ -1,5 +1,25 @@
 # Changes
 
+## Unreleased
+
+TLA+ baselines now record a definition that shares a line with another one, using the same source ranges that protect named mutation detectors. An infix definition such as `a \prec b ==` or `a ++ b ==` is its own record. No word in a property names a symbolic operator such as `++`, so the baseline records every symbolic infix definition, whether or not a property uses it. Where the reader cannot tell which definitions a property uses, as with nested modules, `INSTANCE` or a postfix operator definition such as `R ^+ ==`, the baseline keeps the whole module text. Before, an edit to a symbolic infix definition that followed another definition on its line, or whose header was split over two lines, could compare as unchanged. Baselines now record TLA+ layout version 4, so every existing TLA+ baseline reports `changed TLA+ layout version`. Record it again from the trusted pre-edit sources.
+
+The infix definition `a (\X) b ==` and the prefix definition `-. a ==` are their own TLA+ baseline records too, named `(\X)` and `-.`, wherever the header stands. Before, such a header split over two lines or after another definition on its line was named after an operand that no property uses, so an edit to its body compared as unchanged. At the start of a line, the baseline kept the whole module text instead.
+
+The sync helper now reads commits on merged branches and each merge commit's changes against its first parent, and needs git 2.31 or later.
+
+The console trace, the HTML report and the reach witness length now come from one reading of TLC's first trace. A reach trace with malformed or out-of-order states fails its reach check. Lines that the spec prints with `Print` or `PrintT` while TLC rebuilds the trace are skipped.
+
+The Kani checker rejects a report that claims success but lists a failed property, and grants it no mutation credit or playback.
+
+A Lean freeze stages every statements record before it replaces any. If a later replacement fails, it restores the earlier records. On file systems without hard links, such as FAT and exFAT, it keeps a copy of each earlier record for that restore. Lean mutation runs reuse the strictly verified original and reject a source, project configuration, toolchain pin or frozen statements file that changed after it was verified.
+
+Caller contract probes receive their whole input even when progress reports arrive during the write. They keep their process session for the full timeout, so no probe process writes output after the check returns.
+
+The console summary, schema-1 JSON and the HTML report share one classification of TLA+ matrix runs. The eval grader checks that completion text and JSON agree on task identities, counts, witness lengths and named mutation causes. It also follows `record_offset` results through their Rust scopes, so an unused or shadowed result no longer counts as asserted.
+
+The eval grader gives a `record_offset` harness no credit for a call or assertion that cannot run or cannot fail: a body behind a literal `false` condition or an empty literal range, statements after `break`, `continue` or `return`, or an assertion that literal `true` operands make always true through `||`, `&&`, `==`, `!=` and `|`. The grader reads none of a statement whose attribute, such as `cfg`, can remove it, and forgets the names that statement binds or assigns. Under `cfg` or a `kani::` attribute, the read ends at such a statement only when it holds `break`, `continue` or `return`. Any other such attribute on a statement with a block ends the read, because an attribute macro can rewrite the block. Lint, `rustfmt::` and `clippy::` attributes change nothing, so `#[allow(unused)] let i = 0u16;` no longer leaves `i` symbolic. An assertion that holds a block, such as an `if` expression, or a lone `|` inside a macro other than `matches!`, earns no credit.
+
 ## 0.4.31 - Stricter verification evidence and mutation checks
 
 The harness-neutral grader accepts schema-1 completion reports for historical mutation replays, TLA+ reach witnesses and Kani harness results. Legacy completion reports retain punctuation in mutation labels, and a commit hash in a diagnostic alone does not earn replay credit.

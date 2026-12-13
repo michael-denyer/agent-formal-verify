@@ -77,10 +77,6 @@ def check(cases, command, *, evidence=None):
         "utf-8"
     )
 
-    def observe(process):
-        stdout, _ = process.communicate(input=inputs, timeout=PROBE_TIMEOUT)
-        return process.returncode, stdout
-
     def inconclusive(message):
         if evidence is not None:
             evidence.update(outcome="inconclusive", reason=message)
@@ -88,12 +84,8 @@ def check(cases, command, *, evidence=None):
         return 3
 
     try:
-        status, stdout = processes.guarded(
-            command,
-            observe,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-        )
+        probe = processes.run_captured(command, input=inputs, timeout=PROBE_TIMEOUT, stderr=None)
+        status, stdout = probe.returncode, probe.stdout
     except subprocess.TimeoutExpired:
         return inconclusive(f"probe timed out after {PROBE_TIMEOUT}s")
     except OSError as error:

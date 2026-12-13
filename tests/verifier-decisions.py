@@ -16,7 +16,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/formal-verify/scripts"))
 import complete
-import tlc
+from tlc_matrix import Reach, Run, Task
+from tlc_results import Outcome, RunResult
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/formal-verify/scripts"
@@ -116,18 +117,19 @@ def check_prefix_searches(splits):
         def check(prefix):
             nonlocal bounds
             probes.append(prefix)
+            task = Task("Trace.tla", Path("Trace.tla"), Run(str(prefix), ()), reach=Reach("TraceConsumed", ""))
             if prefix == 0:
-                return tlc.Result(tlc.Outcome.WITNESS)
+                return RunResult(task, Outcome.WITNESS, transitions=prefix)
             probe, found, missed = splits[bounds]
             seen_splits.add(bounds)
             assert prefix == probe, (length, first_bad, interrupted, bounds, prefix, probe)
             if len(probes) == interrupted:
-                return tlc.Result(tlc.Outcome.INCOMPLETE, detail="simulated interruption")
+                return RunResult(task, Outcome.INCOMPLETE, detail="simulated interruption")
             if prefix < first_bad:
                 bounds = found
-                return tlc.Result(tlc.Outcome.WITNESS)
+                return RunResult(task, Outcome.WITNESS, transitions=prefix)
             bounds = missed
-            return tlc.Result(tlc.Outcome.UNREACHED)
+            return RunResult(task, Outcome.UNREACHED, states=1, search_finished=True)
 
         with redirect_stdout(io.StringIO()) as out:
             status = report_rejection(check, length, "simulated monotone history")

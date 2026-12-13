@@ -23,6 +23,9 @@ sys.dont_write_bytecode = True
 import runner
 import storage
 import tlc
+import tlc_matrix
+from tlc_engines import engine
+from tlc_results import Outcome
 
 PREFIX_CHECK_LIMIT = 8
 INCONCLUSIVE = 4
@@ -38,16 +41,16 @@ def arguments():
     parser.add_argument("count", type=int, help="number of operations in the validated history")
     parser.add_argument("constants", nargs="*", metavar="Name=Value", help="the capture's model bindings")
     args = parser.parse_args()
-    if args.adapter.suffix != ".tla" or tlc.operator_problem(args.adapter.stem):
+    if args.adapter.suffix != ".tla" or tlc_matrix.operator_problem(args.adapter.stem):
         parser.error("adapter must be a .tla file with a TLA+ module name")
-    if not 1 <= args.count <= tlc.CFG_INT_MAX:
-        parser.error(f"count must be between 1 and {tlc.CFG_INT_MAX}")
+    if not 1 <= args.count <= tlc_matrix.CFG_INT_MAX:
+        parser.error(f"count must be between 1 and {tlc_matrix.CFG_INT_MAX}")
     bindings = {}
     for raw in args.constants:
         if not raw.isprintable():
             parser.error(f"constant {raw!r} contains a control character or non-printable whitespace")
         name, _, value = raw.partition("=")
-        if problem := tlc.name_problem(name) or tlc.value_problem(value):
+        if problem := tlc_matrix.name_problem(name) or tlc_matrix.value_problem(value):
             parser.error(f"constant {raw!r} {problem}")
         if name == "TraceLength" or name in bindings:
             parser.error(f"constant {name} is reserved or repeated")
@@ -72,9 +75,9 @@ def report_rejection(check, count, label):
         except (OSError, runner.Unavailable) as error:
             print(f"Prefix {prefix} could not be checked. {error}")
             break
-        if result.outcome is tlc.Outcome.WITNESS:
+        if result.outcome is Outcome.WITNESS:
             possible = prefix
-        elif result.outcome is tlc.Outcome.UNREACHED:
+        elif result.outcome is Outcome.UNREACHED:
             rejected = prefix
         else:
             print(f"Prefix {prefix} could not be checked.")
@@ -83,9 +86,9 @@ def report_rejection(check, count, label):
     if possible == 0:
         # No successful nonempty prefix has established that the model can start.
         empty = check(0)
-        if empty.outcome is not tlc.Outcome.WITNESS:
+        if empty.outcome is not Outcome.WITNESS:
             print(f"INCONCLUSIVE {label}")
-            if empty.outcome is tlc.Outcome.UNREACHED or empty.states == 0:
+            if empty.outcome is Outcome.UNREACHED or empty.states == 0:
                 print("The adapter has no model witness for the empty prefix.")
             else:
                 print("Could not check the empty prefix.")
@@ -108,7 +111,7 @@ def main():
         if not adapter.is_file():
             print(f"INCONCLUSIVE {label}\nAdapter does not exist: {adapter}")
             return INCONCLUSIVE
-        checker = tlc.engine()
+        checker = engine()
         print(f"ENGINE {checker.label}", flush=True)
         with tempfile.TemporaryDirectory(dir=storage.ensure_temp_root()) as scratch:
             work = Path(scratch)
@@ -119,10 +122,10 @@ def main():
                 shutil.copyfile(module, snapshot / module.name)
 
             def check(length):
-                run = tlc.Run(f"operations={length}", (*bindings, ("TraceLength", str(length))))
-                task = tlc.Task(adapter.name, snapshot / adapter.name, run, reach=tlc.Reach("TraceConsumed", ""))
+                run = tlc_matrix.Run(f"operations={length}", (*bindings, ("TraceLength", str(length))))
+                task = tlc_matrix.Task(adapter.name, snapshot / adapter.name, run, reach=tlc_matrix.Reach("TraceConsumed", ""))
                 result = tlc.run_task(checker, task, work)
-                if result.outcome is tlc.Outcome.WITNESS:
+                if result.outcome is Outcome.WITNESS:
                     transitions = result.transitions
                     if transitions is None:
                         raise InvalidWitness(f"Missing transition count for a witness of prefix length {length}.")
@@ -135,10 +138,10 @@ def main():
                 return result
 
             result = check(count)
-            if result.outcome is tlc.Outcome.WITNESS:
+            if result.outcome is Outcome.WITNESS:
                 print(f"MATCH {label} ({result.detail})")
                 return 0
-            if result.outcome is tlc.Outcome.UNREACHED:
+            if result.outcome is Outcome.UNREACHED:
                 return report_rejection(check, count, label)
             print(f"INCONCLUSIVE {label}")
             diagnostic(result)

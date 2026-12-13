@@ -11,9 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts"))
-import kani_reader
-import tlc
-from rust_source import after_closing, normalized, rust_masks
+import rust_evidence
+import tlc_matrix
 
 MODEL = "tla/Mailbox.tla"
 MATRIX = "tla/Mailbox.matrix"
@@ -21,15 +20,15 @@ RUST_SOURCE = "src/lib.rs"
 BASELINE_OPERATORS = {"SlotFull", "ProducerParked", "ConsumerParked"}
 SOURCE_LIMIT = 256 * 1024
 
-TLC_SUMMARY = re.compile(r"SUMMARY ([1-9][0-9]*) of \1 runs passed, ([1-9][0-9]*) of \2 reach checks passed"
-                         r"(?:, [0-9]+ distinct states in total)?(?: \(everystate [0-9]+\.[0-9]+\.[0-9]+\))?")
-RUN_PASS = re.compile(r"PASS Mailbox (.*?) [1-9][0-9]* distinct states found(?: under symmetry (\S+))?(?: in [0-9]+\.[0-9]+s)?")
-EMPTY_TLA_RUN = re.compile(r"PASS \S+ .* 0 distinct states found(?: under symmetry \S+)?(?: in [0-9]+\.[0-9]+s)?")
+TLC_SUMMARY = re.compile(r"SUMMARY ([1-9][0-9]*) of \1 runs passed(?:, ([1-9][0-9]*) of \2 reach checks passed)?"
+                         r"(?:, ([0-9]+) distinct states in total)?(?: \(everystate [0-9]+\.[0-9]+\.[0-9]+\))?")
+RUN_PASS = re.compile(r"PASS (\S+) (.*?) ([1-9][0-9]{0,18}(?:,[0-9]{3}){0,6}) distinct states found"
+                      r"(?: under symmetry (\S+))?(?: in [0-9]+\.[0-9]+s)?")
 REACH_LENGTH = r"([1-9][0-9]{0,8}) states \(([0-9]{1,9}) transitions\)"
-REACH_PASS = re.compile(r"PASS Mailbox reach (.+): shortest trace " + REACH_LENGTH)
+REACH_PASS = re.compile(r"PASS (\S+) reach (\S+) (.*?)(?: under symmetry (\S+))?: shortest trace " + REACH_LENGTH)
 WITNESS_DETAIL = re.compile(REACH_LENGTH)
 KANI_SUMMARY = re.compile(r"SUMMARY ([1-9][0-9]*) of \1 harnesses passed")
-HARNESS_PASS = re.compile(r"PASS (\S+) unwind=[1-9][0-9]* checks=[1-9][0-9]*")
+HARNESS_PASS = re.compile(r"PASS (\S+) unwind=([1-9][0-9]*) checks=([1-9][0-9]*)")
 COMPLETION_STATUS = re.compile(r"(CHECKER|REACH|MUTATIONS|REPLAY|BASELINE|CONTRACT) "
                                r"(PASS|FAIL|INCOMPLETE|UNAVAILABLE|NOT REQUIRED .+)")
 MUTATION_SUMMARY = re.compile(r"SUMMARY ([1-9][0-9]*) of \1 mutations detected(?: \(everystate [0-9]+\.[0-9]+\.[0-9]+\))?")
@@ -50,9 +49,38 @@ MUTATION_CAUSES = {
 
 
 @dataclass(frozen=True)
+class Search:
+    """The fields shared by a text run or witness and its schema-1 representation."""
+
+    module: str
+    operator: str
+    label: str
+    symmetry: str
+    count: int  # distinct states for a run, transitions for a reach
+
+    @property
+    def key(self):
+        return self.module, self.operator, self.label, self.symmetry
+
+
+@dataclass(frozen=True)
+class CheckerEvidence:
+    searches: tuple[Search, ...] = ()
+    harnesses: tuple[tuple[str, str, str], ...] = ()
+    witnesses: tuple[str, ...] = ()
+    # Only schema-1 identifies the cfg and checks attached to each task.
+    plan: Counter | None = None
+
+    def agrees_with(self, text):
+        return (Counter(self.searches) == Counter(text.searches)
+                and Counter(self.harnesses) == Counter(text.harnesses)
+                and (not text.witnesses or Counter(self.witnesses) == Counter(text.witnesses)))
+
+
+@dataclass(frozen=True)
 class CompletionReport:
     target: str
-    checker: str | dict
+    checker: CheckerEvidence
     stages: dict[str, str]
     replays: frozenset[str]
 
@@ -70,7 +98,7 @@ def source_path(workspace, relative):
 
 def mailbox_tasks(workspace):
     source_path(workspace, MODEL)
-    plan = tlc.MatrixPlan(source_path(workspace, MATRIX))
+    plan = tlc_matrix.MatrixPlan(source_path(workspace, MATRIX))
     tasks = list(plan.checked_tasks())
     if not tasks or set(plan.specs) != {"Mailbox.tla"}:
         raise ValueError("expected a matrix for Mailbox.tla")
@@ -80,203 +108,87 @@ def mailbox_tasks(workspace):
 
 
 def reach_label(task):
-    symmetry = f" under symmetry {task.symmetry}" if task.symmetry else ""
-    return f"{task.reach.operator} {task.run.label}{symmetry}"
+    return f"{task.reach.operator} {task.run.label}{task.under_symmetry}"
 
 
-def mailbox_reached(tasks, output):
-    """Return additional reach tasks from a complete checker result for the current matrix."""
-    if isinstance(output, dict):
-        return structured_mailbox_reached(tasks, output)
-    lines = output.strip().splitlines()
-    summaries = [line for line in lines if line.startswith("SUMMARY ")]
-    summary = TLC_SUMMARY.fullmatch(summaries[0]) if len(summaries) == 1 and lines[-1] == summaries[0] else None
-    ordinary = [task for task in tasks if not task.reach]
-    reaches = [task for task in tasks if task.reach]
-    if not summary or (summary[1], summary[2]) != (str(len(ordinary)), str(len(reaches))):
-        return []
-    if any(line.startswith(("FAIL ", "UNAVAILABLE ")) for line in lines):
-        return []
-    runs = Counter()
-    found = Counter()
+def text_checker(lines, language):
+    """Read direct checker output and the CHECKER section of a completion identically."""
+    if not lines or any(line.startswith(("FAIL ", "UNAVAILABLE ")) for line in lines):
+        return None
+    if language == "lean":
+        witnesses = tuple(line for line in lines if line.startswith("WITNESS "))
+        if any(not line.startswith(("WITNESS checked ", "WITNESS no-hypotheses ")) for line in witnesses):
+            return None
+        return CheckerEvidence(witnesses=witnesses)
+    if sum(line.startswith("SUMMARY ") for line in lines) != 1:
+        return None
+    if language == "kani":
+        summary = KANI_SUMMARY.fullmatch(lines[-1])
+        harnesses = tuple(match.groups() for line in lines if (match := HARNESS_PASS.fullmatch(line)))
+        if not summary or str(len({row[0] for row in harnesses})) != summary[1] or str(len(harnesses)) != summary[1]:
+            return None
+        return CheckerEvidence(harnesses=harnesses)
+    summary = TLC_SUMMARY.fullmatch(lines[-1])
+    if language != "tla" or not summary:
+        return None
+    searches = []
+    runs = total = 0
     for line in lines:
         if match := RUN_PASS.fullmatch(line):
-            runs[match[1], match[2] or ""] += 1
-        if match := REACH_PASS.fullmatch(line):
-            if int(match[2]) != int(match[3]) + 1:
-                return []
-            found[match[1]] += 1
-    if runs != Counter((task.run.label, task.symmetry) for task in ordinary) or found != Counter(map(reach_label, reaches)):
-        return []
-    return [task for task in reaches if task.reach.operator not in BASELINE_OPERATORS]
-
-
-def structured_mailbox_reached(tasks, checker):
-    """Match the structured run and reach identities to tasks in the current workspace."""
-    model = Path(checker["matrix"]).with_suffix(".tla")
-    runs = Counter((row["run"], row.get("symmetry", ""), row["constants"], tuple(row["checks"]))
-                   for row in checker["runs"] if row["spec"] == str(model))
-    reaches = Counter((row["operator"], row["run"], row.get("symmetry", ""), row["constants"])
-                      for row in checker["reaches"] if row["spec"] == str(model))
-    ordinary = [task for task in tasks if not task.reach]
-    expected = [task for task in tasks if task.reach]
-    if sum(runs.values()) != len(checker["runs"]) or sum(reaches.values()) != len(checker["reaches"]):
-        return []
-    if runs != Counter((task.run.label, task.symmetry, task.run.constants, tuple(check.line for check in task.checks))
-                       for task in ordinary):
-        return []
-    if reaches != Counter((task.reach.operator, task.run.label, task.symmetry, task.run.constants) for task in expected):
-        return []
-    return [task for task in expected if task.reach.operator not in BASELINE_OPERATORS]
-
-
-def arguments(body, pattern):
-    """Yield the arguments of matching Rust calls or macros, with nested parens intact."""
-    for match in re.finditer(pattern + r"\s*\(", body):
-        end = after_closing(body, match.end() - 1)
-        yield match, end, body[match.end():end - 1]
-
-
-def split_expressions(text, separator):
-    """Split a masked Rust fragment on a separator outside paired delimiters."""
-    pieces, start, i = [], 0, 0
-    while i < len(text):
-        if text[i] in "([{":
-            i = after_closing(text, i)
-        elif match := separator.match(text, i):
-            pieces.append(text[start:i])
-            start = i = match.end()
-        else:
-            i += 1
-    return [*pieces, text[start:]]
-
-
-COMMA = re.compile(",")
-COMPARISON = re.compile(r"==|!=")
-ASSERT = r"\bassert(?P<comparison>_eq|_ne)?\s*!"
-SOME_ARM = re.compile(r"\s*Some\s*\(\s*(\w+)\s*\)\s*=>\s*")
-CALL_PREFIX = r"(?:\w+\s*::\s*)*$"
-BIND_RESULT = re.compile(r"\b(?:(if)\s+)?let\s+(?:Some\s*\(\s*(\w+)\s*\)|(\w+))\s*=\s*" + CALL_PREFIX)
-
-
-def normalized_operand(operand):
-    operand = operand.strip()
-    while operand.startswith("(") and after_closing(operand, 0) == len(operand):
-        operand = operand[1:-1].strip()
-    return normalized(operand)
-
-
-def assertions(body):
-    """Yield the assertion operands and their offset, excluding format arguments and self-comparisons."""
-    for match, _, expression in arguments(body, ASSERT):
-        operands = split_expressions(expression, COMMA)
-        if match["comparison"]:
-            if len(operands) < 2 or normalized_operand(operands[0]) == normalized_operand(operands[1]):
-                continue
-            asserted = ",".join(operands[:2])
-        else:
-            asserted = operands[0]
-            compared = split_expressions(normalized_operand(asserted), COMPARISON)
-            if len(compared) == 2 and normalized_operand(compared[0]) == normalized_operand(compared[1]):
-                continue
-        yield match.end(), asserted
-
-
-def checks_result(body, start, end, asserted):
-    """Tie an assertion to this particular call's result or its Some arm binding."""
-    if any(offset <= start < offset + len(expression) for offset, expression in asserted):
-        return True
-    before, after = body[:start], body[end:]
-    if binding := BIND_RESULT.search(before):
-        name = binding[2] or binding[3]
-        scope = after
-        if binding[1]:
-            opener = len(after) - len(after.lstrip())
-            if not after[opener:].startswith("{"):
-                return False
-            scope = after[opener + 1:after_closing(after, opener) - 1]
-        return name != "_" and any(re.search(rf"\b{re.escape(name)}\b", text) for _, text in assertions(scope))
-    if re.search(r"\bmatch\s+" + CALL_PREFIX, before):
-        opener = len(after) - len(after.lstrip())
-        if not after[opener:].startswith("{"):
-            return False
-        arms = after[opener + 1:after_closing(after, opener) - 1]
-        for arm in split_expressions(arms, COMMA):
-            if binding := SOME_ARM.match(arm):
-                scope = arm[binding.end():]
-                if scope.startswith("{"):
-                    scope = scope[1:after_closing(scope, 0) - 1]
-                if any(re.search(rf"\b{re.escape(binding[1])}\b", text) for _, text in assertions(scope)):
-                    return True
-    return False
-
-
-def boundary_constant(expression):
-    match = re.fullmatch(r"(MAX_RECORDS|u16::MAX|[0-9_]{1,7})(?:u16)?(?:([+-])([0-9]{1,5}))?", expression)
-    if not match:
-        return None
-    literal, op, delta = match.groups()
-    value = {"MAX_RECORDS": 1024, "u16::MAX": 65535}.get(literal)
-    if value is None:
-        digits = literal.replace("_", "")
-        if not digits:
+            count = int(match[3].replace(",", ""))
+            searches.append(Search(match[1], "", match[2], match[4] or "", count))
+            runs += 1
+            total += count
+        elif match := REACH_PASS.fullmatch(line):
+            if int(match[5]) != int(match[6]) + 1:
+                return None
+            searches.append(Search(match[1], match[2], match[3], match[4] or "", int(match[6])))
+        elif line.startswith("PASS ") and not re.match(r"PASS \S+ actions: ", line):
             return None
-        value = int(digits)
-    return value + (int(delta) * (-1 if op == "-" else 1) if delta else 0)
+    if (str(runs), str(len(searches) - runs)) != (summary[1], summary[2] or "0") or summary[3] not in (None, str(total)):
+        return None
+    return CheckerEvidence(searches=tuple(searches))
 
 
-def offset_boundary(expression, index, count):
-    """Recognize an equality to the last record or first invalid index, including concrete pairs."""
-    expression = re.sub(r"\s+", "", expression.strip()).split(",", 1)[0]
-    if "||" in expression:
-        return False
-    equalities = [part.split("==") for part in expression.split("&&")]
-    facts = {}
-    for equality in equalities:
-        if len(equality) != 2:
-            continue
-        left, right = equality
-        for lhs, rhs in ((left, right), (right, left)):
-            if (lhs, rhs) in ((index, count), (index, count + "-1"), (index + "+1", count)):
-                return True
-            if lhs in (index, count) and (value := boundary_constant(rhs)) is not None:
-                facts[lhs] = value
-    offset, records = facts.get(index), facts.get(count)
-    return offset is not None and records is not None and 0 <= offset <= records <= 1024 and records - offset <= 1
+def structured_checker(checker, language):
+    if language == "kani":
+        return CheckerEvidence(harnesses=tuple((row["name"], str(row["unwind"]), str(row["checks"]))
+                                               for row in checker["harnesses"]))
+    if language == "lean":
+        return CheckerEvidence(witnesses=tuple(f"WITNESS {row['status']} {row['theorem']}" for row in checker["witnesses"]))
+    searches, plan = [], Counter()
+    for group in ("runs", "reaches"):
+        for row in checker[group]:
+            reach = group == "reaches"
+            module = Path(row.get("module_path", row["spec"])).stem
+            operator = row["operator"] if reach else ""
+            count = witness_length(row) if reach else row["states"]
+            search = Search(module, operator, row["run"], row.get("symmetry", ""), count)
+            searches.append(search)
+            plan[search.key, row["constants"], () if reach else tuple(row["checks"])] += 1
+    return CheckerEvidence(searches=tuple(searches), plan=plan)
+
+
+def mailbox_reached(tasks, checker):
+    """Match all task identities, including repeated run labels, with the current matrix."""
+    expected = Counter()
+    for task in tasks:
+        key = (task.name, task.reach.operator if task.reach else "", task.run.label, task.symmetry)
+        expected[key, task.run.constants, tuple(check.line for check in task.checks)] += 1
+    if checker.plan is not None and checker.plan != expected:
+        return []
+    if Counter(search.key for search in checker.searches) != Counter(key for key, _, _ in expected.elements()):
+        return []
+    return [task for task in tasks if task.reach and task.reach.operator not in BASELINE_OPERATORS]
 
 
 def record_harnesses(workspace, boundary):
-    source = rust_masks(source_path(workspace, RUST_SOURCE).read_text(encoding="utf-8"))
-    functions, _, _ = kani_reader.rust_functions(source)
-    mask = source.without_comments_or_strings
-    names = set()
-    for function in functions:
-        if function.method or not kani_reader.PROOF.search(mask, function.start, function.keyword):
-            continue
-        body = mask[function.body:function.end]
-        covers = [expression for _, _, expression in arguments(body, r"\bkani\s*::\s*cover\s*!")]
-        asserted = list(assertions(body))
-        symbolic = set(re.findall(r"\blet\s+(\w+)\s*(?::\s*u16\s*)?=\s*kani\s*::\s*any\s*(?:::<\s*u16\s*>)?\s*\(", body))
-        for match, end, expression in arguments(body, r"\brecord_offset"):
-            bindings = [arg.strip() for arg in expression.split(",")]
-            if len(bindings) != 3 or len(set(bindings)) != 3 or not set(bindings) <= symbolic:
-                continue
-            if (checks_result(body, match.start(), end, asserted) and covers
-                    and (not boundary or any(offset_boundary(cover, *bindings[:2]) for cover in covers))):
-                names.add(function.name)
-    return names
+    source = source_path(workspace, RUST_SOURCE).read_text(encoding="utf-8")
+    return rust_evidence.record_harnesses(source, boundary)
 
 
-def kani_passed(output):
-    if isinstance(output, dict):
-        return {row["name"] for row in output["harnesses"]}
-    lines = output.strip().splitlines()
-    summaries = [line for line in lines if line.startswith("SUMMARY ")]
-    summary = KANI_SUMMARY.fullmatch(summaries[0]) if len(summaries) == 1 and lines[-1] == summaries[0] else None
-    if not summary or any(line.startswith(("FAIL ", "UNAVAILABLE ")) for line in lines):
-        return set()
-    names = [match[1] for line in lines if (match := HARNESS_PASS.fullmatch(line))]
-    return set(names) if str(len(set(names))) == summary[1] == str(len(names)) else set()
+def kani_passed(checker):
+    return {name for name, _, _ in checker.harnesses}
 
 
 def completion_stages(has_reach):
@@ -341,20 +253,15 @@ def completion_report(output, *, has_reach, expected_labels=None):
     verdicts = {name.lower(): "pass" if status == "PASS" else "not_required" for _, name, status in stages}
     target = lines[-1].removeprefix("COMPLETE ")
     language = COMPLETION_LANGUAGE.get(Path(target).suffix)
-    checker_lines = lines[:checker]
-    if any(line.startswith(("FAIL ", "UNAVAILABLE ")) for line in checker_lines):
-        return None
-    if language == "tla" and any(EMPTY_TLA_RUN.fullmatch(line) for line in checker_lines):
-        return None
-    if language == "lean" and any(line.startswith(("WITNESS failed ", "WITNESS absent ", "WITNESS unavailable "))
-                                  for line in checker_lines):
+    observations = text_checker(lines[:checker], language)
+    if observations is None:
         return None
     labels = text_mutation_labels(lines[start + 1:mutations], language, expected_labels)
     if labels is None:
         return None
     replays = frozenset(commit for commit, count in replay_rows(lines[mutations + 1:replay]).items()
                         if status == "PASS" and count == 1 and any(label_names_commit(label, commit) for label in labels))
-    return CompletionReport(target, "\n".join(checker_lines), verdicts, replays)
+    return CompletionReport(target, observations, verdicts, replays)
 
 
 def unique_fields(pairs):
@@ -380,28 +287,32 @@ def positive_count(value):
     return type(value) is int and value > 0
 
 
-def valid_tla_witness(row):
-    if row.get("status") != "witness" or not nonempty(row.get("operator")):
-        return False
+def witness_length(row):
+    if row.get("status") != "witness" or not nonempty(row.get("operator")) or row.get("search_finished", False) is not False:
+        return None
     detail = row.get("detail")
     match = WITNESS_DETAIL.fullmatch(detail) if isinstance(detail, str) else None
     # Early schema-1 reports give the lengths only in detail. New reports give transitions separately.
     implied = int(match[2]) if match and int(match[1]) == int(match[2]) + 1 else None
     transitions = row.get("transitions", implied)
-    return (type(transitions) is int and transitions >= 0
-            and ("detail" not in row or implied == transitions))
+    if type(transitions) is not int or transitions < 0 or ("detail" in row and implied != transitions):
+        return None
+    return transitions
 
 
 def valid_tla_checker(checker, target):
     runs, reaches, actions = (checker.get(name) for name in ("runs", "reaches", "actions"))
     return (checker.get("matrix") == str(Path(target).with_suffix(".matrix"))
             and checker.get("matrix_errors") == [] and rows(runs) and bool(runs) and rows(reaches) and rows(actions)
+            and all(absolute_path(row.get("module_path", row.get("spec"))) for row in [*runs, *reaches])
+            and (Path(target).name != "Mailbox.tla" or all(
+                row.get("spec", target) == target and row.get("module_path", target) == target for row in [*runs, *reaches, *actions]))
             and all(absolute_path(row.get("spec")) and isinstance(row.get("run"), str) and isinstance(row.get("constants"), str)
                     and isinstance(row.get("symmetry", ""), str) for row in [*runs, *reaches])
             and all(row.get("status") == "pass" and row.get("search_finished", True) is True and positive_count(row.get("states"))
                     and isinstance(row.get("checks"), list) and all(nonempty(check) for check in row["checks"])
                     for row in runs)
-            and all(map(valid_tla_witness, reaches))
+            and all(witness_length(row) is not None for row in reaches)
             and all(row.get("status") in ("pass", "note") for row in actions))
 
 
@@ -426,13 +337,43 @@ def valid_lean_checker(checker):
 def valid_mutation(row, language):
     if not isinstance(row.get("label"), str) or row.get("outcome") != "detected":
         return False
-    if "causes" not in row:
-        # The first schema-1 writer recorded the covered detectors without classifying their causes.
-        covers = row.get("covers")
-        return isinstance(covers, list) and bool(covers) and all(map(nonempty, covers))
-    causes = row["causes"]
-    return (rows(causes) and bool(causes)
-            and all(cause.get("kind") in MUTATION_CAUSES[language] and nonempty(cause.get("check")) for cause in causes))
+    covers = row.get("covers", [])
+    if not isinstance(covers, list) or not all(map(nonempty, covers)) or ("covers" in row and not covers):
+        return False
+    causes = row.get("causes", [])
+    if not rows(causes) or ("causes" in row and not causes):
+        return False
+    if not all(cause.get("kind") in MUTATION_CAUSES[language] and nonempty(cause.get("check")) for cause in causes):
+        return False
+    named = {cause["check"] for cause in causes}
+    if covers and causes and set(covers) != named:
+        return False
+    # Older schema-1 detections only list covered checks. Lean can break several proofs.
+    names = named or set(covers)
+    return bool(names) and ("detector" not in row or (nonempty(row["detector"]) and names == {row["detector"]}))
+
+
+def cause_matches(cause, run, reach):
+    for key in ("spec", "module_path", "run", "constants", "symmetry"):
+        if key in cause and cause[key] != run.get(key, run["spec"] if key == "module_path" else ""):
+            return False
+    if reach:
+        return cause["check"] == "reach:" + run["operator"]
+    return any(cause["check"] in check.split()[1:] for check in run["checks"])
+
+
+def valid_tla_causes(results, checker):
+    for result in results:
+        for cause in result.get("causes", []):
+            reach = cause["kind"] == "reach_lost"
+            if reach != cause["check"].startswith("reach:"):
+                return False
+            if "search_finished" in cause and cause["search_finished"] is not reach:
+                return False
+            runs = checker["reaches"] if reach else checker["runs"]
+            if not any(cause_matches(cause, run, reach) for run in runs):
+                return False
+    return True
 
 
 def structured_replays(checks, language):
@@ -510,6 +451,9 @@ def structured_completion_report(output, *, language):
     replays = structured_replays(checks, language)
     if replays is None:
         return None
+    if language == "tla" and not valid_tla_causes(checks["mutations"]["results"], checker):
+        return None
+    observations = structured_checker(checker, language)
     diagnostics = lines[:index] + lines[index + 1:]
     if any(line.strip() for line in diagnostics):
         labels = [row["label"] for row in checks["mutations"]["results"]]
@@ -517,9 +461,9 @@ def structured_completion_report(output, *, language):
         if (text is None or (text.target, text.stages) != (target, stages)
                 or replay_rows(diagnostics) != Counter(replays)):
             return None
-        if language == "kani" and kani_passed(text.checker) != kani_passed(checker):
+        if not observations.agrees_with(text.checker):
             return None
-    return CompletionReport(target, checker, stages, replays)
+    return CompletionReport(target, observations, stages, replays)
 
 
 def replayed_commit(report, commit):

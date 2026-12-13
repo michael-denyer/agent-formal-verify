@@ -9,8 +9,8 @@ import json
 import re
 import sys
 from collections.abc import Iterable
-from contextlib import redirect_stdout
-from dataclasses import asdict, dataclass
+from contextlib import nullcontext, redirect_stdout
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from os.path import realpath
 from pathlib import Path
@@ -28,6 +28,8 @@ import processes
 import runner
 import storage
 import tlc
+from tlc_matrix import MatrixError, MatrixPlan, Unresolved
+from tlc_results import ActionResult, Outcome, ProblemResult, RunResult
 
 HASH = re.compile(r"[0-9a-fA-F]{7,64}")
 HASH_IN_LABEL = re.compile(r"\b[0-9a-fA-F]{7,64}\b")
@@ -104,7 +106,7 @@ def requirement(name, evidence, check):
         status, reason = error.status, str(error)
     except mutate.Stopped as error:
         status, reason = error.code, error.reason
-    except tlc.MatrixError as error:
+    except MatrixError as error:
         status = fail("\n".join(error.problems), evidence)
     except (storage.TempDirError, OSError, ValueError, KeyError, TypeError) as error:
         status = fail(error, evidence)
@@ -116,86 +118,88 @@ def requirement(name, evidence, check):
     return StageOutcome(verdict, evidence)
 
 
-def record_tla(evidence, result):
+def record_tla(evidence, result: RunResult | ProblemResult | ActionResult):
     record = {"status": result.outcome.value.replace(" ", "_")}
-    if result.spec:
-        record["spec"] = result.spec
-        record["module_path"] = result.module_path
     if result.detail:
         record["detail"] = result.detail
-    if result.operator:
-        record["operator"] = result.operator
-    if result.symmetry:
-        record["symmetry"] = result.symmetry
-    if result.states is not None:
-        record["states"] = result.states
-    if result.transitions is not None:
-        record["transitions"] = result.transitions
-    if result.search_finished is not None:
-        record["search_finished"] = result.search_finished
-    if result.violation is not None:
-        record["violation"] = asdict(result.violation)
-    if result.kind:
-        record["kind"] = result.kind
-        evidence["actions"].append(record)
-    elif result.outcome is tlc.Outcome.MALFORMED:
-        evidence["matrix_errors"].append(record)
-    else:
-        if result.outcome is not tlc.Outcome.NO_RUN:
-            record.update(run=result.label, constants=result.constants)
-        if result.operator:
-            evidence["reaches"].append(record)
+    if isinstance(result, RunResult):
+        record.update(result.task.identity)
+        if result.task.reach:
+            record["operator"] = result.task.reach.operator
         else:
-            record["checks"] = result.checks
-            evidence["runs"].append(record)
+            record["checks"] = tuple(check.line for check in result.task.checks)
+        for field in ("states", "transitions", "search_finished"):
+            value = getattr(result, field)
+            if value is not None:
+                record[field] = value
+        if result.violation is not None:
+            record["violation"] = asdict(result.violation)
+    elif isinstance(result, ActionResult):
+        record.update(kind=result.kind, spec=str(result.module.resolve()), module_path=str(result.module))
+        if result.operator:
+            record["operator"] = result.operator
+    elif isinstance(result.problem, Unresolved):
+        module = result.problem.module
+        record.update(spec=str(module.resolve()), module_path=str(module), operator=result.problem.reach.operator)
+    evidence[result.category.section].append(record)
 
 
-def check_target(model, evidence, planned):
+@dataclass
+class Preparation:
+    matrix: MatrixPlan | None = None
+    original: lean.Original | None = None
+    reaches: dict = field(default_factory=dict)
+
+    def observe(self, result, evidence):
+        if isinstance(result, RunResult) and result.task.reach:
+            key = result.task.module.resolve(), result.task.reach.operator
+            self.reaches.setdefault(key, []).append(result.outcome)
+        record_tla(evidence, result)
+
+    def planned(self, plan):
+        self.matrix = plan
+
+
+def check_target(model, evidence, preparation):
     if model.suffix == ".tla":
         matrix = model.with_suffix(".matrix")
-        if evidence is None:
-            return tlc.check_matrix(matrix, planned=planned)
         evidence.update(matrix=str(matrix), runs=[], reaches=[], actions=[], matrix_errors=[])
-        return tlc.check_matrix(matrix, planned=planned, evidence=evidence,
-                                observed=lambda result: record_tla(evidence, result))
+        return tlc.check_matrix(matrix, planned=preparation.planned, evidence=evidence,
+                                observed=lambda result: preparation.observe(result, evidence))
     if model.suffix == ".lean":
         project = mutate.project_root(model, "lakefile.toml", "lakefile.lean")
         if project is None:
             return fail(f"{model} is in no Lake project", evidence)
-        return lean.check(str(project), [str(model)], False, print,
-                          require_witnesses=True, require_replay=True, evidence=evidence)
+        status, preparation.original = lean.verify_original(project, model, print, evidence)
+        return status
     crate = mutate.project_root(model, "Cargo.toml")
     if crate is None:
         return fail(f"{model} is in no Rust crate", evidence)
     return kani.check_crate(crate, source=model, evidence=evidence)
 
 
-def check_reach(model, matrix_plan, required, checker_status, checker, evidence):
-    if evidence is not None:
-        evidence["required"] = [{"operator": name, "status": "not_checked"} for name in required]
-    plan = (matrix_plan or tlc.MatrixPlan(model.with_suffix(".matrix"))).mutations_for(model)
+def check_reach(model, preparation, required, checker_status, evidence):
+    evidence["required"] = [{"operator": name, "status": "not_checked"} for name in required]
+    plan = (preparation.matrix or MatrixPlan(model.with_suffix(".matrix"))).mutations_for(model)
     missing = False
-    for index, name in enumerate(required):
-        result = evidence["required"][index] if evidence is not None else None
+    for result in evidence["required"]:
+        name = result["operator"]
         try:
             tasks = plan.selected(f"reach:{name}", "")
         except ValueError as error:
             fail(f"required reach {name} for {model}: {error}")
             missing = True
-            if result is not None:
-                result.update(status="missing", reason=str(error))
-        else:
-            if result is not None:
-                outcomes = [run["status"] for run in checker.get("reaches", ())
-                            if run.get("spec") == str(model) and run["operator"] == name]
-                if any(outcome != "witness" for outcome in outcomes):
-                    result["status"] = "failed"
-                elif len(outcomes) == len(tasks):
-                    result["status"] = "witness"
-                elif checker_status is StageStatus.UNAVAILABLE:
-                    result["status"] = "unavailable"
-            print(f"REACH {name} " + ("CHECKED" if checker_status is StageStatus.PASS else "NOT CONFIRMED"))
-    if evidence is not None and (missing or checker_status is not StageStatus.PASS):
+            result.update(status="missing", reason=str(error))
+            continue
+        outcomes = preparation.reaches.get((model, name), ())
+        if any(outcome is not Outcome.WITNESS for outcome in outcomes):
+            result["status"] = "failed"
+        elif len(outcomes) == len(tasks):
+            result["status"] = "witness"
+        elif checker_status is StageStatus.UNAVAILABLE:
+            result["status"] = "unavailable"
+        print(f"REACH {name} " + ("CHECKED" if checker_status is StageStatus.PASS else "NOT CONFIRMED"))
+    if missing or checker_status is not StageStatus.PASS:
         evidence["reason"] = "required reach is missing from the target matrix" if missing else "the matrix checker did not pass"
     if missing or checker_status is StageStatus.FAIL:
         return 1
@@ -216,7 +220,7 @@ def commit_id(model, abbreviation):
     return commit
 
 
-def check_replay(model, fixes, verdicts, mutation_status, suite_finished, evidence):
+def check_replay(model, fixes, suite, mutation_status, evidence):
     aliases = {}
     incomplete = 0
     results = []
@@ -231,9 +235,10 @@ def check_replay(model, fixes, verdicts, mutation_status, suite_finished, eviden
     required = set(aliases.values())
     detected = {}
     ambiguous = []
-    for label, verdict in verdicts:
-        if verdict is not mutate.Verdict.DETECTED:
+    for result in suite.results:
+        if result.verdict is not mutate.Verdict.DETECTED:
             continue
+        label = result.label
         matches = set()
         for token in HASH_IN_LABEL.findall(label.lower()):
             if token not in aliases and any(commit.startswith(token) for commit in required):
@@ -258,7 +263,7 @@ def check_replay(model, fixes, verdicts, mutation_status, suite_finished, eviden
             results.append({"commit": commit, "status": "unavailable"})
         else:
             incomplete = fail(f"replay {commit}: no detected mutation names this commit")
-            results.append({"commit": commit, "status": "missing" if suite_finished else "not_checked"})
+            results.append({"commit": commit, "status": "missing" if suite.finished else "not_checked"})
     if evidence is not None:
         evidence["fixes"] = results
         if ambiguous:
@@ -301,7 +306,7 @@ def check_all(args, model, probe, checks):
     stages = {name: StageOutcome(StageStatus.NOT_CHECKED, checks.get(name)) for name in STAGES}
     if model.suffix != ".tla":
         stages["reach"] = StageOutcome(StageStatus.NOT_REQUIRED)
-    checker = checks.get("checker")
+    checker = checks["checker"]
     matrix = model.with_suffix(".matrix")
     problem = None
     if not model.is_file():
@@ -312,61 +317,37 @@ def check_all(args, model, probe, checks):
         fail(problem, checker)
         return stages
 
-    matrix_plan = None
-
-    def planned(plan):
-        nonlocal matrix_plan
-        matrix_plan = plan
-
-    stages["checker"] = requirement("CHECKER", checker, lambda: check_target(model, checker, planned))
+    preparation = Preparation()
+    stages["checker"] = requirement("CHECKER", checker, lambda: check_target(model, checker, preparation))
     reach = checks.get("reach")
     if args.reach:
         stages["reach"] = requirement("REACH", reach, lambda: check_reach(
-            model, matrix_plan, args.reach, stages["checker"].status, checker, reach))
+            model, preparation, args.reach, stages["checker"].status, reach))
     elif args.no_reach:
         stages["reach"] = not_required("REACH", args.no_reach, reach)
-    verdicts = []
-    mutations = checks.get("mutations")
-    if mutations is not None:
-        mutations["results"] = []
-
-    def observed(mutation, result):
-        verdicts.append((mutation.label, result.verdict))
-        if mutations is not None:
-            record = {"label": mutation.label, "outcome": result.verdict.value.lower()}
-            if mutation.detects:
-                record["detector"] = mutation.detects
-            if result.detail:
-                record["detail"] = result.detail.strip().partition("\n")[0]
-            if result.verdict is mutate.Verdict.DETECTED:
-                if result.covers:
-                    record["covers"] = sorted(result.covers)
-                record["causes"] = result.causes
-            mutations["results"].append(record)
-
+    suite = mutate.Suite()
+    mutations = checks["mutations"]
     stages["mutations"] = requirement("MUTATIONS", mutations, lambda: mutate.check(
-        model.with_suffix(".mutations").resolve(), expected_model=model, evidence=mutations,
-        observed=observed if args.fix or mutations is not None else None, matrix_plan=matrix_plan))
-    replay = checks.get("replay")
+        model.with_suffix(".mutations").resolve(), expected_model=model, suite=suite,
+        matrix_plan=preparation.matrix, original=preparation.original))
+    mutations.update(suite.report())
+    replay = checks["replay"]
     if args.fix:
-        suite_finished = mutations is not None and "uncovered" in mutations
         stages["replay"] = requirement("REPLAY", replay, lambda: check_replay(
-            model, args.fix, verdicts, stages["mutations"].status, suite_finished, replay))
+            model, args.fix, suite, stages["mutations"].status, replay))
     else:
         stages["replay"] = not_required("REPLAY", "no fix commits in the target inventory", replay)
-    saved = checks.get("baseline")
+    saved = checks["baseline"]
     if args.baseline:
         path, digest = args.baseline
-        if saved is not None:
-            saved.update(record=realpath(path), digest=digest)
+        saved.update(record=realpath(path), digest=digest)
         stages["baseline"] = requirement("BASELINE", saved, lambda: check_baseline(model, Path(path), digest, saved))
     else:
         stages["baseline"] = not_required("BASELINE", "new target", saved)
-    caller = checks.get("contract")
+    caller = checks["contract"]
     if args.contract:
         path, digest = args.contract[0]
-        if caller is not None:
-            caller.update(record=realpath(path), digest=digest)
+        caller.update(record=realpath(path), digest=digest)
         # Any nonzero probe verdict leaves the completion requirement unsatisfied.
         stages["contract"] = requirement("CONTRACT", caller, lambda: int(contract.check_record(path, digest, probe, evidence=caller) != 0))
     else:
@@ -424,12 +405,11 @@ def main():
         parser.error("--fix requires a Git commit hash of 7 to 64 hexadecimal digits")
     if args.baseline and not re.fullmatch(r"[0-9a-f]{64}", args.baseline[1]):
         parser.error("--baseline requires the 64-digit digest printed by baseline.py record")
-    if not args.json:
-        status, _ = run_checks(args, model, probe, {})
-        return status.exit_code
     checks = {name: {} for name in STAGES if name != "reach" or model.suffix == ".tla"}
-    with redirect_stdout(sys.stderr):
+    with redirect_stdout(sys.stderr) if args.json else nullcontext():
         status, stages = run_checks(args, model, probe, checks)
+    if not args.json:
+        return status.exit_code
     print(json.dumps({"schema_version": 1, "target": str(model), "language": LANGUAGE[model.suffix],
                       "status": status.value, "checks": {name: stages[name].report() for name in checks}},
                      separators=(",", ":")))

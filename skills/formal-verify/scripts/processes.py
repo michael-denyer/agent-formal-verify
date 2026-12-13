@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from contextlib import contextmanager, suppress
@@ -326,7 +327,6 @@ def communicate(process, label=None, *, timeout=None):
         if deadline is not None:
             wait = max(0, min(wait, deadline - now))
         try:
-            # A timed-out communicate keeps what it has read, so the next call loses no output.
             return process.communicate(timeout=wait)
         except subprocess.TimeoutExpired:
             now = time.monotonic()
@@ -337,13 +337,25 @@ def communicate(process, label=None, *, timeout=None):
                 next_report = now + PROGRESS_INTERVAL
 
 
-def run_captured(command, *, label=None, timeout=None, **kwargs):
+def run_captured(command, *, label=None, timeout=None, input=None, stderr=subprocess.PIPE, **kwargs):
     """Capture a command's output and stop it and its descendants on interruption or timeout.
 
-    With a label, report the elapsed time on stderr while the command runs, as communicate does.
+    With a label, report elapsed time on stderr. Supplying input bytes selects byte output.
     """
     def collect(process):
-        stdout, stderr = communicate(process, label, timeout=timeout)
-        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
-    return guarded(command, collect, own_session=timeout is not None,
-                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kwargs)
+        stdout, errors = communicate(process, label, timeout=timeout)
+        return subprocess.CompletedProcess(command, process.returncode, stdout, errors)
+
+    def capture(**options):
+        return guarded(command, collect, own_session=timeout is not None,
+                       stdout=subprocess.PIPE, stderr=stderr, text=input is None, **options)
+
+    if input is None:
+        return capture(**kwargs)
+    # A progress deadline can interrupt communicate before stdin drains. Some Python
+    # versions stop polling a partially written pipe on retry. Supply the complete
+    # byte stream up front so every retry only needs to drain output.
+    with tempfile.TemporaryFile() as stream:
+        stream.write(input)
+        stream.seek(0)
+        return capture(stdin=stream, **kwargs)
