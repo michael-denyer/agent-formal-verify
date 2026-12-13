@@ -70,11 +70,11 @@ MODULE_NAMES = re.compile(r"\w+(?:\s*,\s*\w+)*")
 # No module-level definition starts with LET or a junction bullet.
 CONTINUATION = re.compile(r"LET\s|/\\|\\/")
 INFIX_NAME = re.compile(r"\\[A-Za-z]\w*")
-# The backslash infix symbols in tla2tex.BuiltInSymbols of tla2tools 1.7.4. Only these can head an infix definition;
-# after an operand, any other word such as \T is set difference.
+# The backslash infix symbols in tla2tex.BuiltInSymbols of tla2tools 1.7.4, less \mod, which SANY reads as set
+# difference. Only these can head an infix definition; after an operand, any other word such as \T is set difference.
 INFIX_SYMBOLS = frozenset({
     "X", "approx", "asymp", "bigcirc", "bullet", "cap", "cdot", "circ", "cong", "cup", "div", "doteq", "equiv",
-    "geq", "gg", "in", "intersect", "land", "leq", "ll", "lor", "mod", "notin", "o", "odot", "ominus", "oplus",
+    "geq", "gg", "in", "intersect", "land", "leq", "ll", "lor", "notin", "o", "odot", "ominus", "oplus",
     "oslash", "otimes", "prec", "preceq", "propto", "sim", "simeq", "sqcap", "sqcup", "sqsubset", "sqsubseteq",
     "sqsupset", "sqsupseteq", "star", "subset", "subseteq", "succ", "succeq", "supset", "supseteq", "times", "union",
     "uplus", "wr",
