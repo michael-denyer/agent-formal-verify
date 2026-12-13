@@ -36,6 +36,14 @@ CALL_PREFIX = r"(?:\w+\s*::\s*)*"
 SYMBOLIC = re.compile(r"kani\s*::\s*any\s*(?:::<\s*u16\s*>)?\s*\(\s*\)")
 LET = re.compile(r"let\s+(\w+)\s*(?::\s*[^=]+)?=\s*(.*)", re.DOTALL)
 SOME = r"Some\s*\(\s*(\w+)\s*\)"
+LOOP = re.compile(r"for\s+(.*?)\s+in\b|while\s+let\s+(.*?)=|while\b|loop\b", re.DOTALL)
+INITIALIZER = re.compile(r"(?<![=!<>])=(?![=>])")
+
+
+def forget(pattern, scope):
+    """A binding the reader cannot follow shadows only the names in its pattern."""
+    for name in re.findall(r"\b[A-Za-z_]\w*", pattern):
+        scope.pop(name, None)
 
 
 def normalized_operand(operand):
@@ -122,7 +130,7 @@ class Offset:
 
 
 def offset(expression, scope):
-    call = re.fullmatch(CALL_PREFIX + r"record_offset\s*\(([^()]*)\)", expression)
+    call = re.fullmatch(CALL_PREFIX + r"record_offset\s*\(([^()]*)\)(?:\s*\.\s*(?:unwrap|expect)\s*\([^()]*\))?", expression)
     if not call:
         return None
     names = [argument.strip() for argument in call[1].rstrip().removesuffix(",").split(",")]
@@ -153,6 +161,7 @@ def qualifies(body, boundary):
     def walk(block, scope):
         for text, inner in statements(block):
             if inner is not None:
+                text = re.sub(r"^else\s+(?=if\b)", "", text)
                 if binding := re.fullmatch(r"if\s+let\s+" + SOME + r"\s*=\s*(.*)", text, re.DOTALL):
                     walk(inner, {**scope, binding[1]: offset(binding[2], scope)})
                 elif binding := re.fullmatch(r"let\s+" + SOME + r"\s*=\s*(.*?)\s+else", text, re.DOTALL):
@@ -164,15 +173,18 @@ def qualifies(body, boundary):
                             walk(binding[2], {**scope, binding[1]: result})
                 elif not text or text == "else" or re.match(r"if\b(?!.*\blet\b)", text, re.DOTALL):
                     walk(inner, scope.copy())
+                elif loop := LOOP.match(text):
+                    inside = scope.copy()
+                    forget(loop[1] or loop[2] or "", inside)
+                    walk(inner, inside)
                 elif text.startswith("let "):
-                    # A block initializer or unsupported pattern can shadow a name.
-                    scope.clear()
+                    forget(INITIALIZER.split(text, maxsplit=1)[0], scope)
                 continue
             if binding := LET.fullmatch(text):
                 name, value = binding.groups()
                 scope[name] = Symbol() if SYMBOLIC.fullmatch(value) else offset(value, scope)
             elif text.startswith("let "):
-                scope.clear()
+                forget(INITIALIZER.split(text, maxsplit=1)[0], scope)
             elif assignment := re.match(r"(\w+)\s*(?:[+\-*/%&|^]|<<|>>)?=(?!=)", text):
                 scope.pop(assignment[1], None)
             elif re.match(ASSERT, text):

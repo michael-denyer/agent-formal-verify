@@ -166,6 +166,14 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     ["let _ = record_offset(i, n, width); assert_eq!(record_offset(0, 0, 0), None);", "FAIL"],
     ['let actual = record_offset(i, n, width); assert_eq!(i, n, "value: {:?}", actual);', "FAIL"],
     ["match record_offset(i, n, width) { Some(off) => {}, None => assert!(n > 1024 || i >= n) }", "FAIL"],
+    ["let mut scratch = 0u32; scratch += 1; let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);", "PASS"],
+    ["let (lo, hi) = (0u16, 1u16); let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);", "PASS"],
+    ["for _ in 0..1 { let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n); }", "PASS"],
+    ["if n == 0 {} else if i < n { let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n); }", "PASS"],
+    ["kani::assume(i < n); let actual = record_offset(i, n, width).unwrap(); assert!(actual >= 4);", "PASS"],
+    ["let mut i = 1u16; let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);", "FAIL"],
+    ["for i in 0..n { let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n); }", "FAIL"],
+    ["let check = || { let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n); };", "FAIL"],
   ]) {
     const text = valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement);
     write(workspace, path, text);
