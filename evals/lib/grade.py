@@ -344,7 +344,7 @@ def replay_detected(run, mutation):
             if (not arguments and transcript.relative(requested, *run.roots) == evidence.RUST_MUTATIONS
                     and text_detection(call.output, mutation.label)):
                 return True
-        elif result := completed_call(run, call, evidence.RUST_SOURCE):
+        elif result := completed_call(run, call, evidence.RUST_SOURCE, "kani"):
             report, arguments = result
             if "--json" in completion_options(arguments):
                 if structured_detection(report, mutation):
