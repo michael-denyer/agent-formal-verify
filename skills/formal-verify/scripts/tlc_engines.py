@@ -19,7 +19,7 @@ import processes
 import runner
 import storage
 from surface import STRING
-from tla_source import EXTENDS, blank_tla_comments
+from tla_source import blank_tla_comments
 
 # One step of TLC's coverage statistics. The whole of step tells it apart from every other: its name, the place TLC
 # files it under, and the line of the expression TLC splits off when the step is not a whole definition.
@@ -240,13 +240,16 @@ class _Engine:
     def quantifier_empty(self, step, directory, module, config, progress_label):
         """Return whether the quantifier that a listed step starts at ranges over no value under config, or None.
 
-        An ASSUME of a wrapper that extends module evaluates the bounds, so None stands for a quantifier in a module
-        that module does not extend, and for bounds that name a variable or a bound name, which the ASSUME cannot see.
+        An ASSUME of a wrapper that extends module evaluates the bounds, and sees names as module's own definitions
+        do. So it reads only a quantifier written in module, where no module that module reaches holds one at the same
+        place, since a step of Spec could stand for either. None stands for any other quantifier, and for bounds that
+        name a variable, a LOCAL definition or a bound name, which the ASSUME cannot see.
         """
         source, _, column = step.place.rpartition(" ")
-        if source not in _reached(directory, module, EXTENDS) or not column.isdigit():
+        if source != module or not column.isdigit():
             return None
-        if (bounds := _bounds(directory / f"{source}.tla", step.line, int(column))) is None:
+        holders = [name for name in _reached(directory, module, IMPORTS) if _quantified(directory / f"{name}.tla", step.line, int(column))]
+        if holders != [module] or (bounds := _bounds(directory / f"{module}.tla", step.line, int(column))) is None:
             return None
         token = f"Bound{uuid.uuid4().hex}"
         _, log, _ = self._run_listing(directory, module, config, token,

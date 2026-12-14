@@ -498,12 +498,20 @@ test("a step in everystate's wrapper is looked for in what the spec extends or i
     assert.equal(result.status, 0, `${spec}: ${result.stdout}${result.stderr}`);
     includes(result.stdout, undecided("Action (line 7 of Lib)"));
 
-    // The spec's constants decide a set written in a module it extends, but not one in a module it instances, whose
-    // names may stand for others there.
-    const probe = everystate(dir, explore, probed);
-    includes(probe.stdout, spec.startsWith("INSTANCE") ? undecided("Action (line 7 of Lib)")
-      : "PASS One actions: every action everystate lists fired in some run\n");
+    // A set written in another module is not evaluated, as a name there may stand for something else in the spec's.
+    includes(everystate(dir, explore, probed).stdout, undecided("Action (line 7 of Lib)"));
   }
+});
+
+test("a quantifier at the same place in the spec's module and one it extends is not evaluated", () => {
+  // Spec stands in Lib, so everystate places the step in its wrapper, and either module's quantifier could be the one.
+  const dir = model(twoRuns, "EXTENDS Lib\n\n\n\n\n\n\\E e \\in E : Fail(e)");
+  writeFileSync(join(dir, "Lib.tla"), "Spec == TRUE\n\n\n\n\n\n\\E m \\in msgs : Corrupt(m)\n");
+  const explore = ['if grep -q "N = 1" "$cfg"; then', explored([["Action", 7, "$token"]], []), "else",
+    explored([["Corrupt", 5]], ["Corrupt(1)"]), "fi"].join("\n");
+  const result = everystate(dir, explore, probed);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  includes(result.stdout, undecided("Action (line 7)"));
 });
 
 test("a step of another module than the spec's is named with that module", () => {

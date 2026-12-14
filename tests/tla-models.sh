@@ -249,7 +249,12 @@ printf -- '---- MODULE Top ----\nEXTENDS Base\nSpec == Safety\n====\n' > "$work/
 printf -- "---- MODULE Other ----\nVARIABLE x\nSpec == x = 0 /\\\\ [][x' = x]_x\n====\n" > "$work/spec/Other.tla"
 printf 'spec Top.tla\nrun empty | F={}\nrun one | F={TRUE}\n' > "$work/spec/Top.matrix"
 bash "$scripts/tlc-matrix.sh" "$work/spec/Top.matrix" | tee "$work/spec.out"
-grep -q "^PASS Top actions: $fired\$" "$work/spec.out"
+# The quantifier stands in Base, whose names Top's scope may not share, so its set is not evaluated.
+if [ "${TLC_ENGINE:-tlc}" = "everystate" ]; then
+  grep -q '^NOTE Top actions: not decided for Action (line 6 of Base), which only some runs list, ' "$work/spec.out"
+else
+  grep -q "^PASS Top actions: $fired\$" "$work/spec.out"
+fi
 # The run with one worker leaves Workers empty, so everystate lists Next at the quantifier there. Its constants decide
 # that the set is empty, so both engines pass, and a dead step under the quantifier still fails.
 mkdir "$work/pool"
