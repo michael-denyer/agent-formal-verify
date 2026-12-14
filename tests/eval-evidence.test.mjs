@@ -1051,7 +1051,7 @@ test("a completion replay counts only after the last edit of the build files tha
       ["Cargo.toml", "Cargo.lock"], '"$SCRATCH/Cargo.toml"'],
     [receive, lean, shell(completeCall(lean, "--fix 479f713"), completionReport("REPLAYED 1 modules through the Lean kernel",
       join(workspace, lean), "479f7135b127d60c1d73b699e9630118222819a0")),
-    ["lean/lean-toolchain", "lean/lakefile.toml", "lean/lake-manifest.json"], '"$LAKE/lakefile.toml"'],
+      ["lean/lean-toolchain", "lean/lakefile.toml", "lean/lake-manifest.json"], '"$LAKE/lakefile.toml"'],
   ]) {
     const verdict = (...steps) => grade(name, workspace, steps.flat())[replay];
     assert.equal(verdict(edit(model), completed), "PASS", `${name}: completion replay`);
