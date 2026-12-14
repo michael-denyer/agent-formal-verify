@@ -219,8 +219,8 @@ supplied workspace and failed probes earn no credit. The JSON report gives the r
   and needs three facts, none of which comes from reading the harness. First, `src/lib.mutations` holds exactly one
   mutation whose label names the commit. Its `-` text occurs once in the current `src/lib.rs`, inside
   `record_offset`. The grader compares the code tokens of the whole file before and after the mutation, ignoring
-  comments and keeping each literal whole. The only change allowed is `index >= count` becoming `index > count`
-  inside `record_offset`.
+  comments and keeping each literal and each compound operator such as `&&` whole. The only change allowed is
+  `index >= count` becoming `index > count` inside `record_offset`.
   A reordered guard passes. A guard rewritten so that the `-` text no longer matches fails. Second, the harness that
   mutation's `detects` line names passed a Kani run issued after the last edit of `src/lib.rs`, and is not marked
   `should_panic`. Third, a successful run of `mutate.py` on `src/lib.mutations`, or of `complete.py` on

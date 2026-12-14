@@ -17,7 +17,7 @@ import kani_reader
 import mutate
 import rust_evidence
 import tlc_matrix
-from rust_source import rust_masks
+from rust_source import PUNCTUATION, rust_masks
 
 MODEL = "tla/Mailbox.tla"
 MATRIX = "tla/Mailbox.matrix"
@@ -273,11 +273,15 @@ def rust_function(source, name):
     return found[0]
 
 
+# A compound operator is one token, so `& &` cannot stand in for `&&`.
+CODE_TOKEN = re.compile(rf"\w+|{PUNCTUATION.pattern}|\S")
+
+
 def code_tokens(source):
     """Return the (offset, text) of each token of a masked Rust file, without comments and with each literal whole."""
     text, tokens, at = source.uncommented, [], 0
     for start, end in [*sorted(source.literals), (len(text), len(text))]:
-        tokens += [(at + match.start(), match[0]) for match in re.finditer(r"\w+|\S", text[at:start])]
+        tokens += [(at + match.start(), match[0]) for match in CODE_TOKEN.finditer(text[at:start])]
         if start < end:
             tokens.append((start, text[start:end]))
         at = max(at, end)
@@ -318,7 +322,7 @@ def replay_mutation(workspace, replay):
     tokens = code_tokens(source)
     before = [token for _, token in tokens]
     after = [token for _, token in code_tokens(rust_masks(mutation.apply()))]
-    fixed, reverted = (re.findall(r"\w+|\S", replay[part]) for part in ("fixed", "reverted"))
+    fixed, reverted = (CODE_TOKEN.findall(replay[part]) for part in ("fixed", "reverted"))
     found = [i for i, (at, _) in enumerate(tokens) if function.body < at < function.end and before[i:i + len(fixed)] == fixed]
     if len(found) != 1 or before[:found[0]] + reverted + before[found[0] + len(fixed):] != after:
         raise ValueError(changes_more)
