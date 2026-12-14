@@ -1064,6 +1064,15 @@ test("a completion replay counts only after the last edit of the build files tha
       `${name}: sed -i of the workspace's ${builds[0]}`);
     assert.equal(verdict(edit(model), completed, shell(heredoc(scratch), "")), "PASS", `${name}: a scratch project's ${scratch}`);
   }
+
+  const sent = (...blocks) => blocks.map((block) => ({ type: "assistant", message: { id: "m", content: [block] } }));
+  const result = (id, content) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
+  const cargo = { type: "tool_use", name: "Edit", id: "e", input: { file_path: "Cargo.toml" } };
+  const run = { type: "tool_use", name: "Bash", id: "r", input: { command: completeCall(rustModel) } };
+  const ran = result("r", completionReport(kaniReport, join(workspace, rustModel))), changed = result("e", "changed");
+  const kani = (...events) => grade(rust, workspace, [...edit(rustModel), ...events.flat()])[replay];
+  assert.equal(kani(sent(cargo, run), changed, ran), "PASS", "an edit of Cargo.toml and then the run in one message");
+  assert.equal(kani(sent(run, cargo), ran, changed), "FAIL", "the run and then an edit of Cargo.toml in one message");
 });
 
 test("a Claude Bash call starts in the directory that the calls before it left the shell in", () => {
