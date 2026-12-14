@@ -255,9 +255,11 @@ leaves the shell where it was, and so do a call in the background, a subagent's 
 code Claude Code reports with a reading such as grep's `No matches found`. After a `cd` the grader cannot
 follow, such as `cd "$DIR"`, or a `pushd` or `popd`, the directory is unknown until a call changes to an
 absolute path. It is unknown too after a call in which a command can run once a `cd` before it has failed,
-as in `cd out; ls` or `cd out || true`, because such a call exits 0 whether or not the `cd` worked. In that
-time a relative write target is one the grader cannot place, `$PWD` is not read, and a relative checker path
-is read from the workspace. A run with `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR` set moves the shell back
+as in `cd out; ls` or `cd out || true`, because such a call exits 0 whether or not the `cd` worked. A pipeline
+after `cd out &&` keeps it known, because the pipeline runs only when the `cd` worked. A `cd` in a pipeline or
+in a list sent to the background with `&` leaves it unknown, because the shell may run that `cd` in a subshell.
+In that time a relative write target is one the grader cannot place, `$PWD` is not read, and a relative
+checker path is read from the workspace. A run with `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR` set moves the shell back
 after every call without saying so in the stream, and the grader does not see that.
 A successful direct `complete.py` call can supply the TLA+ or Kani checker report in text mode or
 with `--json`. The grader matches the requested model and reported target to the fixture and verifies

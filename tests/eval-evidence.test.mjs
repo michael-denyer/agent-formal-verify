@@ -907,6 +907,8 @@ test("a Claude Bash call starts in the directory that the calls before it left t
     "FAIL", "a rewrite after a call that exits 0 whether or not its cd worked");
   assert.equal(verdict(edits, kaniRun, mayHaveFailed, shell(mutateCall, detection(assertionClause))),
     "PASS", "a mutation run after a call that exits 0 whether or not its cd worked");
+  assert.equal(verdict(edits, kaniRun, shell("cd src && ls | head", ""), shell("python3 /plugin/mutate.py lib.mutations", detection(assertionClause))),
+    "PASS", "a mutation run after a cd joined by && to a pipeline");
 });
 
 test("schema-1 TLA+ completion has named witnesses for the current matrix", () => {

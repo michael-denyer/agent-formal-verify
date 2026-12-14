@@ -140,6 +140,12 @@ test("the Claude reader starts each Bash call where Claude Code's shell was left
     bash("cd src && ls", "lib.rs"),
     bash("pushd .."),
     bash(heredoc),
+    bash("cd src && cargo kani 2>&1 | tail -20"),
+    bash("cd .. &&\n  ls"),
+    bash("cd src && ls &"),
+    bash("cd /tmp/ws && ls | head; ls"),
+    bash("cd /tmp/ws"),
+    bash("ls | cd src"),
     bash("ls"),
   ]), [
     ["cd /tmp/ws/src", "/private/tmp/ws"],
@@ -150,7 +156,13 @@ test("the Claude reader starts each Bash call where Claude Code's shell was left
     ["cd src && ls", "/tmp/ws"],
     ["pushd ..", "/tmp/ws/src"],
     [heredoc, null],
-    ["ls", "/tmp/ws"],
+    ["cd src && cargo kani 2>&1 | tail -20", "/tmp/ws"],
+    ["cd .. &&\n  ls", "/tmp/ws/src"],
+    ["cd src && ls &", "/tmp/ws"],
+    ["cd /tmp/ws && ls | head; ls", null],
+    ["cd /tmp/ws", null],
+    ["ls | cd src", "/tmp/ws"],
+    ["ls", null],
   ]);
   assert.deepEqual(directories(steps), [
     ["cd src", "/tmp/ws"],

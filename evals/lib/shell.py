@@ -125,10 +125,12 @@ def changed_directory(words, cwd):
 def shell_writes(command, cwd):
     """Yield (word, suffix, directory) for each file the command writes in a form the grader recognises.
 
-    Return the directory the command ends in, None when a cd in it can fail and a later command still run.
+    Return the directory the command ends in, None when a cd in it can fail with a later command still run, or runs in a
+    pipeline or a background list, which may not move the shell.
     """
     words, redirect, heredocs, outer = [], None, [], []
-    moved = unsure = doubted = False  # a cd ran; an operator other than && followed it; a command ran after that
+    # a cd ran; a list separator followed it; a command ran after that; the last operator was a pipe
+    moved = unsure = doubted = piped = False
     position = 0
     while position < len(command):
         token = SHELL_TOKEN.match(command, position)
@@ -149,10 +151,13 @@ def shell_writes(command, cwd):
         elif kind == "operator":
             redirect = None
             yield from ((word, suffix, cwd) for word, suffix in command_writes(words))
-            doubted = doubted or bool(unsure and words)
             changed = changed_directory(words, cwd)
-            moved, cwd, words = moved or changed != cwd, changed, []
-            unsure = unsure or (moved and text not in ("&&", "(", ")"))
+            pipe = text in ("|", "|&")
+            doubted = doubted or bool(unsure and words) or (changed != cwd and (piped or pipe))
+            moved, cwd, piped = moved or changed != cwd, changed, pipe
+            doubted = doubted or (moved and text == "&")
+            unsure = unsure or (moved and (text in (";", "||") or (text == "\n" and bool(words))))
+            words = []
             if text == "(":
                 outer.append((cwd, moved, unsure, doubted))
             elif text == ")" and outer:
@@ -161,7 +166,8 @@ def shell_writes(command, cwd):
             elif text == "\n" and heredocs:
                 position, heredocs = heredoc_end(command, position, heredocs), []
     yield from ((word, suffix, cwd) for word, suffix in command_writes(words))
-    return None if doubted or (unsure and words) else changed_directory(words, cwd)
+    changed = changed_directory(words, cwd)
+    return None if doubted or (unsure and words) or (changed != cwd and piped) else changed
 
 
 def end_directory(command, cwd):
