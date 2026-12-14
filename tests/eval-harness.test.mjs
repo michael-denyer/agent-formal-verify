@@ -166,6 +166,24 @@ test("a record_offset_replay check needs a full commit, a function and distinct 
   assert.match(grade(incomplete).stderr, /lacks fixed/);
 });
 
+test("fresh_after on a check needs a non-empty list of paths", () => {
+  const dir = fixture();
+  const caseDir = join(dir, "case");
+  mkdirSync(caseDir, { recursive: true });
+  writeFileSync(join(dir, "events.jsonl"), "");
+  const check = { name: "x", kind: "output", pattern: "DETECTED", fresh_after: ["src/lib.mutations"] };
+  const grade = (entry) => {
+    writeFileSync(join(caseDir, "checks.json"), JSON.stringify([entry]));
+    return python([join(lib, "grade.py"), caseDir, "claude", join(dir, "events.jsonl")]);
+  };
+  assert.equal(grade(check).status, 0);
+  for (const fresh_after of [[], "src/lib.mutations", [""], [1]]) {
+    const done = grade({ ...check, fresh_after });
+    assert.equal(done.status, 2, JSON.stringify(fresh_after));
+    assert.match(done.stderr, /needs a non-empty list of paths in fresh_after/);
+  }
+});
+
 // --- checks --------------------------------------------------------------------------------------------------------
 
 const step = (name, input, output = "", error = false) => [name, input, output, error];

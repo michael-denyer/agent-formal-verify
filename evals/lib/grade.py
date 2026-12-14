@@ -79,6 +79,9 @@ def load_checks(case_dir):
                     or not isinstance(replay.get("paths"), list) or not replay["paths"]
                     or not all(isinstance(item, str) and item for item in replay["paths"])):
                 raise UsageError(f"{path}: check {check['name']} needs a completion replay model, full commit and edit paths")
+        if "fresh_after" in check and (not isinstance(check["fresh_after"], list) or not check["fresh_after"]
+                                       or not all(isinstance(item, str) and item for item in check["fresh_after"])):
+            raise UsageError(f"{path}: check {check['name']} needs a non-empty list of paths in fresh_after")
     return checks
 
 
@@ -123,8 +126,9 @@ def shell_calls(run):
 
 
 def check_output(check, run):
+    last = last_edit(run, check.get("fresh_after", ()))
     for _, call in shell_calls(run):
-        if not runs(check, call):
+        if not runs(check, call) or (last is not None and call.issued <= last):
             continue
         if check.get("ok") and not call.ok:
             continue
@@ -351,12 +355,17 @@ def writes_any(call, paths, roots):
     return False
 
 
-def fresh_shell_calls(run, paths, *, require_edit=False):
-    edits = [run.calls[i] for i in recorded_edits(run, paths)]
-    if require_edit and not edits:
-        return
+def last_edit(run, paths):
+    """Return when the last recorded edit of paths returned, or None when there is none."""
     # A shell write with no result may have finished at any time, so no call counts as after it.
-    last = max((math.inf if call.answered is None else call.answered for call in edits), default=None)
+    return max((math.inf if run.calls[i].answered is None else run.calls[i].answered
+                for i in recorded_edits(run, paths)), default=None)
+
+
+def fresh_shell_calls(run, paths, *, require_edit=False):
+    last = last_edit(run, paths)
+    if require_edit and last is None:
+        return
     for _, call in shell_calls(run):
         if call.ok and (last is None or call.issued > last):
             yield call

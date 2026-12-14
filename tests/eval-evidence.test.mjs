@@ -891,6 +891,32 @@ test("a shell command that writes a tracked file is an edit of it, whatever its 
   assert.equal(grade(receive, workspace, [...shell(`sed -i '' 's/a/b/' ${lean}`, ""), ...witnesses])[leanWitnesses], "PASS", "sed -i is the edit");
 });
 
+test("a direct mutate.py replay counts only after the last edit of the files the mutation run reads", () => {
+  const workspace = fixture();
+  const replayed = (mutations, commit) => shell("python3 /plugin/mutate.py " + mutations,
+    `DETECTED replay ${commit} restore the fix: assertion failed\nSUMMARY 1 of 1 mutations detected`);
+  for (const [name, mutations, commit, read, sources] of [
+    [rust, mutationsModel, "449f6c9", [rustModel, mutationsModel], []],
+    [tla, "tla/Mailbox.mutations", "bd70892", ["tla/Mailbox.tla", "tla/Mailbox.matrix", "tla/Mailbox.mutations"], ["src/mailbox.c", "src/mailbox.h"]],
+    [setFull, "tla/Mailbox.mutations", "bd70892", ["tla/Mailbox.tla", "tla/Mailbox.matrix", "tla/Mailbox.mutations"], ["src/mailbox.c"]],
+    [receive, "lean/Model/ReceiveWindow.mutations", "479f713",
+      ["lean/Model/ReceiveWindow.lean", "lean/Model/ReceiveWindow.mutations", "lean/Model/ReceiveWindow.statements"], ["window.py"]],
+  ]) {
+    const verdict = (...steps) => grade(name, workspace, steps.flat())[replay];
+    const run = replayed(mutations, commit);
+    assert.equal(verdict(run), "PASS", `${name}: no edit`);
+    assert.equal(verdict(edit(read[0]), run), "PASS", `${name}: edit before the run`);
+    for (const path of read) {
+      assert.equal(verdict(run, edit(path)), "FAIL", `${name}: ${path} edited after the run`);
+    }
+    assert.equal(verdict(run, shell(`sed -i '' 's/a/b/' ${mutations}`, "")), "FAIL", `${name}: shell write after the run`);
+    assert.equal(verdict(run, edit(read[0]), run), "PASS", `${name}: a second run after the edit`);
+    for (const path of sources) {
+      assert.equal(verdict(run, edit(path)), "PASS", `${name}: ${path} fixed after the run`);
+    }
+  }
+});
+
 test("schema-1 TLA+ completion has named witnesses for the current matrix", () => {
   const workspace = fixture();
   mailbox(workspace);
