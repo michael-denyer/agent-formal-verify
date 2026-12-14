@@ -271,6 +271,10 @@ test("the shell reader names no directory that a real shell may not end or write
     ["if true; then echo x > f1; fi &\necho y > f2", "/W", [["f1", "/W", "&"], ["f2", "/W"]]],
     ["for f in a; do cp x f1 & done; echo y > f2", "/W", [["f1", "/W", "&"], ["f1/x", "/W", "&"], ["f2", "/W"]]],
     ["echo x > f1 & wait", "/W", [["f1", "/W", "&"]]],
+    ["f() { echo x > f1; }; f &", "/W", [["f1", "/W"], ["f1", "/W", "&"]]],
+    ["f() { echo x > f1; }; f | cat &", "/W", [["f1", "/W"], ["f1", "/W", "&"]]],
+    ["f() { echo x > f1; }; f; echo y > f2 &", "/W", [["f1", "/W"], ["f1", "/W"], ["f2", "/W", "&"]]],
+    ["f() { echo x > f1; }; g() { f; }; g &", "/W", [["f1", "/W"], ["f1", "/W"], ["f1", "/W", "&"]]],
     ["echo x > f1 2>&1 &> f2", "/W", [["f1", "/W"], ["f2", "/W"]]],
     ["cat > f1 <<EOF\na & b\nEOF\necho y > f2", "/W", [["f1", "/W"], ["f2", "/W"]]],
   ];

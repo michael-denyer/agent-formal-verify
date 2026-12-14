@@ -983,6 +983,8 @@ test("a shell write in the background returns at its task notification, and one 
     assert.equal(verdict(moved, notified, run), "PASS", `${label}: a moved write that ended before the run`);
     assert.equal(verdict([sent(`${sed} &`), answer("")], run), "FAIL", `${label}: a write in an & job`);
     assert.equal(verdict([sent(`true & ${sed}`), answer("")], run), "PASS", `${label}: a write after an & job`);
+    assert.equal(verdict([sent(`f() { ${sed}; }; f &`), answer("")], run), "FAIL", `${label}: a function that writes, called in an & job`);
+    assert.equal(verdict([sent(`f() { ${sed}; }; f`), answer("")], run), "PASS", `${label}: a function that writes, called in the foreground`);
   }
 
   const sed = `sed -i '' 's/a/b/' ${mutationsModel}`;

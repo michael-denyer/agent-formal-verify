@@ -172,6 +172,7 @@ def shell_writes(command, cwd):
     # defining is "header" after NAME ( and "body" after NAME ( ): the next compound command is the body of the function
     # defined, which runs only when it is called. movers holds the functions whose bodies change directory.
     defining, defined, movers = None, None, set()
+    bodies = {}  # function name -> the writes its body makes, which each call makes again, in that call's list
     closed = ()  # where a compound command that just closed started, which is where its own redirects open
     exits = False  # an exit or return that may end the shell with status 0 runs outside a subshell
     changes, seen = 0, cwd  # how often cwd has changed, so a loop knows whether its next pass starts elsewhere
@@ -194,6 +195,7 @@ def shell_writes(command, cwd):
             if opener.startswith("function "):  # defining a function runs none of its body
                 if moved:
                     movers.add(opener.removeprefix("function "))
+                bodies[opener.removeprefix("function ")] = found[mark:]
                 cwd, moved = before, False
             elif moved and opener != "{":
                 cwd = None
@@ -226,6 +228,8 @@ def shell_writes(command, cwd):
         elif kind == "operator":
             redirect, closed = None, ()
             found.extend((word, suffix, cwd, False) for word, suffix in command_writes(words))
+            if (called := command_words(words)) and unquoted(called[0]) in bodies:
+                found.extend(bodies[unquoted(called[0])])
             if text == "&":
                 found[jobs[-1]:] = [(word, suffix, where, True) for word, suffix, where, _ in found[jobs[-1]:]]
             if text in (";", "&") or (text == "\n" and not joined):
