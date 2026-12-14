@@ -263,11 +263,12 @@ exits 0 whether or not the `cd` worked. It is unknown after a `cd` in a pipeline
 to the background with `&`, because the shell may run that `cd` in a subshell or not at all, and after an
 `if`, `case` or loop whose body changes the directory. It is unknown after a `cd` the grader cannot follow,
 such as `cd "$DIR"`, after `pushd`, `popd`, `eval`, `! cd`, `command cd` or `exec cd`, after a call of a
-function whose body, read from the call's directory, changes the directory outside a `( )` subshell, even if
-it changes back, because a command that fails in between can skip the `cd` back, and after a compound
-command negated with `!` whose body changes it. A `cd` run through `env`, `nohup` or `sudo` is the external
-`cd`, which leaves the shell where it was. The
-directory is also unknown after a call that may run `exit 0`, a bare `exit` or a `return` outside a subshell,
+function when the body of any definition of it in the command, read from the call's directory, changes the
+directory outside a `( )` subshell, even if it changes back, because a command that fails in between can skip
+the `cd` back and the definition in effect may be an earlier one, and after a compound command negated with
+`!` whose body changes it. A `cd` run through `env`, `nohup` or `sudo` is the external `cd`, which leaves the
+shell where it was. The directory is also unknown after a call that may run `exit 0`, a bare `exit` or a
+`return` outside a subshell,
 because the call then ends before Claude Code reads the shell's directory back. It stays unknown until a call
 changes to an absolute path. In that time a relative write target is one the grader cannot place, `$PWD` is not read, and a
 relative checker path is read from the workspace. A run with `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR` set

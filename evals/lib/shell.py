@@ -147,17 +147,26 @@ def may_exit_zero(words, previous):
 def simple_command(words, cwd, bodies):
     """Return the writes of a simple command run in cwd, with those of the function it calls, and the directory it leaves.
 
-    A call reads the function's body again from cwd. The directory is None after a call whose body changes it at any
-    point, even back to cwd, because a command that fails after one cd can skip the next.
+    A call reads each body the command gives the function again from cwd and takes the writes of the last. The directory
+    is None after it when any of those bodies changes the directory at any point, even back to cwd, because a command
+    that fails after one cd can skip the next, and a definition the grader reads may not have run.
     """
     named = command_words(words)
     called = unquoted(named[0]) if named else None
     writes = [(word, suffix, cwd, False) for word, suffix in command_writes(words)]
     if called not in bodies:
         return writes, changed_directory(words, cwd)
-    body, known = bodies[called]
-    called_writes, _, moves = read_shell(body, cwd, known)
-    return writes + called_writes, None if moves else changed_directory(words, cwd)
+    reads = [body_read(body, cwd) for body in bodies[called]]
+    moves = any(changes for _, _, changes in reads)
+    return writes + reads[-1][0], None if moves else changed_directory(words, cwd)
+
+
+def body_read(body, cwd):
+    """Return what read_shell returns for a function body run from cwd, reading each body once per directory."""
+    text, known, reads = body
+    if cwd not in reads:
+        reads[cwd] = read_shell(text, cwd, known)
+    return reads[cwd]
 
 
 def in_shell(levels):
@@ -188,8 +197,8 @@ def shell_writes(command, cwd):
 def read_shell(command, cwd, bodies):
     """Return the writes shell_writes yields, the directory it returns, and whether the command ever changes directory.
 
-    bodies maps each function defined before the command to its body's text and the functions defined before that body
-    opened, which are the ones a call of it reads.
+    bodies maps each function defined before the command to its definitions in order, each its body's text, the
+    functions defined before that body opened, which are the ones a call of it reads, and its reads by directory.
     """
     bodies = dict(bodies)  # so a definition in the command leaves the caller's map as it was
     found, words, redirect, heredocs, levels = [], [], None, [], []
@@ -230,7 +239,8 @@ def read_shell(command, cwd, bodies):
             moved = cwd != before
             if opener.startswith("function "):  # defining a function runs none of its body
                 begin, known = body
-                bodies[opener.removeprefix("function ")] = (command[begin:position], known)
+                function = opener.removeprefix("function ")
+                bodies[function] = bodies.get(function, ()) + ((command[begin:position], known, {}),)
                 cwd, moved, changes, seen = before, False, count, before
             elif moved and opener != "{":
                 cwd = None
