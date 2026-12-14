@@ -299,7 +299,9 @@ def changed_directory(words, cwd):
 def shell_writes(command, cwd):
     """Yield (word, suffix, directory) for each file the command writes in a form the grader recognises."""
     words, redirect, heredocs, outer = [], None, [], []
-    position = 0
+    # Only commands joined by && or a pipe run solely when an earlier cd succeeded, so any other operator after a cd
+    # leaves the directory unknown.
+    after_cd, position = False, 0
     while position < len(command):
         token = SHELL_TOKEN.match(command, position)
         if token is None:  # an unterminated quote
@@ -319,11 +321,14 @@ def shell_writes(command, cwd):
         elif kind == "operator":
             redirect = None
             yield from ((word, suffix, cwd) for word, suffix in command_writes(words))
-            cwd, words = changed_directory(words, cwd), []
+            directory = changed_directory(words, cwd)
+            after_cd, cwd, words = after_cd or directory != cwd, directory, []
+            if after_cd and text not in ("&&", "|", "|&", "("):
+                after_cd, cwd = False, None
             if text == "(":
-                outer.append(cwd)
+                outer.append((cwd, after_cd))
             elif text == ")" and outer:
-                cwd = outer.pop()
+                cwd, after_cd = outer.pop()
             elif text == "\n" and heredocs:
                 position, heredocs = heredoc_end(command, position, heredocs), []
     yield from ((word, suffix, cwd) for word, suffix in command_writes(words))
