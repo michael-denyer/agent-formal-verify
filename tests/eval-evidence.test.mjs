@@ -993,6 +993,31 @@ test("a shell write in the background returns at its task notification, and one 
   assert.equal(opencode(`${sed} &`), "FAIL", "an OpenCode write in an & job");
 });
 
+test("a checker or completion run that Claude Code sent after an edit in the same message counts as after the edit", () => {
+  const workspace = fixture();
+  write(workspace, rustModel, replayLib());
+  write(workspace, mutationsModel, replayMutation());
+  const lean = "lean/Model/ReceiveWindow.lean";
+  const sent = (id, ...blocks) => blocks.map((block) => ({ type: "assistant", message: { id, content: [block] } }));
+  const result = (id, content) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
+  const consumers = [
+    ["completion replay", receive, replay, lean, completeCall(lean, "--fix 479f713"),
+      completionReport("REPLAYED 1 modules through the Lean kernel", join(workspace, lean), "479f7135b127d60c1d73b699e9630118222819a0")],
+    ["checker evidence", rust, kaniCheck, rustModel, kaniCall, kaniReport],
+  ];
+  for (const [label, name, check, path, command, output] of consumers) {
+    const verdict = (...events) => grade(name, workspace, events.flat())[check];
+    const change = { type: "tool_use", name: "Edit", id: "e", input: { file_path: path } };
+    const run = { type: "tool_use", name: "Bash", id: "r", input: { command } };
+    const changed = result("e", "changed"), ran = result("r", output);
+    assert.equal(verdict(sent("m", change, run), changed, ran), "PASS", `${label}: an edit and then the run in one message`);
+    assert.equal(verdict(sent("m", run, change), ran, changed), "FAIL", `${label}: the run and then an edit in one message`);
+    assert.equal(verdict(sent("m1", change), sent("m2", run), changed, ran), "FAIL", `${label}: the run sent in another message before the edit returned`);
+    const shellWrite = { type: "tool_use", name: "Bash", id: "e", input: { command: `sed -i '' 's/a/b/' ${path}` } };
+    assert.equal(verdict(sent("m", shellWrite, run), changed, ran), "FAIL", `${label}: a shell write and then the run in one message`);
+  }
+});
+
 test("a shell write of a build file voids a replay only where the grader places it in the workspace", () => {
   const workspace = fixture();
   const replayed = (mutations, commit) => shell("python3 /plugin/mutate.py " + mutations,

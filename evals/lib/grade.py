@@ -8,7 +8,6 @@
 """
 import argparse
 import json
-import math
 import posixpath
 import re
 import shlex
@@ -239,13 +238,15 @@ def returned_before(edit, call, *, direct):
 
 
 def fresh_shell_calls(run, paths, *, require_edit=False):
+    """Yield the successful shell calls that start after every recorded edit of paths has returned.
+
+    Every caller uses only a direct script call or a direct completion call, so the same-message rule applies.
+    """
     edits = recorded_edits(run, paths)
     if require_edit and not edits:
         return
-    # A shell write with no result may have finished at any time, so no call counts as after it.
-    last = max((math.inf if call.answered is None else call.answered for call in edits), default=None)
     for _, call in shell_calls(run):
-        if call.ok and (last is None or call.issued > last):
+        if call.ok and all(returned_before(edit, call, direct=True) for edit in edits):
             yield call
 
 

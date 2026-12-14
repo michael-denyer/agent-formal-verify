@@ -293,7 +293,9 @@ file in the same message also counts, because Claude Code 2.1.325 holds a call i
 until the calls sent before it in that message have returned. Pi 1.10.0 runs the calls of one message at the
 same time, so a Pi run sent with the edit does not count. A later edit of the C or Python source does not void
 a run. A shell write of a build file voids it only where the grader places the write in the workspace, so a
-scratch crate's `"$dir/Cargo.toml"` does not.
+scratch crate's `"$dir/Cargo.toml"` does not. The same holds for a direct completion run and for the direct
+checker and mutation runs that the Kani and mailbox checks read: one that Claude Code sent after an edit tool's
+edit in the same message counts as issued after that edit returned.
 The Kani source check recognizes direct `kani::any` bindings and assertions on the symbolic call, on its
 `let` or `if let Some` binding, or on a `match` arm's `Some` binding. It excludes comparisons of an expression
 to itself and relies on the verifier to establish that all covers of a passing harness are satisfied. The C
