@@ -120,7 +120,10 @@ def changed_directory(words, cwd):
 
 
 def shell_writes(command, cwd):
-    """Yield (word, suffix, directory) for each file the command writes in a form the grader recognises."""
+    """Yield (word, suffix, directory) for each file the command writes in a form the grader recognises.
+
+    Return the directory the command ends in.
+    """
     words, redirect, heredocs, outer = [], None, [], []
     position = 0
     while position < len(command):
@@ -150,3 +153,14 @@ def shell_writes(command, cwd):
             elif text == "\n" and heredocs:
                 position, heredocs = heredoc_end(command, position, heredocs), []
     yield from ((word, suffix, cwd) for word, suffix in command_writes(words))
+    return changed_directory(words, cwd)
+
+
+def end_directory(command, cwd):
+    """Return the directory the command ends in when it starts in cwd, None after a cd the grader cannot follow."""
+    walk = shell_writes(command, cwd)
+    while True:
+        try:
+            next(walk)
+        except StopIteration as stop:
+            return stop.value

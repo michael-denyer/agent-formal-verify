@@ -12,7 +12,9 @@ import json
 import os
 import posixpath
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+import shell
 
 
 @dataclass(frozen=True)
@@ -22,7 +24,8 @@ class Call:
     kind is shell, edit, read, skill or other. name is the harness's own tool name. path is relative to the
     workspace when inside it. ok is False for an error result, a nonzero shell exit or no result. issued and
     answered order calls within one run: event positions for Claude and Pi, the tool's start and end times for
-    OpenCode. answered is None for a call with no result. cwd is the call's starting directory.
+    OpenCode. answered is None for a call with no result. cwd is the call's starting directory, None after a cd that
+    the reader cannot follow.
     """
 
     kind: str
@@ -89,14 +92,24 @@ def relative(path, *workspaces):
         for workspace in workspaces:
             if not workspace:
                 continue
-            spellings = {os.path.abspath(workspace), os.path.realpath(workspace)}
-            for root in spellings | {re.sub(r"^/private(?=/)", "", root) for root in spellings}:
-                root = root.rstrip("/")
+            for root in _spellings(workspace):
                 if path.startswith(root + "/"):
                     return path[len(root) + 1:]
     while path.startswith("./"):
         path = path[2:]
     return path
+
+
+def _spellings(directory):
+    """Return the directory as given and resolved, each with and without a leading /private, and no trailing /."""
+    spellings = {os.path.abspath(directory), os.path.realpath(directory)}
+    return {root.rstrip("/") for root in spellings | {re.sub(r"^/private(?=/)", "", root) for root in spellings}}
+
+
+def _within(path, directories):
+    """Whether path is one of directories or inside one, however the directory is spelled."""
+    return any(path == root or path.startswith(root + "/")
+               for directory in directories if directory for root in _spellings(directory))
 
 
 def skill_of_path(path):
@@ -141,11 +154,14 @@ def read_claude(lines, workspace=None):
     pending, entries, texts, message_ids = {}, [], [], []
     results, fallback = [], {}
     finished = {}  # output file of a background run that has ended -> its shell call
-    stream_cwd = None
+    exited = {}  # issue position of a main-session shell call -> whether it ran in the foreground and exited 0
+    stream_cwd, working = None, []
     for position, event in enumerate(events(lines)):
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
             stream_cwd = stream_cwd or event.get("cwd")
+            directories = event.get("additional_directories")
+            working += [d for d in directories if isinstance(d, str)] if isinstance(directories, list) else []
         elif kind == "system" and event.get("subtype") == "task_notification":
             call = pending.get(event.get("tool_use_id"))
             if call is not None and call["kind"] == "shell" and event.get("output_file"):
@@ -165,12 +181,17 @@ def read_claude(lines, workspace=None):
                 elif block.get("type") == "tool_use":
                     entries.append({**_claude_call(block), "issued": position})
                     pending[block.get("id")] = entries[-1]
+                    if (entries[-1]["kind"] == "shell" and event.get("parent_tool_use_id") is None
+                            and not (block.get("input") or {}).get("run_in_background")):
+                        exited[position] = False
         elif kind == "user":
             content = (event.get("message") or {}).get("content")
             for block in content if isinstance(content, list) else []:
                 call = pending.get(block.get("tool_use_id")) if block.get("type") == "tool_result" else None
                 if call is not None:
                     call.update(output=_text_of(block.get("content")), ok=not block.get("is_error"), answered=position)
+                    if call["issued"] in exited:
+                        exited[call["issued"]] = call["ok"] and _foreground_exit_zero(event.get("tool_use_result"))
                     owner = finished.get(call["path"]) if call["kind"] == "read" and call["ok"] else None
                     if owner is not None:
                         # The Read numbers each line, and Claude Code ends the file with the run's exit line.
@@ -181,7 +202,46 @@ def read_claude(lines, workspace=None):
     tokens_in = sum(u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0) for u in usages)
     tokens_out = sum(u.get("output_tokens", 0) for u in usages)
     usage = Usage(len(message_ids), tokens_in, tokens_out)
-    return _run((workspace, stream_cwd), entries, texts, usage)
+    run = _run((workspace, stream_cwd), entries, texts, usage)
+    return replace(run, calls=tuple(_shell_directories(run, exited, working)))
+
+
+def _foreground_exit_zero(report):
+    """Whether a Bash result that is no error also stayed in the foreground and exited 0.
+
+    Claude Code reports a run it sent to the background with its task id, and a nonzero exit it does not call an
+    error, such as grep's 1, with its reading of the exit code.
+    """
+    report = report if isinstance(report, dict) else {}
+    return not (report.get("backgroundTaskId") or report.get("returnCodeInterpretation"))
+
+
+# Claude Code ends a Bash result with this line when it has moved the shell back to its start directory.
+SHELL_RESET = re.compile(r"(?:^|\n)Shell cwd was reset to (.+)$")
+
+
+def _shell_directories(run, exited, working):
+    """Yield the calls with each shell call's cwd set to the directory Claude Code's shell is in when it starts.
+
+    The shell starts in the stream's directory and keeps its directory from one call to the next. After a main-session
+    call that ran in the foreground and exited 0, it is where the call's literal cds end, or back at the start when that
+    is outside the working directories. A result that says the shell was reset names the directory. A copy of a
+    background run has its call's issue position and starts where that call did.
+    """
+    start = os.path.abspath(run.roots[-1]) if run.roots else None
+    directory, starts = start, {}
+    for call in run.calls:
+        if call.kind != "shell":
+            yield call
+            continue
+        if call.issued not in starts:
+            starts[call.issued] = directory
+            if reset := SHELL_RESET.search(call.output):
+                directory = reset[1].strip()
+            elif exited.get(call.issued):
+                end = shell.end_directory(call.command, directory)
+                directory = end if end is None or _within(end, (*run.roots, *working)) else start
+        yield replace(call, cwd=starts[call.issued])
 
 
 def _claude_call(block):
