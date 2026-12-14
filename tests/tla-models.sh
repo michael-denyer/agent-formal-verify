@@ -213,6 +213,27 @@ EOF
 printf 'spec Body.tla\nrun empty | F={}\nrun one | F={TRUE}\n' > "$work/nested/Body.matrix"
 bash "$scripts/tlc-matrix.sh" "$work/nested/Body.matrix" | tee "$work/nested.out"
 grep -q "^PASS Body actions: $fired\$" "$work/nested.out"
+sed -i.orig 's/: on = f/: FALSE \/\\ on = f/' "$work/nested/Body.tla"
+rejected bash "$scripts/tlc-matrix.sh" "$work/nested/Body.matrix" | tee "$work/nested.out"
+grep -q '^FAIL Body action Next: never fired in any run (line 5)$' "$work/nested.out"
+# Each run leaves one of the two sets empty, so neither lists Dead, and everystate keeps both quantifiers noted.
+cat > "$work/nested/Deep.tla" <<'EOF'
+---- MODULE Deep ----
+CONSTANTS A, B
+VARIABLE on
+Tick == on' = on
+Dead(a, b) == FALSE /\ on' = on
+Next == Tick \/ \E a \in A : \E b \in B : Dead(a, b)
+Spec == on = TRUE /\ [][Next]_on
+====
+EOF
+printf 'spec Deep.tla\nrun noA | A={} B={1}\nrun noB | A={1} B={}\n' > "$work/nested/Deep.matrix"
+bash "$scripts/tlc-matrix.sh" "$work/nested/Deep.matrix" | tee "$work/nested.out"
+if [ "${TLC_ENGINE:-tlc}" = "everystate" ]; then
+  grep -q '^NOTE Deep actions: not decided for Next (line 6), which only some runs list, ' "$work/nested.out"
+else
+  grep -q "^PASS Deep actions: $fired\$" "$work/nested.out"
+fi
 # The quantifier that i=1 leaves empty is in both runs, and accepting it must not pass the dead Drop under it.
 cat > "$work/nested/Waived.tla" <<'EOF'
 ---- MODULE Waived ----

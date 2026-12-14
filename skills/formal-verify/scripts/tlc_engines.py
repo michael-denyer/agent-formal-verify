@@ -134,8 +134,9 @@ def _quantified(source, line, column):
 def _bounds(source, line, column):
     """Return the bounds of the existential quantifier at line and column of the module at source, as `x \\in S`.
 
-    None stands for a module it cannot read, and for a place where no quantifier starts or no colon outside every
-    bracket ends its bounds.
+    None stands for a module it cannot read, for a place where no quantifier starts or no colon outside every bracket
+    ends its bounds, and for bounds that name what the module defines further on. A definition sees only those
+    before it, so such a name is a bound name, which a wrapper would read as the later definition.
     """
     if not source.is_file():
         return None
@@ -162,7 +163,10 @@ def _bounds(source, line, column):
                 return None
             at += len(closer)
         elif text[at] == ":" and not closing and text[at - 1] != ":" and text[at + 1:at + 2] not in (":", ">", "="):
-            return text[head.end():at].strip() or None
+            bounds = text[head.end():at].strip()
+            later = [name for name in set(re.findall(r"\w+", bounds))
+                     if re.search(rf"^[ \t]*(?:LOCAL[ \t]+)?{name}\b[^\n]*==", text[at:], re.MULTILINE)]
+            return bounds if bounds and not later else None
         else:
             at += 1
     return None

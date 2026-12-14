@@ -47,13 +47,24 @@ def _without_checks(explore, task, work):
 def _without_empty_quantifiers(checker, ordered, listings, work):
     """Drop from each run's listing a step at a quantifier that only some runs list, where the run leaves its set empty.
 
-    A quantifier over an empty set cannot fire, so the step listed for it there is none. A step that every run lists,
-    and one whose set the checker cannot evaluate from the run's constants, stays.
+    A quantifier over an empty set cannot fire, so the step listed for it there is none. It is dropped only if a run
+    that leaves no such set empty holds a value in this one, so that run lists the steps under the quantifier and
+    they are judged. A step that every run lists, and one whose set the checker cannot evaluate from the run's
+    constants, stays.
     """
     in_every_run = frozenset.intersection(*listings)
-    return [listing - {step for step in listing - in_every_run
-                       if step.quantified and _without_checks(partial(checker.quantifier_empty, step), task, work)}
-            for listing, (task, _) in zip(listings, ordered)]
+    probed = {}
+
+    def empty(step, run):
+        if (step, run) not in probed:
+            probed[step, run] = _without_checks(partial(checker.quantifier_empty, step), ordered[run][0], work)
+        return probed[step, run]
+
+    found = [{step for step in listing - in_every_run if step.quantified and empty(step, run)}
+             for run, listing in enumerate(listings)]
+    settled = [run for run, steps in enumerate(found) if not steps]
+    return [listing - {step for step in steps if any(empty(step, other) is False for other in settled)}
+            for listing, steps in zip(listings, found)]
 
 
 def action_verdicts(checker, runs, exempt, work):

@@ -387,6 +387,27 @@ test("a step at a quantifier that only some runs list is noted unless it fires",
   includes(exempt.stdout, undecided("Next (line 7)"));
 });
 
+test("a quantifier is kept where every run that holds a value in its set leaves another set empty", () => {
+  // N=1 leaves F at line 7 empty and N=2 leaves E at line 6 empty, so no run lists the steps under both.
+  const crossed = [
+    String.raw`wrapper=$(printf "%s\n" "$@" | grep "/Bound[0-9a-f]*\.tla$")`,
+    'if [ -n "$wrapper" ]; then',
+    '  token=$(basename "$wrapper" .tla); n=$(sed -n "s/^  N = //p" "$cfg"); holds=TRUE',
+    String.raw`  { [ "$n" = 1 ] && grep -q 'in F : TRUE' "$wrapper"; } && holds=FALSE`,
+    String.raw`  { [ "$n" = 2 ] && grep -q 'in E : TRUE' "$wrapper"; } && holds=FALSE`,
+    String.raw`  echo "<<\"$token\", $holds>>"`,
+    `  ${completed}; exit 0`,
+    "fi",
+    sized,
+  ].join("\n");
+  const dir = model(twoRuns, "\n\n\n\n\n\\E e \\in E : Drop(e)\n\\E f \\in F : Corrupt(f)");
+  const explore = ['if grep -q "N = 1" "$cfg"; then', explored([["Step", 5], ["Next", 7]], ["Step"]), "else",
+    explored([["Step", 5], ["Next", 6]], ["Step"]), "fi"].join("\n");
+  const result = everystate(dir, explore, crossed);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  includes(result.stdout, undecided("Next (lines 6, 7)"));
+});
+
 test("a step at a quantifier over a variable stays noted when the run with the empty F drops its own", () => {
   const dead = nested({ body: probed });
   assert.equal(dead.status, 0, dead.stdout + dead.stderr);
