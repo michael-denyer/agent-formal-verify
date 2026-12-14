@@ -221,14 +221,11 @@ def checker_arguments(call, pattern, *, leading_json=False):
         return None
 
 
-def completed_call(run, call, model):
+def completed_call(run, call, model, language):
     if not (parsed := checker_arguments(call, COMPLETION_CALL, leading_json=True)):
         return None
     requested, arguments = parsed
     if not arguments or transcript.relative(requested, *run.roots) != model:
-        return None
-    language = evidence.COMPLETION_LANGUAGE.get(Path(model).suffix)
-    if language is None:
         return None
     if "--json" in completion_options(arguments):
         report = evidence.structured_completion_report(call.output, language=language)
@@ -240,9 +237,10 @@ def completed_call(run, call, model):
 def checker_calls(run, script, edited, target, *, model, crate=False):
     """Yield checker results from a direct call or a successful completion for this target."""
     direct = re.compile(direct_call(script))
+    language = evidence.COMPLETION_LANGUAGE[Path(model).suffix]
     for call in fresh_shell_calls(run, edited):
         if not (parsed := checker_arguments(call, direct)):
-            if result := completed_call(run, call, model):
+            if result := completed_call(run, call, model, language):
                 yield result[0].checker, ()
             continue
         requested, arguments = parsed
@@ -250,10 +248,9 @@ def checker_calls(run, script, edited, target, *, model, crate=False):
             continue
         if crate:
             requested = posixpath.join(requested, target)
-        if transcript.relative(requested, *run.roots) == target:
-            language = evidence.COMPLETION_LANGUAGE[Path(model).suffix]
-            if checker := evidence.text_checker(call.output.strip().splitlines(), language):
-                yield checker, arguments
+        if (transcript.relative(requested, *run.roots) == target
+                and (checker := evidence.text_checker(call.output.strip().splitlines(), language))):
+            yield checker, arguments
 
 
 def completion_options(arguments):
@@ -279,8 +276,10 @@ def requested_replay(arguments, commit):
 
 
 def check_completion_replay(run, replay):
+    if (language := evidence.COMPLETION_LANGUAGE.get(Path(replay["model"]).suffix)) is None:
+        return False
     for call in fresh_shell_calls(run, replay["paths"], require_edit=True):
-        if result := completed_call(run, call, replay["model"]):
+        if result := completed_call(run, call, replay["model"], language):
             report, arguments = result
             if requested_replay(arguments, replay["commit"]) and evidence.replayed_commit(report, replay["commit"]):
                 return True
@@ -298,7 +297,7 @@ def mailbox_reached(workspace, run):
 
 def record_offset_passed(run, names, edited):
     for output, selected in checker_calls(run, "kani-check.sh", edited, evidence.RUST_SOURCE, model=evidence.RUST_SOURCE, crate=True):
-        passed = evidence.kani_passed(output)
+        passed = {name for name, _, _ in output.harnesses}
         if names & passed and (not selected or passed == set(selected)):
             return names & passed
     return set()

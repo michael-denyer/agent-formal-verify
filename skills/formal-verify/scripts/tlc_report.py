@@ -15,8 +15,13 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 import runner
 import tlc_trace
-from tlc_matrix import Unresolved
-from tlc_results import ActionResult, Outcome, ProblemResult, RunResult
+from tlc_results import (
+    ActionResult,
+    MalformedResult,
+    Outcome,
+    RunResult,
+    UnresolvedResult,
+)
 
 
 def _esc(text: str) -> str:
@@ -356,17 +361,7 @@ def _safe_json(payload: object) -> str:
     )
 
 
-def _result_label(result: RunResult | ActionResult | ProblemResult) -> str:
-    if isinstance(result, ActionResult):
-        return result.operator or "-"
-    if isinstance(result, ProblemResult):
-        return f"reach {result.problem.reach.operator}" if isinstance(result.problem, Unresolved) else "-"
-    task = result.task
-    prefix = f"reach {task.reach.operator} " if task.reach else ""
-    return f"{prefix}{task.run.label}{task.under_symmetry}".strip() or "-"
-
-
-def _table_row(idx: int, result: RunResult | ActionResult | ProblemResult) -> str:
+def _table_row(idx: int, result: RunResult | ActionResult | MalformedResult | UnresolvedResult) -> str:
     outcome_val = result.outcome.value
     badge_cls = f"badge-{outcome_val.replace(' ', '-')}"
     checks = constants = "-"
@@ -385,7 +380,7 @@ def _table_row(idx: int, result: RunResult | ActionResult | ProblemResult) -> st
     cells = [
         _esc(result.category.title),
         _esc(result.name or "-"),
-        _esc(_result_label(result)),
+        _esc(result.label),
         f"<code>{_esc(constants)}</code>",
         _esc(checks),
         f'<span class="badge {badge_cls}">{_esc(outcome_val.upper())}</span>',
@@ -413,7 +408,7 @@ def _snapshot_rows(step: tlc_trace.Step) -> str:
 def _trace_card(idx: int, result: RunResult) -> str:
     trace = result.trace
     kind = "witness" if result.outcome is Outcome.WITNESS else "fail"
-    title = f"{result.name} {_result_label(result)}".strip()
+    title = f"{result.name} {result.label}".strip()
     last_idx = len(trace.steps) - 1
     last_step = trace.steps[last_idx]
     badge_cls = f"badge-{result.outcome.value.replace(' ', '-')}"

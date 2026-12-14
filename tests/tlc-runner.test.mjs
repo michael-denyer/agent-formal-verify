@@ -26,7 +26,7 @@ function runTlcRunner(dir, javaBody, matrixLines, extraEnv = {}, keepResults = t
     "checker = tlc_engines.Tlc()",
     "rendered = []",
     "with tempfile.TemporaryDirectory(dir=storage.ensure_temp_root()) as work:",
-    "    r = tlc.Runner(checker, '', lambda res: rendered.extend(tlc_results.render(res)), Path(work), keep_results=keep)",
+    "    r = tlc.Runner(checker, '', lambda res: rendered.extend(res.render()), Path(work), keep_results=keep)",
     `    for task in tlc_matrix.MatrixPlan(${JSON.stringify(join(dir, "checks.matrix"))}):`,
     "        r.check(task)",
     "        if keep:",

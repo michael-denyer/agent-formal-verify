@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
 import { fixture, installKani, root, run } from "./helpers.mjs";
 
 export const examples = join(root, "skills/formal-verify/examples");

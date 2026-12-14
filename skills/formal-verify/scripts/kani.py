@@ -468,10 +468,10 @@ def verify(crate, work, kani, name, bound, *, cwd=None, playback=False):
     covers = None
     try:
         result = harness_result(read_json(result_file), kani, name, done.returncode)
-        verdicts, verdict = result.checks, result.verdict
+        verdicts, harness_verdict = result.checks, result.verdict
         covers = tuple((check["status"], check.get("description", ""))
                        for check, _ in verdicts if check["category"] == "cover")
-        if verdict is Verdict.PASS and not any(
+        if harness_verdict is Verdict.PASS and not any(
                 status == "Satisfied" for status, _ in covers):
             # Kani labels compiler safety checks as assertions too: an overflow check
             # before contradictory assumptions can succeed while the property is unreachable.
@@ -501,8 +501,8 @@ def verify(crate, work, kani, name, bound, *, cwd=None, playback=False):
     if playback and result.failed_property:
         output = replay(crate, work, kani, arguments, name, output, cwd=cwd)
     refutations = tuple(Refutation(check["category"], check["status"], check["description"])
-                        for check, outcome in verdicts if verdict is Verdict.REFUTED and outcome is Verdict.REFUTED)
-    return Outcome(verdict, len(verdicts), failures, output, covers, refutations)
+                        for check, outcome in verdicts if harness_verdict is Verdict.REFUTED and outcome is Verdict.REFUTED)
+    return Outcome(harness_verdict, len(verdicts), failures, output, covers, refutations)
 
 
 def main():
@@ -523,9 +523,9 @@ def main():
 
 def check_crate(crate, selected=(), *, source=None, evidence=None):
     """Check a crate's harnesses, optionally restricting discovery to one source file."""
+    evidence = {} if evidence is None else evidence
     kani = Kani()
-    if evidence is not None:
-        evidence.update(engine="Kani", version=kani.version, harnesses=[])
+    evidence.update(engine="Kani", version=kani.version, harnesses=[])
     temp_root = storage.ensure_temp_root()
     storage.warn_runtime()
     with tempfile.TemporaryDirectory(prefix="formal-kani-", dir=temp_root) as temporary:
@@ -542,24 +542,22 @@ def check_crate(crate, selected=(), *, source=None, evidence=None):
                 raise CheckError("unknown harnesses: " + ", ".join(sorted(unknown)))
             reject_should_panic(bounds, names)
         except CheckError as error:
-            if evidence is not None:
-                evidence["reason"] = str(error)
+            evidence["reason"] = str(error)
             print(f"FAIL {error}")
             return 1
         passed = 0
         for name in names:
             outcome = verify(crate, work, kani, name, bounds[name].unwind, playback=True)
-            if evidence is not None:
-                harness = {"name": name, "status": outcome.verdict.name.lower(),
-                           "unwind": bounds[name].unwind}
-                if outcome.checks:
-                    harness["checks"] = outcome.checks
-                if outcome.covers is not None:
-                    harness["covers"] = [{"status": status.lower(), "description": description}
-                                         for status, description in outcome.covers]
-                if outcome.failures:
-                    harness["reasons"] = outcome.failures
-                evidence["harnesses"].append(harness)
+            harness = {"name": name, "status": outcome.verdict.name.lower(),
+                       "unwind": bounds[name].unwind}
+            if outcome.checks:
+                harness["checks"] = outcome.checks
+            if outcome.covers is not None:
+                harness["covers"] = [{"status": status.lower(), "description": description}
+                                     for status, description in outcome.covers]
+            if outcome.failures:
+                harness["reasons"] = outcome.failures
+            evidence["harnesses"].append(harness)
             ok = outcome.verdict is Verdict.PASS
             passed += ok
             print(f"{'PASS' if ok else 'FAIL'} {name} unwind={bounds[name].unwind} checks={outcome.checks}"
@@ -567,7 +565,7 @@ def check_crate(crate, selected=(), *, source=None, evidence=None):
             if not ok:
                 print(outcome.output.rstrip())
         print(f"SUMMARY {passed} of {len(names)} harnesses passed")
-        if passed != len(names) and evidence is not None:
+        if passed != len(names):
             evidence["reason"] = "one or more Kani harnesses did not pass"
         return 0 if passed == len(names) else 1
 

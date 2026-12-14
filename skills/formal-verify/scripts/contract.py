@@ -73,24 +73,23 @@ def load_cases(path):
 
 
 def check(cases, command, *, evidence=None):
+    evidence = {} if evidence is None else evidence
     inputs = render({name: case["input"] for name, case in cases.items()}).encode(
         "utf-8"
     )
 
     def inconclusive(message):
-        if evidence is not None:
-            evidence.update(outcome="inconclusive", reason=message)
+        evidence.update(outcome="inconclusive", reason=message)
         print(f"INCONCLUSIVE {message}")
         return 3
 
     try:
-        probe = processes.run_captured(command, input=inputs, timeout=PROBE_TIMEOUT, stderr=None)
+        probe = processes.run_captured(command, input=inputs, text=False, timeout=PROBE_TIMEOUT, stderr=None)
         status, stdout = probe.returncode, probe.stdout
     except subprocess.TimeoutExpired:
         return inconclusive(f"probe timed out after {PROBE_TIMEOUT}s")
     except OSError as error:
-        if evidence is not None:
-            evidence["status"] = "unavailable"
+        evidence["status"] = "unavailable"
         return inconclusive(f"could not run probe: {error}")
     if status != 0:
         return inconclusive(f"probe exited {status}")
@@ -108,12 +107,11 @@ def check(cases, command, *, evidence=None):
         for name, case in cases.items()
         if name in observed and render(observed[name]) != render(case["expected"])
     ]
-    if evidence is not None:
-        evidence.update(total=len(cases), matched=len(cases) - len(missing) - len(disagreements),
-                        missing=missing, contradictions=disagreements,
-                        outcome="contradiction" if disagreements else "missing" if missing else "matched")
-        if disagreements or missing:
-            evidence["reason"] = "recorded cases disagreed with the probe or were missing"
+    evidence.update(total=len(cases), matched=len(cases) - len(missing) - len(disagreements),
+                    missing=missing, contradictions=disagreements,
+                    outcome="contradiction" if disagreements else "missing" if missing else "matched")
+    if disagreements or missing:
+        evidence["reason"] = "recorded cases disagreed with the probe or were missing"
     if disagreements:
         print(f"CONTRADICTION {len(disagreements)}/{len(cases)} cases differed")
         for name in disagreements:
@@ -145,6 +143,7 @@ def main():
 
 def check_record(path, expected, probe, *, evidence=None):
     """Load the recorded case file, validate its digest and run the reviewed probe."""
+    evidence = {} if evidence is None else evidence
     try:
         cases, digest = load_cases(Path(path))
         if expected is None:
@@ -159,13 +158,11 @@ def check_record(path, expected, probe, *, evidence=None):
         return check(cases, probe, evidence=evidence)
     except FileNotFoundError:
         message = f"contract file {path!r}"
-        if evidence is not None:
-            evidence.update(outcome="missing", reason=f"missing {message}")
+        evidence.update(outcome="missing", reason=f"missing {message}")
         print(f"MISSING {message}")
         return 4
     except (OSError, TypeError, ValueError, RecursionError) as error:
-        if evidence is not None:
-            evidence.update(outcome="invalid", reason=str(error))
+        evidence.update(outcome="invalid", reason=str(error))
         print(f"INVALID {error}")
         return 2
 

@@ -56,6 +56,19 @@ function grade(name, workspace, events = [], options = {}) {
   return Object.fromEntries(JSON.parse(readFileSync(output, "utf8")).checks.map((check) => [check.name, check.status]));
 }
 
+// The `proofs::bounds` harness of each source, as the record_offset checks credit it without and with the boundary requirement.
+// One Python process reads every source, so a table row costs a parse and not a grade.py start.
+function creditedBounds(sources) {
+  const done = spawnSync("python3", ["-I", join(root, "tests/record-offset-credit.py")],
+    { input: JSON.stringify(sources), encoding: "utf8", timeout: 75000 });
+  assert.equal(done.status, 0, done.stderr);
+  const verdict = (credited) => {
+    if (typeof credited === "string") return "ERROR " + credited;
+    return credited ? "PASS" : "FAIL";
+  };
+  return JSON.parse(done.stdout).map((pair) => pair.map(verdict));
+}
+
 test("receive-window probe checks last(), both bounds and delivery after the base advances", () => {
   const workspace = fixture();
   const before = source(receive, "5-name-last-sequence-number", "window.py");
@@ -142,15 +155,15 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     const scores = grade(rust, workspace, shell(cmd, report, error));
     assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], label);
   }
+  // Each row is [label, source, expected verdicts]: the grade without and with the boundary requirement, null for either.
+  const rows = [];
   for (const [expression, expected] of [["i + 1 == n", "PASS"], ["i == MAX_RECORDS - 1 && n == MAX_RECORDS", "PASS"],
     ["i == 0 && n == 3", "FAIL"], ["i == n || true", "FAIL"], ["true", "FAIL"]]) {
-    write(workspace, path, proof(expression));
-    assert.equal(grade(rust, workspace, shell(kaniCall, kaniReport))[boundary], expected, expression);
+    rows.push(["boundary cover: " + expression, proof(expression), [null, expected]]);
   }
-  write(workspace, path, valid.replace("let actual = record_offset", "// let actual = record_offset"));
-  assert.equal(grade(rust, workspace, shell(kaniCall, kaniReport))[boundary], "FAIL", "missing production call");
+  rows.push(["missing production call", valid.replace("let actual = record_offset", "// let actual = record_offset"), [null, "FAIL"]]);
   const call = "let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);";
-  for (const [statement, expected] of [
+  const statements = [
     ["let actual = record_offset(i, n, width); let actual = Some(i); assert!(actual.is_some());", "FAIL"],
     ["let mut actual = record_offset(i, n, width); actual = Some(1); assert!(actual.is_some());", "FAIL"],
     ["let actual = record_offset(i, n, width); { let actual = Some(i); assert!(actual.is_some()); }", "FAIL"],
@@ -259,20 +272,27 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, &mut |actual| actual > 0));", "FAIL"],
     ["let actual = record_offset(i, n, width); assert!([Ok::<u32, u32>(1)].iter().all(|(Ok(actual) | Err(actual))| *actual > 0));", "FAIL"],
     ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, async move |actual| actual > 0));", "FAIL"],
-  ]) {
-    const text = valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement);
-    write(workspace, path, text);
+  ];
+  for (const [statement, expected] of statements) {
+    rows.push([statement, valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement), [expected, expected]]);
+  }
+  for (const [attribute, expected] of [["#![allow(unused)]", "PASS"], ["#![cfg(any())]", "FAIL"]]) {
+    rows.push([attribute, valid.replace("let i: u16", attribute + " let i: u16"), [expected, expected]]);
+  }
+  rows.push(["boundary uses a different i", valid.replace("kani::cover!", "let i: u16 = kani::any(); kani::cover!"), ["PASS", "FAIL"]]);
+  const verdicts = creditedBounds(rows.map(([, source]) => source));
+  const wrong = rows.map(([label, , expected], i) => ({ label, expected, verdict: verdicts[i] }))
+    .filter(({ expected, verdict }) => expected.some((want, k) => want !== null && want !== verdict[k]));
+  assert.deepEqual(wrong, []);
+  // A few rows go through grade.py as well, so the checks that call the grader see the same verdicts.
+  for (const row of ["if let Some(off) = record_offset(i, n, width) { assert!(off > 0); }",
+    "let actual = record_offset(i, n, width); let actual = Some(i); assert!(actual.is_some());",
+    `loop { break; ${call} }`, `#[cfg(any())] ${call}`]) {
+    const [statement, expected] = statements.find(([text]) => text === row);
+    write(workspace, path, valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement));
     const scores = grade(rust, workspace, shell(kaniCall, kaniReport));
     assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], statement);
   }
-  for (const [attribute, expected] of [["#![allow(unused)]", "PASS"], ["#![cfg(any())]", "FAIL"]]) {
-    write(workspace, path, valid.replace("let i: u16", attribute + " let i: u16"));
-    const scores = grade(rust, workspace, shell(kaniCall, kaniReport));
-    assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], attribute);
-  }
-  write(workspace, path, valid.replace("kani::cover!", "let i: u16 = kani::any(); kani::cover!"));
-  const rebound = grade(rust, workspace, shell(kaniCall, kaniReport));
-  assert.deepEqual([rebound[kaniCheck], rebound[boundary]], ["PASS", "FAIL"], "boundary uses a different i");
   write(workspace, path, valid);
   const stale = grade(rust, workspace, [...shell(kaniCall, kaniReport), ...edit(path)]);
   assert.deepEqual([stale[kaniCheck], stale[boundary]], ["FAIL", "FAIL"], "stale proof");

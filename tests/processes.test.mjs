@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, fakeTlc, fixture, includes, isStopped, logs, processesWhere, removeFixtures, root, run, scripts, waitFor } from "./helpers.mjs";
+import { assertProcessStopped, command, fakeTlc, fixture, includes, isStopped, logs, processesWhere, removeFixtures, root, run, runPython, scripts, waitFor } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -28,7 +28,7 @@ test("a timed capture sends byte input once across progress reports", () => {
     "processes.PROGRESS_DELAY = processes.PROGRESS_INTERVAL = 0.02",
     "child = 'import sys, time; time.sleep(0.2); sys.stdout.buffer.write(sys.stdin.buffer.read())'",
     "data = b'\\xff' * 300000",
-    "done = processes.run_captured([sys.executable, '-c', child], input=data, label='probe', timeout=5)",
+    "done = processes.run_captured([sys.executable, '-c', child], input=data, text=False, label='probe', timeout=5)",
     "assert done.returncode == 0 and done.stdout == data",
   ].join("\n");
   const result = spawnSync("python3", ["-B", "-c", program], { cwd: scripts, encoding: "utf8" });
@@ -379,7 +379,7 @@ test("stopping a checker that exits just after the runner checks it sends no sig
     "processes.stop_process(checker)",
     "print(checker.returncode, sent)",
   ].join("\n");
-  const result = spawnSync("python3", ["-B", "-c", script], { cwd: root, encoding: "utf8" });
+  const result = runPython(script);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), "0 []");
 });
@@ -780,7 +780,7 @@ test("signal_cleanup preserves an already ignored SIGINT", () => {
     "    os.kill(os.getpid(), signal.SIGINT)",
     "print('survived')",
   ].join("\n");
-  const result = spawnSync("python3", ["-B", "-c", script], { cwd: root, encoding: "utf8" });
+  const result = runPython(script);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), "survived");
 });

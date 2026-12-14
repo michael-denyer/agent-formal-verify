@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fixture, includes, logs, removeFixtures, root, scripts } from "./helpers.mjs";
+import { fixture, includes, logs, removeFixtures, root, runPython, scripts } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -74,7 +74,7 @@ function parseTraceFile(path) {
     "    trace = tlc_trace.parse(f)",
     "print(json.dumps(None if trace is None else dataclasses.asdict(trace)))",
   ].join("\n");
-  const result = spawnSync("python3", ["-B", "-c", script], { cwd: root, encoding: "utf8" });
+  const result = runPython(script);
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
@@ -87,7 +87,7 @@ function parseTraceText(text) {
     `trace = tlc_trace.parse(re.split(r"\\r\\n|\\r|\\n", ${JSON.stringify(text)}))`,
     "print(json.dumps(None if trace is None else dataclasses.asdict(trace)))",
   ].join("\n");
-  const result = spawnSync("python3", ["-B", "-c", script], { cwd: root, encoding: "utf8" });
+  const result = runPython(script);
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
@@ -230,7 +230,7 @@ test("output a spec prints while TLC rebuilds its trace leaves every state of th
     `with open(${JSON.stringify(join(logs, "tlc-print.log"))}, encoding="utf-8") as f:`,
     "    print(tlc_trace.reach_witness(f.read().splitlines(), 'Inv', keep=False)[0])",
   ].join("\n");
-  const witness = spawnSync("python3", ["-B", "-c", script], { cwd: root, encoding: "utf8" });
+  const witness = runPython(script);
   assert.equal(witness.stdout, "3\n", witness.stderr);
   const restarted = parseTraceText([
     "Error: Invariant Inv is violated.",
@@ -349,7 +349,7 @@ function traceAgreement(code, ...args) {
     "import tlc_trace_agreement",
     code,
   ].join("\n");
-  const result = spawnSync("python3", ["-B", "-c", script, ...args], { cwd: root, encoding: "utf8" });
+  const result = runPython(script, ...args);
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }

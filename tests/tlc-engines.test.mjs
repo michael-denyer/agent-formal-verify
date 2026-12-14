@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, root, run, scripts, tlcSuccess, untimed } from "./helpers.mjs";
+import { assertProcessStopped, command, excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, root, run, runPython, scripts, tlcSuccess, untimed } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -345,7 +345,7 @@ test("tlc_results.violation accepts both TLC 2.19 and named temporal violation l
     "]",
     "print(json.dumps([None if v is None else v.kind for v in (tlc_results.violation(c) for c in cases)]))",
   ].join("\n");
-  const result = spawnSync("python3", ["-B", "-c", script], { cwd: root, encoding: "utf8" });
+  const result = runPython(script);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), ["Temporal", "Temporal", "Temporal", null]);
 });

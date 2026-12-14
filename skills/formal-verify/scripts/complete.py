@@ -10,7 +10,7 @@ import re
 import sys
 from collections.abc import Iterable
 from contextlib import nullcontext, redirect_stdout
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from enum import Enum
 from os.path import realpath
 from pathlib import Path
@@ -28,8 +28,8 @@ import processes
 import runner
 import storage
 import tlc
-from tlc_matrix import MatrixError, MatrixPlan, Unresolved
-from tlc_results import ActionResult, Outcome, ProblemResult, RunResult
+from tlc_matrix import MatrixError, MatrixPlan
+from tlc_results import Outcome, RunResult
 
 HASH = re.compile(r"[0-9a-fA-F]{7,64}")
 HASH_IN_LABEL = re.compile(r"\b[0-9a-fA-F]{7,64}\b")
@@ -118,46 +118,21 @@ def requirement(name, evidence, check):
     return StageOutcome(verdict, evidence)
 
 
-def record_tla(evidence, result: RunResult | ProblemResult | ActionResult):
-    record = {"status": result.outcome.value.replace(" ", "_")}
-    if result.detail:
-        record["detail"] = result.detail
-    if isinstance(result, RunResult):
-        record.update(result.task.identity)
-        if result.task.reach:
-            record["operator"] = result.task.reach.operator
-        else:
-            record["checks"] = tuple(check.line for check in result.task.checks)
-        for field in ("states", "transitions", "search_finished"):
-            value = getattr(result, field)
-            if value is not None:
-                record[field] = value
-        if result.violation is not None:
-            record["violation"] = asdict(result.violation)
-    elif isinstance(result, ActionResult):
-        record.update(kind=result.kind, spec=str(result.module.resolve()), module_path=str(result.module))
-        if result.operator:
-            record["operator"] = result.operator
-    elif isinstance(result.problem, Unresolved):
-        module = result.problem.module
-        record.update(spec=str(module.resolve()), module_path=str(module), operator=result.problem.reach.operator)
-    evidence[result.category.section].append(record)
-
-
 @dataclass
 class Preparation:
-    matrix: MatrixPlan | None = None
-    original: lean.Original | None = None
+    # The unmutated model as the checker prepared it, for the mutation runner: the MatrixPlan TLC ran or the
+    # lean.Original that Lean verified.
+    original: MatrixPlan | lean.Original | None = None
     reaches: dict = field(default_factory=dict)
 
     def observe(self, result, evidence):
         if isinstance(result, RunResult) and result.task.reach:
             key = result.task.module.resolve(), result.task.reach.operator
             self.reaches.setdefault(key, []).append(result.outcome)
-        record_tla(evidence, result)
+        evidence[result.category.section].append(result.record())
 
     def planned(self, plan):
-        self.matrix = plan
+        self.original = plan
 
 
 def check_target(model, evidence, preparation):
@@ -180,7 +155,7 @@ def check_target(model, evidence, preparation):
 
 def check_reach(model, preparation, required, checker_status, evidence):
     evidence["required"] = [{"operator": name, "status": "not_checked"} for name in required]
-    plan = (preparation.matrix or MatrixPlan(model.with_suffix(".matrix"))).mutations_for(model)
+    plan = (preparation.original or MatrixPlan(model.with_suffix(".matrix"))).mutations_for(model)
     missing = False
     for result in evidence["required"]:
         name = result["operator"]
@@ -329,7 +304,7 @@ def check_all(args, model, probe, checks):
     mutations = checks["mutations"]
     stages["mutations"] = requirement("MUTATIONS", mutations, lambda: mutate.check(
         model.with_suffix(".mutations").resolve(), expected_model=model, suite=suite,
-        matrix_plan=preparation.matrix, original=preparation.original))
+        original=preparation.original))
     mutations.update(suite.report())
     replay = checks["replay"]
     if args.fix:

@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from runner import read_raw
+
 CHECK_KINDS = ("INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES")
 REACH = re.compile(r"([^\s|]+)\s*\|\s*(.*\S)\s*")
 # The words that start a cfg statement: TLC's (tla2tools 1.7.4, with ALIAS and POSTCONDITION from later TLC) and everystate's.
@@ -36,12 +38,6 @@ COMMENT_OPENERS = ("(*", "\\*")
 ACTION_NAME = re.compile(r"[A-Za-z0-9_]+(?:![A-Za-z0-9_]+)*")
 # Text whose every double quote opens a string that a later quote closes, where a backslash escapes the next character.
 CLOSED_STRINGS = re.compile(r'(?:[^"]|"(?:[^"\\]|\\.)*")*')
-
-
-def read_raw(path):
-    """Return a file's text as bash reads it: line ends untouched, a byte that is not UTF-8 replaced."""
-    with open(path, encoding="utf-8", errors="replace", newline="") as stream:
-        return stream.read()
 
 
 @dataclass(frozen=True)
@@ -296,6 +292,11 @@ def _directives(lines):
             yield Malformed(f"unknown directive: {line}")
 
 
+def module_identity(module):
+    """Return how evidence records name a module: its resolved spec path and the path as the matrix gives it."""
+    return {"spec": str(module.resolve()), "module_path": str(module)}
+
+
 @dataclass(frozen=True)
 class Task:
     spec: str
@@ -316,8 +317,7 @@ class Task:
 
     @property
     def identity(self):
-        identity = {"spec": str(self.module.resolve()), "module_path": str(self.module),
-                    "run": self.run.label, "constants": self.run.constants}
+        identity = {**module_identity(self.module), "run": self.run.label, "constants": self.run.constants}
         if self.symmetry:
             identity["symmetry"] = self.symmetry
         return identity

@@ -11,13 +11,13 @@ import subprocess
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import processes
 import runner
 import storage
-from tlc_matrix import read_raw
 
 # One step of TLC's coverage statistics. The whole of step tells it apart from every other: its name, the place TLC
 # files it under, and the line of the expression TLC splits off when the step is not a whole definition.
@@ -137,12 +137,12 @@ def _written_in(directory, module, line, column):
     for name in reached:
         source = directory / f"{name}.tla"
         if source.is_file():
-            for found in re.findall(r"\w+", ",".join(IMPORTS.findall(COMMENTS.sub(" ", read_raw(source))))):
+            for found in re.findall(r"\w+", ",".join(IMPORTS.findall(COMMENTS.sub(" ", runner.read_raw(source))))):
                 if found not in reached:
                     reached.append(found)
     quantifiers = [name for name in reached if _quantified(directory / f"{name}.tla", line, column)]
     holders = quantifiers or [name for name in reached if (directory / f"{name}.tla").is_file()
-                              and re.search(r"^[ \t]*Spec\s*==", read_raw(directory / f"{name}.tla"), re.MULTILINE)]
+                              and re.search(r"^[ \t]*Spec\s*==", runner.read_raw(directory / f"{name}.tla"), re.MULTILINE)]
     return holders[0] if len(holders) == 1 else module, bool(quantifiers)
 
 
@@ -228,7 +228,7 @@ class _Engine:
 
         with log.open("w", encoding="utf-8") as stream:
             returncode, timed_out = processes.guarded(command, watch, stdout=stream, stderr=subprocess.STDOUT)
-        return returncode, read_raw(log), timed_out
+        return returncode, runner.read_raw(log), timed_out
 
 
 class Tlc(_Engine):
@@ -440,17 +440,24 @@ def engine():
     raise runner.Unavailable(f"UNAVAILABLE TLC_ENGINE={raw!r} is not supported; use 'tlc' or 'everystate'")
 
 
-def copy_modules(spec, directory, source=None):
-    """Copy the modules beside spec into directory, with source in place of spec's own text when given."""
-    for module in spec.parent.glob("*.tla"):
-        # A dangling link, such as an editor's lock file .#Spec.tla, is no module; TLC reports an import of it as missing.
-        if not module.is_file():
-            continue
-        dest = directory / module.name
-        if source is not None and module.name == spec.name:
-            dest.write_text(source, encoding="utf-8")
-        else:
-            dest.write_bytes(module.read_bytes())
+@contextmanager
+def run_directory(spec, work, prefix, source=None):
+    """Yield a fresh directory under work that holds the modules beside spec, with source in place of spec's own text
+    when given, and remove it afterwards."""
+    directory = Path(tempfile.mkdtemp(prefix=prefix, dir=work))
+    try:
+        for module in spec.parent.glob("*.tla"):
+            # A dangling link, such as an editor's lock file .#Spec.tla, is no module; TLC reports an import of it as missing.
+            if not module.is_file():
+                continue
+            dest = directory / module.name
+            if source is not None and module.name == spec.name:
+                dest.write_text(source, encoding="utf-8")
+            else:
+                dest.write_bytes(module.read_bytes())
+        yield directory
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def config(task):
@@ -464,13 +471,29 @@ def config(task):
     return config
 
 
+@dataclass(frozen=True)
+class Search:
+    """The summary of a search that an engine announced as complete.
+
+    distinct is the distinct state count as the engine printed it, or "" when the final statistics are missing.
+    problem says why the search is incomplete, or is "" when it is complete.
+    """
+    distinct: str
+    problem: str
+
+    @property
+    def states(self):
+        """The distinct state count, or None when the engine printed none."""
+        return int(self.distinct.replace(",", "")) if self.distinct else None
+
+
 def completed_search(log):
-    """Read the announced search's (distinct states, incompleteness reason), or None without a success banner."""
+    """Read the announced search's summary, or None without a success banner."""
     if (completed := SEARCH_SUCCESS.search(log)) is None:
         return None
     summaries = SEARCH_STATS.findall(log, completed.end())
     if not summaries:
-        return "", "final queue count is missing"
+        return Search("", "final queue count is missing")
     states, queued = summaries[-1]
     queued_count = int(queued.replace(",", ""))
-    return states, f"{queued} state{'s' if queued_count != 1 else ''} left on queue" if queued_count else ""
+    return Search(states, f"{queued} state{'s' if queued_count != 1 else ''} left on queue" if queued_count else "")

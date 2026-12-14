@@ -161,6 +161,9 @@ export function writeLeanProject(project) {
   writeFileSync(join(project, "lakefile.toml"), 'name = "model"\n');
   writeFileSync(join(project, "lean-toolchain"), leanPin + "\n");
 }
+// Run Python code from the repository root, with any further arguments in sys.argv.
+export const runPython = (code, ...args) => spawnSync("python3", ["-B", "-c", code, ...args], { cwd: root, encoding: "utf8" });
+
 export function run(dir, script, args = [], extra = {}) {
   return spawnSync(script.endsWith(".py") ? "python3" : "bash", [join(scripts, script), ...args], {
     encoding: "utf8",

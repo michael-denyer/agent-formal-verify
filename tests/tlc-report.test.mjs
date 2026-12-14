@@ -1,19 +1,13 @@
 // Copyright (c) 2026 Michael Denyer
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import vm from "node:vm";
-import { excludes, fixture, includes, logs, removeFixtures, root, scripts } from "./helpers.mjs";
+import { excludes, fixture, includes, logs, removeFixtures, runPython, scripts } from "./helpers.mjs";
 
 afterEach(removeFixtures);
-
-function runPython(code, ...args) {
-  const result = spawnSync("python3", ["-B", "-c", code, ...args], { cwd: root, encoding: "utf8" });
-  return result;
-}
 
 function callMermaid(logFile, options = {}) {
   const script = [
@@ -40,7 +34,7 @@ function lastInlineScript(html) {
 const taskImports = [
   "from pathlib import Path",
   "from tlc_matrix import Check, Malformed, Reach, Run, Task",
-  "from tlc_results import Outcome, ProblemResult, RunResult",
+  "from tlc_results import MalformedResult, Outcome, RunResult",
   "def sample(outcome, name, label, operator='', constants='', checks=(), **observations):",
   "    module = Path(name + '.tla')",
   "    run = Run(label, tuple(tuple(binding.split('=')) for binding in constants.split()))",
@@ -322,7 +316,7 @@ test("tlc_report.render_html builds self-contained XSS-safe report with table, S
     "  sample(Outcome.FAIL, 'One', 'bad', detail='Error: Invariant Small is violated.', constants='N=2', checks=('INVARIANTS Small',), duration_s=1.5, trace=fail_trace),",
     "  sample(Outcome.FAIL, 'One', 'no-trace', detail='TLC crashed', lines=('line A', 'line B'), constants='N=3', checks=('INVARIANTS Small',), duration_s=0.1),",
     "  sample(Outcome.WITNESS, 'One', 'wit', operator='Full', transitions=0, detail='1 states (0 transitions)', constants='N=1', duration_s=0.05, trace=reach_trace),",
-    "  ProblemResult(Malformed('unknown directive: oops')),",
+    "  MalformedResult(Malformed('unknown directive: oops')),",
     "]",
     "html_doc = tlc_report.render_html('checks.matrix', results, 'SUMMARY 1 of 3 runs passed, 1 of 1 reach checks passed, 4 distinct states in total', only='n=', generated_at='2026-11-26T00:00:00Z')",
     "print(html_doc, end='')",
