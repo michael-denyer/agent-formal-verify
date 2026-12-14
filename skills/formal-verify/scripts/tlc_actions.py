@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 
 from tlc_engines import completed_search, config, run_directory
 from tlc_results import ActionResult, Outcome
@@ -43,6 +44,29 @@ def _without_checks(explore, task, work):
         return explore(directory, name, config(replace(task, check_deadlock=False)), f"{name} actions {task.run.label}")
 
 
+def _without_empty_quantifiers(checker, ordered, listings, work):
+    """Drop from each run's listing a step at a quantifier that only some runs list, where the run leaves its set empty.
+
+    A quantifier over an empty set cannot fire, so the step listed for it there is none. It is dropped only if a run
+    where no step was found to stand for an empty set holds a value in this one, so that run lists the steps under
+    the quantifier and they are judged. A step that every run lists, and one whose set the checker cannot evaluate
+    from the run's constants, stays.
+    """
+    in_every_run = frozenset.intersection(*listings)
+    probed = {}
+
+    def empty(step, run):
+        if (step, run) not in probed:
+            probed[step, run] = _without_checks(partial(checker.quantifier_empty, step), ordered[run][0], work)
+        return probed[step, run]
+
+    found = [{step for step in listing - in_every_run if step.quantified and empty(step, run)}
+             for run, listing in enumerate(listings)]
+    settled = [run for run, steps in enumerate(found) if not steps]
+    return [listing - {step for step in steps if any(empty(step, other) is False for other in settled)}
+            for listing, steps in zip(listings, found)]
+
+
 def action_verdicts(checker, runs, exempt, work):
     """Return the results on whether each step of one spec fired in some run, but for those whose names exempt holds.
 
@@ -50,9 +74,10 @@ def action_verdicts(checker, runs, exempt, work):
     over a constant set shows only in the runs whose set holds a value. The runs that list a step not yet seen to
     fire are then explored, smallest first. An exploration that ends with states on the queue still shows which
     steps fired. Other steps it lists can still be witnessed in later runs. everystate lists a quantifier over an
-    empty set the same way it lists a real step at that quantifier. A step at a quantifier that never fired fails
-    only when every run lists it, and otherwise gets a NOTE. A step that fired, but that the engine cannot tell
-    from another, gets a NOTE in place of a PASS.
+    empty set the same way it lists a real step at that quantifier. Where only some runs list such a step, a run
+    whose constants leave the quantifier's set empty drops it. A step at a quantifier that never fired fails only
+    when every run lists it, and otherwise gets a NOTE. A step that fired, but that the engine cannot tell from
+    another, gets a NOTE in place of a PASS.
     """
     ordered = sorted(runs, key=lambda entry: entry[1])
     module = ordered[0][0].module
@@ -85,6 +110,7 @@ def action_verdicts(checker, runs, exempt, work):
         if reason:
             return failure(task, reason)
         listings.append(seen.listed)
+    listings = _without_empty_quantifiers(checker, ordered, listings, work)
     listed = frozenset.union(*listings)
     if not listed:
         return verdict(Outcome.NOTE, f"not checked, {checker.name} listed none")

@@ -154,8 +154,8 @@ else
 fi
 
 # everystate lists a quantifier over an empty set as it lists a step that starts at one. A dead step of that shape,
-# which only the run with a value in F lists, is noted there and fails on TLC. Once it can fire, TLC passes, and
-# everystate still notes what it lists for the empty F.
+# which only the run with a value in F lists, is noted there and fails on TLC. What everystate lists for the empty F
+# is dropped, as that run's constants leave F empty, so once Take can fire both engines pass.
 mkdir "$work/nested"
 cat > "$work/nested/Nested.tla" <<'EOF'
 ---- MODULE Nested ----
@@ -170,7 +170,7 @@ EOF
 printf 'spec Nested.tla\nrun empty | F={}\nrun one | F={TRUE}\n' > "$work/nested/Nested.matrix"
 if [ "${TLC_ENGINE:-tlc}" = "everystate" ]; then
   bash "$scripts/tlc-matrix.sh" "$work/nested/Nested.matrix" | tee "$work/nested.out"
-  grep -q '^NOTE Nested actions: not decided for Next (line 6), Take (line 5), which only some runs list, ' "$work/nested.out"
+  grep -q '^NOTE Nested actions: not decided for Take (line 5), which only some runs list, ' "$work/nested.out"
   rejected grep -q '^PASS Nested actions' "$work/nested.out"
 else
   rejected bash "$scripts/tlc-matrix.sh" "$work/nested/Nested.matrix" | tee "$work/nested.out"
@@ -178,11 +178,7 @@ else
 fi
 sed -i.orig 's/m = f \/\\ m # f/m = f/' "$work/nested/Nested.tla"
 bash "$scripts/tlc-matrix.sh" "$work/nested/Nested.matrix" | tee "$work/nested.out"
-if [ "${TLC_ENGINE:-tlc}" = "everystate" ]; then
-  grep -q '^NOTE Nested actions: not decided for Next (line 6), which only some runs list, ' "$work/nested.out"
-else
-  grep -q "^PASS Nested actions: $fired\$" "$work/nested.out"
-fi
+grep -q "^PASS Nested actions: $fired\$" "$work/nested.out"
 # A set empty for only some values of an outer quantifier leaves a step that cannot fire in every run. everystate
 # fails it and says to check with TLC, which lists no such step and passes.
 cat > "$work/nested/Triangle.tla" <<'EOF'
@@ -203,7 +199,8 @@ else
   bash "$scripts/tlc-matrix.sh" "$work/nested/Triangle.matrix" | tee "$work/nested.out"
   grep -q "^PASS Triangle actions: $fired\$" "$work/nested.out"
 fi
-# everystate names a body written under the quantifier as it names what it lists for the empty set.
+# everystate names a body written under the quantifier as it names what it lists for the empty set, which the run
+# with F={} drops, so the body alone carries the name.
 cat > "$work/nested/Body.tla" <<'EOF'
 ---- MODULE Body ----
 CONSTANT F
@@ -215,10 +212,27 @@ Spec == on = FALSE /\ [][Next]_on
 EOF
 printf 'spec Body.tla\nrun empty | F={}\nrun one | F={TRUE}\n' > "$work/nested/Body.matrix"
 bash "$scripts/tlc-matrix.sh" "$work/nested/Body.matrix" | tee "$work/nested.out"
+grep -q "^PASS Body actions: $fired\$" "$work/nested.out"
+sed -i.orig 's/: on = f/: FALSE \/\\ on = f/' "$work/nested/Body.tla"
+rejected bash "$scripts/tlc-matrix.sh" "$work/nested/Body.matrix" | tee "$work/nested.out"
+grep -q '^FAIL Body action Next: never fired in any run (line 5)$' "$work/nested.out"
+# Each run leaves one of the two sets empty, so neither lists Dead, and everystate keeps both quantifiers noted.
+cat > "$work/nested/Deep.tla" <<'EOF'
+---- MODULE Deep ----
+CONSTANTS A, B
+VARIABLE on
+Tick == on' = on
+Dead(a, b) == FALSE /\ on' = on
+Next == Tick \/ \E a \in A : \E b \in B : Dead(a, b)
+Spec == on = TRUE /\ [][Next]_on
+====
+EOF
+printf 'spec Deep.tla\nrun noA | A={} B={1}\nrun noB | A={1} B={}\n' > "$work/nested/Deep.matrix"
+bash "$scripts/tlc-matrix.sh" "$work/nested/Deep.matrix" | tee "$work/nested.out"
 if [ "${TLC_ENGINE:-tlc}" = "everystate" ]; then
-  grep -q '^NOTE Body actions: not decided for each step named Next (line 5), ' "$work/nested.out"
+  grep -q '^NOTE Deep actions: not decided for Next (line 6), which only some runs list, ' "$work/nested.out"
 else
-  grep -q "^PASS Body actions: $fired\$" "$work/nested.out"
+  grep -q "^PASS Deep actions: $fired\$" "$work/nested.out"
 fi
 # The quantifier that i=1 leaves empty is in both runs, and accepting it must not pass the dead Drop under it.
 cat > "$work/nested/Waived.tla" <<'EOF'
@@ -256,11 +270,34 @@ printf -- '---- MODULE Top ----\nEXTENDS Base\nSpec == Safety\n====\n' > "$work/
 printf -- "---- MODULE Other ----\nVARIABLE x\nSpec == x = 0 /\\\\ [][x' = x]_x\n====\n" > "$work/spec/Other.tla"
 printf 'spec Top.tla\nrun empty | F={}\nrun one | F={TRUE}\n' > "$work/spec/Top.matrix"
 bash "$scripts/tlc-matrix.sh" "$work/spec/Top.matrix" | tee "$work/spec.out"
+# The quantifier stands in Base, whose names Top's scope may not share, so its set is not evaluated.
 if [ "${TLC_ENGINE:-tlc}" = "everystate" ]; then
   grep -q '^NOTE Top actions: not decided for Action (line 6 of Base), which only some runs list, ' "$work/spec.out"
 else
   grep -q "^PASS Top actions: $fired\$" "$work/spec.out"
 fi
+# The run with one worker leaves Workers empty, so everystate lists Next at the quantifier there. Its constants decide
+# that the set is empty, so both engines pass, and a dead step under the quantifier still fails.
+mkdir "$work/pool"
+cat > "$work/pool/Pool.tla" <<'EOF'
+---- MODULE Pool ----
+EXTENDS Naturals
+CONSTANT W
+VARIABLE done
+Workers == IF W >= 2 THEN 1..W ELSE {}
+Tick == done' = done
+Serial == W < 2 /\ done = {} /\ done' = {0}
+Finish(w) == w \notin done /\ done' = done \cup {w}
+Next == Tick \/ Serial \/ \E w \in Workers : Finish(w)
+Spec == done = {} /\ [][Next]_done
+====
+EOF
+printf 'spec Pool.tla\nrun seq | W=1\nrun pool | W=2\n' > "$work/pool/Pool.matrix"
+bash "$scripts/tlc-matrix.sh" "$work/pool/Pool.matrix" | tee "$work/pool.out"
+grep -q "^PASS Pool actions: $fired\$" "$work/pool.out"
+sed -i.orig 's/w \\notin done/w \\notin done \/\\ FALSE/' "$work/pool/Pool.tla"
+rejected bash "$scripts/tlc-matrix.sh" "$work/pool/Pool.matrix" | tee "$work/pool.out"
+grep -q '^FAIL Pool action Finish: never fired in any run (line 8)$' "$work/pool.out"
 
 cp -R "$examples/tla-template" "$work/tla"
 sed -i.orig 's|next < consumed + Window|next <= consumed + Window|' "$work/tla/BoundedQueue.tla"

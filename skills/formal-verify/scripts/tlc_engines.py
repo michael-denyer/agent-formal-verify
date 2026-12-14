@@ -18,6 +18,8 @@ from pathlib import Path
 import processes
 import runner
 import storage
+from surface import STRING
+from tla_source import IDENTIFIER, read_module
 
 # One step of TLC's coverage statistics. The whole of step tells it apart from every other: its name, the place TLC
 # files it under, and the line of the expression TLC splits off when the step is not a whole definition.
@@ -39,6 +41,8 @@ STATEMENT_HEAD = re.compile(r"INSTANCE\b|[A-Za-z0-9_]+\s*(?:\([^)]*\))?\s*==")
 # The modules whose definitions a module can use, as a list of names after either keyword, read once comments are gone.
 IMPORTS = re.compile(r"\b(?:EXTENDS|INSTANCE)\s+(\w+(?:\s*,\s*\w+)*)")
 COMMENTS = re.compile(r"\\\*[^\n]*|\(\*.*?\*\)", re.DOTALL)
+EXISTS = re.compile(r"\\(?:E|exists)(?![A-Za-z0-9_])")
+CLOSERS = {"(": ")", "[": "]", "{": "}", "<<": ">>"}
 # One edge of a dot dump with action labels, whose label is the action's name and any arguments.
 DOT_EDGE = re.compile(r'-?\d+ -> -?\d+ \[label="((?:[^"\\]|\\.)*)"')
 
@@ -127,19 +131,84 @@ def _quantified(source, line, column):
     return (_source_at(source, line, column) or "").startswith(("\\E", "\\exists"))
 
 
+def _index(text, column):
+    """Return the index in a line of text of the column that both engines count, a tab reaching the next eighth one."""
+    at = 1
+    for index, char in enumerate(text):
+        if at == column:
+            return index
+        at = (at - 1) // 8 * 8 + 9 if char == "\t" else at + 1
+    return None
+
+
+def _names(text):
+    """Return the identifiers in TLA+ text, leaving out strings and the words of operators such as \\in."""
+    return set(IDENTIFIER.findall(re.sub(r"\\[A-Za-z]+", " ", STRING.sub('""', text))))
+
+
+def _bounds(source, line, column):
+    """Return the bounds of the existential quantifier at line and column of the module at source, as `x \\in S`.
+
+    None stands for a module it cannot read or whose definitions it cannot place, for a place where no quantifier
+    starts or no colon outside every bracket ends its bounds, and for bounds that share a name with what the
+    definition holding the quantifier writes before it. Every parameter, LET definition and bound name around the
+    quantifier is written there, and a wrapper would read such a name as what the module defines under it.
+    """
+    if not source.is_file():
+        return None
+    raw = source.read_text(encoding="utf-8", errors="replace")
+    try:
+        module = read_module(raw)
+    except ValueError:
+        return None
+    lines = raw.split("\n")
+    if module.conservative or line > len(lines) or (index := _index(lines[line - 1], column)) is None:
+        return None
+    code = module.code
+    start = sum(len(text) + 1 for text in lines[:line - 1]) + index - (len(raw) - len(module.source))
+    holder = next((found for found in module.declarations if found.definition and found.start <= start < found.end), None)
+    if holder is None or (head := EXISTS.match(code, start)) is None:
+        return None
+    closing = []
+    at = head.end()
+    while at < holder.end:
+        pair = code[at:at + 2]
+        if code[at] == '"':
+            at = STRING.match(code, at).end()
+        elif (opener := "<<" if pair == "<<" else code[at]) in CLOSERS:
+            closing.append(CLOSERS[opener])
+            at += len(opener)
+        elif (closer := ">>" if pair == ">>" else code[at]) in CLOSERS.values():
+            if not closing or closing.pop() != closer:
+                return None
+            at += len(closer)
+        elif code[at] == ":" and not closing and code[at - 1] != ":" and code[at + 1:at + 2] not in (":", ">", "="):
+            bounds = code[head.end():at].strip()
+            return bounds if bounds and not _names(bounds) & _names(code[holder.start:start]) else None
+        else:
+            at += 1
+    return None
+
+
+def _reached(directory, module, imports):
+    """Return module and each module it reaches through the keywords that imports matches, directly or through another."""
+    reached = [module]
+    for name in reached:
+        source = directory / f"{name}.tla"
+        if source.is_file():
+            for found in re.findall(r"\w+", ",".join(imports.findall(COMMENTS.sub(" ", runner.read_raw(source))))):
+                if found not in reached:
+                    reached.append(found)
+    return reached
+
+
 def _written_in(directory, module, line, column):
     """Return the module that writes a step of module's Spec at line and column, and whether a quantifier starts there.
 
     The step stands in module or in one that module extends or instances. Spec may only name a formula of another of
     them, so each is searched for a quantifier. Finding one in any counts, which can note a step but never pass it.
     """
-    reached = [module]
-    for name in reached:
-        source = directory / f"{name}.tla"
-        if source.is_file():
-            for found in re.findall(r"\w+", ",".join(IMPORTS.findall(COMMENTS.sub(" ", runner.read_raw(source))))):
-                if found not in reached:
-                    reached.append(found)
+    reached = _reached(directory, module, IMPORTS)
     quantifiers = [name for name in reached if _quantified(directory / f"{name}.tla", line, column)]
     holders = quantifiers or [name for name in reached if (directory / f"{name}.tla").is_file()
                               and re.search(r"^[ \t]*Spec\s*==", runner.read_raw(directory / f"{name}.tla"), re.MULTILINE)]
@@ -189,6 +258,26 @@ class _Engine:
             f'NoStates{token} == TLC{token}!TLCGet("level") = 0\n{definitions}====\n', encoding="utf-8")
         return self.run(directory, token, f"{config}CONSTRAINT NoStates{token}\n", reach=True, workers=self.workers,
                         progress_label=progress_label, options=options)
+
+    def quantifier_empty(self, step, directory, module, config, progress_label):
+        """Return whether the quantifier that a listed step starts at ranges over no value under config, or None.
+
+        An ASSUME of a wrapper that extends module evaluates the bounds, and sees names as module's own definitions
+        do. So it reads only a quantifier written in module, where no module that module reaches holds one at the same
+        place, since a step of Spec could stand for either. None stands for any other quantifier, and for bounds that
+        name a variable, a LOCAL definition or a bound name, which the ASSUME cannot see.
+        """
+        source, _, column = step.place.rpartition(" ")
+        if source != module or not column.isdigit():
+            return None
+        holders = [name for name in _reached(directory, module, IMPORTS) if _quantified(directory / f"{name}.tla", step.line, int(column))]
+        if holders != [module] or (bounds := _bounds(directory / f"{module}.tla", step.line, int(column))) is None:
+            return None
+        token = f"Bound{uuid.uuid4().hex}"
+        _, log, _ = self._run_listing(directory, module, config, token,
+                                      f'ASSUME TLC{token}!PrintT(<<"{token}", \\E {bounds} : TRUE>>)\n', progress_label)
+        printed = re.search(rf'^<<\s*"{token}",\s*(TRUE|FALSE)\s*>>$', log, re.MULTILINE)
+        return printed[1] == "FALSE" if printed else None
 
     def preflight(self):
         """Check, before setup reports the engine ready, what its version probe cannot show; nothing by default."""
