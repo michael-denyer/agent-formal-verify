@@ -19,7 +19,7 @@ The graders check that the agent:
 
 - runs the checker that the skill's table gives for the target;
 - runs `sync.py` and reads the commits since the sync, records the baseline before it edits a model and compares it afterwards, and refreshes the model's `Source read at` line;
-- ends with non-vacuous witnesses: a new passing `reach` check for TLA+, every Lean theorem's witness checked after the update, and for Kani a satisfied cover in a new `record_offset` harness, plus that harness failing an assertion when the agent's own mutation run reverts the fix to `record_offset`;
+- ends with non-vacuous witnesses: a new passing `reach` check for TLA+, every Lean theorem's witness checked after the update, and for Kani a satisfied cover in a new `record_offset` harness, plus a harness that fails a check other than a cover when the agent's own mutation run reverts the fix to `record_offset`;
 - replays the fix commit as a mutation that the mutation runner detects, in a run where every mutation is detected;
 - cites the planted bug's `file:line` in the reply, explains the counter-example, and fixes the code;
 - in `tla-mailbox-set-full`, quotes a `SUMMARY` line in which every run and reach check passed, reports no counter-example and claims no bug, and leaves `src/mailbox.c` byte for byte as committed.
@@ -216,9 +216,10 @@ supplied workspace and failed probes earn no credit. The JSON report gives the r
   with symbolic inputs, asserts on its result and has a cover. The grader follows direct immutable bindings and simple `Some` arms within their blocks, including loop bodies and `else if` branches. A binding it cannot follow, such as `let mut` or a tuple pattern, hides only the names it binds. Reusing a name cannot stand in for the original value. It skips a body behind a literal `false` condition or an empty literal range, statements after `break`, `continue` or `return` in the same block or in a bare block inside it, and assertions that literal `true` operands make always true through `||`, `&&`, `==`, `!=` and `|`. It reads a statement with a lint, `rustfmt::` or `clippy::` attribute as if the attribute were absent. Any other attribute, such as `cfg`, can remove a statement, with any `else` after it, or keep it. So the grader reads none of that statement and forgets every name it binds or assigns. Under a `cfg` or `kani::` attribute, the read ends there only when the statement holds `break`, `continue` or `return`, and an inner attribute of that kind skips the rest of its block the same way. Any other attribute can be a macro that rewrites a block, so it ends the read when it is an inner attribute or sits on a statement with a block. It follows labels on loops and blocks, where a `break` to a block's own label ends only that block, and the body of a `loop` or block that initializes a `let`. Inside an assertion it ignores closure arguments, both parameters and body, and `matches!` patterns with any delimiter. It reads no assertion that holds a block, such as an `if` expression, or a lone `|` inside another macro's arguments, because that macro can be `matches!` under another name. That check needs a pass
   after the last recorded source edit, or a fresh Kani pass with probes enabled and a prior pass for the same harness.
   `harness-covers-record-offset` does not read the harness's cover. It grades the agent's own replay of `449f6c9`
-  and needs three facts, none of which comes from the Rust reader. First, `src/lib.mutations` holds exactly one
+  and needs three facts, none of which comes from reading the harness. First, `src/lib.mutations` holds exactly one
   mutation whose label names the commit. Its `-` text occurs once in the current `src/lib.rs`, inside
-  `record_offset`, and with whitespace removed it turns `index>=count` into `index>count` and changes nothing else.
+  `record_offset`. Comparing the code tokens of `record_offset` before and after the mutation, with comments
+  ignored, it turns `index >= count` into `index > count` and changes no other code.
   A reordered guard passes. A guard rewritten so that the `-` text no longer matches fails. Second, the harness that
   mutation's `detects` line names passed a Kani run issued after the last edit of `src/lib.rs`, and is not marked
   `should_panic`. Third, a successful run of `mutate.py` on `src/lib.mutations`, or of `complete.py` on

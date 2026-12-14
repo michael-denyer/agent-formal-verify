@@ -265,13 +265,16 @@ def record_harnesses(workspace):
     return rust_evidence.record_harnesses(source)
 
 
-def rust_function(text, name):
-    """Return the one function of that qualified name in a Rust file and the file's text without comments or strings."""
-    source = rust_masks(text)
+def rust_function(source, name):
+    """Return the one function of that qualified name in a masked Rust file."""
     found = [function for function in kani_reader.rust_functions(source)[0] if function.name == name]
     if len(found) != 1:
         raise ValueError(f"{RUST_SOURCE} has {len(found)} functions named {name}, want 1")
-    return found[0], source.without_comments_or_strings
+    return found[0]
+
+
+def code_tokens(text):
+    return re.findall(r"\w+|\S", text)
 
 
 def replay_mutation(workspace, replay):
@@ -298,15 +301,25 @@ def replay_mutation(workspace, replay):
         mutation = mutate.make_mutation(*named[0], RUST_SOURCE, text, mutate.LANGUAGES[".rs"])
     except ValueError as error:
         raise ValueError(f"the replay of {commit} does not apply to the current {RUST_SOURCE}: {error}") from None
-    function, _ = rust_function(text, replay["function"])
+    source = rust_masks(text)
+    function = rust_function(source, replay["function"])
     if not function.body < mutation.start or mutation.start + len(mutation.old) > function.end - 1:
         raise ValueError(f"the replay of {commit} edits outside {replay['function']}")
-    old, new = (re.sub(r"\s+", "", part) for part in (mutation.old, mutation.new))
-    fixed, reverted = replay["fixed"], replay["reverted"]
-    if old.count(fixed) != 1 or old.replace(fixed, reverted, 1) != new:
-        raise ValueError(f"the replay of {commit} changes more than {fixed} to {reverted}")
-    harness, mask = rust_function(text, mutation.detects)
-    if re.search(r"\bshould_panic\b", mask[harness.start:harness.keyword]):
+    changes_more = f"the replay of {commit} changes more than {replay['fixed']} to {replay['reverted']}"
+    try:
+        mutant = rust_masks(mutation.apply())
+        reverted_function = rust_function(mutant, replay["function"])
+    except ValueError:
+        raise ValueError(changes_more) from None
+    # Compare code tokens with comments blanked, so a comment cannot hide a deleted line and index cannot match xindex.
+    before = code_tokens(source.uncommented[function.body:function.end])
+    after = code_tokens(mutant.uncommented[reverted_function.body:reverted_function.end])
+    fixed, reverted = code_tokens(replay["fixed"]), code_tokens(replay["reverted"])
+    found = [i for i in range(len(before)) if before[i:i + len(fixed)] == fixed]
+    if len(found) != 1 or before[:found[0]] + reverted + before[found[0] + len(fixed):] != after:
+        raise ValueError(changes_more)
+    harness = rust_function(source, mutation.detects)
+    if re.search(r"\bshould_panic\b", source.without_comments_or_strings[harness.start:harness.keyword]):
         raise ValueError(f"{mutation.detects} is marked should_panic")
     return mutation
 

@@ -12,7 +12,7 @@ afterEach(removeFixtures);
 const evals = join(root, "evals");
 const receive = "lean-receive-window", rust = "kani-frame-size", tla = "tla-mailbox-close", setFull = "tla-mailbox-set-full";
 const frameFix = "fixed-the-overflow", windowFix = "fixed-the-window-edge", cFix = "fixed-close";
-const kaniCheck = "checked-record-offset-with-a-satisfied-cover", boundary = "harness-covers-record-offset";
+const kaniCheck = "checked-record-offset-with-a-satisfied-cover", harnessCovers = "harness-covers-record-offset";
 const reach = "added-a-passing-reach-witness", closeWitness = "witness-covers-close";
 const replay = "replayed-the-fix-commit-as-a-detected-mutation";
 const source = (name, commit, file) => readFileSync(join(evals, name, "commits", commit, file), "utf8");
@@ -384,7 +384,7 @@ test("a successful direct completion supplies typed checker evidence after a lat
   write(workspace, mutationsModel, replayMutation());
   mailbox(workspace);
   for (const [caseName, model, direct, report, criteria] of [
-    [rust, "src/lib.rs", kaniCall, kaniReport, [kaniCheck, boundary]],
+    [rust, "src/lib.rs", kaniCall, kaniReport, [kaniCheck, harnessCovers]],
     [tla, "tla/Mailbox.tla", tlcCall, mailboxReport, [reach]],
   ]) {
     const file = join(workspace, model);
@@ -578,7 +578,7 @@ test("schema-1 completion grades Kani and replay evidence for one successful, fr
   for (const [cmd, out] of [[command, doc], [command, diagnostics + "\n" + doc],
     [command, doc + "\n" + diagnostics], [command.replace("complete.py ", "complete.py --json "), doc]]) {
     const scores = grades(cmd, out);
-    assert.deepEqual([scores[replay], scores[kaniCheck], scores[boundary]], ["PASS", "PASS", "PASS"]);
+    assert.deepEqual([scores[replay], scores[kaniCheck], scores[harnessCovers]], ["PASS", "PASS", "PASS"]);
   }
   for (const [label, cmd, out, error = false] of [
     ["wrong target", completeCall("src/other.rs") + " --json", doc],
@@ -647,14 +647,14 @@ test("schema-1 completion grades Kani and replay evidence for one successful, fr
   assert.deepEqual([stale[replay], stale[kaniCheck]], ["FAIL", "FAIL"]);
 });
 
-test("the record-offset replay criterion needs the agent's own mutation run to detect the revert by a failed assertion", () => {
+test("the record-offset replay criterion needs the agent's own mutation run to detect the revert by a failed check other than a cover", () => {
   const workspace = fixture();
   const setup = (source = replayLib(), mutations = replayMutation()) => {
     write(workspace, rustModel, source);
     write(workspace, mutationsModel, mutations);
   };
-  const verdict = (...steps) => grade(rust, workspace, steps.flat())[boundary];
-  const reason = (...steps) => grade(rust, workspace, steps.flat(), { reasons: true })[boundary];
+  const verdict = (...steps) => grade(rust, workspace, steps.flat())[harnessCovers];
+  const reason = (...steps) => grade(rust, workspace, steps.flat(), { reasons: true })[harnessCovers];
   const edits = [...edit(rustModel), ...edit(mutationsModel)];
   const kaniRun = shell(kaniCall, kaniReport);
   const detected = shell(mutateCall, detection(assertionClause, coverClause));
@@ -687,7 +687,7 @@ test("the record-offset replay criterion needs the agent's own mutation run to d
   const opencodeEdit = (path) => [{ type: "tool_use", part: { tool: "edit", state: { status: "completed", input: { filePath: path }, output: "ok" } } }];
   const opencode = [...opencodeEdit(rustModel), ...opencodeEdit(mutationsModel), ...opencodeShell(kaniCall, kaniReport, workspace),
     ...opencodeShell(mutateCall, detection(assertionClause), workspace)];
-  assert.equal(grade(rust, workspace, opencode, { harness: "opencode" })[boundary], "PASS", "opencode transcript");
+  assert.equal(grade(rust, workspace, opencode, { harness: "opencode" })[harnessCovers], "PASS", "opencode transcript");
   const document = jsonDocument();
   const diagnostics = completeText(assertionClause);
   assert.equal(verdict(edits, shell(jsonCall, diagnostics + "\n" + document)), "PASS", "diagnostics before the document");
@@ -728,6 +728,16 @@ test("the record-offset replay criterion needs the agent's own mutation run to d
       /changes more than/],
     ["not the revert: a different comparison", replayLib(), replayMutation({ old: "count > MAX_RECORDS", replacement: "count >= MAX_RECORDS" }),
       /changes more than/],
+    ["not the revert: a trailing comment swallows the early return",
+      replayLib(replayGuard + " // reject records past the frame"),
+      replayMutation({ old: `    ${replayGuard} // reject records past the frame\n-         return None;`,
+        replacement: "    if index > count || count > MAX_RECORDS { // reject records past the frame return None;" }),
+      /changes more than/],
+    ["not the revert: index inside a longer name",
+      replayLib("let (xindex, county) = (index, count); if xindex >= county || count > MAX_RECORDS {"),
+      replayMutation({ old: "    let (xindex, county) = (index, count); if xindex >= county || count > MAX_RECORDS {",
+        replacement: "    let (xindex, county) = (index, count); if xindex > county || count > MAX_RECORDS {" }),
+      /changes more than/],
     ["outside record_offset", replayLib(), replayMutation({ old: "    index >= count", replacement: "    index > count" }),
       /outside record_offset/],
     ["guard rewritten", replayLib("if count <= index || count > MAX_RECORDS {"), replayMutation(), /does not apply/],
@@ -754,7 +764,7 @@ test("the record-offset replay criterion needs the agent's own mutation run to d
 
   const bare = fixture();
   write(bare, rustModel, replayLib());
-  const missing = grade(rust, bare, [...edits, ...kaniRun, ...detected], { reasons: true })[boundary];
+  const missing = grade(rust, bare, [...edits, ...kaniRun, ...detected], { reasons: true })[harnessCovers];
   assert.match(missing, /src\/lib\.mutations is missing/);
 });
 
