@@ -318,7 +318,9 @@ def read_shell(command, cwd, bodies, active):
     moves = moves or (directory != cwd and in_shell(levels))
     exits = exits or (may_exit_zero(words, previous) and previous not in ("|", "|&")
                       and all(level[0] != "(" for level in levels))
-    return found, None if exits or (directory != start and previous in MAY_SKIP_CD) else directory, moves
+    if exits or (directory != start and previous in MAY_SKIP_CD):
+        directory = None
+    return found, directory, moves
 
 
 def end_directory(command, cwd):
