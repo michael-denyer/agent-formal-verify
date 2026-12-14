@@ -19,7 +19,7 @@ import processes
 import runner
 import storage
 from surface import STRING
-from tla_source import blank_tla_comments
+from tla_source import IDENTIFIER, read_module
 
 # One step of TLC's coverage statistics. The whole of step tells it apart from every other: its name, the place TLC
 # files it under, and the line of the expression TLC splits off when the step is not a whole definition.
@@ -131,42 +131,60 @@ def _quantified(source, line, column):
     return (_source_at(source, line, column) or "").startswith(("\\E", "\\exists"))
 
 
+def _index(text, column):
+    """Return the index in a line of text of the column that both engines count, a tab reaching the next eighth one."""
+    at = 1
+    for index, char in enumerate(text):
+        if at == column:
+            return index
+        at = (at - 1) // 8 * 8 + 9 if char == "\t" else at + 1
+    return None
+
+
+def _names(text):
+    """Return the identifiers in TLA+ text, leaving out strings and the words of operators such as \\in."""
+    return set(IDENTIFIER.findall(re.sub(r"\\[A-Za-z]+", " ", STRING.sub('""', text))))
+
+
 def _bounds(source, line, column):
     """Return the bounds of the existential quantifier at line and column of the module at source, as `x \\in S`.
 
-    None stands for a module it cannot read, for a place where no quantifier starts or no colon outside every bracket
-    ends its bounds, and for bounds that name what the module defines further on. A definition sees only those
-    before it, so such a name is a bound name, which a wrapper would read as the later definition.
+    None stands for a module it cannot read or whose definitions it cannot place, for a place where no quantifier
+    starts or no colon outside every bracket ends its bounds, and for bounds that share a name with what the
+    definition holding the quantifier writes before it. Every parameter, LET definition and bound name around the
+    quantifier is written there, and a wrapper would read such a name as what the module defines under it.
     """
     if not source.is_file():
         return None
+    raw = source.read_text(encoding="utf-8", errors="replace")
     try:
-        lines = blank_tla_comments(source.read_text(encoding="utf-8", errors="replace")).split("\n")
+        module = read_module(raw)
     except ValueError:
         return None
-    if line > len(lines):
+    lines = raw.split("\n")
+    if module.conservative or line > len(lines) or (index := _index(lines[line - 1], column)) is None:
         return None
-    text = "\n".join([lines[line - 1].expandtabs(8)[column - 1:], *lines[line:]])
-    if (head := EXISTS.match(text)) is None:
+    code = module.code
+    start = sum(len(text) + 1 for text in lines[:line - 1]) + index - (len(raw) - len(module.source))
+    holder = next((found for found in module.declarations if found.definition and found.start <= start < found.end), None)
+    if holder is None or (head := EXISTS.match(code, start)) is None:
         return None
     closing = []
     at = head.end()
-    while at < len(text):
-        pair = text[at:at + 2]
-        if text[at] == '"':
-            at = STRING.match(text, at).end()
-        elif (opener := "<<" if pair == "<<" else text[at]) in CLOSERS:
+    while at < holder.end:
+        pair = code[at:at + 2]
+        if code[at] == '"':
+            at = STRING.match(code, at).end()
+        elif (opener := "<<" if pair == "<<" else code[at]) in CLOSERS:
             closing.append(CLOSERS[opener])
             at += len(opener)
-        elif (closer := ">>" if pair == ">>" else text[at]) in CLOSERS.values():
+        elif (closer := ">>" if pair == ">>" else code[at]) in CLOSERS.values():
             if not closing or closing.pop() != closer:
                 return None
             at += len(closer)
-        elif text[at] == ":" and not closing and text[at - 1] != ":" and text[at + 1:at + 2] not in (":", ">", "="):
-            bounds = text[head.end():at].strip()
-            later = [name for name in set(re.findall(r"\w+", bounds))
-                     if re.search(rf"^[ \t]*(?:LOCAL[ \t]+)?{name}\b[^\n]*==", text[at:], re.MULTILINE)]
-            return bounds if bounds and not later else None
+        elif code[at] == ":" and not closing and code[at - 1] != ":" and code[at + 1:at + 2] not in (":", ">", "="):
+            bounds = code[head.end():at].strip()
+            return bounds if bounds and not _names(bounds) & _names(code[holder.start:start]) else None
         else:
             at += 1
     return None

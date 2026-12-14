@@ -48,9 +48,9 @@ def _without_empty_quantifiers(checker, ordered, listings, work):
     """Drop from each run's listing a step at a quantifier that only some runs list, where the run leaves its set empty.
 
     A quantifier over an empty set cannot fire, so the step listed for it there is none. It is dropped only if a run
-    that leaves no such set empty holds a value in this one, so that run lists the steps under the quantifier and
-    they are judged. A step that every run lists, and one whose set the checker cannot evaluate from the run's
-    constants, stays.
+    where no step was found to stand for an empty set holds a value in this one, so that run lists the steps under
+    the quantifier and they are judged. A step that every run lists, and one whose set the checker cannot evaluate
+    from the run's constants, stays.
     """
     in_every_run = frozenset.intersection(*listings)
     probed = {}

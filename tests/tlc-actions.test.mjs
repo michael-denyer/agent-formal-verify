@@ -288,7 +288,7 @@ test("everystate lists the actions in a postcondition and reads the fired ones f
 // Line 7 of this module holds one, and a run with N=2 expands it into Fail.
 function quantified(failLabels, { neitherExpands = false, body } = {}) {
   const dir = model(twoRuns);
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\n\n\n\n\n\n\\E e \\in E : Fail(e)\n====\n");
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\n\n\n\n\nNext ==\n\\E e \\in E : Fail(e)\n====\n");
   const empty = explored([["Step", 5], ["Next", 7]], ["Step"]);
   const full = explored([["Step", 5], ["Fail", 6]], ["Step", ...failLabels]);
   const explore = [
@@ -357,7 +357,7 @@ test("a quantifier that every run leaves empty never fired, and the line says to
 
 // Line 6 holds a real step that starts at a quantifier. Only the run whose set at line 7 holds a value lists it, and
 // the other run lists a step at line 7 in its place. The listings alone cannot say which of the two is real.
-const nestedModule = "\n\n\n\n\n\\E m \\in msgs : Drop(m)\n\\E f \\in F : Corrupt(f)";
+const nestedModule = "---- MODULE One ----\n\n\n\nNext ==\n\\E m \\in msgs : Drop(m)\n\\E f \\in F : Corrupt(f)\n====";
 function nested({ labels = [], lines = twoRuns, inline = [], body = sized } = {}) {
   const explore = [
     traced,
@@ -387,6 +387,16 @@ test("a step at a quantifier that only some runs list is noted unless it fires",
   includes(exempt.stdout, undecided("Next (line 7)"));
 });
 
+test("a quantifier whose set shares a name with what its definition writes before it is not evaluated", () => {
+  // F is Do's parameter, which a wrapper would read as whatever the module defines under that name.
+  const dir = model(twoRuns, "---- MODULE One ----\n\n\n\n\nDo(F) ==\n\\E f \\in F : Corrupt(f)\n====");
+  const explore = ['if grep -q "N = 1" "$cfg"; then', explored([["Step", 5], ["Do", 7]], ["Step"]), "else",
+    explored([["Step", 5], ["Corrupt", 6]], ["Step", "Corrupt(1)"]), "fi"].join("\n");
+  const result = everystate(dir, explore, probed);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  includes(result.stdout, undecided("Do (line 7)"));
+});
+
 test("a quantifier is kept where every run that holds a value in its set leaves another set empty", () => {
   // N=1 leaves F at line 7 empty and N=2 leaves E at line 6 empty, so no run lists the steps under both.
   const crossed = [
@@ -400,7 +410,7 @@ test("a quantifier is kept where every run that holds a value in its set leaves 
     "fi",
     sized,
   ].join("\n");
-  const dir = model(twoRuns, "\n\n\n\n\n\\E e \\in E : Drop(e)\n\\E f \\in F : Corrupt(f)");
+  const dir = model(twoRuns, "---- MODULE One ----\n\n\n\nNext ==\n\\E e \\in E : Drop(e)\n\\E f \\in F : Corrupt(f)\n====");
   const explore = ['if grep -q "N = 1" "$cfg"; then', explored([["Step", 5], ["Next", 7]], ["Step"]), "else",
     explored([["Step", 5], ["Next", 6]], ["Step"]), "fi"].join("\n");
   const result = everystate(dir, explore, crossed);
@@ -526,7 +536,7 @@ test("a step in everystate's wrapper is looked for in what the spec extends or i
 
 test("a quantifier at the same place in the spec's module and one it extends is not evaluated", () => {
   // Spec stands in Lib, so everystate places the step in its wrapper, and either module's quantifier could be the one.
-  const dir = model(twoRuns, "EXTENDS Lib\n\n\n\n\n\n\\E e \\in E : Fail(e)");
+  const dir = model(twoRuns, "---- MODULE One ----\nEXTENDS Lib\n\n\n\nNext ==\n\\E e \\in E : Fail(e)\n====");
   writeFileSync(join(dir, "Lib.tla"), "Spec == TRUE\n\n\n\n\n\n\\E m \\in msgs : Corrupt(m)\n");
   const explore = ['if grep -q "N = 1" "$cfg"; then', explored([["Action", 7, "$token"]], []), "else",
     explored([["Corrupt", 5]], ["Corrupt(1)"]), "fi"].join("\n");
