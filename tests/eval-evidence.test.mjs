@@ -827,6 +827,9 @@ test("a shell command that writes a tracked file is an edit of it, whatever its 
     ["cd as an if condition", `if cd src; then ${heredoc("lib.mutations")}\nfi`],
     ["relative path after a cd the grader cannot follow", `cd "$(git rev-parse --show-toplevel)" && ${heredoc(mutationsModel)}`],
     ["after a heredoc with a CRLF delimiter", `cat <<'EOF'\r\nx\r\nEOF\r\nprintf x > ${mutationsModel}`],
+    ["relative path after a cd that may have failed", `cd out; printf x > ${mutationsModel}`],
+    ["relative path on the line after a cd || true", `cd out || true\nprintf x > ${mutationsModel}`],
+    ["relative path after a cd && chain ends", `cd out && true; printf x > ${mutationsModel}`],
   ]) {
     assert.equal(verdicts(edits, kaniRun, detected, shell(command, "", error))[harnessCovers], "FAIL", label);
   }
@@ -843,6 +846,8 @@ test("a shell command that writes a tracked file is an edit of it, whatever its 
     ["quoted text", `printf '%s\\n' '> ${mutationsModel}'`],
     ["comment", `cat ${rustModel} # > ${rustModel}`],
     ["cd inside a subshell", "(cd src) && printf x > lib.mutations"],
+    ["write in another directory after cd &&", "cd tla && printf x > lib.mutations"],
+    ["pipeline in another directory after cd &&", "cd tla && grep -n x Mailbox.tla | tee lib.mutations"],
     ["sed without -i", `sed -n '1,5p' ${rustModel}`],
     ["tee elsewhere", `${mutateCall} 2>&1 | tee /tmp/mutate.log`],
     ["variable path that names no tracked file", 'printf x > "$scratch"'],

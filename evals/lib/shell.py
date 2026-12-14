@@ -125,12 +125,14 @@ def changed_directory(words, cwd):
 def shell_writes(command, cwd):
     """Yield (word, suffix, directory) for each file the command writes in a form the grader recognises.
 
-    Return the directory the command ends in, None when a cd in it can fail with a later command still run, or runs in a
-    pipeline or a background list, which may not move the shell.
+    Each write's directory is None where the grader cannot tell it. Return the directory the command ends in when it exits
+    0, or None.
     """
     words, redirect, heredocs, outer = [], None, [], []
-    # a cd ran; a list separator followed it; a command ran after that; the last operator was a pipe
-    moved = unsure = doubted = piped = False
+    # A cd holds only for the commands that && joins after it, pipelines included. After ;, a line break or || the next
+    # command runs whether or not the cd worked, so the directory is unknown once one starts. A cd in a pipeline or a
+    # background list may run in a subshell.
+    after_cd = pending = piped = False
     position = 0
     while position < len(command):
         token = SHELL_TOKEN.match(command, position)
@@ -138,6 +140,8 @@ def shell_writes(command, cwd):
             position += 1
             continue
         position, kind, text = token.end(), token.lastgroup, token[0]
+        if pending and (kind in ("redirect", "word") or text == "("):
+            cwd, pending = None, False
         if kind == "redirect":
             redirect = text
         elif kind == "word" and redirect is None:
@@ -151,27 +155,30 @@ def shell_writes(command, cwd):
         elif kind == "operator":
             redirect = None
             yield from ((word, suffix, cwd) for word, suffix in command_writes(words))
-            changed = changed_directory(words, cwd)
+            directory = changed_directory(words, cwd)
             pipe = text in ("|", "|&")
-            doubted = doubted or bool(unsure and words) or (changed != cwd and (piped or pipe))
-            moved, cwd, piped = moved or changed != cwd, changed, pipe
-            doubted = doubted or (moved and text == "&")
-            unsure = unsure or (moved and (text in (";", "||") or (text == "\n" and bool(words))))
+            if directory != cwd and (piped or pipe):
+                directory = None
+            after_cd, cwd, piped = after_cd or directory != cwd, directory, pipe
+            if after_cd and text == "&":
+                after_cd, cwd = False, None
+            elif after_cd and (text in (";", "||") or (text == "\n" and words)):
+                after_cd, pending = False, True
             words = []
             if text == "(":
-                outer.append((cwd, moved, unsure, doubted))
+                outer.append((cwd, after_cd, piped))
             elif text == ")" and outer:
-                cwd, moved, unsure, doubted = outer.pop()
-                doubted = doubted or unsure
+                cwd, after_cd, piped = outer.pop()
+                pending = False
             elif text == "\n" and heredocs:
                 position, heredocs = heredoc_end(command, position, heredocs), []
     yield from ((word, suffix, cwd) for word, suffix in command_writes(words))
-    changed = changed_directory(words, cwd)
-    return None if doubted or (unsure and words) or (changed != cwd and piped) else changed
+    directory = changed_directory(words, cwd)
+    return None if directory != cwd and piped else directory
 
 
 def end_directory(command, cwd):
-    """Return the directory the command ends in when it starts in cwd, None after a cd the grader cannot follow."""
+    """Return the directory the command ends in when it starts in cwd and exits 0, None when the grader cannot tell."""
     walk = shell_writes(command, cwd)
     while True:
         try:
