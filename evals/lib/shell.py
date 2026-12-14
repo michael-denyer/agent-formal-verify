@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Read a shell command without running it: its literal paths, the files it writes and the directories it moves to."""
+import functools
 import posixpath
 import re
 import shlex
@@ -144,29 +145,32 @@ def may_exit_zero(words, previous):
     return not (re.fullmatch(r"[0-9]+", named[1]) and int(named[1]) % 256)
 
 
-def simple_command(words, cwd, bodies):
+def simple_command(words, cwd, bodies, active):
     """Return the writes of a simple command run in cwd, with those of the function it calls, and the directory it leaves.
 
-    A call reads each body the command gives the function again from cwd and takes the writes of the last. The directory
-    is None after it when any of those bodies changes the directory at any point, even back to cwd, because a command
-    that fails after one cd can skip the next, and a definition the grader reads may not have run.
+    A call reads each body the command gives the function again, from cwd and with the functions defined when it runs,
+    as a shell resolves them, and takes the writes of the last. The directory is None after it when any of those bodies
+    changes the directory at any point, even back to cwd, because a command that fails after one cd can skip the next,
+    and a definition the grader reads may not have run. active holds the functions being read, so a call of one inside
+    its own body adds no writes and leaves the directory unknown.
     """
     named = command_words(words)
     called = unquoted(named[0]) if named else None
     writes = [(word, suffix, cwd, False) for word, suffix in command_writes(words)]
     if called not in bodies:
         return writes, changed_directory(words, cwd)
-    reads = [body_read(body, cwd) for body in bodies[called]]
+    if called in active:
+        return writes, None
+    functions, inner = frozenset(bodies.items()), active | {called}
+    reads = [body_read(body, cwd, inner, functions) for body in bodies[called]]
     moves = any(changes for _, _, changes in reads)
     return writes + reads[-1][0], None if moves else changed_directory(words, cwd)
 
 
-def body_read(body, cwd):
-    """Return what read_shell returns for a function body run from cwd, reading each body once per directory."""
-    text, known, reads = body
-    if cwd not in reads:
-        reads[cwd] = read_shell(text, cwd, known)
-    return reads[cwd]
+@functools.lru_cache(maxsize=1024)
+def body_read(body, cwd, active, functions):
+    """Return what read_shell returns for a function body run from cwd, reading each body once per call context."""
+    return read_shell(body, cwd, dict(functions), active)
 
 
 def in_shell(levels):
@@ -189,18 +193,17 @@ def shell_writes(command, cwd):
     the background, which may go on writing after the command returns. A later wait is not read. Return the directory
     the command ends in when it exits 0, or None.
     """
-    found, directory, _ = read_shell(command, cwd, {})
+    found, directory, _ = read_shell(command, cwd, {}, frozenset())
     yield from found
     return directory
 
 
-def read_shell(command, cwd, bodies):
+def read_shell(command, cwd, bodies, active):
     """Return the writes shell_writes yields, the directory it returns, and whether the command ever changes directory.
 
-    bodies maps each function defined before the command to its definitions in order, each its body's text, the
-    functions defined before that body opened, which are the ones a call of it reads, and its reads by directory.
+    bodies maps each function defined before the command to the texts of its bodies in the order they were defined, and
+    the command adds its own definitions to it. active holds the functions whose bodies are being read.
     """
-    bodies = dict(bodies)  # so a definition in the command leaves the caller's map as it was
     found, words, redirect, heredocs, levels = [], [], None, [], []
     jobs = [0]  # where in found the current list of each open level starts, so a closing & marks the writes in it
     # cwd is where the next command runs. A cd holds for the commands that && joins after it, pipelines included, and
@@ -234,13 +237,12 @@ def read_shell(command, cwd, bodies):
         if defining == "body" and text != "\n" and name not in COMPOUND_OPENERS:
             defining = None
         if name in COMPOUND_CLOSERS and levels and levels[-1][0] != "(":
-            opener, before, outer_after_cd, start, previous, mark, count, body = levels.pop()
+            opener, before, outer_after_cd, start, previous, mark, count, begin = levels.pop()
             jobs.pop()
             moved = cwd != before
             if opener.startswith("function "):  # defining a function runs none of its body
-                begin, known = body
                 function = opener.removeprefix("function ")
-                bodies[function] = bodies.get(function, ()) + ((command[begin:position], known, {}),)
+                bodies[function] = bodies.get(function, ()) + (command[begin:position],)
                 cwd, moved, changes, seen = before, False, count, before
             elif moved and opener != "{":
                 cwd = None
@@ -257,9 +259,7 @@ def read_shell(command, cwd, bodies):
                 changes, seen = changes + 1, cwd
             negated = "!" in (unquoted(word) for word in words)
             opener = f"function {defined}" if defining == "body" else "!" + name if negated else name
-            # A function's body keeps where its text starts and the functions defined before it, which a call reads.
-            body = (token.start(), dict(bodies)) if opener.startswith("function ") else None
-            levels.append((opener, cwd, after_cd, start, previous, len(found), changes, body))
+            levels.append((opener, cwd, after_cd, start, previous, len(found), changes, token.start()))
             jobs.append(len(found))
             after_cd, defining = False, None
         if kind == "redirect":
@@ -274,7 +274,8 @@ def read_shell(command, cwd, bodies):
             redirect = None
         elif kind == "operator":
             redirect, closed = None, ()
-            writes, directory = simple_command(words, cwd, bodies)
+            header = function_header(words) if text == "(" else None
+            writes, directory = ([], cwd) if header else simple_command(words, cwd, bodies, active)  # NAME ( calls nothing
             found.extend(writes)
             if text == "&":
                 found[jobs[-1]:] = [(word, suffix, where, True) for word, suffix, where, _ in found[jobs[-1]:]]
@@ -282,7 +283,6 @@ def read_shell(command, cwd, bodies):
                 jobs[-1] = len(found)
             exits = exits or (may_exit_zero(words, previous) and text not in SUBSHELL_BEFORE
                               and previous not in ("|", "|&") and all(level[0] != "(" for level in levels))
-            header = function_header(words) if text == "(" else None
             if directory != start and (previous in MAY_SKIP_CD or text in ("|", "|&")):
                 directory = None
             if held and text in SUBSHELL_BEFORE:
@@ -297,7 +297,7 @@ def read_shell(command, cwd, bodies):
             if header:
                 defining, defined = "header", header
             elif text == "(":
-                levels.append(("(", cwd, after_cd, start, previous, len(found), changes, None))
+                levels.append(("(", cwd, after_cd, start, previous, len(found), changes, token.start()))
                 jobs.append(len(found))
                 after_cd = False
             elif text == ")" and defining == "header":
@@ -311,7 +311,7 @@ def read_shell(command, cwd, bodies):
         joined = kind == "operator" and text != ")"
         if cwd != seen:
             changes, seen = changes + 1, cwd
-    writes, directory = simple_command(words, cwd, bodies)
+    writes, directory = simple_command(words, cwd, bodies, active)
     found.extend(writes)
     moves = moves or (directory != cwd and in_shell(levels))
     exits = exits or (may_exit_zero(words, previous) and previous not in ("|", "|&")
