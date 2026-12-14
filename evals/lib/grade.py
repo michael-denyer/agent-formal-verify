@@ -8,6 +8,7 @@
 """
 import argparse
 import json
+import math
 import posixpath
 import re
 import shlex
@@ -134,8 +135,14 @@ def check_output(check, run):
     return FAIL, ""
 
 
-def successful_edits(run, paths):
-    return [i for i, call in enumerate(run.calls) if call.kind == "edit" and call.ok and call.path in paths]
+def recorded_edits(run, paths):
+    """Return the indices of successful edits of paths and of shell calls that write one of paths.
+
+    A shell call counts whatever its exit status, because a redirection truncates its file before the command runs.
+    """
+    return [i for i, call in enumerate(run.calls)
+            if (call.kind == "edit" and call.ok and call.path in paths)
+            or (call.kind == "shell" and writes_any(call, paths, run.roots))]
 
 
 def names_file(check, call, run):
@@ -152,7 +159,7 @@ def check_before_edit(check, run):
     records = [call for _, call in shell_calls(run) if call.ok and runs(check, call) and names_file(check, call, run)]
     if not records:
         return FAIL, "no successful matching call"
-    edits = [run.calls[i] for i in successful_edits(run, check["paths"])]
+    edits = [run.calls[i] for i in recorded_edits(run, check["paths"])]
     if not edits:
         return FAIL, "no edit after the call"
     if min(call.answered for call in records) >= min(call.issued for call in edits):
@@ -162,7 +169,7 @@ def check_before_edit(check, run):
 
 def check_after_edit(check, run):
     """Pass when a matching successful call is issued after the first successful edit of paths is issued."""
-    edits = successful_edits(run, check["paths"])
+    edits = recorded_edits(run, check["paths"])
     if not edits:
         return FAIL, "no successful edit"
     first = min(run.calls[i].issued for i in edits)
@@ -192,10 +199,164 @@ def checker_path(word, cwd):
     return shlex.split(word)[0] or None
 
 
+# The grader reads a shell command without running it. The command writes a file through an output redirection,
+# with or without a heredoc, through tee, through sed in place, or by copying or moving onto the file.
+SHELL_TOKEN = re.compile(r"""
+    (?P<space>[ \t]+|\\\n)
+  | (?P<comment>\#[^\n]*)
+  | (?P<redirect>[0-9]*(?:>>|>\||>&|<<<|<<-|<<|<>|<&|[<>])|&>>?)
+  | (?P<operator>&&|\|\||\|&|[;&|()\n])
+  | (?P<word>(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|[^\s;&|()<>'"\\`])+)
+""", re.VERBOSE | re.DOTALL)
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*=")
+PREFIXES = {"{", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "command", "builtin", "exec",
+            "nohup", "sudo", "env"}
+
+
+def unquoted(word):
+    try:
+        return " ".join(shlex.split(word))
+    except ValueError:
+        return word
+
+
+def heredoc_end(command, position, heredocs):
+    """Return the position after the bodies of the heredocs opened on the line that ends at position."""
+    for delimiter, strip_tabs in heredocs:
+        while position < len(command):
+            end = command.find("\n", position)
+            end = len(command) if end < 0 else end
+            line, position = command[position:end].removesuffix("\r"), end + 1
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+    return position
+
+
+def operands(words):
+    """Return the words that are not options, and every word after `--`."""
+    found, ended = [], False
+    for word in words:
+        value = unquoted(word)
+        if ended or not value.startswith("-") or value == "-":
+            found.append(word)
+        ended = ended or value == "--"
+    return found
+
+
+def command_words(words):
+    """Return the words from the command name on, without leading assignments, keywords and wrappers."""
+    while words and (ASSIGNMENT.match(words[0]) or unquoted(words[0]) in PREFIXES):
+        words = words[1:]
+    return words
+
+
+def command_writes(words):
+    """Return (word, suffix) for each file a simple command writes as tee, sed in place, cp or mv.
+
+    A cp or mv destination can be a directory, so the destination with each source's name added counts too.
+    """
+    words = command_words(words)
+    name = posixpath.basename(unquoted(words[0])) if words else ""
+    if name not in ("tee", "sed", "gsed", "cp", "mv"):
+        return []
+    arguments = words[1:]
+    values = [unquoted(word) for word in arguments]
+    if name == "tee":
+        return [(word, "") for word in operands(arguments)]
+    if name in ("sed", "gsed"):
+        in_place = any(value == "--in-place" or value.startswith("--in-place=")
+                       or (re.match(r"-[^-]", value) and "i" in value) for value in values)
+        return [(word, "") for word in operands(arguments)] if in_place else []
+    target = None
+    for index, value in enumerate(values):
+        if value == "--target-directory" and index + 1 < len(arguments):
+            target = arguments[index + 1]
+        elif value.startswith("--target-directory="):
+            target = value.removeprefix("--target-directory=")
+        elif flag := re.match(r"-[A-Za-z]*?t(.*)", value):
+            target = flag[1] or (arguments[index + 1] if index + 1 < len(arguments) else None)
+    sources = [word for word in operands(arguments) if word != target]
+    if target is None:
+        if len(sources) < 2:
+            return []
+        target, sources = sources[-1], sources[:-1]
+    names = [posixpath.basename(unquoted(word).rstrip("/")) for word in sources]
+    return [(target, ""), *((target, "/" + name) for name in names if name)]
+
+
+def changed_directory(words, cwd):
+    """Return the directory after a simple command: a literal cd's target, None after any other cd."""
+    words = command_words(words)
+    if not words or unquoted(words[0]) != "cd":
+        return cwd
+    arguments = [word for word in words[1:] if unquoted(word) not in ("-L", "-P")]
+    path = checker_path(arguments[0], cwd) if len(arguments) == 1 else None
+    if path is None or path.startswith("-") or not (posixpath.isabs(path) or cwd):
+        return None
+    return posixpath.normpath(posixpath.join(cwd or "", path))
+
+
+def shell_writes(command, cwd):
+    """Yield (word, suffix, directory) for each file the command writes in a form the grader recognises."""
+    words, redirect, heredocs, outer = [], None, [], []
+    # Only commands joined by && or a pipe run solely when an earlier cd succeeded, so any other operator after a cd
+    # leaves the directory unknown.
+    after_cd, position = False, 0
+    while position < len(command):
+        token = SHELL_TOKEN.match(command, position)
+        if token is None:  # an unterminated quote
+            position += 1
+            continue
+        position, kind, text = token.end(), token.lastgroup, token[0]
+        if kind == "redirect":
+            redirect = text
+        elif kind == "word" and redirect is None:
+            words.append(text)
+        elif kind == "word":
+            if redirect.lstrip("0123456789") in ("<<", "<<-"):
+                heredocs.append((re.sub(r"[\"'\\]", "", text), redirect.endswith("-")))
+            elif ">" in redirect and not (redirect.endswith(">&") and re.fullmatch(r"[0-9]*-?", text)):
+                yield text, "", cwd
+            redirect = None
+        elif kind == "operator":
+            redirect = None
+            yield from ((word, suffix, cwd) for word, suffix in command_writes(words))
+            directory = changed_directory(words, cwd)
+            after_cd, cwd, words = after_cd or directory != cwd, directory, []
+            if after_cd and text not in ("&&", "|", "|&", "("):
+                after_cd, cwd = False, None
+            if text == "(":
+                outer.append((cwd, after_cd))
+            elif text == ")" and outer:
+                cwd, after_cd = outer.pop()
+            elif text == "\n" and heredocs:
+                position, heredocs = heredoc_end(command, position, heredocs), []
+    yield from ((word, suffix, cwd) for word, suffix in command_writes(words))
+
+
+def writes_any(call, paths, roots):
+    """Whether the shell call writes one of paths.
+
+    A target the grader can place is compared as a path. One it cannot place counts when its last name is a tracked
+    file's name, but a source's name added to a destination it cannot place does not.
+    """
+    names = {posixpath.basename(item) for item in paths}
+    for word, suffix, cwd in shell_writes(call.command, call.cwd):
+        path = checker_path(word, cwd)
+        if path is not None and (posixpath.isabs(path) or cwd):
+            if transcript.relative(posixpath.normpath(posixpath.join(cwd or "", path + suffix)), *roots) in paths:
+                return True
+        elif not suffix and posixpath.basename(unquoted(word)) in names:
+            return True
+    return False
+
+
 def fresh_shell_calls(run, paths, *, require_edit=False):
-    last = max((run.calls[i].answered for i in successful_edits(run, paths)), default=None)
-    if require_edit and last is None:
+    edits = [run.calls[i] for i in recorded_edits(run, paths)]
+    if require_edit and not edits:
         return
+    # A shell write with no result may have finished at any time, so no call counts as after it.
+    last = max((math.inf if call.answered is None else call.answered for call in edits), default=None)
     for _, call in shell_calls(run):
         if call.ok and (last is None or call.issued > last):
             yield call
