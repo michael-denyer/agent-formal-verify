@@ -108,9 +108,12 @@ def command_writes(words):
 
 
 def changed_directory(words, cwd):
-    """Return the directory after a simple command: a literal cd's target, None after any other cd."""
+    """Return the directory after a simple command: a literal cd's target, None after any other cd, pushd or popd."""
     words = command_words(words)
-    if not words or unquoted(words[0]) != "cd":
+    name = unquoted(words[0]) if words else None
+    if name in ("pushd", "popd"):
+        return None
+    if name != "cd":
         return cwd
     arguments = [word for word in words[1:] if unquoted(word) not in ("-L", "-P")]
     path = checker_path(arguments[0], cwd) if len(arguments) == 1 else None
@@ -122,9 +125,10 @@ def changed_directory(words, cwd):
 def shell_writes(command, cwd):
     """Yield (word, suffix, directory) for each file the command writes in a form the grader recognises.
 
-    Return the directory the command ends in.
+    Return the directory the command ends in, None when a cd in it can fail and a later command still run.
     """
     words, redirect, heredocs, outer = [], None, [], []
+    moved = unsure = doubted = False  # a cd ran; an operator other than && followed it; a command ran after that
     position = 0
     while position < len(command):
         token = SHELL_TOKEN.match(command, position)
@@ -145,15 +149,19 @@ def shell_writes(command, cwd):
         elif kind == "operator":
             redirect = None
             yield from ((word, suffix, cwd) for word, suffix in command_writes(words))
-            cwd, words = changed_directory(words, cwd), []
+            doubted = doubted or bool(unsure and words)
+            changed = changed_directory(words, cwd)
+            moved, cwd, words = moved or changed != cwd, changed, []
+            unsure = unsure or (moved and text not in ("&&", "(", ")"))
             if text == "(":
-                outer.append(cwd)
+                outer.append((cwd, moved, unsure, doubted))
             elif text == ")" and outer:
-                cwd = outer.pop()
+                cwd, moved, unsure, doubted = outer.pop()
+                doubted = doubted or unsure
             elif text == "\n" and heredocs:
                 position, heredocs = heredoc_end(command, position, heredocs), []
     yield from ((word, suffix, cwd) for word, suffix in command_writes(words))
-    return changed_directory(words, cwd)
+    return None if doubted or (unsure and words) else changed_directory(words, cwd)
 
 
 def end_directory(command, cwd):

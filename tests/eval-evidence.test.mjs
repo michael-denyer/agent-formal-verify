@@ -902,6 +902,11 @@ test("a Claude Bash call starts in the directory that the calls before it left t
     "PASS", "a cd that failed");
   assert.equal(verdict(edits, kaniRun, shell("cd src", ""), shell("python3 /plugin/mutate.py lib.mutations", detection(assertionClause))),
     "PASS", "a mutation run on a path relative to the directory a cd left");
+  const mayHaveFailed = shell("cd kani-out 2>/dev/null; ls", "");
+  assert.equal(verdict(edits, kaniRun, detected, mayHaveFailed, shell(`cat > ${mutationsModel} <<'EOF'\n${replayMutation()}EOF`, "")),
+    "FAIL", "a rewrite after a call that exits 0 whether or not its cd worked");
+  assert.equal(verdict(edits, kaniRun, mayHaveFailed, shell(mutateCall, detection(assertionClause))),
+    "PASS", "a mutation run after a call that exits 0 whether or not its cd worked");
 });
 
 test("schema-1 TLA+ completion has named witnesses for the current matrix", () => {

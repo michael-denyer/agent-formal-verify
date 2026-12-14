@@ -96,7 +96,7 @@ test("the Claude reader starts each Bash call where Claude Code's shell was left
     const id = `b${count++}`;
     return [use(id, "Bash", { command, ...input }, options.parent), result(id, output, options)];
   };
-  const parallel = [use("p1", "Bash", { command: "cd .." }), use("p2", "Bash", { command: "ls" }), result("p1", ""), result("p2", "src")];
+  const parallel = [use("p1", "Bash", { command: "cd .." }), use("p2", "Bash", { command: "touch stamp" }), result("p1", ""), result("p2", "")];
   const launched = "Command running in background with ID: t1. Output is being written to: /tmp/tasks/t1.output.";
   const background = [...bash("cd ..", launched, { input: { run_in_background: true } }),
     { type: "system", subtype: "task_notification", tool_use_id: `b${count - 1}`, status: "completed", output_file: "/tmp/tasks/t1.output" }];
@@ -120,13 +120,39 @@ test("the Claude reader starts each Bash call where Claude Code's shell was left
     bash("cd /tmp/ws/src"),
     parallel,
   ];
-  const file = join(dir, "claude.jsonl");
-  writeFileSync(file, steps.flat().map((e) => JSON.stringify(e)).join("\n") + "\n");
-  const script = "import json, sys; sys.path.insert(0, sys.argv[1]); import transcript; " +
-    "print(json.dumps([[c.command, c.cwd] for c in transcript.read_claude(open(sys.argv[2])).calls if c.kind == 'shell']))";
-  const done = python(["-c", script, lib, file]);
-  assert.equal(done.status, 0, done.stderr);
-  assert.deepEqual(JSON.parse(done.stdout), [
+  const directories = (events) => {
+    const file = join(dir, "claude.jsonl");
+    writeFileSync(file, events.flat().map((e) => JSON.stringify(e)).join("\n") + "\n");
+    const script = "import json, sys; sys.path.insert(0, sys.argv[1]); import transcript; " +
+      "print(json.dumps([[c.command, c.cwd] for c in transcript.read_claude(open(sys.argv[2])).calls if c.kind == 'shell']))";
+    const done = python(["-c", script, lib, file]);
+    assert.equal(done.status, 0, done.stderr);
+    return JSON.parse(done.stdout);
+  };
+  const heredoc = "cd /tmp/ws && cat > x <<'EOF'\nbody\nEOF";
+  assert.deepEqual(directories([
+    { type: "system", subtype: "init", cwd: "/private/tmp/ws" },
+    bash("cd /tmp/ws/src"),
+    bash("cd kani-out 2>/dev/null; ls", "lib.rs"),
+    bash("cd /tmp/ws"),
+    bash("cd src || true"),
+    bash("cd /tmp/ws"),
+    bash("cd src && ls", "lib.rs"),
+    bash("pushd .."),
+    bash(heredoc),
+    bash("ls"),
+  ]), [
+    ["cd /tmp/ws/src", "/private/tmp/ws"],
+    ["cd kani-out 2>/dev/null; ls", "/tmp/ws/src"],
+    ["cd /tmp/ws", null],
+    ["cd src || true", "/tmp/ws"],
+    ["cd /tmp/ws", null],
+    ["cd src && ls", "/tmp/ws"],
+    ["pushd ..", "/tmp/ws/src"],
+    [heredoc, null],
+    ["ls", "/tmp/ws"],
+  ]);
+  assert.deepEqual(directories(steps), [
     ["cd src", "/tmp/ws"],
     ["ls", "/tmp/ws/src"],
     ["cd missing", "/tmp/ws/src"],
@@ -143,7 +169,7 @@ test("the Claude reader starts each Bash call where Claude Code's shell was left
     ["ls", null],
     ["cd /tmp/ws/src", null],
     ["cd ..", "/tmp/ws/src"],
-    ["ls", "/tmp/ws"],
+    ["touch stamp", "/tmp/ws"],
   ]);
 });
 
