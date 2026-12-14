@@ -52,7 +52,7 @@ def offset(expression, scope):
 
 
 class Symbol:
-    """Each symbolic declaration has its own identity, even when the spelling repeats."""
+    """The value of a name bound to kani::any()."""
 
 
 def checked_calls(text, scope):

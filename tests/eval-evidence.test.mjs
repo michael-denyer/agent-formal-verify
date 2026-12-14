@@ -141,7 +141,7 @@ mod proofs {
     }
 }`;
 
-test("record-offset covers link the checker result to a symbolic harness and recognize concrete last records", () => {
+test("record-offset covers link the checker result to a symbolic harness", () => {
   const workspace = fixture();
   const path = "src/lib.rs";
   const valid = proof("i == 1 && n == 2 && width == u16::MAX");
