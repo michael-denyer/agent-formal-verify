@@ -229,6 +229,57 @@ test("the Claude reader starts each Bash call where Claude Code's shell was left
   ]);
 });
 
+test("the shell reader names no directory that a real shell may not end or write in", () => {
+  const script = [
+    "import json, sys",
+    "sys.path.insert(0, sys.argv[1])",
+    "import shell",
+    "def view(command):",
+    "    walk, writes = shell.shell_writes(command, '/W'), []",
+    "    while True:",
+    "        try:",
+    "            word, suffix, cwd = next(walk)",
+    "        except StopIteration as stop:",
+    "            return [stop.value, writes]",
+    "        writes.append([word + suffix, cwd])",
+    "print(json.dumps([view(command) for command in json.loads(sys.argv[2])]))",
+  ].join("\n");
+  const rows = [
+    ["cd src || exit 1; echo x > f1", "/W/src", [["f1", "/W/src"]]],
+    ["cd src || return 1; echo x > f1", null, [["f1", null]]],
+    ["cd src || exit 1 | cat; echo x > f1", null, [["f1", null]]],
+    ["cd src || exit 1 & echo x > f1", null, [["f1", null]]],
+    ["f() { cd src; } && echo x > f1", "/W", [["f1", "/W"]]],
+    ["function f() { cd src; }", "/W", []],
+    ["f() { cd src; }; f && echo x > f1", null, [["f1", null]]],
+    ["cd src && case a in (a) :;; esac && { cd sub; } && echo x > f1", "/W/src/sub", [["f1", "/W/src/sub"]]],
+    ["{ cd src && ls; } > f1 && echo x > f2", "/W/src", [["f1", "/W"], ["f2", "/W/src"]]],
+    ["! { ls; cd src; } && echo x > f1", null, [["f1", null]]],
+    ["cd src && while true; do echo x > f1; cd sub || break; done", null, [["f1", null]]],
+    ["cd src && exit 0", null, []],
+    ["cd src || exit 0", null, []],
+    ["env cd src && echo x > f1", "/W", [["f1", "/W"]]],
+    ["nohup cd src", "/W", []],
+    ["command cd src", null, []],
+    ["exec cd src", null, []],
+  ];
+  const done = python(["-c", script, lib, JSON.stringify(rows.map(([command]) => command))]);
+  assert.equal(done.status, 0, done.stderr);
+  const views = JSON.parse(done.stdout);
+  rows.forEach(([command, end, writes], index) => assert.deepEqual(views[index], [end, writes], command));
+
+  const file = join(fixture(), "claude.jsonl");
+  writeFileSync(file, [
+    { type: "system", subtype: "init", cwd: "/tmp/ws" },
+    { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "n", name: "Bash", input: { command: null } }] } },
+    { type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "n", content: "", is_error: false }] } },
+  ].map((event) => JSON.stringify(event)).join("\n") + "\n");
+  const read = python(["-c", "import json, sys; sys.path.insert(0, sys.argv[1]); import transcript; " +
+    "print(json.dumps([[c.command, c.cwd] for c in transcript.read_claude(open(sys.argv[2])).calls]))", lib, file]);
+  assert.equal(read.status, 0, read.stderr);
+  assert.deepEqual(JSON.parse(read.stdout), [["", "/tmp/ws"]], "a Bash call whose command is null");
+});
+
 test("a reply check reads the last message, as the plugin eval's last_message target does", () => {
   const dir = fixture();
   const message = (id, text) => JSON.stringify({ type: "assistant", message: { id, content: [{ type: "text", text }] } });

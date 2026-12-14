@@ -243,7 +243,8 @@ def _claude_call(block):
     name, args = block.get("name", ""), block.get("input") or {}
     path = args.get("file_path") or args.get("notebook_path") or ""
     if name == "Bash":
-        return _entry("shell", name, command=args.get("command", ""))
+        command = args.get("command")
+        return _entry("shell", name, command=command if isinstance(command, str) else "")
     if name in CLAUDE_EDITS:
         return _entry("edit", name, path=path)
     if name == "Read":
