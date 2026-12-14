@@ -896,11 +896,12 @@ test("a direct mutate.py replay counts only after the last edit of the files the
   const replayed = (mutations, commit) => shell("python3 /plugin/mutate.py " + mutations,
     `DETECTED replay ${commit} restore the fix: assertion failed\nSUMMARY 1 of 1 mutations detected`);
   for (const [name, mutations, commit, read, sources] of [
-    [rust, mutationsModel, "449f6c9", [rustModel, mutationsModel], []],
+    [rust, mutationsModel, "449f6c9", [rustModel, mutationsModel, "Cargo.toml", "Cargo.lock"], []],
     [tla, "tla/Mailbox.mutations", "bd70892", ["tla/Mailbox.tla", "tla/Mailbox.matrix", "tla/Mailbox.mutations"], ["src/mailbox.c", "src/mailbox.h"]],
     [setFull, "tla/Mailbox.mutations", "bd70892", ["tla/Mailbox.tla", "tla/Mailbox.matrix", "tla/Mailbox.mutations"], ["src/mailbox.c"]],
     [receive, "lean/Model/ReceiveWindow.mutations", "479f713",
-      ["lean/Model/ReceiveWindow.lean", "lean/Model/ReceiveWindow.mutations", "lean/Model/ReceiveWindow.statements"], ["window.py"]],
+      ["lean/Model/ReceiveWindow.lean", "lean/Model/ReceiveWindow.mutations", "lean/Model/ReceiveWindow.statements",
+        "lean/lean-toolchain", "lean/lakefile.toml", "lean/lake-manifest.json"], ["window.py"]],
   ]) {
     const verdict = (...steps) => grade(name, workspace, steps.flat())[replay];
     const run = replayed(mutations, commit);
@@ -915,6 +916,35 @@ test("a direct mutate.py replay counts only after the last edit of the files the
       assert.equal(verdict(run, edit(path)), "PASS", `${name}: ${path} fixed after the run`);
     }
   }
+});
+
+test("a mutate.py run that Claude Code sent after an edit in the same message counts as after the edit", () => {
+  const workspace = fixture();
+  const command = `python3 /plugin/mutate.py ${mutationsModel}`;
+  const report = "DETECTED replay 449f6c9 restore the fix: assertion failed\nSUMMARY 1 of 1 mutations detected";
+  const sent = (id, ...blocks) => blocks.map((block) => ({ type: "assistant", message: { ...(id && { id }), content: [block] } }));
+  const change = { type: "tool_use", name: "Edit", id: "e", input: { file_path: rustModel } };
+  const run = { type: "tool_use", name: "Bash", id: "r", input: { command } };
+  const result = (id, content) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
+  const changed = result("e", "changed"), detected = result("r", report);
+  const verdict = (...events) => grade(rust, workspace, events.flat())[replay];
+
+  assert.equal(verdict(sent("m", change, run), changed, detected), "PASS", "an edit and then the run in one message");
+  assert.equal(verdict(sent("m", run, change), detected, changed), "FAIL", "the run and then an edit in one message");
+  assert.equal(verdict(sent("m1", change), sent("m2", run), changed, detected), "FAIL", "the run sent in another message before the edit returned");
+  assert.equal(verdict(sent(undefined, change, run), changed, detected), "FAIL", "no message ids");
+  const rewrite = { type: "tool_use", name: "Bash", id: "w", input: { command: `sed -i '' 's/a/b/' ${mutationsModel}` } };
+  assert.equal(verdict(sent("m", rewrite, run), result("w", ""), detected), "PASS", "a shell write and then the run in one message");
+  assert.equal(verdict(sent("m", rewrite, run), detected), "FAIL", "a shell write with no result");
+
+  const piSent = { type: "message_end", message: { role: "assistant", content: [
+    { type: "toolCall", id: "e", name: "edit", arguments: { path: rustModel } },
+    { type: "toolCall", id: "r", name: "bash", arguments: { command } }] } };
+  const piResult = (id, text) => ({ type: "message_end", message: { role: "toolResult", toolCallId: id, content: [{ type: "text", text }] } });
+  assert.equal(grade(rust, workspace, [piSent, piResult("e", "changed"), piResult("r", report)], { harness: "pi" })[replay], "FAIL",
+    "Pi runs the calls of one message at the same time");
+  assert.equal(grade(rust, workspace, [{ ...piSent, message: { ...piSent.message, content: [piSent.message.content[1]] } },
+    piResult("r", report)], { harness: "pi" })[replay], "PASS", "a Pi run alone");
 });
 
 test("a Claude Bash call starts in the directory that the calls before it left the shell in", () => {

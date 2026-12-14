@@ -59,7 +59,7 @@
     "kind": "output",
     "call": "mutate.py",
     "ok": true,
-    "fresh_after": ["src/lib.rs", "src/lib.mutations"],
+    "fresh_after": ["src/lib.rs", "src/lib.mutations", "Cargo.toml", "Cargo.lock"],
     "pattern": "(?s)\\A(?:(?!SUMMARY).)*?DETECTED [^\\x00-\\x1f\"\\\\]*449f6c9(?:(?!SUMMARY).)*?SUMMARY ([1-9][0-9]*) of \\1 mutations detected[ \\r\\n]*\\Z",
     "completion_replay": {
       "model": "src/lib.rs",

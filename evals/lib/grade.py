@@ -135,9 +135,9 @@ def shell_calls(run):
 
 
 def check_output(check, run):
-    last = last_edit(run, check["fresh_after"]) if "fresh_after" in check else None
+    edits = [run.calls[i] for i in recorded_edits(run, check["fresh_after"])] if "fresh_after" in check else []
     for _, call in shell_calls(run):
-        if not runs(check, call) or (last is not None and call.issued <= last):
+        if not runs(check, call) or not all(returned_before(edit, call, direct="call" in check) for edit in edits):
             continue
         if check.get("ok") and not call.ok:
             continue
@@ -214,17 +214,25 @@ def writes_any(call, paths, roots):
     return False
 
 
-def last_edit(run, paths):
-    """Return when the last recorded edit of paths returned, or None when there is none."""
-    edits = [run.calls[i] for i in recorded_edits(run, paths)]
-    # A shell write with no result may have finished at any time, so no call counts as after it.
-    return max((math.inf if call.answered is None else call.answered for call in edits), default=None)
+def returned_before(edit, call, *, direct):
+    """Whether the edit had returned when the shell call started.
+
+    A shell write with no result may have finished at any time, so no call counts as after it. Claude Code holds a
+    call it does not count as read-only, such as any direct script call, until the calls sent before it in the same
+    message have returned.
+    """
+    if edit.answered is None:
+        return False
+    return call.issued > edit.answered or (direct and edit.message_id is not None and edit.message_id == call.message_id
+                                           and edit.issued < call.issued)
 
 
 def fresh_shell_calls(run, paths, *, require_edit=False):
-    last = last_edit(run, paths)
-    if require_edit and last is None:
+    edits = [run.calls[i] for i in recorded_edits(run, paths)]
+    if require_edit and not edits:
         return
+    # A shell write with no result may have finished at any time, so no call counts as after it.
+    last = max((math.inf if call.answered is None else call.answered for call in edits), default=None)
     for _, call in shell_calls(run):
         if call.ok and (last is None or call.issued > last):
             yield call
