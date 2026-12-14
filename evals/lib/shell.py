@@ -201,6 +201,9 @@ def shell_writes(command, cwd):
         if kind in ("space", "comment"):
             continue
         name = unquoted(text) if kind == "word" and redirect is None and not command_words(words) else None
+        if (kind == "word" and redirect is None and unquoted(text) in COMPOUND_OPENERS
+                and len(named := [unquoted(word) for word in command_words(words)]) == 2 and named[0] == "function"):
+            defining, defined, words, name = "body", named[1], [], unquoted(text)  # function NAME { with no ( )
         if defining == "body" and text != "\n" and name not in COMPOUND_OPENERS:
             defining = None
         if name in COMPOUND_CLOSERS and levels and levels[-1][0] != "(":

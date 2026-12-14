@@ -280,6 +280,12 @@ test("the shell reader names no directory that a real shell may not end or write
     ["f() { cd .. && echo x > f1; }; cd src/sub && f; echo y > f2", null, [["f1", "/"], ["f1", "/W/src"], ["f2", null]]],
     ["f() { cd /abs && echo x > f1; }; cd src && f", null, [["f1", "/abs"], ["f1", "/abs"]]],
     ["cd src && f() { echo x > f1; }; cd /W && f", "/W", [["f1", "/W/src"], ["f1", "/W"]]],
+    ["function f { echo x > f1; }; cd src && f", "/W/src", [["f1", "/W"], ["f1", "/W/src"]]],
+    ["function f {\n  echo x > f1\n}\ncd src && f &", null, [["f1", "/W"], ["f1", "/W/src", "&"]]],
+    ["echo function f { > f1", "/W", [["f1", "/W"]]],
+    ["f() { g() { echo x > f1; }; }; cd src && f && g", "/W/src", [["f1", "/W"], ["f1", "/W/src"], ["f1", "/W/src"]]],
+    ["for i in 1 2; do f() { cd x; }; echo x > f1; done", "/W", [["f1", "/W"]]],
+    ["f() { echo x > f1", null, [["f1", null]]],
     ["echo x > f1 2>&1 &> f2", "/W", [["f1", "/W"], ["f2", "/W"]]],
     ["cat > f1 <<EOF\na & b\nEOF\necho y > f2", "/W", [["f1", "/W"], ["f2", "/W"]]],
   ];
