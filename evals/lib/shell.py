@@ -159,6 +159,17 @@ def run_in(writes, base):
     return [(word, suffix, rebased(directory, base), job) for word, suffix, directory, job in writes]
 
 
+def simple_command(words, cwd, bodies, movers):
+    """Return the writes of a simple command run in cwd, with those of the function it calls, and the directory it leaves.
+
+    The directory is None after a call of a function whose body changes the directory.
+    """
+    named = command_words(words)
+    called = unquoted(named[0]) if named else None
+    writes = [(word, suffix, cwd, False) for word, suffix in command_writes(words)] + run_in(bodies.get(called, []), cwd)
+    return writes, None if called in movers else changed_directory(words, cwd)
+
+
 def function_header(words):
     """Return the name of the function that the words before a ( define, as NAME ( ) or function NAME ( ) do, or None."""
     named = [unquoted(word) for word in command_words(words)]
@@ -211,9 +222,10 @@ def shell_writes(command, cwd):
             jobs.pop()
             moved = cwd != before
             if opener.startswith("function "):  # defining a function runs none of its body
+                function = opener.removeprefix("function ")
                 if cwd != BODY:
-                    movers.add(opener.removeprefix("function "))
-                bodies[opener.removeprefix("function ")] = found[mark:]
+                    movers.add(function)
+                bodies[function] = found[mark:]
                 found[mark:] = run_in(found[mark:], before)
                 cwd, moved, changes, seen = before, False, count, before
             elif moved and opener != "{":
@@ -248,9 +260,8 @@ def shell_writes(command, cwd):
             redirect = None
         elif kind == "operator":
             redirect, closed = None, ()
-            found.extend((word, suffix, cwd, False) for word, suffix in command_writes(words))
-            if (called := command_words(words)) and unquoted(called[0]) in bodies:
-                found.extend(run_in(bodies[unquoted(called[0])], cwd))
+            writes, directory = simple_command(words, cwd, bodies, movers)
+            found.extend(writes)
             if text == "&":
                 found[jobs[-1]:] = [(word, suffix, where, True) for word, suffix, where, _ in found[jobs[-1]:]]
             if text in (";", "&") or (text == "\n" and not joined):
@@ -258,9 +269,6 @@ def shell_writes(command, cwd):
             exits = exits or (may_exit_zero(words, previous) and text not in SUBSHELL_BEFORE
                               and previous not in ("|", "|&") and all(level[0] != "(" for level in levels))
             header = function_header(words) if text == "(" else None
-            directory = changed_directory(words, cwd)
-            if (called := command_words(words)) and unquoted(called[0]) in movers:
-                directory = None
             if directory != start and (previous in MAY_SKIP_CD or text in ("|", "|&")):
                 directory = None
             if held and text in SUBSHELL_BEFORE:
@@ -288,15 +296,11 @@ def shell_writes(command, cwd):
         joined = kind == "operator" and text != ")"
         if cwd != seen:
             changes, seen = changes + 1, cwd
-    found.extend((word, suffix, cwd, False) for word, suffix in command_writes(words))
-    if (called := command_words(words)) and unquoted(called[0]) in bodies:
-        found.extend(run_in(bodies[unquoted(called[0])], cwd))
+    writes, directory = simple_command(words, cwd, bodies, movers)
+    found.extend(writes)
     exits = exits or (may_exit_zero(words, previous) and previous not in ("|", "|&")
                       and all(level[0] != "(" for level in levels))
     yield from run_in(found, None)  # a body left open never closed, so its writes have no known directory
-    directory = changed_directory(words, cwd)
-    if (called := command_words(words)) and unquoted(called[0]) in movers:
-        directory = None
     directory = rebased(directory, None)
     return None if exits or (directory != start and previous in MAY_SKIP_CD) else directory
 

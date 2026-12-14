@@ -286,6 +286,7 @@ test("the shell reader names no directory that a real shell may not end or write
     ["f() { g() { echo x > f1; }; }; cd src && f && g", "/W/src", [["f1", "/W"], ["f1", "/W/src"], ["f1", "/W/src"]]],
     ["for i in 1 2; do f() { cd x; }; echo x > f1; done", "/W", [["f1", "/W"]]],
     ["f() { echo x > f1", null, [["f1", null]]],
+    ["cd \"$X\"; f() { cd sub; }; cd /W && f && echo y > a", null, [["a", null]]],
     ["echo x > f1 2>&1 &> f2", "/W", [["f1", "/W"], ["f2", "/W"]]],
     ["cat > f1 <<EOF\na & b\nEOF\necho y > f2", "/W", [["f1", "/W"], ["f2", "/W"]]],
   ];
