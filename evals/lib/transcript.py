@@ -216,17 +216,14 @@ def _foreground_exit_zero(report):
     return not (report.get("backgroundTaskId") or report.get("returnCodeInterpretation"))
 
 
-# Claude Code ends a Bash result with this line when it has moved the shell back to its start directory.
-SHELL_RESET = re.compile(r"(?:^|\n)Shell cwd was reset to (.+)$")
-
-
 def _shell_directories(run, exited, working):
     """Yield the calls with each shell call's cwd set to the directory Claude Code's shell is in when it starts.
 
     The shell starts in the stream's directory and keeps its directory from one call to the next. After a main-session
     call that ran in the foreground and exited 0, it is where the call's literal cds end, or back at the start when that
-    is outside the working directories. A result that says the shell was reset names the directory. A copy of a
-    background run has its call's issue position and starts where that call did.
+    is outside the working directories. Claude Code's `Shell cwd was reset to` line is not read, because it arrives in
+    the same text as the command's own output. A copy of a background run has its call's issue position and starts
+    where that call did.
     """
     start = os.path.abspath(run.roots[-1]) if run.roots else None
     directory, starts = start, {}
@@ -236,9 +233,7 @@ def _shell_directories(run, exited, working):
             continue
         if call.issued not in starts:
             starts[call.issued] = directory
-            if reset := SHELL_RESET.search(call.output):
-                directory = reset[1].strip()
-            elif exited.get(call.issued):
+            if exited.get(call.issued):
                 end = shell.end_directory(call.command, directory)
                 directory = end if end is None or _within(end, (*run.roots, *working)) else start
         yield replace(call, cwd=starts[call.issued])

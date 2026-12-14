@@ -249,11 +249,12 @@ Claude Code keeps its shell's directory from one Bash call to the next, and its 
 directory, so the grader works it out. A Claude call starts where the main session's calls before it left the
 shell, beginning in the init event's `cwd`. A call that ran in the foreground and exited 0 leaves the shell
 where its literal `cd` commands end, or in the init event's `cwd` when that is outside the workspace and the
-init event's `cwd` and `additional_directories`. A result that ends with `Shell cwd was reset to DIR` leaves
-it in DIR. A failed call leaves the shell where it was, and so do a call in the background, a subagent's call,
+init event's `cwd` and `additional_directories`. Claude Code says so with a `Shell cwd was reset to DIR` line,
+but the grader does not read that line, because the command's own output could print it. A failed call
+leaves the shell where it was, and so do a call in the background, a subagent's call,
 and a call whose exit code Claude Code reports with a reading such as grep's `No matches found`. After a `cd`
 the grader cannot follow,
-such as `cd "$DIR"`, the directory is unknown until a call changes to an absolute path or the shell is reset.
+such as `cd "$DIR"`, the directory is unknown until a call changes to an absolute path.
 In that time a relative write target is one the grader cannot place, `$PWD` is not read, and a relative
 checker path is read from the workspace. A run with `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR` set moves the
 shell back after every call without saying so in the stream, and the grader does not see that.

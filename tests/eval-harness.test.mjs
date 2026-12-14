@@ -139,7 +139,7 @@ test("the Claude reader starts each Bash call where Claude Code's shell was left
     ["cd /tmp/extra/a", "/tmp/ws"],
     ["cd ..", "/tmp/ws/src"],
     ["cd src", "/tmp/extra/a"],
-    ['cd "$HOME/x"', "/tmp/ws"],
+    ['cd "$HOME/x"', "/tmp/extra/a/src"],
     ["ls", null],
     ["cd /tmp/ws/src", null],
     ["cd ..", "/tmp/ws/src"],
