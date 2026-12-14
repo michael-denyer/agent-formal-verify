@@ -82,6 +82,12 @@ def load_checks(case_dir):
         if "fresh_after" in check and (not isinstance(check["fresh_after"], list) or not check["fresh_after"]
                                        or not all(isinstance(item, str) and item for item in check["fresh_after"])):
             raise UsageError(f"{path}: check {check['name']} needs a non-empty list of paths in fresh_after")
+        # Recorded edits are normalized workspace-relative paths, so any other spelling would never match one.
+        if "fresh_after" in check and not all(posixpath.normpath(item) == item and not posixpath.isabs(item)
+                                              and item.split("/")[0] not in (".", "..")
+                                              for item in check["fresh_after"]):
+            raise UsageError(f"{path}: check {check['name']}: fresh_after paths must be normalized and relative to "
+                             "the workspace")
         if "fresh_after" in check and check["kind"] != "output":
             raise UsageError(f"{path}: check {check['name']}: fresh_after applies only to an output check")
     return checks

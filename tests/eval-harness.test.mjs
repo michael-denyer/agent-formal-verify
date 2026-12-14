@@ -182,6 +182,11 @@ test("fresh_after needs an output check and a non-empty list of paths", () => {
     assert.equal(done.status, 2, JSON.stringify(fresh_after));
     assert.match(done.stderr, /needs a non-empty list of paths in fresh_after/);
   }
+  for (const entry of ["./src/lib.mutations", "/ws/src/lib.mutations", "src/../src/lib.mutations", "src//lib.mutations", "../lib.mutations", "."]) {
+    const done = grade({ ...check, fresh_after: [entry] });
+    assert.equal(done.status, 2, entry);
+    assert.match(done.stderr, /fresh_after paths must be normalized and relative to the workspace/);
+  }
   const command = grade({ name: "x", kind: "command", pattern: "mutate", fresh_after: ["src/lib.mutations"] });
   assert.equal(command.status, 2, "fresh_after on a command check");
   assert.match(command.stderr, /fresh_after applies only to an output check/);
