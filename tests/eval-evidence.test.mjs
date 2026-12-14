@@ -933,9 +933,13 @@ test("a mutate.py run that Claude Code sent after an edit in the same message co
   assert.equal(verdict(sent("m", run, change), detected, changed), "FAIL", "the run and then an edit in one message");
   assert.equal(verdict(sent("m1", change), sent("m2", run), changed, detected), "FAIL", "the run sent in another message before the edit returned");
   assert.equal(verdict(sent(undefined, change, run), changed, detected), "FAIL", "no message ids");
-  const rewrite = { type: "tool_use", name: "Bash", id: "w", input: { command: `sed -i '' 's/a/b/' ${mutationsModel}` } };
-  assert.equal(verdict(sent("m", rewrite, run), result("w", ""), detected), "PASS", "a shell write and then the run in one message");
-  assert.equal(verdict(sent("m", rewrite, run), detected), "FAIL", "a shell write with no result");
+  assert.equal(verdict(sent(5, change, run), changed, detected), "FAIL", "a message id that is not a string");
+  const rewrite = (command, input = {}) => ({ type: "tool_use", name: "Bash", id: "w", input: { command, ...input } });
+  const sedWrite = `sed -i '' 's/a/b/' ${mutationsModel}`;
+  for (const [label, write] of [["a shell write", rewrite(sedWrite)], ["a shell write ending in &", rewrite(`${sedWrite} &`)],
+    ["a shell write sent to the background", rewrite(sedWrite, { run_in_background: true })]]) {
+    assert.equal(verdict(sent("m", write, run), result("w", ""), detected), "FAIL", `${label} and then the run in one message`);
+  }
 
   const piSent = { type: "message_end", message: { role: "assistant", content: [
     { type: "toolCall", id: "e", name: "edit", arguments: { path: rustModel } },

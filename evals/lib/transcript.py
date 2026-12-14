@@ -181,7 +181,8 @@ def read_claude(lines, workspace=None):
                 if block.get("type") == "text":
                     texts.append(block.get("text", ""))
                 elif block.get("type") == "tool_use":
-                    entries.append({**_claude_call(block), "issued": position, "message_id": message.get("id") or None})
+                    message_id = message.get("id") if isinstance(message.get("id"), str) else None
+                    entries.append({**_claude_call(block), "issued": position, "message_id": message_id or None})
                     pending[block.get("id")] = entries[-1]
                     if (entries[-1]["kind"] == "shell" and event.get("parent_tool_use_id") is None
                             and not (block.get("input") or {}).get("run_in_background")):

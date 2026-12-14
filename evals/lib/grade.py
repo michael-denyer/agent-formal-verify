@@ -217,14 +217,15 @@ def writes_any(call, paths, roots):
 def returned_before(edit, call, *, direct):
     """Whether the edit had returned when the shell call started.
 
-    A shell write with no result may have finished at any time, so no call counts as after it. Claude Code holds a
-    call it does not count as read-only, such as any direct script call, until the calls sent before it in the same
-    message have returned.
+    A shell write with no result may have finished at any time, so no call counts as after it. direct says that the
+    call is a direct script call, which Claude Code never counts as read-only, so it holds the call until the calls
+    sent before it in the same message have returned. That covers an edit tool's edit, but not a shell write, which
+    may leave a background job writing after its call returns.
     """
     if edit.answered is None:
         return False
-    return call.issued > edit.answered or (direct and edit.message_id is not None and edit.message_id == call.message_id
-                                           and edit.issued < call.issued)
+    return call.issued > edit.answered or (direct and edit.kind == "edit" and edit.message_id is not None
+                                           and edit.message_id == call.message_id and edit.issued < call.issued)
 
 
 def fresh_shell_calls(run, paths, *, require_edit=False):
