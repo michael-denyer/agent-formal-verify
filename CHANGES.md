@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.4.33 - Empty quantifiers in the everystate action check, and eval grading that follows shell directories and writes
 
 Under everystate, the TLA+ action check no longer notes a quantifier that some runs leave empty when the run's constants decide that the set is empty. everystate lists a quantifier over an empty set as a step at the quantifier, as TLC's `TLCGet("spec").actions` does, so a spec whose `\E w \in Workers : Worker(w)` ranges over an empty `Workers` in some runs printed `NOTE ... not decided for Next ..., which only some runs list` where TLC printed `PASS`. Each run that lists such a step now evaluates the quantifier's bounds in an `ASSUME` under its constants and drops the step if the set is empty and some run where no such step was found empty holds a value in it. This covers a quantifier written in the spec's own module. A step that every run lists, a set that names a variable or a `LOCAL` definition, a set that shares a name with a parameter, an outer bound name or anything else its definition writes before the quantifier, and a quantifier written in another module are judged as before.
 
