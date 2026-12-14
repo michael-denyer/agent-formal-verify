@@ -273,8 +273,15 @@ def rust_function(source, name):
     return found[0]
 
 
-def code_tokens(text):
-    return re.findall(r"\w+|\S", text)
+def code_tokens(source):
+    """Return the (offset, text) of each token of a masked Rust file, without comments and with each literal whole."""
+    text, tokens, at = source.uncommented, [], 0
+    for start, end in [*sorted(source.literals), (len(text), len(text))]:
+        tokens += [(at + match.start(), match[0]) for match in re.finditer(r"\w+|\S", text[at:start])]
+        if start < end:
+            tokens.append((start, text[start:end]))
+        at = max(at, end)
+    return tokens
 
 
 def replay_mutation(workspace, replay):
@@ -306,16 +313,13 @@ def replay_mutation(workspace, replay):
     if not function.body < mutation.start or mutation.start + len(mutation.old) > function.end - 1:
         raise ValueError(f"the replay of {commit} edits outside {replay['function']}")
     changes_more = f"the replay of {commit} changes more than {replay['fixed']} to {replay['reverted']}"
-    try:
-        mutant = rust_masks(mutation.apply())
-        reverted_function = rust_function(mutant, replay["function"])
-    except ValueError:
-        raise ValueError(changes_more) from None
-    # Compare code tokens with comments blanked, so a comment cannot hide a deleted line and index cannot match xindex.
-    before = code_tokens(source.uncommented[function.body:function.end])
-    after = code_tokens(mutant.uncommented[reverted_function.body:reverted_function.end])
-    fixed, reverted = code_tokens(replay["fixed"]), code_tokens(replay["reverted"])
-    found = [i for i in range(len(before)) if before[i:i + len(fixed)] == fixed]
+    # Compare the whole file's tokens, so a comment cannot hide a deleted line, index cannot match xindex, and the
+    # replacement cannot add code after the function's closing brace.
+    tokens = code_tokens(source)
+    before = [token for _, token in tokens]
+    after = [token for _, token in code_tokens(rust_masks(mutation.apply()))]
+    fixed, reverted = (re.findall(r"\w+|\S", replay[part]) for part in ("fixed", "reverted"))
+    found = [i for i, (at, _) in enumerate(tokens) if function.body < at < function.end and before[i:i + len(fixed)] == fixed]
     if len(found) != 1 or before[:found[0]] + reverted + before[found[0] + len(fixed):] != after:
         raise ValueError(changes_more)
     harness = rust_function(source, mutation.detects)

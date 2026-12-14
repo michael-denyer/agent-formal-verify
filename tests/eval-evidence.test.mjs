@@ -733,6 +733,18 @@ test("the record-offset replay criterion needs the agent's own mutation run to d
       replayMutation({ old: `    ${replayGuard} // reject records past the frame\n-         return None;`,
         replacement: "    if index > count || count > MAX_RECORDS { // reject records past the frame return None;" }),
       /changes more than/],
+    ["not the revert: code added after the function",
+      replayLib(),
+      replayMutation({ replacement: "    if index > count || count > MAX_RECORDS {\n+         return None;\n+     }\n"
+        + "+     Some(4 + u32::from(index) * u32::from(width))\n+ }\n"
+        + "+ macro_rules! assert { ($($t:tt)*) => { core::assert!(false) }; }\n"
+        + "+ fn _tail(index: u16, count: u16, width: u16) -> Option<u32> {\n+     if index >= count || count > MAX_RECORDS {" }),
+      /changes more than/],
+    ["not the revert: whitespace inside a string literal",
+      replayLib(`if index >= count || count > MAX_RECORDS || "a b".len() != 3 {`),
+      replayMutation({ old: `    if index >= count || count > MAX_RECORDS || "a b".len() != 3 {`,
+        replacement: `    if index > count || count > MAX_RECORDS || "a  b".len() != 3 {` }),
+      /changes more than/],
     ["not the revert: index inside a longer name",
       replayLib("let (xindex, county) = (index, count); if xindex >= county || count > MAX_RECORDS {"),
       replayMutation({ old: "    let (xindex, county) = (index, count); if xindex >= county || count > MAX_RECORDS {",

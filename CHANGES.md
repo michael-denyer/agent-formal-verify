@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-The eval grader no longer judges `harness-covers-record-offset` in `kani-frame-size` by reading the harness's cover expression. That reading credited harnesses that never test an index equal to the count and refused honest ones. The criterion now grades the agent's own replay of `449f6c9`. It needs one mutation in `src/lib.mutations` that reverts the fix inside `record_offset` and changes no other code there, a harness named by its `detects` line that passed a fresh Kani run, and a fresh `mutate.py` or `complete.py` run that reported the mutation detected by a failed check that is not a cover. `checked-record-offset-with-a-satisfied-cover` grades as before.
+The eval grader no longer judges `harness-covers-record-offset` in `kani-frame-size` by reading the harness's cover expression. That reading credited harnesses that never test an index equal to the count and refused honest ones. The criterion now grades the agent's own replay of `449f6c9`. It needs one mutation in `src/lib.mutations` that reverts the fix inside `record_offset` and changes no other code in the file, a harness named by its `detects` line that passed a fresh Kani run, and a fresh `mutate.py` or `complete.py` run that reported the mutation detected by a failed check that is not a cover. `checked-record-offset-with-a-satisfied-cover` grades as before.
 
 ## 0.4.32 - Per-definition TLA+ baselines, one reading of each TLC trace, and staged Lean freezes
 
