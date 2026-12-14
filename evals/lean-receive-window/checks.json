@@ -55,6 +55,8 @@
     "kind": "output",
     "call": "mutate.py",
     "ok": true,
+    "fresh_after": ["lean/Model/ReceiveWindow.lean", "lean/Model/ReceiveWindow.mutations", "lean/Model/ReceiveWindow.statements",
+                    "lean/lean-toolchain", "lean/lakefile.toml", "lean/lake-manifest.json"],
     "pattern": "(?s)\\A(?:(?!SUMMARY).)*?DETECTED [^\\x00-\\x1f\"\\\\]*479f713(?:(?!SUMMARY).)*?SUMMARY ([1-9][0-9]*) of \\1 mutations detected[ \\r\\n]*\\Z",
     "completion_replay": {
       "model": "lean/Model/ReceiveWindow.lean",

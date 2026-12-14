@@ -360,6 +360,32 @@ test("a record_offset_replay check needs a full commit, a function and distinct 
   assert.match(grade(incomplete).stderr, /lacks fixed/);
 });
 
+test("fresh_after needs an output check and a non-empty list of paths", () => {
+  const dir = fixture();
+  const caseDir = join(dir, "case");
+  mkdirSync(caseDir, { recursive: true });
+  writeFileSync(join(dir, "events.jsonl"), "");
+  const check = { name: "x", kind: "output", pattern: "DETECTED", fresh_after: ["src/lib.mutations"] };
+  const grade = (entry) => {
+    writeFileSync(join(caseDir, "checks.json"), JSON.stringify([entry]));
+    return python([join(lib, "grade.py"), caseDir, "claude", join(dir, "events.jsonl")]);
+  };
+  assert.equal(grade(check).status, 0);
+  for (const fresh_after of [[], "src/lib.mutations", [""], [1]]) {
+    const done = grade({ ...check, fresh_after });
+    assert.equal(done.status, 2, JSON.stringify(fresh_after));
+    assert.match(done.stderr, /needs a non-empty list of paths in fresh_after/);
+  }
+  for (const entry of ["./src/lib.mutations", "/ws/src/lib.mutations", "src/../src/lib.mutations", "src//lib.mutations", "../lib.mutations", "."]) {
+    const done = grade({ ...check, fresh_after: [entry] });
+    assert.equal(done.status, 2, entry);
+    assert.match(done.stderr, /fresh_after paths must be normalized and relative to the workspace/);
+  }
+  const command = grade({ name: "x", kind: "command", pattern: "mutate", fresh_after: ["src/lib.mutations"] });
+  assert.equal(command.status, 2, "fresh_after on a command check");
+  assert.match(command.stderr, /fresh_after applies only to an output check/);
+});
+
 // --- checks --------------------------------------------------------------------------------------------------------
 
 const step = (name, input, output = "", error = false) => [name, input, output, error];
@@ -886,6 +912,7 @@ const knownDifferences = [
   [kani, kaniRecord, "a hook event before init", hooked([...recorded(recordLib), ...edited()]), "FAIL", "PASS"],
   [kani, replay, "a background run read back with text after the summary",
     [...launched(mutate), notice("m", "completed", outputFile), ...readBack(`${kaniDetected}note: kept 2 temp copies\n`)], "PASS", "FAIL"],
+  [kani, replay, "a direct run, then an edit of the model", [...mutated(mutate, kaniDetected), ...edited()], "PASS", "FAIL"],
 ];
 for (const [caseName, name, label, events, old, current] of knownDifferences) {
   test(`known difference, ${caseName} ${name}: ${label}`, () => {

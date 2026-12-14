@@ -25,7 +25,8 @@ class Call:
     workspace when inside it. ok is False for an error result, a nonzero shell exit or no result. issued and
     answered order calls within one run: event positions for Claude and Pi, the tool's start and end times for
     OpenCode. answered is None for a call with no result. cwd is the call's starting directory, None after a cd that
-    the reader cannot follow.
+    the reader cannot follow. message_id names the Claude Code message that sent the call, and is None for the other
+    harnesses.
     """
 
     kind: str
@@ -38,6 +39,7 @@ class Call:
     issued: int | float | None
     answered: int | float | None
     cwd: str | None = None
+    message_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -179,7 +181,8 @@ def read_claude(lines, workspace=None):
                 if block.get("type") == "text":
                     texts.append(block.get("text", ""))
                 elif block.get("type") == "tool_use":
-                    entries.append({**_claude_call(block), "issued": position})
+                    message_id = message.get("id") if isinstance(message.get("id"), str) else None
+                    entries.append({**_claude_call(block), "issued": position, "message_id": message_id or None})
                     pending[block.get("id")] = entries[-1]
                     if (entries[-1]["kind"] == "shell" and event.get("parent_tool_use_id") is None
                             and not (block.get("input") or {}).get("run_in_background")):

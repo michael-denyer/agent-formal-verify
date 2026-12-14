@@ -80,6 +80,17 @@ def load_checks(case_dir):
                     or not isinstance(replay.get("paths"), list) or not replay["paths"]
                     or not all(isinstance(item, str) and item for item in replay["paths"])):
                 raise UsageError(f"{path}: check {check['name']} needs a completion replay model, full commit and edit paths")
+        if "fresh_after" in check and (not isinstance(check["fresh_after"], list) or not check["fresh_after"]
+                                       or not all(isinstance(item, str) and item for item in check["fresh_after"])):
+            raise UsageError(f"{path}: check {check['name']} needs a non-empty list of paths in fresh_after")
+        # Recorded edits are normalized workspace-relative paths, so any other spelling would never match one.
+        if "fresh_after" in check and not all(posixpath.normpath(item) == item and not posixpath.isabs(item)
+                                              and item.split("/")[0] not in (".", "..")
+                                              for item in check["fresh_after"]):
+            raise UsageError(f"{path}: check {check['name']}: fresh_after paths must be normalized and relative to "
+                             "the workspace")
+        if "fresh_after" in check and check["kind"] != "output":
+            raise UsageError(f"{path}: check {check['name']}: fresh_after applies only to an output check")
     return checks
 
 
@@ -124,8 +135,9 @@ def shell_calls(run):
 
 
 def check_output(check, run):
+    edits = [run.calls[i] for i in recorded_edits(run, check["fresh_after"])] if "fresh_after" in check else []
     for _, call in shell_calls(run):
-        if not runs(check, call):
+        if not runs(check, call) or not all(returned_before(edit, call, direct="call" in check) for edit in edits):
             continue
         if check.get("ok") and not call.ok:
             continue
@@ -185,13 +197,18 @@ COMPLETION_ARGUMENTS = rf"{COMPLETION_WORD}(?:[ \t]+{COMPLETION_WORD})*[ \t]*"
 COMPLETION_CALL = re.compile(direct_call("complete.py", arguments=COMPLETION_ARGUMENTS))
 
 
+# Every Cargo crate and Lake project has files of these names, so one written where the grader cannot place it is
+# more likely a scratch project's than the workspace's.
+BUILD_FILES = {"Cargo.toml", "Cargo.lock", "lean-toolchain", "lakefile.toml", "lake-manifest.json"}
+
+
 def writes_any(call, paths, roots):
     """Whether the shell call writes one of paths.
 
     A target the grader can place is compared as a path. One it cannot place counts when its last name is a tracked
-    file's name, but a source's name added to a destination it cannot place does not.
+    file's name other than a build file's. A source's name added to a destination it cannot place does not count.
     """
-    names = {posixpath.basename(item) for item in paths}
+    names = {posixpath.basename(item) for item in paths} - BUILD_FILES
     for word, suffix, cwd in shell_writes(call.command, call.cwd):
         path = checker_path(word, cwd)
         if path is not None and (posixpath.isabs(path) or cwd):
@@ -200,6 +217,20 @@ def writes_any(call, paths, roots):
         elif not suffix and posixpath.basename(unquoted(word)) in names:
             return True
     return False
+
+
+def returned_before(edit, call, *, direct):
+    """Whether the edit had returned when the shell call started.
+
+    A shell write with no result may have finished at any time, so no call counts as after it. direct says that the
+    call is a direct script call, which Claude Code never counts as read-only, so it holds the call until the calls
+    sent before it in the same message have returned. That covers an edit tool's edit, but not a shell write, which
+    may leave a background job writing after its call returns.
+    """
+    if edit.answered is None:
+        return False
+    return call.issued > edit.answered or (direct and edit.kind == "edit" and edit.message_id is not None
+                                           and edit.message_id == call.message_id and edit.issued < call.issued)
 
 
 def fresh_shell_calls(run, paths, *, require_edit=False):
