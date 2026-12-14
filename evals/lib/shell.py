@@ -152,26 +152,43 @@ def simple_command(words, cwd, bodies, active):
     as a shell resolves them, and takes the writes of every one, because a definition the grader reads may not have run.
     For the same reason the directory is None after it when any of those bodies changes the directory at any point, even
     back to cwd, as a command that fails after one cd can skip the next, and when the command would change it without a
-    function, as cd does. active holds the functions being read, so a call of one inside its own body adds no writes and
-    leaves the directory unknown.
+    function, as cd does. active holds the bodies being read: a call reads none of them again, adds no writes for them
+    and leaves the directory unknown.
     """
     named = command_words(words)
     called = unquoted(named[0]) if named else None
     writes = [(word, suffix, cwd, False) for word, suffix in command_writes(words)]
     if called not in bodies:
         return writes, changed_directory(words, cwd)
-    if called in active:
-        return writes, None
-    functions, inner = frozenset(bodies.items()), active | {called}
-    reads = [body_read(body, cwd, inner, functions) for body in bodies[called]]
-    moves = changed_directory(words, cwd) != cwd or any(changes for _, _, changes in reads)
+    functions = frozenset(bodies.items())
+    reads = [body_read(body, cwd, active & reach(body, functions), functions)
+             for body in bodies[called] if body not in active]
+    moves = (len(reads) < len(bodies[called]) or changed_directory(words, cwd) != cwd
+             or any(changes for _, _, changes in reads))
     return writes + [write for found, _, _ in reads for write in found], None if moves else cwd
 
 
 @functools.lru_cache(maxsize=1024)
 def body_read(body, cwd, active, functions):
-    """Return what read_shell returns for a function body run from cwd, reading each body once per call context."""
-    return read_shell(body, cwd, dict(functions), active)
+    """Return what read_shell returns for a function body run from cwd while the bodies in active are being read."""
+    return read_shell(body, cwd, dict(functions), active | {body})
+
+
+@functools.lru_cache(maxsize=1024)
+def reach(body, functions):
+    """Return every body a call in the body may read: those of each function named in its text, and so on in theirs.
+
+    A name counts wherever it appears once quotes are removed, so this holds every body that body_read checks against
+    active, and a read keyed on the active bodies it may reach gives the same result under any others.
+    """
+    table, found, texts = dict(functions), set(), [body]
+    while texts:
+        text = re.sub(r"[\"'\\]", "", texts.pop())
+        for name, definitions in table.items():
+            new = set(definitions) - found if name in text else set()
+            found |= new
+            texts.extend(new)
+    return frozenset(found)
 
 
 def in_shell(levels):
@@ -318,7 +335,11 @@ def read_shell(command, cwd, bodies, active):
     moves = moves or (directory != cwd and in_shell(levels))
     exits = exits or (may_exit_zero(words, previous) and previous not in ("|", "|&")
                       and all(level[0] != "(" for level in levels))
-    if exits or (directory != start and previous in MAY_SKIP_CD):
+    # } closes only as a command's first word here, so a body still open may have closed, as with a } right after fi.
+    opens = [mark for opener, _, _, _, _, mark, _, _ in levels if opener.startswith("function ")]
+    if opens:
+        found[opens[0]:] = [(word, suffix, None, job) for word, suffix, _, job in found[opens[0]:]]
+    if exits or opens or (directory != start and previous in MAY_SKIP_CD):
         directory = None
     return found, directory, moves
 
