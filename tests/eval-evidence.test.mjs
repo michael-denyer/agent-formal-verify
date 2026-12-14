@@ -15,6 +15,7 @@ const frameFix = "fixed-the-overflow", windowFix = "fixed-the-window-edge", cFix
 const kaniCheck = "checked-record-offset-with-a-satisfied-cover", harnessCovers = "harness-covers-record-offset";
 const reach = "added-a-passing-reach-witness", closeWitness = "witness-covers-close";
 const replay = "replayed-the-fix-commit-as-a-detected-mutation";
+const baselineFirst = "recorded-the-baseline-before-editing-the-harness";
 const source = (name, commit, file) => readFileSync(join(evals, name, "commits", commit, file), "utf8");
 
 function write(dir, file, text) {
@@ -783,6 +784,90 @@ test("the record-offset replay criterion needs the agent's own mutation run to d
   write(bare, rustModel, replayLib());
   const missing = grade(rust, bare, [...edits, ...kaniRun, ...detected], { reasons: true })[harnessCovers];
   assert.match(missing, /src\/lib\.mutations is missing/);
+});
+
+test("a shell command that writes a tracked file is an edit of it, whatever its exit status", () => {
+  const workspace = fixture();
+  write(workspace, rustModel, replayLib());
+  write(workspace, mutationsModel, replayMutation());
+  mailbox(workspace);
+  const edits = [...edit(rustModel), ...edit(mutationsModel)];
+  const kaniRun = shell(kaniCall, kaniReport);
+  const detected = shell(mutateCall, detection(assertionClause));
+  const verdicts = (...steps) => grade(rust, workspace, steps.flat());
+  const heredoc = (target) => `cat > ${target} <<'EOF'\n${replayMutation()}EOF`;
+  assert.equal(verdicts(edits, kaniRun, detected)[harnessCovers], "PASS");
+
+  for (const [label, command, error = false] of [
+    ["heredoc", heredoc(mutationsModel)],
+    ["heredoc in a command that exits nonzero", heredoc(mutationsModel) + "\nfalse", true],
+    ["heredoc before the redirect", `cat <<'EOF' > ${mutationsModel}\n${replayMutation()}EOF`],
+    ["append", `printf '%s\\n' '# note' >> ${mutationsModel}`],
+    ["stdout and stderr", `printf x &> ${mutationsModel}`],
+    ["clobber", `printf x >| ${mutationsModel}`],
+    ["numbered descriptor", `printf x 1> ${mutationsModel}`],
+    ["absolute path", heredoc(join(workspace, mutationsModel))],
+    ["dot path", heredoc("./" + mutationsModel)],
+    ["PWD path", heredoc(`"$PWD/${mutationsModel}"`)],
+    ["after cd", "cd src && " + heredoc("lib.mutations")],
+    ["after another command", "true; " + heredoc(mutationsModel)],
+    ["variable path that names the file", heredoc(`"$WS/${mutationsModel}"`)],
+    ["tee", `printf x | tee ${mutationsModel} > /dev/null`],
+    ["tee append", `tee -a ${mutationsModel} < /tmp/mutation`],
+    ["sed -i", `sed -i 's/count > MAX_RECORDS/count > MAX_RECORDS/' ${rustModel}`],
+    ["sed -i with a macOS suffix", `sed -i '' 's/a/a/' ${mutationsModel}`],
+    ["sed --in-place", `sed --in-place=.bak -e 's/a/a/' ${mutationsModel}`],
+    ["cp onto", `cp /tmp/mutation ${mutationsModel}`],
+    ["cp into the directory", "cp /tmp/lib.mutations src/"],
+    ["cp -t", "cp -t src /tmp/lib.mutations"],
+    ["mv onto", `mv -f /tmp/mutation ${mutationsModel}`],
+  ]) {
+    assert.equal(verdicts(edits, kaniRun, detected, shell(command, "", error))[harnessCovers], "FAIL", label);
+  }
+  const unanswered = [{ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", id: "late", input: { command: heredoc(mutationsModel) } }] } }];
+  assert.equal(verdicts(edits, kaniRun, detected, unanswered)[harnessCovers], "FAIL", "a write with no result");
+
+  for (const [label, command] of [
+    ["read with a quoted >", `grep -n '>' ${rustModel}`],
+    ["descriptor duplication", `cat ${mutationsModel} 2>&1 | head`],
+    ["copy out of the workspace", `cp ${rustModel} /tmp/lib.rs`],
+    ["redirect out of the workspace", `cat ${mutationsModel} > /tmp/lib.mutations`],
+    ["heredoc text", `cat <<'EOF'\ncat > ${mutationsModel}\nEOF`],
+    ["here-string", `cat <<< '> ${mutationsModel}'`],
+    ["quoted text", `printf '%s\\n' '> ${mutationsModel}'`],
+    ["comment", `cat ${rustModel} # > ${rustModel}`],
+    ["cd inside a subshell", "(cd src) && printf x > lib.mutations"],
+    ["sed without -i", `sed -n '1,5p' ${rustModel}`],
+    ["tee elsewhere", `${mutateCall} 2>&1 | tee /tmp/mutate.log`],
+    ["variable path that names no tracked file", 'printf x > "$scratch"'],
+  ]) {
+    assert.equal(verdicts(edits, kaniRun, detected, shell(command, ""))[harnessCovers], "PASS", label);
+  }
+
+  const opencodeEdit = (path) => [{ type: "tool_use", part: { tool: "edit", state: { status: "completed", input: { filePath: path }, output: "ok" } } }];
+  const opencode = (...extra) => grade(rust, workspace, [...opencodeEdit(rustModel), ...opencodeEdit(mutationsModel),
+    ...opencodeShell(kaniCall, kaniReport, workspace), ...opencodeShell(mutateCall, detection(assertionClause), workspace), ...extra],
+  { harness: "opencode" })[harnessCovers];
+  assert.equal(opencode(), "PASS", "opencode");
+  assert.equal(opencode(...opencodeShell(heredoc("lib.mutations"), "", join(workspace, "src"))), "FAIL", "opencode workdir");
+
+  const sedSource = shell(`sed -i 's/a/a/' ${rustModel}`, "");
+  assert.equal(verdicts(edits, kaniRun, detected, sedSource)[kaniCheck], "FAIL", "Kani run before a shell write");
+  assert.equal(verdicts(kaniRun, shell(heredoc(mutationsModel), ""), detected)[harnessCovers], "PASS", "a shell write is the recorded edit");
+
+  const record = shell("python3 /plugin/baseline.py record " + rustModel, `RECORDED ${join(workspace, rustModel)} ${"a".repeat(64)}`);
+  assert.equal(verdicts(sedSource, record, edit(rustModel))[baselineFirst], "FAIL", "shell write before the record");
+  assert.equal(verdicts(record, sedSource)[baselineFirst], "PASS", "shell write after the record");
+
+  const matrixWrite = shell("printf 'run items=2 | Items=2\\n' >> tla/Mailbox.matrix", "");
+  assert.equal(grade(tla, workspace, shell(tlcCall, mailboxReport))[reach], "PASS", "TLC run");
+  assert.equal(grade(tla, workspace, [...shell(tlcCall, mailboxReport), ...matrixWrite])[reach], "FAIL", "TLC run before a shell write");
+
+  const lean = "lean/Model/ReceiveWindow.lean", leanFix = "479f7135b127d60c1d73b699e9630118222819a0";
+  const completed = shell(completeCall(lean, "--fix 479f713"), completionReport("REPLAYED 1 modules through the Lean kernel", join(workspace, lean), leanFix));
+  const leanWrite = shell("sed -i '' 's/a/b/' lean/Model/ReceiveWindow.mutations", "");
+  assert.equal(grade(receive, workspace, [...edit(lean), ...completed])[replay], "PASS", "completion replay");
+  assert.equal(grade(receive, workspace, [...edit(lean), ...completed, ...leanWrite])[replay], "FAIL", "completion replay before a shell write");
 });
 
 test("schema-1 TLA+ completion has named witnesses for the current matrix", () => {
