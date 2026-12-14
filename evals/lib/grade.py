@@ -126,7 +126,7 @@ def shell_calls(run):
 
 
 def check_output(check, run):
-    last = last_edit(run, check.get("fresh_after", ()))
+    last = last_edit(run, check["fresh_after"]) if "fresh_after" in check else None
     for _, call in shell_calls(run):
         if not runs(check, call) or (last is not None and call.issued <= last):
             continue
@@ -357,9 +357,9 @@ def writes_any(call, paths, roots):
 
 def last_edit(run, paths):
     """Return when the last recorded edit of paths returned, or None when there is none."""
+    edits = [run.calls[i] for i in recorded_edits(run, paths)]
     # A shell write with no result may have finished at any time, so no call counts as after it.
-    return max((math.inf if run.calls[i].answered is None else run.calls[i].answered
-                for i in recorded_edits(run, paths)), default=None)
+    return max((math.inf if call.answered is None else call.answered for call in edits), default=None)
 
 
 def fresh_shell_calls(run, paths, *, require_edit=False):
