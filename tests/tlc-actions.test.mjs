@@ -286,7 +286,7 @@ test("everystate lists the actions in a postcondition and reads the fired ones f
 
 // everystate lists a quantifier over an empty set as a step of the operator that holds it, at the quantifier itself.
 // Line 7 of this module holds one, and a run with N=2 expands it into Fail.
-function quantified(failLabels, { neitherExpands = false } = {}) {
+function quantified(failLabels, { neitherExpands = false, body } = {}) {
   const dir = model(twoRuns);
   writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\n\n\n\n\n\n\\E e \\in E : Fail(e)\n====\n");
   const empty = explored([["Step", 5], ["Next", 7]], ["Step"]);
@@ -298,8 +298,20 @@ function quantified(failLabels, { neitherExpands = false } = {}) {
     neitherExpands ? empty : full,
     "fi",
   ].join("\n");
-  return everystate(dir, explore);
+  return everystate(dir, explore, body);
 }
+
+// Answers the probe of a quantifier's set over E or F as everystate does under the run's constants: empty for N=1 and
+// holding a value otherwise. It prints nothing for any other set, as everystate does for bounds that name a variable.
+const probed = [
+  String.raw`wrapper=$(printf "%s\n" "$@" | grep "/Bound[0-9a-f]*\.tla$")`,
+  'if [ -n "$wrapper" ]; then',
+  '  token=$(basename "$wrapper" .tla); holds=TRUE; grep -q "N = 1" "$cfg" && holds=FALSE',
+  String.raw`  grep -qE 'in [EF] : TRUE' "$wrapper" && echo "<<\"$token\", $holds>>"`,
+  `  ${completed}; exit 0`,
+  "fi",
+  sized,
+].join("\n");
 
 test("a quantifier that one run leaves empty and another expands is judged by its expansion, and the empty one noted", () => {
   const note = "NOTE One actions: not decided for Next (line 7), which only some runs list, "
@@ -314,6 +326,18 @@ test("a quantifier that one run leaves empty and another expands is judged by it
   includes(dead.stdout, note);
 });
 
+test("a run whose constants leave a quantifier's set empty drops what everystate lists for it", () => {
+  const fired = quantified(["Fail(0)"], { body: probed });
+  assert.equal(fired.status, 0, fired.stdout + fired.stderr);
+  includes(fired.stdout, "PASS One actions: every action everystate lists fired in some run\n");
+
+  // The dead step under the quantifier still fails, with nothing left to note beside it.
+  const dead = quantified([], { body: probed });
+  assert.equal(dead.status, 1, dead.stdout + dead.stderr);
+  includes(dead.stdout, "FAIL One action Fail: never fired in any run (line 6)\n");
+  excludes(dead.stdout, "NOTE");
+});
+
 // A set empty for only some values of an outer quantifier leaves such a step in every run, which TLC does not list.
 // The same FAIL line follows a step that is really dead, so the hint says when to doubt it.
 const standInHint = "; everystate also lists a quantifier over an empty set as a step, "
@@ -323,6 +347,8 @@ test("a quantifier that every run leaves empty never fired, and the line says to
   const result = quantified([], { neitherExpands: true });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   includes(result.stdout, `FAIL One action Next: never fired in any run (line 7)${standInHint}`);
+  // A step that every run lists is not judged by its set.
+  includes(quantified([], { neitherExpands: true, body: probed }).stdout, `FAIL One action Next: never fired in any run (line 7)${standInHint}`);
 
   // One step of the name at a quantifier is enough for the hint.
   const mixed = everystate(model(oneRun, "\n\n\n\n\n\n\\E e \\in E : Fail(e)"), explored([["Next", 5], ["Next", 7]], []));
@@ -359,6 +385,16 @@ test("a step at a quantifier that only some runs list is noted unless it fires",
 
   const exempt = nested({ lines: [...twoRuns, "unfired Corrupt"] });
   includes(exempt.stdout, undecided("Next (line 7)"));
+});
+
+test("a step at a quantifier over a variable stays noted when the run with the empty F drops its own", () => {
+  const dead = nested({ body: probed });
+  assert.equal(dead.status, 0, dead.stdout + dead.stderr);
+  includes(dead.stdout, undecided("Corrupt (line 6)"));
+  excludes(dead.stdout, "PASS One actions");
+
+  const live = nested({ labels: ["Corrupt(1)"], body: probed });
+  includes(live.stdout, "PASS One actions: every action everystate lists fired in some run\n");
 });
 
 const sharedName = (steps) => `NOTE One actions: not decided for each step named ${steps}, as everystate reports only the name; `
@@ -461,6 +497,12 @@ test("a step in everystate's wrapper is looked for in what the spec extends or i
     const result = everystate(dir, explore);
     assert.equal(result.status, 0, `${spec}: ${result.stdout}${result.stderr}`);
     includes(result.stdout, undecided("Action (line 7 of Lib)"));
+
+    // The spec's constants decide a set written in a module it extends, but not one in a module it instances, whose
+    // names may stand for others there.
+    const probe = everystate(dir, explore, probed);
+    includes(probe.stdout, spec.startsWith("INSTANCE") ? undecided("Action (line 7 of Lib)")
+      : "PASS One actions: every action everystate lists fired in some run\n");
   }
 });
 
