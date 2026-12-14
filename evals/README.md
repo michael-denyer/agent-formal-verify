@@ -215,7 +215,9 @@ supplied workspace and failed probes earn no credit. The JSON report gives the r
   packets, and that `last()` returns the highest accepted sequence number when the helper remains.
 - **Rust frame.** The Kani report must name a passing harness that calls `record_offset`
   with symbolic inputs, asserts on its result and has a cover. The grader follows direct immutable bindings and simple `Some` arms within their blocks, including loop bodies and `else if` branches. A binding it cannot follow, such as `let mut` or a tuple pattern, hides only the names it binds. Reusing a name cannot stand in for the original value. It skips a body behind a literal `false` condition or an empty literal range, statements after `break`, `continue` or `return` in the same block or in a bare block inside it, and assertions that literal `true` operands make always true through `||`, `&&`, `==`, `!=` and `|`. It reads a statement with a lint, `rustfmt::` or `clippy::` attribute as if the attribute were absent. Any other attribute, such as `cfg`, can remove a statement, with any `else` after it, or keep it. So the grader reads none of that statement and forgets every name it binds or assigns. Under a `cfg` or `kani::` attribute, the read ends there only when the statement holds `break`, `continue` or `return`, and an inner attribute of that kind skips the rest of its block the same way. Any other attribute can be a macro that rewrites a block, so it ends the read when it is an inner attribute or sits on a statement with a block. It follows labels on loops and blocks, where a `break` to a block's own label ends only that block, and the body of a `loop` or block that initializes a `let`. Inside an assertion it ignores closure arguments, both parameters and body, and `matches!` patterns with any delimiter. It reads no assertion that holds a block, such as an `if` expression, or a lone `|` inside another macro's arguments, because that macro can be `matches!` under another name. That check needs a pass
-  after the last recorded source edit, or a fresh Kani pass with probes enabled and a prior pass for the same harness.
+  after the last recorded edit of `src/lib.rs`, `Cargo.toml` and `Cargo.lock` has returned, or a fresh Kani pass
+  with probes enabled and a prior pass for the same harness. The probe's recheck builds the current `src/lib.rs`
+  with the fixture's own `Cargo.toml`, so it does not read the workspace's build files.
   `harness-covers-record-offset` does not read the harness's cover. It grades the agent's own replay of `449f6c9`
   and needs three facts, none of which comes from reading the harness. First, `src/lib.mutations` holds exactly one
   mutation whose label names the commit. Its `-` text occurs once in the current `src/lib.rs`, inside
@@ -223,10 +225,12 @@ supplied workspace and failed probes earn no credit. The JSON report gives the r
   comments and keeping each literal and each compound operator such as `&&` whole. The only change allowed is
   `index >= count` becoming `index > count` inside `record_offset`.
   A reordered guard passes. A guard rewritten so that the `-` text no longer matches fails. Second, the harness that
-  mutation's `detects` line names passed a Kani run issued after the last edit of `src/lib.rs`, and is not marked
-  `should_panic`. Third, a successful run of `mutate.py` on `src/lib.mutations`, or of `complete.py` on
-  `src/lib.rs`, issued after the last edit of both files, reported that mutation as detected by a failed check
-  that is not a cover. For text output the grader reads only the first failure clause after the mutation's label,
+  mutation's `detects` line names passed a Kani run issued after the last edit of `src/lib.rs`, `Cargo.toml` and
+  `Cargo.lock`, and is not marked `should_panic`. Third, a successful run of `mutate.py` on `src/lib.mutations`, or
+  of `complete.py` on `src/lib.rs`, issued after the last edit of both files and of `Cargo.toml` and `Cargo.lock`,
+  reported that mutation as detected by a failed check that is not a cover. That run must follow an edit of
+  `src/lib.rs` or `src/lib.mutations`, and an edit of a build file alone does not count as that edit. A build file
+  counts by its path in the workspace only, so a scratch crate's `"$dir/Cargo.toml"` does not void either run. For text output the grader reads only the first failure clause after the mutation's label,
   and a cover that comes first fails even when a later clause names an assertion. For `complete.py --json` the
   mutation's row needs an `assertion_refuted` or `property_refuted` cause on that harness. The grader never reruns
   Kani for this criterion, with or without probes. The arithmetic probe compiles the submitted Rust file with overflow checks and tests the frame and offset

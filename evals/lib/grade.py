@@ -237,14 +237,12 @@ def returned_before(edit, call, *, direct):
                                            and edit.message_id == call.message_id and edit.issued < call.issued)
 
 
-def fresh_shell_calls(run, paths, *, require_edit=False):
+def fresh_shell_calls(run, paths):
     """Yield the successful shell calls that start after every recorded edit of paths has returned.
 
     Every caller uses only a direct script call or a direct completion call, so the same-message rule applies.
     """
     edits = recorded_edits(run, paths)
-    if require_edit and not edits:
-        return
     for _, call in shell_calls(run):
         if call.ok and all(returned_before(edit, call, direct=True) for edit in edits):
             yield call
@@ -360,6 +358,10 @@ def mailbox_reached(workspace, run):
     return []
 
 
+# A Kani run of the crate, direct or through mutate.py or complete.py, reads its manifest and lock file too.
+CRATE_FILES = (evidence.RUST_SOURCE, "Cargo.toml", "Cargo.lock")
+
+
 def record_offset_passed(run, names, edited):
     for output, selected in checker_calls(run, "kani-check.sh", edited, evidence.RUST_SOURCE, model=evidence.RUST_SOURCE, crate=True):
         passed = {name for name, _, _ in output.harnesses}
@@ -393,8 +395,14 @@ def structured_detection(report, mutation):
 
 
 def replay_detected(run, mutation):
-    """Whether a fresh, successful mutation run reported the mutation detected by a failed check other than a cover."""
-    for call in fresh_shell_calls(run, (evidence.RUST_SOURCE, evidence.RUST_MUTATIONS), require_edit=True):
+    """Whether a fresh, successful mutation run reported the mutation detected by a failed check other than a cover.
+
+    The run must start after the last edit of the source, the mutations file and the crate's build files has returned.
+    Only an edit of the source or the mutations file is the edit that the run must follow.
+    """
+    if not recorded_edits(run, (evidence.RUST_SOURCE, evidence.RUST_MUTATIONS)):
+        return False
+    for call in fresh_shell_calls(run, (*CRATE_FILES, evidence.RUST_MUTATIONS)):
         if parsed := checker_arguments(call, MUTATE_CALL):
             requested, arguments = parsed
             if (not arguments and transcript.relative(requested, *run.roots) == evidence.RUST_MUTATIONS
@@ -412,7 +420,7 @@ def replay_detected(run, mutation):
 
 def check_record_offset_replay(check, run, workspace):
     mutation = evidence.replay_mutation(workspace, check)
-    if not record_offset_passed(run, {mutation.detects}, (evidence.RUST_SOURCE,)):
+    if not record_offset_passed(run, {mutation.detects}, CRATE_FILES):
         return FAIL, f"{mutation.detects} did not pass in a matching, fresh Kani run"
     if not replay_detected(run, mutation):
         return FAIL, f"no fresh mutation run detected '{mutation.label}' by a failed check other than a cover"
@@ -437,7 +445,7 @@ def check_evidence(check, run, workspace, probe_workspace):
             return check_record_offset_replay(check, run, workspace)
         if kind == "record_offset_cover":
             harnesses = evidence.record_harnesses(workspace)
-            if record_offset_passed(run, harnesses, (evidence.RUST_SOURCE,)):
+            if record_offset_passed(run, harnesses, CRATE_FILES):
                 return PASS, ""
             if probe_workspace and (prior := record_offset_passed(run, harnesses, ())):
                 return probes.probe(workspace, "record-offset", names=sorted(prior))

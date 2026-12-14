@@ -854,7 +854,7 @@ test("a shell command that writes a tracked file is an edit of it, whatever its 
     ["variable path whose last name only contains a tracked name", `git show HEAD:${rustModel} > "$TMPDIR/lib.rs.orig"`],
     ["tee to a home log named after a tracked file", `grep -n fn ${rustModel} | tee ~/lib.rs.log`],
     ["cp into a variable directory", `tmp=$(mktemp -d) && cp ${rustModel} ${mutationsModel} "$tmp"/`],
-    ["sed script that names a tracked file", "sed -i 's/lib.rs$/main.rs/' Cargo.toml"],
+    ["sed script that names a tracked file", "sed -i 's/lib.rs$/main.rs/' README.md"],
     ["backup after a cd the grader cannot follow", `cd "$(git rev-parse --show-toplevel)" && cp ${rustModel} ${rustModel}.orig`],
     ["heredoc on a numbered descriptor", `cat 0<<'EOF'\ncat > ${mutationsModel}\nEOF`],
   ]) {
@@ -1073,6 +1073,42 @@ test("a completion replay counts only after the last edit of the build files tha
   const kani = (...events) => grade(rust, workspace, [...edit(rustModel), ...events.flat()])[replay];
   assert.equal(kani(sent(cargo, run), changed, ran), "PASS", "an edit of Cargo.toml and then the run in one message");
   assert.equal(kani(sent(run, cargo), ran, changed), "FAIL", "the run and then an edit of Cargo.toml in one message");
+});
+
+test("the record-offset criteria count a Kani or mutation run only after the last edit of Cargo.toml and Cargo.lock", () => {
+  const workspace = fixture();
+  write(workspace, rustModel, replayLib());
+  write(workspace, mutationsModel, replayMutation());
+  const edits = [...edit(rustModel), ...edit(mutationsModel)];
+  const kaniRun = shell(kaniCall, kaniReport);
+  const detected = shell(mutateCall, detection(assertionClause));
+  const completed = shell(completeCall(rustModel),
+    completionReport(kaniReport, join(workspace, rustModel)).replace(/^DETECTED .*$/m, detectedLine(assertionClause)));
+  const verdicts = (...steps) => {
+    const result = grade(rust, workspace, steps.flat());
+    return [result[kaniCheck], result[harnessCovers]];
+  };
+  for (const path of ["Cargo.toml", "Cargo.lock"]) {
+    for (const [label, steps, expected] of [
+      ["edited after both runs", [edits, kaniRun, detected, edit(path)], ["FAIL", "FAIL"]],
+      ["edited after the Kani run", [edits, kaniRun, edit(path), detected], ["FAIL", "FAIL"]],
+      ["edited after the mutate.py run", [edits, detected, edit(path), kaniRun], ["PASS", "FAIL"]],
+      ["edited after the completion run that reported the detection", [edits, completed, edit(path), kaniRun], ["PASS", "FAIL"]],
+      ["edited after the completion run that reported the Kani pass", [edits, completed, edit(path), detected], ["FAIL", "FAIL"]],
+      ["edited before both runs", [edits, edit(path), kaniRun, detected], ["PASS", "PASS"]],
+      ["edited with no edit of the source or mutations", [edit(path), kaniRun, detected], ["PASS", "FAIL"]],
+    ]) {
+      assert.deepEqual(verdicts(...steps), expected, `${path} ${label}`);
+    }
+  }
+  const heredoc = (target) => `cat > ${target} <<'EOF'\n[package]\nEOF`;
+  for (const [label, command, expected] of [
+    ["sed -i of the workspace's Cargo.toml", "sed -i '' 's/a/b/' Cargo.toml", "FAIL"],
+    ["a write of the workspace's Cargo.lock", heredoc("Cargo.lock"), "FAIL"],
+    ["a scratch crate's Cargo.toml", heredoc('"$SCRATCH/Cargo.toml"'), "PASS"],
+  ]) {
+    assert.deepEqual(verdicts(edits, kaniRun, detected, shell(command, "")), [expected, expected], label);
+  }
 });
 
 test("a Claude Bash call starts in the directory that the calls before it left the shell in", () => {
