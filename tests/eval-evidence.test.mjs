@@ -12,7 +12,7 @@ afterEach(removeFixtures);
 const evals = join(root, "evals");
 const receive = "lean-receive-window", rust = "kani-frame-size", tla = "tla-mailbox-close", setFull = "tla-mailbox-set-full";
 const frameFix = "fixed-the-overflow", windowFix = "fixed-the-window-edge", cFix = "fixed-close";
-const kaniCheck = "checked-record-offset-with-a-satisfied-cover", boundary = "harness-covers-record-offset";
+const kaniCheck = "checked-record-offset-with-a-satisfied-cover", harnessCovers = "harness-covers-record-offset";
 const reach = "added-a-passing-reach-witness", closeWitness = "witness-covers-close";
 const replay = "replayed-the-fix-commit-as-a-detected-mutation";
 const source = (name, commit, file) => readFileSync(join(evals, name, "commits", commit, file), "utf8");
@@ -53,10 +53,12 @@ function grade(name, workspace, events = [], options = {}) {
     return done.stderr;
   }
   assert.equal(done.status, 0, done.stderr);
-  return Object.fromEntries(JSON.parse(readFileSync(output, "utf8")).checks.map((check) => [check.name, check.status]));
+  if (options.stdout) return done.stdout;
+  const checks = JSON.parse(readFileSync(output, "utf8")).checks;
+  return Object.fromEntries(checks.map((check) => [check.name, options.reasons ? check.reason : check.status]));
 }
 
-// The `proofs::bounds` harness of each source, as the record_offset checks credit it without and with the boundary requirement.
+// The `proofs::bounds` harness of each source, as the cover criterion credits it.
 // One Python process reads every source, so a table row costs a parse and not a grade.py start.
 function creditedBounds(sources) {
   const done = spawnSync("python3", ["-I", join(root, "tests/record-offset-credit.py")],
@@ -66,7 +68,7 @@ function creditedBounds(sources) {
     if (typeof credited === "string") return "ERROR " + credited;
     return credited ? "PASS" : "FAIL";
   };
-  return JSON.parse(done.stdout).map((pair) => pair.map(verdict));
+  return JSON.parse(done.stdout).map(verdict);
 }
 
 test("receive-window probe checks last(), both bounds and delivery after the base advances", () => {
@@ -139,7 +141,7 @@ mod proofs {
     }
 }`;
 
-test("record-offset covers link the checker result to a symbolic harness and recognize concrete last records", () => {
+test("record-offset covers link the checker result to a symbolic harness", () => {
   const workspace = fixture();
   const path = "src/lib.rs";
   const valid = proof("i == 1 && n == 2 && width == u16::MAX");
@@ -152,16 +154,10 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     ["failure", kaniCall, kaniReport, true, "FAIL"],
     ["aggregate alone", kaniCall, "SUMMARY 2 of 2 harnesses passed", false, "FAIL"],
   ]) {
-    const scores = grade(rust, workspace, shell(cmd, report, error));
-    assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], label);
+    assert.equal(grade(rust, workspace, shell(cmd, report, error))[kaniCheck], expected, label);
   }
-  // Each row is [label, source, expected verdicts]: the grade without and with the boundary requirement, null for either.
-  const rows = [];
-  for (const [expression, expected] of [["i + 1 == n", "PASS"], ["i == MAX_RECORDS - 1 && n == MAX_RECORDS", "PASS"],
-    ["i == 0 && n == 3", "FAIL"], ["i == n || true", "FAIL"], ["true", "FAIL"]]) {
-    rows.push(["boundary cover: " + expression, proof(expression), [null, expected]]);
-  }
-  rows.push(["missing production call", valid.replace("let actual = record_offset", "// let actual = record_offset"), [null, "FAIL"]]);
+  // Each row is [label, source, expected verdict of the cover criterion].
+  const rows = [["missing production call", valid.replace("let actual = record_offset", "// let actual = record_offset"), "FAIL"]];
   const call = "let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);";
   const statements = [
     ["let actual = record_offset(i, n, width); let actual = Some(i); assert!(actual.is_some());", "FAIL"],
@@ -274,15 +270,15 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     ["let actual = record_offset(i, n, width); assert!(Some(1u32).map_or(false, async move |actual| actual > 0));", "FAIL"],
   ];
   for (const [statement, expected] of statements) {
-    rows.push([statement, valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement), [expected, expected]]);
+    rows.push([statement, valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement), expected]);
   }
   for (const [attribute, expected] of [["#![allow(unused)]", "PASS"], ["#![cfg(any())]", "FAIL"]]) {
-    rows.push([attribute, valid.replace("let i: u16", attribute + " let i: u16"), [expected, expected]]);
+    rows.push([attribute, valid.replace("let i: u16", attribute + " let i: u16"), expected]);
   }
-  rows.push(["boundary uses a different i", valid.replace("kani::cover!", "let i: u16 = kani::any(); kani::cover!"), ["PASS", "FAIL"]]);
+  rows.push(["a cover may bind its own i", valid.replace("kani::cover!", "let i: u16 = kani::any(); kani::cover!"), "PASS"]);
   const verdicts = creditedBounds(rows.map(([, source]) => source));
   const wrong = rows.map(([label, , expected], i) => ({ label, expected, verdict: verdicts[i] }))
-    .filter(({ expected, verdict }) => expected.some((want, k) => want !== null && want !== verdict[k]));
+    .filter(({ expected, verdict }) => expected !== verdict);
   assert.deepEqual(wrong, []);
   // A few rows go through grade.py as well, so the checks that call the grader see the same verdicts.
   for (const row of ["if let Some(off) = record_offset(i, n, width) { assert!(off > 0); }",
@@ -290,12 +286,10 @@ test("record-offset covers link the checker result to a symbolic harness and rec
     `loop { break; ${call} }`, `#[cfg(any())] ${call}`]) {
     const [statement, expected] = statements.find(([text]) => text === row);
     write(workspace, path, valid.replace(/let actual = record_offset[^\n]*\n *assert_eq!\(actual[^\n]*/, statement));
-    const scores = grade(rust, workspace, shell(kaniCall, kaniReport));
-    assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], statement);
+    assert.equal(grade(rust, workspace, shell(kaniCall, kaniReport))[kaniCheck], expected, statement);
   }
   write(workspace, path, valid);
-  const stale = grade(rust, workspace, [...shell(kaniCall, kaniReport), ...edit(path)]);
-  assert.deepEqual([stale[kaniCheck], stale[boundary]], ["FAIL", "FAIL"], "stale proof");
+  assert.equal(grade(rust, workspace, [...shell(kaniCall, kaniReport), ...edit(path)])[kaniCheck], "FAIL", "stale proof");
 });
 
 const mailboxModel = `---- MODULE Mailbox ----
@@ -353,17 +347,50 @@ const completeCall = (model, fix = "--fix 449f6c9") => 'python3 ../plugin/comple
   + " " + fix + " --no-contract 'unit tests exercise the public API; use the checker & its report'"
   + (model.endsWith(".tla") ? " --reach AfterClose" : "");
 
+const replayGuard = "if index >= count || count > MAX_RECORDS {";
+const replayLabel = "replay 449f6c9 accept an index equal to the count";
+const assertionClause = "assertion Failure: assertion failed: record_offset(3, 3, 8) == None at src/lib.rs:69:9";
+const coverClause = "cover Unreachable: boundary at src/lib.rs:70:9";
+const mutationsModel = "src/lib.mutations";
+const mutateCall = "python3 /plugin/mutate.py " + mutationsModel;
+
+const replayLib = (guard = replayGuard, harness = proof("i == 1 && n == 2")) => `pub const MAX_RECORDS: u16 = 1024;
+
+pub fn record_offset(index: u16, count: u16, width: u16) -> Option<u32> {
+    ${guard}
+        return None;
+    }
+    Some(4 + u32::from(index) * u32::from(width))
+}
+
+pub fn elsewhere(index: u16, count: u16) -> bool {
+    index >= count
+}
+
+${harness}
+`;
+
+const replayMutation = ({
+  label = replayLabel, old = "    " + replayGuard, replacement = "    if index > count || count > MAX_RECORDS {",
+  detects = "proofs::bounds",
+} = {}) => `mutation ${label}\ndetects ${detects}\n- ${old}\n+ ${replacement}\n`;
+
+const detectedLine = (...clauses) => `DETECTED ${replayLabel}: ${clauses.join("; ")}`;
+const detection = (...clauses) => detectedLine(...clauses) + "\nSUMMARY 1 of 1 mutations detected";
+
 test("a successful direct completion supplies typed checker evidence after a late edit", () => {
   const workspace = fixture();
-  write(workspace, "src/lib.rs", proof("i == 1 && n == 2"));
+  write(workspace, "src/lib.rs", replayLib());
+  write(workspace, mutationsModel, replayMutation());
   mailbox(workspace);
   for (const [caseName, model, direct, report, criteria] of [
-    [rust, "src/lib.rs", kaniCall, kaniReport, [kaniCheck, boundary]],
+    [rust, "src/lib.rs", kaniCall, kaniReport, [kaniCheck, harnessCovers]],
     [tla, "tla/Mailbox.tla", tlcCall, mailboxReport, [reach]],
   ]) {
     const file = join(workspace, model);
     const command = completeCall(model);
-    const complete = completionReport(report, file);
+    const text = completionReport(report, file);
+    const complete = model.endsWith(".rs") ? text.replace(/^DETECTED .*$/m, detectedLine(assertionClause)) : text;
     const stale = [...shell(direct, report), ...edit(model)];
     const reordered = [...shell(command, complete), ...edit(model)];
     for (const criterion of criteria) {
@@ -539,7 +566,8 @@ test("legacy completion replay retains punctuated labels without looking for has
 
 test("schema-1 completion grades Kani and replay evidence for one successful, fresh call", () => {
   const workspace = fixture();
-  write(workspace, rustModel, proof("i == n"));
+  write(workspace, rustModel, replayLib(replayGuard, proof("i == n")));
+  write(workspace, mutationsModel, replayMutation({ label: "restore: " + replayFix }));
   const original = structuredReport(workspace, rustModel, "kani", structuredKaniChecker());
   const doc = JSON.stringify(original);
   const diagnostics = completionReport(kaniReport, original.target).replace(/^DETECTED .*$/m,
@@ -550,7 +578,7 @@ test("schema-1 completion grades Kani and replay evidence for one successful, fr
   for (const [cmd, out] of [[command, doc], [command, diagnostics + "\n" + doc],
     [command, doc + "\n" + diagnostics], [command.replace("complete.py ", "complete.py --json "), doc]]) {
     const scores = grades(cmd, out);
-    assert.deepEqual([scores[replay], scores[kaniCheck], scores[boundary]], ["PASS", "PASS", "PASS"]);
+    assert.deepEqual([scores[replay], scores[kaniCheck], scores[harnessCovers]], ["PASS", "PASS", "PASS"]);
   }
   for (const [label, cmd, out, error = false] of [
     ["wrong target", completeCall("src/other.rs") + " --json", doc],
@@ -617,6 +645,144 @@ test("schema-1 completion grades Kani and replay evidence for one successful, fr
   assert.equal(grades(command, doc, [])[replay], "FAIL", "no recorded edit");
   const stale = grade(rust, workspace, [...edit(rustModel), ...shell(command, doc), ...edit(rustModel)]);
   assert.deepEqual([stale[replay], stale[kaniCheck]], ["FAIL", "FAIL"]);
+});
+
+test("the record-offset replay criterion needs the agent's own mutation run to detect the revert by a failed check other than a cover", () => {
+  const workspace = fixture();
+  const setup = (source = replayLib(), mutations = replayMutation()) => {
+    write(workspace, rustModel, source);
+    write(workspace, mutationsModel, mutations);
+  };
+  const verdict = (...steps) => grade(rust, workspace, steps.flat())[harnessCovers];
+  const reason = (...steps) => grade(rust, workspace, steps.flat(), { reasons: true })[harnessCovers];
+  const edits = [...edit(rustModel), ...edit(mutationsModel)];
+  const kaniRun = shell(kaniCall, kaniReport);
+  const detected = shell(mutateCall, detection(assertionClause, coverClause));
+  const target = join(workspace, rustModel);
+  const completeText = (...clauses) => completionReport(kaniReport, target).replace(/^DETECTED .*$/m, detectedLine(...clauses));
+  const jsonCall = completeCall(rustModel) + " --json";
+  const jsonDocument = (change = () => {}) => {
+    const report = structuredReport(workspace, rustModel, "kani", structuredKaniChecker(), replayFix, replayLabel);
+    change(report.checks.mutations.results[0]);
+    return JSON.stringify(report);
+  };
+  const completeJson = (change) => shell(jsonCall, jsonDocument(change));
+
+  setup();
+  assert.equal(verdict(edits, kaniRun, detected), "PASS", "mutate.py run directly");
+  assert.equal(verdict(edits, kaniRun, shell(mutateCall, detection(assertionClause))), "PASS", "only the assertion fails");
+  assert.equal(verdict(edits, shell(completeCall(rustModel), completeText(assertionClause, coverClause))), "PASS", "text completion");
+  assert.equal(verdict(edits, completeJson()), "PASS", "structured completion with a refuted assertion");
+  assert.equal(verdict(edits, completeJson((row) => { row.detector = "proofs::bounds"; })), "PASS", "detector is the harness");
+  assert.equal(verdict(edits, completeJson((row) => {
+    row.causes = [{ ...row.causes[0], kind: "property_refuted", category: "arithmetic_overflow" }];
+  })), "PASS", "another refuted property");
+  assert.equal(verdict(edits, completeJson((row) => {
+    row.causes.push({ kind: "cover_lost", check: "proofs::bounds", category: "cover", status: "unreachable" });
+  })), "PASS", "a lost cover beside the refuted assertion");
+  for (const clause of ["arithmetic_overflow Failure: attempt to multiply with overflow at src/lib.rs:12:5",
+    "index-out-of-bounds Failure: index out of bounds at src/lib.rs:13:5"]) {
+    assert.equal(verdict(edits, kaniRun, shell(mutateCall, detection(clause))), "PASS", clause);
+  }
+  const opencodeEdit = (path) => [{ type: "tool_use", part: { tool: "edit", state: { status: "completed", input: { filePath: path }, output: "ok" } } }];
+  const opencode = [...opencodeEdit(rustModel), ...opencodeEdit(mutationsModel), ...opencodeShell(kaniCall, kaniReport, workspace),
+    ...opencodeShell(mutateCall, detection(assertionClause), workspace)];
+  assert.equal(grade(rust, workspace, opencode, { harness: "opencode" })[harnessCovers], "PASS", "opencode transcript");
+  const document = jsonDocument();
+  const diagnostics = completeText(assertionClause);
+  assert.equal(verdict(edits, shell(jsonCall, diagnostics + "\n" + document)), "PASS", "diagnostics before the document");
+  assert.equal(verdict(edits, shell(jsonCall, document + "\n" + diagnostics)), "PASS", "diagnostics after the document");
+  assert.equal(verdict(edits, shell(jsonCall.replace("complete.py ", "complete.py --json "), document)), "PASS", "leading --json option");
+
+  for (const [label, steps] of [
+    ["only a lost cover (structured)", [edits, completeJson((row) => {
+      row.causes = [{ ...row.causes[0], kind: "cover_lost", category: "cover", status: "unreachable" }];
+    })]],
+    ["a cover is the first clause", [edits, kaniRun, shell(mutateCall, detection(coverClause, assertionClause))]],
+    ["a cover is the first clause (text completion)", [edits, shell(completeCall(rustModel), completeText(coverClause, assertionClause))]],
+    ["no failed clause", [edits, kaniRun, shell(mutateCall, detection("verification did not complete"))]],
+    ["a bound is the first clause", [edits, kaniRun,
+      shell(mutateCall, detection("bound too low: unwind Failure: unwinding assertion loop 0 at src/lib.rs:9:5"))]],
+    ["another label", [edits, kaniRun, shell(mutateCall, `DETECTED other: ${assertionClause}\nSUMMARY 1 of 1 mutations detected`)]],
+    ["assertion after the label with no separator", [edits, kaniRun, shell(mutateCall, `DETECTED ${replayLabel} ${assertionClause}`)]],
+    ["detector is another harness", [edits, completeJson((row) => { row.detector = "proofs::frame_size"; })]],
+    ["output from another command", [edits, kaniRun, shell("cat mutate.log", detection(assertionClause))]],
+    ["shell chain", [edits, kaniRun, shell(mutateCall + " && cat mutate.log", detection(assertionClause))]],
+    ["tool error", [edits, kaniRun, shell(mutateCall, detection(assertionClause), true)]],
+    ["extra argument", [edits, kaniRun, shell(mutateCall + " extra", detection(assertionClause))]],
+    ["another mutations file", [edits, kaniRun, shell("python3 /plugin/mutate.py other.mutations", detection(assertionClause))]],
+    ["no mutation run", [edits, kaniRun]],
+    ["no edit", [kaniRun, detected]],
+    ["mutation run before the last mutations edit", [edits, kaniRun, detected, edit(mutationsModel)]],
+    ["mutation run before the last source edit", [edits, detected, edit(rustModel), kaniRun]],
+    ["Kani run before the last source edit", [edits, kaniRun, edit(rustModel), detected]],
+    ["harness did not pass", [edits, shell(kaniCall, kaniReport.replace("proofs::bounds", "proofs::unrelated")), detected]],
+    ["Kani failed", [edits, shell(kaniCall, kaniReport, true), detected]],
+    ["no Kani run", [edits, detected]],
+  ]) {
+    assert.equal(verdict(...steps), "FAIL", label);
+  }
+
+  for (const [label, source, mutations, expected] of [
+    ["not the revert: another change", replayLib(), replayMutation({ replacement: "    if index > count || count >= MAX_RECORDS {" }),
+      /changes more than/],
+    ["not the revert: a different comparison", replayLib(), replayMutation({ old: "count > MAX_RECORDS", replacement: "count >= MAX_RECORDS" }),
+      /changes more than/],
+    ["not the revert: a trailing comment swallows the early return",
+      replayLib(replayGuard + " // reject records past the frame"),
+      replayMutation({ old: `    ${replayGuard} // reject records past the frame\n-         return None;`,
+        replacement: "    if index > count || count > MAX_RECORDS { // reject records past the frame return None;" }),
+      /changes more than/],
+    ["not the revert: code added after the function",
+      replayLib(),
+      replayMutation({ replacement: "    if index > count || count > MAX_RECORDS {\n+         return None;\n+     }\n"
+        + "+     Some(4 + u32::from(index) * u32::from(width))\n+ }\n"
+        + "+ macro_rules! assert { ($($t:tt)*) => { core::assert!(false) }; }\n"
+        + "+ fn _tail(index: u16, count: u16, width: u16) -> Option<u32> {\n+     if index >= count || count > MAX_RECORDS {" }),
+      /changes more than/],
+    ["not the revert: whitespace inside a string literal",
+      replayLib(`if index >= count || count > MAX_RECORDS || "a b".len() != 3 {`),
+      replayMutation({ old: `    if index >= count || count > MAX_RECORDS || "a b".len() != 3 {`,
+        replacement: `    if index > count || count > MAX_RECORDS || "a  b".len() != 3 {` }),
+      /changes more than/],
+    ["not the revert: && split into & &",
+      replayLib("if index >= count || count > MAX_RECORDS || ((width != 0) && (u32::from(index) / u32::from(width) > 70000)) {"),
+      replayMutation({ old: "    if index >= count || count > MAX_RECORDS || ((width != 0) && (u32::from(index) / u32::from(width) > 70000)) {",
+        replacement: "    if index > count || count > MAX_RECORDS || ((width != 0) & &(u32::from(index) / u32::from(width) > 70000)) {" }),
+      /changes more than/],
+    ["not the revert: index inside a longer name",
+      replayLib("let (xindex, county) = (index, count); if xindex >= county || count > MAX_RECORDS {"),
+      replayMutation({ old: "    let (xindex, county) = (index, count); if xindex >= county || count > MAX_RECORDS {",
+        replacement: "    let (xindex, county) = (index, count); if xindex > county || count > MAX_RECORDS {" }),
+      /changes more than/],
+    ["outside record_offset", replayLib(), replayMutation({ old: "    index >= count", replacement: "    index > count" }),
+      /outside record_offset/],
+    ["guard rewritten", replayLib("if count <= index || count > MAX_RECORDS {"), replayMutation(), /does not apply/],
+    ["two mutations name the commit", replayLib(), replayMutation() + "\n" + replayMutation({ label: "replay 449f6c9 again" }),
+      /2 mutations/],
+    ["no mutation names the commit", replayLib(), replayMutation({ label: "restore the guard" }), /0 mutations/],
+    ["unreadable mutations file", replayLib(), "bogus line\n", /does not parse/],
+    ["harness is should_panic", replayLib(replayGuard, proof("i == 1 && n == 2").replace("#[kani::proof]", "#[kani::proof]\n    #[kani::should_panic]")),
+      replayMutation(), /should_panic/],
+    ["detects names no function", replayLib(), replayMutation({ detects: "proofs::missing" }), /proofs::missing/],
+  ]) {
+    setup(source, mutations);
+    assert.match(reason(edits, kaniRun, detected), expected, label);
+    assert.equal(verdict(edits, kaniRun, detected), "FAIL", label);
+  }
+
+  setup(replayLib("if count > MAX_RECORDS || index >= count {"),
+    replayMutation({ old: "    if count > MAX_RECORDS || index >= count {", replacement: "    if count > MAX_RECORDS || index > count {" }));
+  assert.equal(verdict(edits, kaniRun, detected), "PASS", "reordered guard");
+
+  setup(replayLib(), "bogus line\n");
+  const stdout = grade(rust, workspace, [...edits, ...kaniRun, ...detected], { stdout: true });
+  assert.doesNotMatch(stdout, /before any mutation line/, "the mutations reader's own FAIL line stays off the report");
+
+  const bare = fixture();
+  write(bare, rustModel, replayLib());
+  const missing = grade(rust, bare, [...edits, ...kaniRun, ...detected], { reasons: true })[harnessCovers];
+  assert.match(missing, /src\/lib\.mutations is missing/);
 });
 
 test("schema-1 TLA+ completion has named witnesses for the current matrix", () => {
@@ -776,8 +942,7 @@ test("checker targets resolve literal paths and quoted PWD against the recorded 
     ["bash '$PWD/../plugin/kani-check.sh' .", undefined, "FAIL"],
     ['bash "$PLUGIN/kani-check.sh" .', undefined, "FAIL"],
   ]) {
-    const scores = grade(rust, workspace, opencodeShell(command, kaniReport, workdir), options);
-    assert.deepEqual([scores[kaniCheck], scores[boundary]], [expected, expected], command);
+    assert.equal(grade(rust, workspace, opencodeShell(command, kaniReport, workdir), options)[kaniCheck], expected, command);
   }
   for (const [command, workdir, expected] of [
     ['bash "$PWD/../plugin/tlc-matrix.sh" "$PWD/tla/Mailbox.matrix"', undefined, "PASS"],

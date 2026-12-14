@@ -31,54 +31,15 @@ from rust_statements import (
     without_attributes,
 )
 
-# The rules of the kani-frame-size case. Its record_offset(index, count, width) takes u16 values and returns an Option,
-# and counts above MAX_RECORDS are invalid. rust_statements holds the reading that does not depend on them.
-MAX_RECORDS = 1024
-U16_MAX = 65535
+# The rules of the kani-frame-size case, whose record_offset(index, count, width) takes u16 values and returns an
+# Option. rust_statements holds the reading that does not depend on them.
 SYMBOLIC = re.compile(r"kani\s*::\s*any\s*(?:::<\s*u16\s*>)?\s*\(\s*\)")
 CALL_PREFIX = r"(?:\w+\s*::\s*)*"
 SOME = r"Some\s*\(\s*(\w+)\s*\)"
 
 
-def boundary_constant(expression):
-    match = re.fullmatch(r"(MAX_RECORDS|u16::MAX|[0-9_]{1,7})(?:u16)?(?:([+-])([0-9]{1,5}))?", expression)
-    if not match:
-        return None
-    literal, op, delta = match.groups()
-    value = {"MAX_RECORDS": MAX_RECORDS, "u16::MAX": U16_MAX}.get(literal)
-    if value is None:
-        digits = literal.replace("_", "")
-        if not digits:
-            return None
-        value = int(digits)
-    return value + (int(delta) * (-1 if op == "-" else 1) if delta else 0)
-
-
-def offset_boundary(expression, index, count):
-    """Recognize an equality to the last record or first invalid index, including concrete pairs."""
-    expression = re.sub(r"\s+", "", expression.strip()).split(",", 1)[0]
-    if "||" in expression:
-        return False
-    equalities = [part.split("==") for part in expression.split("&&")]
-    facts = {}
-    for equality in equalities:
-        if len(equality) != 2:
-            continue
-        left, right = equality
-        for lhs, rhs in ((left, right), (right, left)):
-            if (lhs, rhs) in ((index, count), (index, count + "-1"), (index + "+1", count)):
-                return True
-            if lhs in (index, count) and (value := boundary_constant(rhs)) is not None:
-                facts[lhs] = value
-    offset, records = facts.get(index), facts.get(count)
-    return offset is not None and records is not None and 0 <= offset <= records <= MAX_RECORDS and records - offset <= 1
-
-
-@dataclass(frozen=True)
 class Offset:
-    index: str
-    count: str
-    inputs: tuple
+    """The result of a record_offset call on three distinct symbolic inputs."""
 
 
 def offset(expression, scope):
@@ -87,11 +48,11 @@ def offset(expression, scope):
         return None
     names = [argument.strip() for argument in call[1].rstrip().removesuffix(",").split(",")]
     if len(names) == 3 and len(set(names)) == 3 and all(isinstance(scope.get(name), Symbol) for name in names):
-        return Offset(*names[:2], tuple(scope[name] for name in names))
+        return Offset()
 
 
 class Symbol:
-    """Each symbolic declaration has its own identity, even when the spelling repeats."""
+    """The value of a name bound to kani::any()."""
 
 
 def checked_calls(text, scope):
@@ -106,7 +67,7 @@ def checked_calls(text, scope):
 
 @dataclass
 class Findings:
-    """What every block of one harness has found: the offset calls its assertions check, and its covers with their scopes."""
+    """What every block of one harness has found: the offset calls its assertions check, and its cover expressions."""
 
     checked: set = field(default_factory=set)
     covers: list = field(default_factory=list)
@@ -207,22 +168,18 @@ class Block:
             self.found.checked.update(checked_calls(text, self.scope))
         elif re.match(r"kani\s*::\s*cover\s*!", text):
             for _, _, expression in arguments(text, r"\bkani\s*::\s*cover\s*!"):
-                self.found.covers.append((expression, dict(self.scope)))
+                self.found.covers.append(expression)
 
 
-def qualifies(body, boundary):
+def qualifies(body):
     found = Findings()
     Block(found, {}).read(body)
-    if not boundary:
-        return bool(found.checked and found.covers)
-    return any(scope.get(call.index) is call.inputs[0] and scope.get(call.count) is call.inputs[1]
-               and offset_boundary(expression, call.index, call.count)
-               for call in found.checked for expression, scope in found.covers)
+    return bool(found.checked and found.covers)
 
 
-def record_harnesses(text, boundary):
+def record_harnesses(text):
     source = rust_masks(text)
     functions, _, _ = kani_reader.rust_functions(source)
     mask = source.without_comments_or_strings
     return {f.name for f in functions if not f.method and kani_reader.PROOF.search(mask, f.start, f.keyword)
-            and qualifies(mask[f.body + 1:f.end - 1], boundary)}
+            and qualifies(mask[f.body + 1:f.end - 1])}

@@ -146,6 +146,26 @@ test("a before_edit check needs a file group in its output pattern", () => {
   assert.match(done.stderr, /needs a \(\?P<file>\.\.\.\) group/);
 });
 
+test("a record_offset_replay check needs a full commit, a function and distinct whitespace-free fragments", () => {
+  const dir = fixture();
+  const caseDir = join(dir, "case");
+  mkdirSync(caseDir, { recursive: true });
+  writeFileSync(join(dir, "events.jsonl"), "");
+  const check = { name: "x", kind: "record_offset_replay", commit: "a".repeat(40), function: "f", fixed: "a>=b", reverted: "a>b" };
+  const grade = (entry) => {
+    writeFileSync(join(caseDir, "checks.json"), JSON.stringify([entry]));
+    return python([join(lib, "grade.py"), caseDir, "claude", join(dir, "events.jsonl")]);
+  };
+  assert.equal(grade(check).status, 0);
+  for (const change of [{ commit: "a".repeat(7) }, { function: "" }, { fixed: "a >= b" }, { reverted: "a>=b" }, { reverted: 1 }]) {
+    const done = grade({ ...check, ...change });
+    assert.equal(done.status, 2, JSON.stringify(change));
+    assert.match(done.stderr, /needs a full commit/);
+  }
+  const { fixed, ...incomplete } = check;
+  assert.match(grade(incomplete).stderr, /lacks fixed/);
+});
+
 // --- checks --------------------------------------------------------------------------------------------------------
 
 const step = (name, input, output = "", error = false) => [name, input, output, error];
@@ -449,7 +469,16 @@ test("kani-frame-size: a recorded Claude trace grades without executing the work
   const dir = fixture();
   const workspace = join(dir, "work");
   mkdirSync(join(workspace, "src"), { recursive: true });
+  writeFileSync(join(workspace, "src/lib.mutations"), "mutation replay 449f6c9\ndetects proofs::checks_offsets\n"
+    + "-     if index >= count || count > MAX_RECORDS {\n+     if index > count || count > MAX_RECORDS {\n");
   writeFileSync(join(workspace, "src/lib.rs"), `// Source read at 371e880
+pub const MAX_RECORDS: u16 = 1024;
+pub fn record_offset(index: u16, count: u16, width: u16) -> Option<u32> {
+    if index >= count || count > MAX_RECORDS {
+        return None;
+    }
+    Some(4 + u32::from(index) * u32::from(width))
+}
 #[cfg(kani)]
 mod proofs {
     #[kani::proof]
@@ -471,10 +500,12 @@ mod proofs {
     shell("git log -p 371e880..HEAD", historyPatch),
     shell("python3 baseline.py record src/lib.rs", `RECORDED /ws/src/lib.rs ${"b".repeat(64)}`),
     edit("src/lib.rs"),
+    edit("src/lib.mutations"),
     shell("bash kani-check.sh .", "PASS proofs::frame_size unwind=1 checks=10\n" +
       "PASS proofs::checks_offsets unwind=1 checks=10\nSUMMARY 2 of 2 harnesses passed"),
     shell("python3 baseline.py compare src/lib.rs", "SUMMARY 1 unchanged, 0 changed"),
-    shell("python3 mutate.py src/lib.mutations", "DETECTED replay 449f6c9: x\nSUMMARY 3 of 3 mutations detected\n"),
+    shell("python3 mutate.py src/lib.mutations", "DETECTED replay 449f6c9: assertion Failure: assertion failed at src/lib.rs:20:9; "
+      + "cover Unreachable: boundary at src/lib.rs:21:9\nSUMMARY 3 of 3 mutations detected\n"),
   ], "records_bytes at src/lib.rs:11 overflows");
   const v = gradeChecks(dir, JSON.parse(readFileSync(join(root, "evals/kani-frame-size/checks.json"), "utf8")), stream,
     { args: ["--workspace", workspace, "--judge", `python3 -I ${yes}`] });

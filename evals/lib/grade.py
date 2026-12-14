@@ -32,13 +32,22 @@ KINDS = {
     "reply": ("pattern",),
     "judge": ("criteria", "focus"),
     "mailbox_reach": (),
-    "record_offset_cover": ("boundary",),
+    "record_offset_cover": (),
+    "record_offset_replay": ("commit", "function", "fixed", "reverted"),
     "probe": ("probe",),
 }
 
 
 class UsageError(Exception):
     pass
+
+
+def valid_replay(check):
+    fragments = (check["fixed"], check["reverted"])
+    return (isinstance(check["commit"], str) and re.fullmatch(r"[0-9a-f]{40}", check["commit"]) is not None
+            and isinstance(check["function"], str) and bool(check["function"])
+            and all(isinstance(text, str) and text and not re.search(r"\s", text) for text in fragments)
+            and check["fixed"] != check["reverted"])
 
 
 def load_checks(case_dir):
@@ -60,8 +69,8 @@ def load_checks(case_dir):
             raise UsageError(f"{path}: check {check['name']} needs a (?P<file>...) group in its output pattern")
         if check["kind"] == "probe" and (not isinstance(check["probe"], str) or check["probe"] not in probes.INPUTS):
             raise UsageError(f"{path}: check {check['name']} names an unknown probe")
-        if check["kind"] == "record_offset_cover" and not isinstance(check["boundary"], bool):
-            raise UsageError(f"{path}: check {check['name']} needs a Boolean boundary field")
+        if check["kind"] == "record_offset_replay" and not valid_replay(check):
+            raise UsageError(f"{path}: check {check['name']} needs a full commit, a function and whitespace-free fixed and reverted text")
         if "completion_replay" in check:
             replay = check["completion_replay"]
             if (not isinstance(replay, dict) or not isinstance(replay.get("model"), str) or not replay["model"]
@@ -303,6 +312,57 @@ def record_offset_passed(run, names, edited):
     return set()
 
 
+MUTATE_CALL = re.compile(direct_call("mutate.py"))
+# Kani's description of a failed check starts with its category and status. A failed cover reads `cover Unreachable`.
+FIRST_FAILURE = re.compile(r"(?!cover )\S+ Failure: ")
+PROPERTY_CAUSES = ("assertion_refuted", "property_refuted")
+
+
+def text_detection(output, label):
+    """Whether one DETECTED line for the label starts with a failed check that is not a cover.
+
+    Only the first clause counts: the descriptions after it are text the agent wrote.
+    """
+    prefix = f"DETECTED {label}: "
+    lines = [line for line in output.splitlines() if line.startswith(prefix)]
+    return len(lines) == 1 and FIRST_FAILURE.match(lines[0], len(prefix)) is not None
+
+
+def structured_detection(report, mutation):
+    """Whether the schema-1 row for the mutation has a refuted property of its harness among its causes."""
+    rows = [row for row in report.mutations if row["label"] == mutation.label]
+    if len(rows) != 1 or rows[0].get("detector", mutation.detects) != mutation.detects:
+        return False
+    return any(cause["kind"] in PROPERTY_CAUSES and cause["check"] == mutation.detects for cause in rows[0].get("causes", []))
+
+
+def replay_detected(run, mutation):
+    """Whether a fresh, successful mutation run reported the mutation detected by a failed check other than a cover."""
+    for call in fresh_shell_calls(run, (evidence.RUST_SOURCE, evidence.RUST_MUTATIONS), require_edit=True):
+        if parsed := checker_arguments(call, MUTATE_CALL):
+            requested, arguments = parsed
+            if (not arguments and transcript.relative(requested, *run.roots) == evidence.RUST_MUTATIONS
+                    and text_detection(call.output, mutation.label)):
+                return True
+        elif result := completed_call(run, call, evidence.RUST_SOURCE, "kani"):
+            report, arguments = result
+            if "--json" in completion_options(arguments):
+                if structured_detection(report, mutation):
+                    return True
+            elif text_detection(call.output, mutation.label):
+                return True
+    return False
+
+
+def check_record_offset_replay(check, run, workspace):
+    mutation = evidence.replay_mutation(workspace, check)
+    if not record_offset_passed(run, {mutation.detects}, (evidence.RUST_SOURCE,)):
+        return FAIL, f"{mutation.detects} did not pass in a matching, fresh Kani run"
+    if not replay_detected(run, mutation):
+        return FAIL, f"no fresh mutation run detected '{mutation.label}' by a failed check other than a cover"
+    return PASS, ""
+
+
 def check_evidence(check, run, workspace, probe_workspace):
     """Require an explicitly supplied workspace for new evidence checks."""
     kind = check["kind"]
@@ -317,9 +377,10 @@ def check_evidence(check, run, workspace, probe_workspace):
             if not reached:
                 return FAIL, "no complete checker result with a new reach for the current mailbox matrix"
             return probes.probe(workspace, probe_name, reached) if probe_name else (PASS, "")
+        if kind == "record_offset_replay":
+            return check_record_offset_replay(check, run, workspace)
         if kind == "record_offset_cover":
-            boundary = check["boundary"]
-            harnesses = evidence.record_harnesses(workspace, boundary)
+            harnesses = evidence.record_harnesses(workspace)
             if record_offset_passed(run, harnesses, (evidence.RUST_SOURCE,)):
                 return PASS, ""
             if probe_workspace and (prior := record_offset_passed(run, harnesses, ())):
