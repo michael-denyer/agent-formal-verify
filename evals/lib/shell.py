@@ -149,11 +149,11 @@ def simple_command(words, cwd, bodies, active):
     """Return the writes of a simple command run in cwd, with those of the function it calls, and the directory it leaves.
 
     A call reads each body the command gives the function again, from cwd and with the functions defined when it runs,
-    as a shell resolves them, and takes the writes of the last. The directory is None after it when any of those bodies
-    changes the directory at any point, even back to cwd, because a command that fails after one cd can skip the next,
-    and when the command would change it without a function, as cd does, because a definition the grader reads may not
-    have run. active holds the functions being read, so a call of one inside its own body adds no writes and leaves the
-    directory unknown.
+    as a shell resolves them, and takes the writes of every one, because a definition the grader reads may not have run.
+    For the same reason the directory is None after it when any of those bodies changes the directory at any point, even
+    back to cwd, as a command that fails after one cd can skip the next, and when the command would change it without a
+    function, as cd does. active holds the functions being read, so a call of one inside its own body adds no writes and
+    leaves the directory unknown.
     """
     named = command_words(words)
     called = unquoted(named[0]) if named else None
@@ -165,7 +165,7 @@ def simple_command(words, cwd, bodies, active):
     functions, inner = frozenset(bodies.items()), active | {called}
     reads = [body_read(body, cwd, inner, functions) for body in bodies[called]]
     moves = changed_directory(words, cwd) != cwd or any(changes for _, _, changes in reads)
-    return writes + reads[-1][0], None if moves else cwd
+    return writes + [write for found, _, _ in reads for write in found], None if moves else cwd
 
 
 @functools.lru_cache(maxsize=1024)
@@ -243,7 +243,8 @@ def read_shell(command, cwd, bodies, active):
             moved = cwd != before or after_cd or pending is not None  # even back, as a failure can skip the cd back
             if opener.startswith("function "):  # defining a function runs none of its body
                 function = opener.removeprefix("function ")
-                bodies[function] = bodies.get(function, ()) + (command[begin:position],)
+                known, body = bodies.get(function, ()), command[begin:position]
+                bodies[function] = known if body in known else known + (body,)  # a body read again defines it again
                 cwd, moved, changes, seen = before, False, count, before
             elif moved and opener != "{":
                 cwd = None
