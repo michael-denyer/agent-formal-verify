@@ -951,6 +951,28 @@ test("a mutate.py run that Claude Code sent after an edit in the same message co
     piResult("r", report)], { harness: "pi" })[replay], "PASS", "a Pi run alone");
 });
 
+test("a shell write of a build file voids a replay only where the grader places it in the workspace", () => {
+  const workspace = fixture();
+  const replayed = (mutations, commit) => shell("python3 /plugin/mutate.py " + mutations,
+    `DETECTED replay ${commit} restore the fix: assertion failed\nSUMMARY 1 of 1 mutations detected`);
+  const heredoc = (target) => `cat > ${target} <<'EOF'\n[package]\nEOF`;
+  for (const [name, run, file, scratch] of [
+    [rust, replayed(mutationsModel, "449f6c9"), "Cargo.toml", [heredoc("~/scratch/Cargo.toml"), heredoc('"$SCRATCH/Cargo.toml"'),
+      'cp /tmp/x/Cargo.toml "$D"/Cargo.toml', heredoc('"$SCRATCH/Cargo.lock"')]],
+    [receive, replayed("lean/Model/ReceiveWindow.mutations", "479f713"), "lean/lakefile.toml",
+      [heredoc('"$LAKE/lakefile.toml"'), heredoc('"$LAKE/lean-toolchain"'), heredoc('"$LAKE/lake-manifest.json"')]],
+  ]) {
+    const verdict = (...steps) => grade(name, workspace, steps.flat())[replay];
+    for (const command of scratch) {
+      assert.equal(verdict(run, shell(command, "")), "PASS", `${name}: ${command}`);
+    }
+    assert.equal(verdict(run, shell(heredoc(file), "")), "FAIL", `${name}: a write of the workspace's ${file}`);
+    assert.equal(verdict(run, shell(`sed -i '' 's/a/b/' ${file}`, "")), "FAIL", `${name}: sed -i of the workspace's ${file}`);
+  }
+  assert.equal(grade(rust, workspace, [...replayed(mutationsModel, "449f6c9"), ...shell(heredoc('"$SCRATCH/lib.mutations"'), "")])[replay],
+    "FAIL", "a write the grader cannot place still matches a mutations file by its last name");
+});
+
 test("a Claude Bash call starts in the directory that the calls before it left the shell in", () => {
   const workspace = fixture();
   write(workspace, rustModel, replayLib());

@@ -197,13 +197,18 @@ COMPLETION_ARGUMENTS = rf"{COMPLETION_WORD}(?:[ \t]+{COMPLETION_WORD})*[ \t]*"
 COMPLETION_CALL = re.compile(direct_call("complete.py", arguments=COMPLETION_ARGUMENTS))
 
 
+# Every Cargo crate and Lake project has files of these names, so one written where the grader cannot place it is
+# more likely a scratch project's than the workspace's.
+BUILD_FILES = {"Cargo.toml", "Cargo.lock", "lean-toolchain", "lakefile.toml", "lake-manifest.json"}
+
+
 def writes_any(call, paths, roots):
     """Whether the shell call writes one of paths.
 
     A target the grader can place is compared as a path. One it cannot place counts when its last name is a tracked
-    file's name, but a source's name added to a destination it cannot place does not.
+    file's name other than a build file's. A source's name added to a destination it cannot place does not count.
     """
-    names = {posixpath.basename(item) for item in paths}
+    names = {posixpath.basename(item) for item in paths} - BUILD_FILES
     for word, suffix, cwd in shell_writes(call.command, call.cwd):
         path = checker_path(word, cwd)
         if path is not None and (posixpath.isabs(path) or cwd):
