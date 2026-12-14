@@ -985,6 +985,9 @@ test("a shell write in the background returns at its task notification, and one 
     assert.equal(verdict([sent(`true & ${sed}`), answer("")], run), "PASS", `${label}: a write after an & job`);
     assert.equal(verdict([sent(`f() { ${sed}; }; f &`), answer("")], run), "FAIL", `${label}: a function that writes, called in an & job`);
     assert.equal(verdict([sent(`f() { ${sed}; }; f`), answer("")], run), "PASS", `${label}: a function that writes, called in the foreground`);
+    const [folder, file] = [path.slice(0, path.lastIndexOf("/")), path.slice(path.lastIndexOf("/") + 1)];
+    assert.equal(verdict([sent(`f() { sed -i '' 's/a/b/' ${file}; }\ncd ${folder} && f &`), answer("")], run), "FAIL",
+      `${label}: a function defined at the root that writes where it is called, in an & job`);
   }
 
   const sed = `sed -i '' 's/a/b/' ${mutationsModel}`;
