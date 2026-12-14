@@ -1,0 +1,273 @@
+# Copyright (c) 2026 Michael Denyer
+# SPDX-License-Identifier: GPL-3.0-only
+"""Read a shell command without running it: its literal paths, the files it writes and the directories it moves to."""
+import posixpath
+import re
+import shlex
+
+CHECKER_WORD = r"""(?:"[^"\\]*"|'[^']*'|(?:\\[ \t]|[^\s"'\\])+)"""
+PWD_WORD = re.compile(r'"(?:\$PWD|\$\{PWD\})(/[^"$\x60\\]*)?"')
+
+
+def checker_path(word, cwd):
+    """Read a single literal shell path or a double-quoted PWD reference without evaluating the command."""
+    if match := PWD_WORD.fullmatch(word):
+        if cwd and posixpath.isabs(cwd):
+            return posixpath.join(cwd, (match[1] or "").lstrip("/"))
+        return None
+    if not re.fullmatch(CHECKER_WORD, word) or "$" in word or "\x60" in word:
+        return None
+    if word[0] not in ("'", '"') and any(char in word for char in "~*?[]{}()#!"):
+        return None
+    return shlex.split(word)[0] or None
+
+
+# The grader reads a shell command without running it. The command writes a file through an output redirection,
+# with or without a heredoc, through tee, through sed in place, or by copying or moving onto the file.
+SHELL_TOKEN = re.compile(r"""
+    (?P<space>[ \t]+|\\\n)
+  | (?P<comment>\#[^\n]*)
+  | (?P<redirect>[0-9]*(?:>>|>\||>&|<<<|<<-|<<|<>|<&|[<>])|&>>?)
+  | (?P<operator>&&|\|\||\|&|[;&|()\n])
+  | (?P<word>(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|[^\s;&|()<>'"\\`])+)
+""", re.VERBOSE | re.DOTALL)
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*=")
+PREFIXES = {"{", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "command", "builtin", "exec",
+            "nohup", "sudo", "env"}
+COMPOUND_OPENERS = {"if", "case", "for", "select", "while", "until", "{"}
+COMPOUND_CLOSERS = {"fi", "esac", "done", "}"}
+LOOPS = {"for", "select", "while", "until"}
+MAY_SKIP_CD = {"|", "|&", "||"}  # operators after which a cd may run in a subshell or not at all
+SUBSHELL_BEFORE = {"|", "|&", "&"}  # operators after which the command before them may have run in a subshell
+
+
+def unquoted(word):
+    try:
+        return " ".join(shlex.split(word))
+    except ValueError:
+        return word
+
+
+def heredoc_end(command, position, heredocs):
+    """Return the position after the bodies of the heredocs opened on the line that ends at position."""
+    for delimiter, strip_tabs in heredocs:
+        while position < len(command):
+            end = command.find("\n", position)
+            end = len(command) if end < 0 else end
+            line, position = command[position:end].removesuffix("\r"), end + 1
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+    return position
+
+
+def operands(words):
+    """Return the words that are not options, and every word after `--`."""
+    found, ended = [], False
+    for word in words:
+        value = unquoted(word)
+        if ended or not value.startswith("-") or value == "-":
+            found.append(word)
+        ended = ended or value == "--"
+    return found
+
+
+def command_words(words):
+    """Return the words from the command name on, without leading assignments, keywords and wrappers."""
+    while words and (ASSIGNMENT.match(words[0]) or unquoted(words[0]) in PREFIXES):
+        words = words[1:]
+    return words
+
+
+def command_writes(words):
+    """Return (word, suffix) for each file a simple command writes as tee, sed in place, cp or mv.
+
+    A cp or mv destination can be a directory, so the destination with each source's name added counts too.
+    """
+    words = command_words(words)
+    name = posixpath.basename(unquoted(words[0])) if words else ""
+    if name not in ("tee", "sed", "gsed", "cp", "mv"):
+        return []
+    arguments = words[1:]
+    values = [unquoted(word) for word in arguments]
+    if name == "tee":
+        return [(word, "") for word in operands(arguments)]
+    if name in ("sed", "gsed"):
+        in_place = any(value == "--in-place" or value.startswith("--in-place=")
+                       or (re.match(r"-[^-]", value) and "i" in value) for value in values)
+        return [(word, "") for word in operands(arguments)] if in_place else []
+    target = None
+    for index, value in enumerate(values):
+        if value == "--target-directory" and index + 1 < len(arguments):
+            target = arguments[index + 1]
+        elif value.startswith("--target-directory="):
+            target = value.removeprefix("--target-directory=")
+        elif flag := re.match(r"-[A-Za-z]*?t(.*)", value):
+            target = flag[1] or (arguments[index + 1] if index + 1 < len(arguments) else None)
+    sources = [word for word in operands(arguments) if word != target]
+    if target is None:
+        if len(sources) < 2:
+            return []
+        target, sources = sources[-1], sources[:-1]
+    names = [posixpath.basename(unquoted(word).rstrip("/")) for word in sources]
+    return [(target, ""), *((target, "/" + name) for name in names if name)]
+
+
+def changed_directory(words, cwd):
+    """Return the directory after a simple command: a literal cd's target, None after any other cd, pushd, popd or eval.
+
+    env, nohup and sudo run the external cd, which leaves the shell where it was. zsh's command runs it too, and exec
+    replaces the shell with it.
+    """
+    named = command_words(words)
+    name = unquoted(named[0]) if named else None
+    prefixes = {unquoted(word) for word in words[:len(words) - len(named)]}
+    if name == "cd" and prefixes & {"env", "nohup", "sudo"}:
+        return cwd
+    if name in ("pushd", "popd", "eval") or (name == "cd" and prefixes & {"!", "command", "exec"}):
+        return None
+    if name != "cd":
+        return cwd
+    arguments = [word for word in named[1:] if unquoted(word) not in ("-L", "-P")]
+    path = checker_path(arguments[0], cwd) if len(arguments) == 1 else None
+    if path is None or path.startswith("-") or not (posixpath.isabs(path) or cwd):
+        return None
+    return posixpath.normpath(posixpath.join(cwd or "", path))
+
+
+def may_exit_zero(words, previous):
+    """Whether a simple command is an exit or return that may end the shell with status 0."""
+    named = [unquoted(word) for word in command_words(words)]
+    if not named or named[0] not in ("exit", "return"):
+        return False
+    if len(named) == 1:
+        return previous != "||"  # a bare exit after || passes on the failed command's status
+    return not (re.fullmatch(r"[0-9]+", named[1]) and int(named[1]) % 256)
+
+
+def function_header(words):
+    """Return the name of the function that the words before a ( define, as NAME ( ) or function NAME ( ) do, or None."""
+    named = [unquoted(word) for word in command_words(words)]
+    if (len(named) == 1 and named[0] not in COMPOUND_OPENERS | {"in"}) or (len(named) == 2 and named[0] == "function"):
+        return named[-1]
+    return None
+
+
+def shell_writes(command, cwd):
+    """Yield (word, suffix, directory) for each file the command writes in a form the grader recognises.
+
+    Each write's directory is None where the grader cannot tell it. Return the directory the command ends in when it exits
+    0, or None.
+    """
+    found, words, redirect, heredocs, levels = [], [], None, [], []
+    # cwd is where the next command runs. A cd holds for the commands that && joins after it, pipelines included, and
+    # for the rest of a { } list around it. After ;, a line break or || the next command runs whether or not the cd
+    # worked, so the directory is unknown once one starts, unless it is the exit of `cd x || exit`. A cd in a pipeline
+    # element or a background list may run in a subshell, and one after || or in an if, case or loop may not run.
+    after_cd, previous = False, None  # a cd ran at this level since its last separator; the last operator
+    pending = None  # the separator after a cd, until the next command starts
+    joined, start = True, cwd  # the last token continues the list; the directory the pipeline element starts in
+    held = False  # this command is the exit of `cd x || exit`, which holds unless it runs in a subshell
+    # defining is "header" after NAME ( and "body" after NAME ( ): the next compound command is the body of the function
+    # defined, which runs only when it is called. movers holds the functions whose bodies change directory.
+    defining, defined, movers = None, None, set()
+    closed = ()  # where a compound command that just closed started, which is where its own redirects open
+    exits = False  # an exit or return that may end the shell with status 0 runs outside a subshell
+    changes, seen = 0, cwd  # how often cwd has changed, so a loop knows whether its next pass starts elsewhere
+    position = 0
+    while position < len(command):
+        token = SHELL_TOKEN.match(command, position)
+        if token is None:  # an unterminated quote
+            position += 1
+            continue
+        position, kind, text = token.end(), token.lastgroup, token[0]
+        if kind in ("space", "comment"):
+            continue
+        name = unquoted(text) if kind == "word" and redirect is None and not command_words(words) else None
+        if defining == "body" and text != "\n" and name not in COMPOUND_OPENERS:
+            defining = None
+        if name in COMPOUND_CLOSERS and levels and levels[-1][0] != "(":
+            opener, before, outer_after_cd, start, previous, mark, count = levels.pop()
+            moved = cwd != before
+            if opener.startswith("function "):  # defining a function runs none of its body
+                if moved:
+                    movers.add(opener.removeprefix("function "))
+                cwd, moved = before, False
+            elif moved and opener != "{":
+                cwd = None
+            if opener.lstrip("!") in LOOPS and changes != count:
+                found[mark:] = [(word, suffix, None) for word, suffix, _ in found[mark:]]
+            after_cd, pending, closed = outer_after_cd or moved, None, (before,)
+        elif pending and (kind in ("redirect", "word") or text == "("):
+            held = pending == "||" and name == "exit"
+            if not held:
+                cwd = start = None
+            pending = None
+        if name in COMPOUND_OPENERS:
+            if cwd != seen:
+                changes, seen = changes + 1, cwd
+            negated = "!" in (unquoted(word) for word in words)
+            opener = f"function {defined}" if defining == "body" else "!" + name if negated else name
+            levels.append((opener, cwd, after_cd, start, previous, len(found), changes))
+            after_cd, defining = False, None
+        if kind == "redirect":
+            redirect = text
+        elif kind == "word" and redirect is None:
+            words.append(text)
+        elif kind == "word":
+            if redirect.lstrip("0123456789") in ("<<", "<<-"):
+                heredocs.append((re.sub(r"[\"'\\]", "", text), redirect.endswith("-")))
+            elif ">" in redirect and not (redirect.endswith(">&") and re.fullmatch(r"[0-9]*-?", text)):
+                found.append((text, "", closed[0] if closed else cwd))
+            redirect = None
+        elif kind == "operator":
+            redirect, closed = None, ()
+            found.extend((word, suffix, cwd) for word, suffix in command_writes(words))
+            exits = exits or (may_exit_zero(words, previous) and text not in SUBSHELL_BEFORE
+                              and previous not in ("|", "|&") and all(level[0] != "(" for level in levels))
+            header = function_header(words) if text == "(" else None
+            directory = changed_directory(words, cwd)
+            if (called := command_words(words)) and unquoted(called[0]) in movers:
+                directory = None
+            if directory != start and (previous in MAY_SKIP_CD or text in ("|", "|&")):
+                directory = None
+            if held and text in SUBSHELL_BEFORE:
+                directory = None
+            after_cd, cwd, previous, held = after_cd or directory != cwd, directory, text, False
+            if after_cd and text == "&":
+                after_cd, cwd = False, None
+            elif after_cd and (text in (";", "||") or (text == "\n" and not joined)):
+                after_cd, pending = False, text
+            words, start = [], cwd
+            if header:
+                defining, defined = "header", header
+            elif text == "(":
+                levels.append(("(", cwd, after_cd, start, previous, len(found), changes))
+                after_cd = False
+            elif text == ")" and defining == "header":
+                defining = "body"
+            elif text == ")" and levels and levels[-1][0] == "(":
+                _, cwd, after_cd, start, previous, _, _ = levels.pop()
+                pending = None
+            elif text == "\n" and heredocs:
+                position, heredocs = heredoc_end(command, position, heredocs), []
+        joined = kind == "operator" and text != ")"
+        if cwd != seen:
+            changes, seen = changes + 1, cwd
+    found.extend((word, suffix, cwd) for word, suffix in command_writes(words))
+    exits = exits or (may_exit_zero(words, previous) and previous not in ("|", "|&")
+                      and all(level[0] != "(" for level in levels))
+    yield from found
+    directory = changed_directory(words, cwd)
+    if (called := command_words(words)) and unquoted(called[0]) in movers:
+        directory = None
+    return None if exits or (directory != start and previous in MAY_SKIP_CD) else directory
+
+
+def end_directory(command, cwd):
+    """Return the directory the command ends in when it starts in cwd and exits 0, None when the grader cannot tell."""
+    walk = shell_writes(command, cwd)
+    while True:
+        try:
+            next(walk)
+        except StopIteration as stop:
+            return stop.value

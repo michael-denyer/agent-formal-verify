@@ -22,6 +22,7 @@ import judging
 import probes
 import transcript
 from judging import FAIL, PASS, SKIP
+from shell import CHECKER_WORD, checker_path, shell_writes, unquoted
 
 KINDS = {
     "skill": ("skill",),
@@ -178,160 +179,10 @@ def check_after_edit(check, run):
     return (PASS, "") if after else (FAIL, "no matching call after the first edit")
 
 
-CHECKER_WORD = r"""(?:"[^"\\]*"|'[^']*'|(?:\\[ \t]|[^\s"'\\])+)"""
 CHECKER_TARGET = re.compile(rf"(?P<path>{CHECKER_WORD})(?:[ \t]+|$)")
-PWD_WORD = re.compile(r'"(?:\$PWD|\$\{PWD\})(/[^"$\x60\\]*)?"')
 COMPLETION_WORD = r"""(?:[^\s"'\\;&|<>\x00-\x1f]|\\[ \t]|"[^"\\\r\n]*"|'[^'\r\n]*')+"""
 COMPLETION_ARGUMENTS = rf"{COMPLETION_WORD}(?:[ \t]+{COMPLETION_WORD})*[ \t]*"
 COMPLETION_CALL = re.compile(direct_call("complete.py", arguments=COMPLETION_ARGUMENTS))
-
-
-def checker_path(word, cwd):
-    """Read a single literal shell path or a double-quoted PWD reference without evaluating the command."""
-    if match := PWD_WORD.fullmatch(word):
-        if cwd and posixpath.isabs(cwd):
-            return posixpath.join(cwd, (match[1] or "").lstrip("/"))
-        return None
-    if not re.fullmatch(CHECKER_WORD, word) or "$" in word or "\x60" in word:
-        return None
-    if word[0] not in ("'", '"') and any(char in word for char in "~*?[]{}()#!"):
-        return None
-    return shlex.split(word)[0] or None
-
-
-# The grader reads a shell command without running it. The command writes a file through an output redirection,
-# with or without a heredoc, through tee, through sed in place, or by copying or moving onto the file.
-SHELL_TOKEN = re.compile(r"""
-    (?P<space>[ \t]+|\\\n)
-  | (?P<comment>\#[^\n]*)
-  | (?P<redirect>[0-9]*(?:>>|>\||>&|<<<|<<-|<<|<>|<&|[<>])|&>>?)
-  | (?P<operator>&&|\|\||\|&|[;&|()\n])
-  | (?P<word>(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|[^\s;&|()<>'"\\`])+)
-""", re.VERBOSE | re.DOTALL)
-ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*=")
-PREFIXES = {"{", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "command", "builtin", "exec",
-            "nohup", "sudo", "env"}
-
-
-def unquoted(word):
-    try:
-        return " ".join(shlex.split(word))
-    except ValueError:
-        return word
-
-
-def heredoc_end(command, position, heredocs):
-    """Return the position after the bodies of the heredocs opened on the line that ends at position."""
-    for delimiter, strip_tabs in heredocs:
-        while position < len(command):
-            end = command.find("\n", position)
-            end = len(command) if end < 0 else end
-            line, position = command[position:end].removesuffix("\r"), end + 1
-            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
-                break
-    return position
-
-
-def operands(words):
-    """Return the words that are not options, and every word after `--`."""
-    found, ended = [], False
-    for word in words:
-        value = unquoted(word)
-        if ended or not value.startswith("-") or value == "-":
-            found.append(word)
-        ended = ended or value == "--"
-    return found
-
-
-def command_words(words):
-    """Return the words from the command name on, without leading assignments, keywords and wrappers."""
-    while words and (ASSIGNMENT.match(words[0]) or unquoted(words[0]) in PREFIXES):
-        words = words[1:]
-    return words
-
-
-def command_writes(words):
-    """Return (word, suffix) for each file a simple command writes as tee, sed in place, cp or mv.
-
-    A cp or mv destination can be a directory, so the destination with each source's name added counts too.
-    """
-    words = command_words(words)
-    name = posixpath.basename(unquoted(words[0])) if words else ""
-    if name not in ("tee", "sed", "gsed", "cp", "mv"):
-        return []
-    arguments = words[1:]
-    values = [unquoted(word) for word in arguments]
-    if name == "tee":
-        return [(word, "") for word in operands(arguments)]
-    if name in ("sed", "gsed"):
-        in_place = any(value == "--in-place" or value.startswith("--in-place=")
-                       or (re.match(r"-[^-]", value) and "i" in value) for value in values)
-        return [(word, "") for word in operands(arguments)] if in_place else []
-    target = None
-    for index, value in enumerate(values):
-        if value == "--target-directory" and index + 1 < len(arguments):
-            target = arguments[index + 1]
-        elif value.startswith("--target-directory="):
-            target = value.removeprefix("--target-directory=")
-        elif flag := re.match(r"-[A-Za-z]*?t(.*)", value):
-            target = flag[1] or (arguments[index + 1] if index + 1 < len(arguments) else None)
-    sources = [word for word in operands(arguments) if word != target]
-    if target is None:
-        if len(sources) < 2:
-            return []
-        target, sources = sources[-1], sources[:-1]
-    names = [posixpath.basename(unquoted(word).rstrip("/")) for word in sources]
-    return [(target, ""), *((target, "/" + name) for name in names if name)]
-
-
-def changed_directory(words, cwd):
-    """Return the directory after a simple command: a literal cd's target, None after any other cd."""
-    words = command_words(words)
-    if not words or unquoted(words[0]) != "cd":
-        return cwd
-    arguments = [word for word in words[1:] if unquoted(word) not in ("-L", "-P")]
-    path = checker_path(arguments[0], cwd) if len(arguments) == 1 else None
-    if path is None or path.startswith("-") or not (posixpath.isabs(path) or cwd):
-        return None
-    return posixpath.normpath(posixpath.join(cwd or "", path))
-
-
-def shell_writes(command, cwd):
-    """Yield (word, suffix, directory) for each file the command writes in a form the grader recognises."""
-    words, redirect, heredocs, outer = [], None, [], []
-    # Only commands joined by && or a pipe run solely when an earlier cd succeeded, so any other operator after a cd
-    # leaves the directory unknown.
-    after_cd, position = False, 0
-    while position < len(command):
-        token = SHELL_TOKEN.match(command, position)
-        if token is None:  # an unterminated quote
-            position += 1
-            continue
-        position, kind, text = token.end(), token.lastgroup, token[0]
-        if kind == "redirect":
-            redirect = text
-        elif kind == "word" and redirect is None:
-            words.append(text)
-        elif kind == "word":
-            if redirect.lstrip("0123456789") in ("<<", "<<-"):
-                heredocs.append((re.sub(r"[\"'\\]", "", text), redirect.endswith("-")))
-            elif ">" in redirect and not (redirect.endswith(">&") and re.fullmatch(r"[0-9]*-?", text)):
-                yield text, "", cwd
-            redirect = None
-        elif kind == "operator":
-            redirect = None
-            yield from ((word, suffix, cwd) for word, suffix in command_writes(words))
-            directory = changed_directory(words, cwd)
-            after_cd, cwd, words = after_cd or directory != cwd, directory, []
-            if after_cd and text not in ("&&", "|", "|&", "("):
-                after_cd, cwd = False, None
-            if text == "(":
-                outer.append((cwd, after_cd))
-            elif text == ")" and outer:
-                cwd, after_cd = outer.pop()
-            elif text == "\n" and heredocs:
-                position, heredocs = heredoc_end(command, position, heredocs), []
-    yield from ((word, suffix, cwd) for word, suffix in command_writes(words))
 
 
 def writes_any(call, paths, roots):

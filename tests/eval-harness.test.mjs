@@ -86,6 +86,200 @@ test("a Claude background run that completed takes the output of a later Read of
   assert.equal(gradeChecks(dir, check, stream(launch, started, read, lines, ended("completed"))).r, "FAIL");
 });
 
+test("the Claude reader starts each Bash call where Claude Code's shell was left by the calls before it", () => {
+  const dir = fixture();
+  let count = 0;
+  const use = (id, name, input, parent = null) => ({ type: "assistant", parent_tool_use_id: parent, message: { content: [{ type: "tool_use", id, name, input }] } });
+  const result = (id, content, { error = false, report, parent = null } = {}) =>
+    ({ type: "user", parent_tool_use_id: parent, ...(report && { tool_use_result: report }), message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: error }] } });
+  const bash = (command, output = "", { input = {}, ...options } = {}) => {
+    const id = `b${count++}`;
+    return [use(id, "Bash", { command, ...input }, options.parent), result(id, output, options)];
+  };
+  const parallel = [use("p1", "Bash", { command: "cd .." }), use("p2", "Bash", { command: "touch stamp" }), result("p1", ""), result("p2", "")];
+  const launched = "Command running in background with ID: t1. Output is being written to: /tmp/tasks/t1.output.";
+  const background = [...bash("cd ..", launched, { input: { run_in_background: true } }),
+    { type: "system", subtype: "task_notification", tool_use_id: `b${count - 1}`, status: "completed", output_file: "/tmp/tasks/t1.output" }];
+  const readBack = [use("r", "Read", { file_path: "/tmp/tasks/t1.output" }), result("r", "     1\tdone\n")];
+  const steps = [
+    { type: "system", subtype: "init", cwd: "/tmp/ws", additional_directories: ["/tmp/extra"] },
+    bash("cd src"),
+    bash("ls", "lib.rs"),
+    bash("cd missing", "Exit code 1\ncd: no such file or directory: missing", { error: true }),
+    bash("cd .. && grep -q x lib.rs", "", { report: { stdout: "", stderr: "", returnCodeInterpretation: "No matches found" } }),
+    bash("(cd ..)"),
+    background,
+    bash("cd ..", "Command running in background with ID: t2.", { report: { stdout: "", stderr: "", backgroundTaskId: "t2" } }),
+    bash("cd ..", "", { parent: "agent" }),
+    bash("cd /"),
+    bash("cd /tmp/extra/a"),
+    readBack,
+    bash("cd src", "Shell cwd was reset to /tmp/ws"),
+    bash('cd "$HOME/x"'),
+    bash("ls"),
+    bash("cd /tmp/ws/src"),
+    parallel,
+  ];
+  const directories = (events) => {
+    const file = join(dir, "claude.jsonl");
+    writeFileSync(file, events.flat().map((e) => JSON.stringify(e)).join("\n") + "\n");
+    const script = "import json, sys; sys.path.insert(0, sys.argv[1]); import transcript; " +
+      "print(json.dumps([[c.command, c.cwd] for c in transcript.read_claude(open(sys.argv[2])).calls if c.kind == 'shell']))";
+    const done = python(["-c", script, lib, file]);
+    assert.equal(done.status, 0, done.stderr);
+    return JSON.parse(done.stdout);
+  };
+  const heredoc = "cd /tmp/ws && cat > x <<'EOF'\nbody\nEOF";
+  assert.deepEqual(directories([
+    { type: "system", subtype: "init", cwd: "/private/tmp/ws" },
+    bash("cd /tmp/ws/src"),
+    bash("cd kani-out 2>/dev/null; ls", "lib.rs"),
+    bash("cd /tmp/ws"),
+    bash("cd src || true"),
+    bash("cd /tmp/ws"),
+    bash("cd src && ls", "lib.rs"),
+    bash("pushd .."),
+    bash(heredoc),
+    bash("cd src && cargo kani 2>&1 | tail -20"),
+    bash("cd .. &&\n  ls"),
+    bash("cd src && ls &"),
+    bash("cd /tmp/ws && ls | head; ls"),
+    bash("cd /tmp/ws"),
+    bash("ls | cd src"),
+    bash("ls"),
+  ]), [
+    ["cd /tmp/ws/src", "/private/tmp/ws"],
+    ["cd kani-out 2>/dev/null; ls", "/tmp/ws/src"],
+    ["cd /tmp/ws", null],
+    ["cd src || true", "/tmp/ws"],
+    ["cd /tmp/ws", null],
+    ["cd src && ls", "/tmp/ws"],
+    ["pushd ..", "/tmp/ws/src"],
+    [heredoc, null],
+    ["cd src && cargo kani 2>&1 | tail -20", "/tmp/ws"],
+    ["cd .. &&\n  ls", "/tmp/ws/src"],
+    ["cd src && ls &", "/tmp/ws"],
+    ["cd /tmp/ws && ls | head; ls", null],
+    ["cd /tmp/ws", null],
+    ["ls | cd src", "/tmp/ws"],
+    ["ls", null],
+  ]);
+  assert.deepEqual(directories([
+    { type: "system", subtype: "init", cwd: "/tmp/ws" },
+    bash("cd src && (ls)\nls"),
+    bash("cd /tmp/ws"),
+    bash("cd src && > f\nls"),
+    bash("cd /tmp/ws"),
+    bash("cd src && for f in a b; do echo $f; done"),
+    bash("cd .. && if [ -f x ]; then echo y; fi"),
+    bash("{ cd src; }"),
+    bash("cd .. || exit 1"),
+    bash("cd src && case $(uname) in Darwin) :;; esac"),
+    bash("(case x in x) ls;; esac; cd ..)"),
+    bash("{ cd ..; } | cat"),
+    bash("cd /tmp/ws/src"),
+    bash("if [ -d x ]; then cd ..; fi"),
+    bash("cd /tmp/ws"),
+    bash("! cd src"),
+    bash("cd /tmp/ws"),
+    bash('eval "cd src"'),
+    bash("cd /tmp/ws"),
+    bash("ls || cd src"),
+    bash("ls"),
+  ]), [
+    ["cd src && (ls)\nls", "/tmp/ws"],
+    ["cd /tmp/ws", null],
+    ["cd src && > f\nls", "/tmp/ws"],
+    ["cd /tmp/ws", null],
+    ["cd src && for f in a b; do echo $f; done", "/tmp/ws"],
+    ["cd .. && if [ -f x ]; then echo y; fi", "/tmp/ws/src"],
+    ["{ cd src; }", "/tmp/ws"],
+    ["cd .. || exit 1", "/tmp/ws/src"],
+    ["cd src && case $(uname) in Darwin) :;; esac", "/tmp/ws"],
+    ["(case x in x) ls;; esac; cd ..)", "/tmp/ws/src"],
+    ["{ cd ..; } | cat", "/tmp/ws/src"],
+    ["cd /tmp/ws/src", null],
+    ["if [ -d x ]; then cd ..; fi", "/tmp/ws/src"],
+    ["cd /tmp/ws", null],
+    ["! cd src", "/tmp/ws"],
+    ["cd /tmp/ws", null],
+    ['eval "cd src"', "/tmp/ws"],
+    ["cd /tmp/ws", null],
+    ["ls || cd src", "/tmp/ws"],
+    ["ls", null],
+  ]);
+  assert.deepEqual(directories(steps), [
+    ["cd src", "/tmp/ws"],
+    ["ls", "/tmp/ws/src"],
+    ["cd missing", "/tmp/ws/src"],
+    ["cd .. && grep -q x lib.rs", "/tmp/ws/src"],
+    ["(cd ..)", "/tmp/ws/src"],
+    ["cd ..", "/tmp/ws/src"],
+    ["cd ..", "/tmp/ws/src"],
+    ["cd ..", "/tmp/ws/src"],
+    ["cd /", "/tmp/ws/src"],
+    ["cd /tmp/extra/a", "/tmp/ws"],
+    ["cd ..", "/tmp/ws/src"],
+    ["cd src", "/tmp/extra/a"],
+    ['cd "$HOME/x"', "/tmp/extra/a/src"],
+    ["ls", null],
+    ["cd /tmp/ws/src", null],
+    ["cd ..", "/tmp/ws/src"],
+    ["touch stamp", "/tmp/ws"],
+  ]);
+});
+
+test("the shell reader names no directory that a real shell may not end or write in", () => {
+  const script = [
+    "import json, sys",
+    "sys.path.insert(0, sys.argv[1])",
+    "import shell",
+    "def view(command):",
+    "    walk, writes = shell.shell_writes(command, '/W'), []",
+    "    while True:",
+    "        try:",
+    "            word, suffix, cwd = next(walk)",
+    "        except StopIteration as stop:",
+    "            return [stop.value, writes]",
+    "        writes.append([word + suffix, cwd])",
+    "print(json.dumps([view(command) for command in json.loads(sys.argv[2])]))",
+  ].join("\n");
+  const rows = [
+    ["cd src || exit 1; echo x > f1", "/W/src", [["f1", "/W/src"]]],
+    ["cd src || return 1; echo x > f1", null, [["f1", null]]],
+    ["cd src || exit 1 | cat; echo x > f1", null, [["f1", null]]],
+    ["cd src || exit 1 & echo x > f1", null, [["f1", null]]],
+    ["f() { cd src; } && echo x > f1", "/W", [["f1", "/W"]]],
+    ["function f() { cd src; }", "/W", []],
+    ["f() { cd src; }; f && echo x > f1", null, [["f1", null]]],
+    ["cd src && case a in (a) :;; esac && { cd sub; } && echo x > f1", "/W/src/sub", [["f1", "/W/src/sub"]]],
+    ["{ cd src && ls; } > f1 && echo x > f2", "/W/src", [["f1", "/W"], ["f2", "/W/src"]]],
+    ["! { ls; cd src; } && echo x > f1", null, [["f1", null]]],
+    ["cd src && while true; do echo x > f1; cd sub || break; done", null, [["f1", null]]],
+    ["cd src && exit 0", null, []],
+    ["cd src || exit 0", null, []],
+    ["env cd src && echo x > f1", "/W", [["f1", "/W"]]],
+    ["nohup cd src", "/W", []],
+    ["command cd src", null, []],
+    ["exec cd src", null, []],
+  ];
+  const done = python(["-c", script, lib, JSON.stringify(rows.map(([command]) => command))]);
+  assert.equal(done.status, 0, done.stderr);
+  const views = JSON.parse(done.stdout);
+  rows.forEach(([command, end, writes], index) => assert.deepEqual(views[index], [end, writes], command));
+
+  const file = join(fixture(), "claude.jsonl");
+  writeFileSync(file, [
+    { type: "system", subtype: "init", cwd: "/tmp/ws" },
+    { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "n", name: "Bash", input: { command: null } }] } },
+    { type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "n", content: "", is_error: false }] } },
+  ].map((event) => JSON.stringify(event)).join("\n") + "\n");
+  const read = python(["-c", "import json, sys; sys.path.insert(0, sys.argv[1]); import transcript; " +
+    "print(json.dumps([[c.command, c.cwd] for c in transcript.read_claude(open(sys.argv[2])).calls]))", lib, file]);
+  assert.equal(read.status, 0, read.stderr);
+  assert.deepEqual(JSON.parse(read.stdout), [["", "/tmp/ws"]], "a Bash call whose command is null");
+});
+
 test("a reply check reads the last message, as the plugin eval's last_message target does", () => {
   const dir = fixture();
   const message = (id, text) => JSON.stringify({ type: "assistant", message: { id, content: [{ type: "text", text }] } });
