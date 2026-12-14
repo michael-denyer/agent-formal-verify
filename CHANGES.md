@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+A shell write of a tracked file that runs in the background now counts as returned only when it has ended. A Claude Code Bash call sent to the background with `run_in_background`, or moved there by Claude Code, returns at its task notification, and has no result until then, unless its launch failed. A write in a list that `&` sends to the background, as in `sed -i '' 's/a/b/' src/lib.mutations &`, or in a function that such a list calls, never returns, because the job may go on writing after the call returns, and the grader does not read a later `wait`. Before, both returned at the note that the run had started, so a replay, completion replay or checker run sent in a later message counted as fresh while the write might still be going.
+
+A direct completion run, and a direct Kani, TLC matrix or mutation run that the record-offset and mailbox checks read, now also counts when Claude Code sent it after an edit tool's edit in the same message, as a direct `mutate.py` run for `replayed-the-fix-commit-as-a-detected-mutation` already did. Claude Code starts such a call only once the calls sent before it in that message have returned.
+
 ## 0.4.33 - Empty quantifiers in the everystate action check, and eval grading that follows shell directories and writes
 
 Under everystate, the TLA+ action check no longer notes a quantifier that some runs leave empty when the run's constants decide that the set is empty. everystate lists a quantifier over an empty set as a step at the quantifier, as TLC's `TLCGet("spec").actions` does, so a spec whose `\E w \in Workers : Worker(w)` ranges over an empty `Workers` in some runs printed `NOTE ... not decided for Next ..., which only some runs list` where TLC printed `PASS`. Each run that lists such a step now evaluates the quantifier's bounds in an `ASSUME` under its constants and drops the step if the set is empty and some run where no such step was found empty holds a value in it. This covers a quantifier written in the spec's own module. A step that every run lists, a set that names a variable or a `LOCAL` definition, a set that shares a name with a parameter, an outer bound name or anything else its definition writes before the quantifier, and a quantifier written in another module are judged as before.

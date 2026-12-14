@@ -24,7 +24,8 @@ class Call:
     kind is shell, edit, read, skill or other. name is the harness's own tool name. path is relative to the
     workspace when inside it. ok is False for an error result, a nonzero shell exit or no result. issued and
     answered order calls within one run: event positions for Claude and Pi, the tool's start and end times for
-    OpenCode. answered is None for a call with no result. cwd is the call's starting directory, None after a cd that
+    OpenCode. answered is None for a call with no result. A Claude shell run in the background has its task
+    notification as its result, not the note that it started. cwd is the call's starting directory, None after a cd that
     the reader cannot follow. message_id names the Claude Code message that sent the call, and is None for the other
     harnesses.
     """
@@ -150,13 +151,16 @@ CLAUDE_EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 def read_claude(lines, workspace=None):
     """Read Claude Code stream-json. Assistant events repeat per content block under one message id.
 
-    A shell run sent to the background ends with a task notification, which says whether it completed. Each Read of
-    its output file after that notification adds a copy of the shell call with that Read's text as its output.
+    A shell run sent to the background, or moved there by Claude Code, ends with a task notification, which says
+    whether it completed. Until then the run has no result, unless its launch failed, which means it never started.
+    Each Read of its output file after that notification adds a copy of the shell call with that Read's text as its
+    output.
     """
     pending, entries, texts, message_ids = {}, [], [], []
     results, fallback = [], {}
     finished = {}  # output file of a background run that has ended -> its shell call
     exited = {}  # issue position of a main-session shell call -> whether it ran in the foreground and exited 0
+    background = set()  # tool use ids of shell runs in the background
     stream_cwd, working = None, []
     for position, event in enumerate(events(lines)):
         kind = event.get("type")
@@ -167,7 +171,7 @@ def read_claude(lines, workspace=None):
         elif kind == "system" and event.get("subtype") == "task_notification":
             call = pending.get(event.get("tool_use_id"))
             if call is not None and call["kind"] == "shell" and event.get("output_file"):
-                call["ok"] = event.get("status") == "completed"
+                call.update(ok=event.get("status") == "completed", answered=position)
                 finished[event["output_file"]] = call
         elif kind == "result" and isinstance(event.get("usage"), dict):
             results.append(event["usage"])
@@ -184,17 +188,24 @@ def read_claude(lines, workspace=None):
                     message_id = message.get("id") if isinstance(message.get("id"), str) else None
                     entries.append({**_claude_call(block), "issued": position, "message_id": message_id or None})
                     pending[block.get("id")] = entries[-1]
-                    if (entries[-1]["kind"] == "shell" and event.get("parent_tool_use_id") is None
-                            and not (block.get("input") or {}).get("run_in_background")):
-                        exited[position] = False
+                    if entries[-1]["kind"] == "shell":
+                        if (block.get("input") or {}).get("run_in_background"):
+                            background.add(block.get("id"))
+                        elif event.get("parent_tool_use_id") is None:
+                            exited[position] = False
         elif kind == "user":
             content = (event.get("message") or {}).get("content")
+            report = event.get("tool_use_result")
             for block in content if isinstance(content, list) else []:
                 call = pending.get(block.get("tool_use_id")) if block.get("type") == "tool_result" else None
                 if call is not None:
-                    call.update(output=_text_of(block.get("content")), ok=not block.get("is_error"), answered=position)
+                    if call["kind"] == "shell" and isinstance(report, dict) and report.get("backgroundTaskId"):
+                        background.add(block.get("tool_use_id"))
+                    call["output"] = _text_of(block.get("content"))
+                    if block.get("tool_use_id") not in background or block.get("is_error"):
+                        call.update(ok=not block.get("is_error"), answered=position)
                     if call["issued"] in exited:
-                        exited[call["issued"]] = call["ok"] and _foreground_exit_zero(event.get("tool_use_result"))
+                        exited[call["issued"]] = call["ok"] and _foreground_exit_zero(report)
                     owner = finished.get(call["path"]) if call["kind"] == "read" and call["ok"] else None
                     if owner is not None:
                         # The Read numbers each line, and Claude Code ends the file with the run's exit line.
