@@ -39,6 +39,9 @@ COMPOUND_CLOSERS = {"fi", "esac", "done", "}"}
 LOOPS = {"for", "select", "while", "until"}
 MAY_SKIP_CD = {"|", "|&", "||"}  # operators after which a cd may run in a subshell or not at all
 SUBSHELL_BEFORE = {"|", "|&", "&"}  # operators after which the command before them may have run in a subshell
+# A function body is read as if it starts here, deep enough that its cd .. stays inside, and each call moves the writes
+# it makes to the directory the call runs in.
+BODY = "/\0" * 64
 
 
 def unquoted(word):
@@ -144,6 +147,29 @@ def may_exit_zero(words, previous):
     return not (re.fullmatch(r"[0-9]+", named[1]) and int(named[1]) % 256)
 
 
+def rebased(directory, base):
+    """Return a directory read inside a function body as the directory it is when the body starts in base."""
+    if directory is None or not directory.startswith("/\0"):
+        return directory
+    return None if base is None else posixpath.normpath(posixpath.join(base, posixpath.relpath(directory, BODY)))
+
+
+def run_in(writes, base):
+    """Return writes read inside a function body with their directories where the body runs when it starts in base."""
+    return [(word, suffix, rebased(directory, base), job) for word, suffix, directory, job in writes]
+
+
+def simple_command(words, cwd, bodies, movers):
+    """Return the writes of a simple command run in cwd, with those of the function it calls, and the directory it leaves.
+
+    The directory is None after a call of a function whose body changes the directory.
+    """
+    named = command_words(words)
+    called = unquoted(named[0]) if named else None
+    writes = [(word, suffix, cwd, False) for word, suffix in command_writes(words)] + run_in(bodies.get(called, []), cwd)
+    return writes, None if called in movers else changed_directory(words, cwd)
+
+
 def function_header(words):
     """Return the name of the function that the words before a ( define, as NAME ( ) or function NAME ( ) do, or None."""
     named = [unquoted(word) for word in command_words(words)]
@@ -186,6 +212,9 @@ def shell_writes(command, cwd):
         if kind in ("space", "comment"):
             continue
         name = unquoted(text) if kind == "word" and redirect is None and not command_words(words) else None
+        if (kind == "word" and redirect is None and unquoted(text) in COMPOUND_OPENERS
+                and len(named := [unquoted(word) for word in command_words(words)]) == 2 and named[0] == "function"):
+            defining, defined, words, name = "body", named[1], [], unquoted(text)  # function NAME { with no ( )
         if defining == "body" and text != "\n" and name not in COMPOUND_OPENERS:
             defining = None
         if name in COMPOUND_CLOSERS and levels and levels[-1][0] != "(":
@@ -193,10 +222,12 @@ def shell_writes(command, cwd):
             jobs.pop()
             moved = cwd != before
             if opener.startswith("function "):  # defining a function runs none of its body
-                if moved:
-                    movers.add(opener.removeprefix("function "))
-                bodies[opener.removeprefix("function ")] = found[mark:]
-                cwd, moved = before, False
+                function = opener.removeprefix("function ")
+                if cwd != BODY:
+                    movers.add(function)
+                bodies[function] = found[mark:]
+                found[mark:] = run_in(found[mark:], before)
+                cwd, moved, changes, seen = before, False, count, before
             elif moved and opener != "{":
                 cwd = None
             if opener.lstrip("!") in LOOPS and changes != count:
@@ -215,6 +246,8 @@ def shell_writes(command, cwd):
             levels.append((opener, cwd, after_cd, start, previous, len(found), changes))
             jobs.append(len(found))
             after_cd, defining = False, None
+            if opener.startswith("function "):
+                cwd = start = seen = BODY
         if kind == "redirect":
             redirect = text
         elif kind == "word" and redirect is None:
@@ -227,9 +260,8 @@ def shell_writes(command, cwd):
             redirect = None
         elif kind == "operator":
             redirect, closed = None, ()
-            found.extend((word, suffix, cwd, False) for word, suffix in command_writes(words))
-            if (called := command_words(words)) and unquoted(called[0]) in bodies:
-                found.extend(bodies[unquoted(called[0])])
+            writes, directory = simple_command(words, cwd, bodies, movers)
+            found.extend(writes)
             if text == "&":
                 found[jobs[-1]:] = [(word, suffix, where, True) for word, suffix, where, _ in found[jobs[-1]:]]
             if text in (";", "&") or (text == "\n" and not joined):
@@ -237,9 +269,6 @@ def shell_writes(command, cwd):
             exits = exits or (may_exit_zero(words, previous) and text not in SUBSHELL_BEFORE
                               and previous not in ("|", "|&") and all(level[0] != "(" for level in levels))
             header = function_header(words) if text == "(" else None
-            directory = changed_directory(words, cwd)
-            if (called := command_words(words)) and unquoted(called[0]) in movers:
-                directory = None
             if directory != start and (previous in MAY_SKIP_CD or text in ("|", "|&")):
                 directory = None
             if held and text in SUBSHELL_BEFORE:
@@ -267,13 +296,12 @@ def shell_writes(command, cwd):
         joined = kind == "operator" and text != ")"
         if cwd != seen:
             changes, seen = changes + 1, cwd
-    found.extend((word, suffix, cwd, False) for word, suffix in command_writes(words))
+    writes, directory = simple_command(words, cwd, bodies, movers)
+    found.extend(writes)
     exits = exits or (may_exit_zero(words, previous) and previous not in ("|", "|&")
                       and all(level[0] != "(" for level in levels))
-    yield from found
-    directory = changed_directory(words, cwd)
-    if (called := command_words(words)) and unquoted(called[0]) in movers:
-        directory = None
+    yield from run_in(found, None)  # a body left open never closed, so its writes have no known directory
+    directory = rebased(directory, None)
     return None if exits or (directory != start and previous in MAY_SKIP_CD) else directory
 
 
