@@ -208,7 +208,6 @@ SHELL_TOKEN = re.compile(r"""
   | (?P<operator>&&|\|\||\|&|[;&|()\n])
   | (?P<word>(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|[^\s;&|()<>'"\\`])+)
 """, re.VERBOSE | re.DOTALL)
-OUTPUT_REDIRECT = re.compile(r"[0-9]*(?:>>?|>\||<>|>&)|&>>?")
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*=")
 PREFIXES = {"{", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "command", "builtin", "exec",
             "nohup", "sudo", "env"}
@@ -307,7 +306,7 @@ def shell_writes(command, cwd):
         elif kind == "word":
             if redirect in ("<<", "<<-"):
                 heredocs.append((re.sub(r"[\"'\\]", "", text), redirect == "<<-"))
-            elif OUTPUT_REDIRECT.fullmatch(redirect) and not (redirect.endswith(">&") and re.fullmatch(r"[0-9]*-?", text)):
+            elif ">" in redirect and not (redirect.endswith(">&") and re.fullmatch(r"[0-9]*-?", text)):
                 yield text, "", cwd
             redirect = None
         elif kind == "operator":
