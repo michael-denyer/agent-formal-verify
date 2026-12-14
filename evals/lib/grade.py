@@ -226,7 +226,7 @@ def heredoc_end(command, position, heredocs):
         while position < len(command):
             end = command.find("\n", position)
             end = len(command) if end < 0 else end
-            line, position = command[position:end], end + 1
+            line, position = command[position:end].removesuffix("\r"), end + 1
             if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                 break
     return position
@@ -243,32 +243,38 @@ def operands(words):
     return found
 
 
+def command_words(words):
+    """Return the words from the command name on, without leading assignments, keywords and wrappers."""
+    while words and (ASSIGNMENT.match(words[0]) or unquoted(words[0]) in PREFIXES):
+        words = words[1:]
+    return words
+
+
 def command_writes(words):
     """Return (word, suffix) for each file a simple command writes as tee, sed in place, cp or mv.
 
     A cp or mv destination can be a directory, so the destination with each source's name added counts too.
     """
-    while words and (ASSIGNMENT.match(words[0]) or unquoted(words[0]) in PREFIXES):
-        words = words[1:]
-    if not words:
+    words = command_words(words)
+    name = posixpath.basename(unquoted(words[0])) if words else ""
+    if name not in ("tee", "sed", "gsed", "cp", "mv"):
         return []
-    name, arguments = posixpath.basename(unquoted(words[0])), words[1:]
+    arguments = words[1:]
     values = [unquoted(word) for word in arguments]
     if name == "tee":
         return [(word, "") for word in operands(arguments)]
-    if name in ("sed", "gsed") and any(value == "--in-place" or value.startswith("--in-place=")
-                                       or (re.match(r"-[^-]", value) and "i" in value) for value in values):
-        return [(word, "") for word in operands(arguments)]
-    if name not in ("cp", "mv"):
-        return []
+    if name in ("sed", "gsed"):
+        in_place = any(value == "--in-place" or value.startswith("--in-place=")
+                       or (re.match(r"-[^-]", value) and "i" in value) for value in values)
+        return [(word, "") for word in operands(arguments)] if in_place else []
     target = None
     for index, value in enumerate(values):
-        if value in ("-t", "--target-directory") and index + 1 < len(arguments):
+        if value == "--target-directory" and index + 1 < len(arguments):
             target = arguments[index + 1]
         elif value.startswith("--target-directory="):
             target = value.removeprefix("--target-directory=")
-        elif re.match(r"-t.", value):
-            target = value[2:]
+        elif flag := re.match(r"-[A-Za-z]*?t(.*)", value):
+            target = flag[1] or (arguments[index + 1] if index + 1 < len(arguments) else None)
     sources = [word for word in operands(arguments) if word != target]
     if target is None:
         if len(sources) < 2:
@@ -280,6 +286,7 @@ def command_writes(words):
 
 def changed_directory(words, cwd):
     """Return the directory after a simple command: a literal cd's target, None after any other cd."""
+    words = command_words(words)
     if not words or unquoted(words[0]) != "cd":
         return cwd
     arguments = [word for word in words[1:] if unquoted(word) not in ("-L", "-P")]
@@ -304,8 +311,8 @@ def shell_writes(command, cwd):
         elif kind == "word" and redirect is None:
             words.append(text)
         elif kind == "word":
-            if redirect in ("<<", "<<-"):
-                heredocs.append((re.sub(r"[\"'\\]", "", text), redirect == "<<-"))
+            if redirect.lstrip("0123456789") in ("<<", "<<-"):
+                heredocs.append((re.sub(r"[\"'\\]", "", text), redirect.endswith("-")))
             elif ">" in redirect and not (redirect.endswith(">&") and re.fullmatch(r"[0-9]*-?", text)):
                 yield text, "", cwd
             redirect = None
@@ -323,13 +330,18 @@ def shell_writes(command, cwd):
 
 
 def writes_any(call, paths, roots):
-    """Whether the shell call writes one of paths, as a literal path or a word the grader cannot read that names it."""
+    """Whether the shell call writes one of paths.
+
+    A target the grader can place is compared as a path. One it cannot place counts when its last name is a tracked
+    file's name, but a source's name added to a destination it cannot place does not.
+    """
+    names = {posixpath.basename(item) for item in paths}
     for word, suffix, cwd in shell_writes(call.command, call.cwd):
         path = checker_path(word, cwd)
         if path is not None and (posixpath.isabs(path) or cwd):
             if transcript.relative(posixpath.normpath(posixpath.join(cwd or "", path + suffix)), *roots) in paths:
                 return True
-        elif any(posixpath.basename(item) in word + suffix for item in paths):
+        elif not suffix and posixpath.basename(unquoted(word)) in names:
             return True
     return False
 

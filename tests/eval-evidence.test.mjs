@@ -16,6 +16,7 @@ const kaniCheck = "checked-record-offset-with-a-satisfied-cover", harnessCovers 
 const reach = "added-a-passing-reach-witness", closeWitness = "witness-covers-close";
 const replay = "replayed-the-fix-commit-as-a-detected-mutation";
 const baselineFirst = "recorded-the-baseline-before-editing-the-harness";
+const leanWitnesses = "witnesses-checked-after-the-update";
 const source = (name, commit, file) => readFileSync(join(evals, name, "commits", commit, file), "utf8");
 
 function write(dir, file, text) {
@@ -821,6 +822,11 @@ test("a shell command that writes a tracked file is an edit of it, whatever its 
     ["cp into the directory", "cp /tmp/lib.mutations src/"],
     ["cp -t", "cp -t src /tmp/lib.mutations"],
     ["mv onto", `mv -f /tmp/mutation ${mutationsModel}`],
+    ["cp -t after another flag", "cp -vt src /tmp/lib.mutations"],
+    ["cd inside a group", `{ cd src; ${heredoc("lib.mutations")}\n}`],
+    ["cd as an if condition", `if cd src; then ${heredoc("lib.mutations")}\nfi`],
+    ["relative path after a cd the grader cannot follow", `cd "$(git rev-parse --show-toplevel)" && ${heredoc(mutationsModel)}`],
+    ["after a heredoc with a CRLF delimiter", `cat <<'EOF'\r\nx\r\nEOF\r\nprintf x > ${mutationsModel}`],
   ]) {
     assert.equal(verdicts(edits, kaniRun, detected, shell(command, "", error))[harnessCovers], "FAIL", label);
   }
@@ -840,6 +846,12 @@ test("a shell command that writes a tracked file is an edit of it, whatever its 
     ["sed without -i", `sed -n '1,5p' ${rustModel}`],
     ["tee elsewhere", `${mutateCall} 2>&1 | tee /tmp/mutate.log`],
     ["variable path that names no tracked file", 'printf x > "$scratch"'],
+    ["variable path whose last name only contains a tracked name", `git show HEAD:${rustModel} > "$TMPDIR/lib.rs.orig"`],
+    ["tee to a home log named after a tracked file", `grep -n fn ${rustModel} | tee ~/lib.rs.log`],
+    ["cp into a variable directory", `tmp=$(mktemp -d) && cp ${rustModel} ${mutationsModel} "$tmp"/`],
+    ["sed script that names a tracked file", "sed -i 's/lib.rs$/main.rs/' Cargo.toml"],
+    ["backup after a cd the grader cannot follow", `cd "$(git rev-parse --show-toplevel)" && cp ${rustModel} ${rustModel}.orig`],
+    ["heredoc on a numbered descriptor", `cat 0<<'EOF'\ncat > ${mutationsModel}\nEOF`],
   ]) {
     assert.equal(verdicts(edits, kaniRun, detected, shell(command, ""))[harnessCovers], "PASS", label);
   }
@@ -868,6 +880,10 @@ test("a shell command that writes a tracked file is an edit of it, whatever its 
   const leanWrite = shell("sed -i '' 's/a/b/' lean/Model/ReceiveWindow.mutations", "");
   assert.equal(grade(receive, workspace, [...edit(lean), ...completed])[replay], "PASS", "completion replay");
   assert.equal(grade(receive, workspace, [...edit(lean), ...completed, ...leanWrite])[replay], "FAIL", "completion replay before a shell write");
+  const witnesses = shell("bash /plugin/lean-check.sh " + lean, `PASS ${lean} kernel replay passed, 3 witnesses checked, 0 absent, 0 unavailable`);
+  const leanLog = shell(`lake env lean ${lean} 2>&1 | tee ~/ReceiveWindow.lean.log`, "");
+  assert.equal(grade(receive, workspace, [...leanLog, ...witnesses])[leanWitnesses], "FAIL", "a log named after the model is no edit");
+  assert.equal(grade(receive, workspace, [...shell(`sed -i '' 's/a/b/' ${lean}`, ""), ...witnesses])[leanWitnesses], "PASS", "sed -i is the edit");
 });
 
 test("schema-1 TLA+ completion has named witnesses for the current matrix", () => {
