@@ -260,7 +260,8 @@ the relevant sources and model files. The command must explicitly request the fi
 The completed report must resolve that full commit and tie it to a detected mutation whose label names the
 commit. JSON supplies the label and the diagnostic in separate fields. In legacy text, the grader
 recognizes the checkers' diagnostic prefixes after the label, preserving punctuation such as
-`restore: 449f6c9`. The standalone mutation checks remain available.
+`restore: 449f6c9`. The standalone mutation checks remain available. They have no ordering rule, so a direct
+`mutate.py` run that detected the replay still counts after a later edit of the model or its mutations file.
 The Kani source check recognizes direct `kani::any` bindings and assertions on the symbolic call, on its
 `let` or `if let Some` binding, or on a `match` arm's `Some` binding. It excludes comparisons of an expression
 to itself and relies on the verifier to establish that all covers of a passing harness are satisfied. The C
