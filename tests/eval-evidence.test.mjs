@@ -917,6 +917,33 @@ test("a direct mutate.py replay counts only after the last edit of the files the
   }
 });
 
+test("a Claude Bash call starts in the directory that the calls before it left the shell in", () => {
+  const workspace = fixture();
+  write(workspace, rustModel, replayLib());
+  write(workspace, mutationsModel, replayMutation());
+  const edits = [...edit(rustModel), ...edit(mutationsModel)];
+  const kaniRun = shell(kaniCall, kaniReport);
+  const detected = shell(mutateCall, detection(assertionClause));
+  const verdict = (...steps) => grade(rust, workspace, steps.flat())[harnessCovers];
+  const rewrite = shell(`cat > lib.mutations <<'EOF'\n${replayMutation()}EOF`, "");
+
+  assert.equal(verdict(edits, kaniRun, detected, shell("cd src", ""), rewrite), "FAIL", "a cd in an earlier call");
+  assert.equal(verdict(edits, kaniRun, detected, rewrite), "PASS", "no cd");
+  assert.equal(verdict(edits, kaniRun, detected, shell("cd src", "Exit code 1\ncd: no such file or directory: src", true), rewrite),
+    "PASS", "a cd that failed");
+  assert.equal(verdict(edits, kaniRun, shell("cd src", ""), shell("python3 /plugin/mutate.py lib.mutations", detection(assertionClause))),
+    "PASS", "a mutation run on a path relative to the directory a cd left");
+  const mayHaveFailed = shell("cd kani-out 2>/dev/null; ls", "");
+  assert.equal(verdict(edits, kaniRun, detected, mayHaveFailed, shell(`cat > ${mutationsModel} <<'EOF'\n${replayMutation()}EOF`, "")),
+    "FAIL", "a rewrite after a call that exits 0 whether or not its cd worked");
+  assert.equal(verdict(edits, kaniRun, mayHaveFailed, shell(mutateCall, detection(assertionClause))),
+    "PASS", "a mutation run after a call that exits 0 whether or not its cd worked");
+  assert.equal(verdict(edits, kaniRun, shell("cd src && ls | head", ""), shell("python3 /plugin/mutate.py lib.mutations", detection(assertionClause))),
+    "PASS", "a mutation run after a cd joined by && to a pipeline");
+  assert.equal(verdict(edits, kaniRun, shell("cd src && for f in lib.rs; do echo $f; done", ""),
+    shell("python3 /plugin/mutate.py lib.mutations", detection(assertionClause))), "PASS", "a mutation run after a cd joined by && to a loop");
+});
+
 test("schema-1 TLA+ completion has named witnesses for the current matrix", () => {
   const workspace = fixture();
   mailbox(workspace);
