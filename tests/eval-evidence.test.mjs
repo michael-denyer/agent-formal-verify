@@ -375,7 +375,8 @@ const replayMutation = ({
   detects = "proofs::bounds",
 } = {}) => `mutation ${label}\ndetects ${detects}\n- ${old}\n+ ${replacement}\n`;
 
-const detection = (...clauses) => `DETECTED ${replayLabel}: ${clauses.join("; ")}\nSUMMARY 1 of 1 mutations detected`;
+const detectedLine = (...clauses) => `DETECTED ${replayLabel}: ${clauses.join("; ")}`;
+const detection = (...clauses) => detectedLine(...clauses) + "\nSUMMARY 1 of 1 mutations detected";
 
 test("a successful direct completion supplies typed checker evidence after a late edit", () => {
   const workspace = fixture();
@@ -389,7 +390,7 @@ test("a successful direct completion supplies typed checker evidence after a lat
     const file = join(workspace, model);
     const command = completeCall(model);
     const text = completionReport(report, file);
-    const complete = model.endsWith(".rs") ? text.replace(/^DETECTED .*$/m, `DETECTED ${replayLabel}: ${assertionClause}`) : text;
+    const complete = model.endsWith(".rs") ? text.replace(/^DETECTED .*$/m, detectedLine(assertionClause)) : text;
     const stale = [...shell(direct, report), ...edit(model)];
     const reordered = [...shell(command, complete), ...edit(model)];
     for (const criterion of criteria) {
@@ -658,13 +659,14 @@ test("the record-offset replay criterion needs the agent's own mutation run to d
   const kaniRun = shell(kaniCall, kaniReport);
   const detected = shell(mutateCall, detection(assertionClause, coverClause));
   const target = join(workspace, rustModel);
-  const completeText = (...clauses) => completionReport(kaniReport, target)
-    .replace(/^DETECTED .*$/m, `DETECTED ${replayLabel}: ${clauses.join("; ")}`);
-  const completeJson = (change = () => {}) => {
+  const completeText = (...clauses) => completionReport(kaniReport, target).replace(/^DETECTED .*$/m, detectedLine(...clauses));
+  const jsonCall = completeCall(rustModel) + " --json";
+  const jsonDocument = (change = () => {}) => {
     const report = structuredReport(workspace, rustModel, "kani", structuredKaniChecker(), replayFix, replayLabel);
     change(report.checks.mutations.results[0]);
-    return shell(completeCall(rustModel) + " --json", JSON.stringify(report));
+    return JSON.stringify(report);
   };
+  const completeJson = (change) => shell(jsonCall, jsonDocument(change));
 
   setup();
   assert.equal(verdict(edits, kaniRun, detected), "PASS", "mutate.py run directly");
@@ -686,14 +688,11 @@ test("the record-offset replay criterion needs the agent's own mutation run to d
   const opencode = [...opencodeEdit(rustModel), ...opencodeEdit(mutationsModel), ...opencodeShell(kaniCall, kaniReport, workspace),
     ...opencodeShell(mutateCall, detection(assertionClause), workspace)];
   assert.equal(grade(rust, workspace, opencode, { harness: "opencode" })[boundary], "PASS", "opencode transcript");
-  const diagnosed = completeJson();
-  const document = diagnosed[1].message.content[0].content;
+  const document = jsonDocument();
   const diagnostics = completeText(assertionClause);
-  const withDiagnostics = (output) => shell(completeCall(rustModel) + " --json", output);
-  assert.equal(verdict(edits, withDiagnostics(diagnostics + "\n" + document)), "PASS", "diagnostics before the document");
-  assert.equal(verdict(edits, withDiagnostics(document + "\n" + diagnostics)), "PASS", "diagnostics after the document");
-  assert.equal(verdict(edits, shell(completeCall(rustModel).replace("complete.py ", "complete.py --json ") + " --json", document)), "PASS",
-    "leading --json option");
+  assert.equal(verdict(edits, shell(jsonCall, diagnostics + "\n" + document)), "PASS", "diagnostics before the document");
+  assert.equal(verdict(edits, shell(jsonCall, document + "\n" + diagnostics)), "PASS", "diagnostics after the document");
+  assert.equal(verdict(edits, shell(jsonCall.replace("complete.py ", "complete.py --json "), document)), "PASS", "leading --json option");
 
   for (const [label, steps] of [
     ["only a lost cover (structured)", [edits, completeJson((row) => {

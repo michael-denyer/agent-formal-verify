@@ -38,11 +38,8 @@ CALL_PREFIX = r"(?:\w+\s*::\s*)*"
 SOME = r"Some\s*\(\s*(\w+)\s*\)"
 
 
-@dataclass(frozen=True)
 class Offset:
-    index: str
-    count: str
-    inputs: tuple
+    """The result of a record_offset call on three distinct symbolic inputs."""
 
 
 def offset(expression, scope):
@@ -51,7 +48,7 @@ def offset(expression, scope):
         return None
     names = [argument.strip() for argument in call[1].rstrip().removesuffix(",").split(",")]
     if len(names) == 3 and len(set(names)) == 3 and all(isinstance(scope.get(name), Symbol) for name in names):
-        return Offset(*names[:2], tuple(scope[name] for name in names))
+        return Offset()
 
 
 class Symbol:
@@ -70,7 +67,7 @@ def checked_calls(text, scope):
 
 @dataclass
 class Findings:
-    """What every block of one harness has found: the offset calls its assertions check, and its covers with their scopes."""
+    """What every block of one harness has found: the offset calls its assertions check, and its cover expressions."""
 
     checked: set = field(default_factory=set)
     covers: list = field(default_factory=list)
@@ -171,7 +168,7 @@ class Block:
             self.found.checked.update(checked_calls(text, self.scope))
         elif re.match(r"kani\s*::\s*cover\s*!", text):
             for _, _, expression in arguments(text, r"\bkani\s*::\s*cover\s*!"):
-                self.found.covers.append((expression, dict(self.scope)))
+                self.found.covers.append(expression)
 
 
 def qualifies(body):
