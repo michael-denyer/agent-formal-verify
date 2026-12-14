@@ -238,10 +238,10 @@ test("the shell reader names no directory that a real shell may not end or write
     "    walk, writes = shell.shell_writes(command, '/W'), []",
     "    while True:",
     "        try:",
-    "            word, suffix, cwd = next(walk)",
+    "            word, suffix, cwd, *job = next(walk)",
     "        except StopIteration as stop:",
     "            return [stop.value, writes]",
-    "        writes.append([word + suffix, cwd])",
+    "        writes.append([word + suffix, cwd] + (['&'] if job and job[0] else []))",
     "print(json.dumps([view(command) for command in json.loads(sys.argv[2])]))",
   ].join("\n");
   const rows = [
@@ -262,6 +262,17 @@ test("the shell reader names no directory that a real shell may not end or write
     ["nohup cd src", "/W", []],
     ["command cd src", null, []],
     ["exec cd src", null, []],
+    ["echo x > f1 &", "/W", [["f1", "/W", "&"]]],
+    ["echo x > f1 & echo y > f2", "/W", [["f1", "/W", "&"], ["f2", "/W"]]],
+    ["{ echo x > f1; echo y > f2; } & echo z > f3", "/W", [["f1", "/W", "&"], ["f2", "/W", "&"], ["f3", "/W"]]],
+    ["echo x > f1; (echo y > f2) &", "/W", [["f1", "/W"], ["f2", "/W", "&"]]],
+    ["echo x > f1 && echo y | tee f2 &", "/W", [["f1", "/W", "&"], ["f2", "/W", "&"]]],
+    ["echo x > f1 &&\necho y > f2 &", "/W", [["f1", "/W", "&"], ["f2", "/W", "&"]]],
+    ["if true; then echo x > f1; fi &\necho y > f2", "/W", [["f1", "/W", "&"], ["f2", "/W"]]],
+    ["for f in a; do cp x f1 & done; echo y > f2", "/W", [["f1", "/W", "&"], ["f1/x", "/W", "&"], ["f2", "/W"]]],
+    ["echo x > f1 & wait", "/W", [["f1", "/W", "&"]]],
+    ["echo x > f1 2>&1 &> f2", "/W", [["f1", "/W"], ["f2", "/W"]]],
+    ["cat > f1 <<EOF\na & b\nEOF\necho y > f2", "/W", [["f1", "/W"], ["f2", "/W"]]],
   ];
   const done = python(["-c", script, lib, JSON.stringify(rows.map(([command]) => command))]);
   assert.equal(done.status, 0, done.stderr);

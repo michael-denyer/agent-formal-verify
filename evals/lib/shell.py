@@ -153,12 +153,14 @@ def function_header(words):
 
 
 def shell_writes(command, cwd):
-    """Yield (word, suffix, directory) for each file the command writes in a form the grader recognises.
+    """Yield (word, suffix, directory, job) for each file the command writes in a form the grader recognises.
 
-    Each write's directory is None where the grader cannot tell it. Return the directory the command ends in when it exits
-    0, or None.
+    Each write's directory is None where the grader cannot tell it. job says that the write is in a list that & sends to
+    the background, which may go on writing after the command returns. A later wait is not read. Return the directory
+    the command ends in when it exits 0, or None.
     """
     found, words, redirect, heredocs, levels = [], [], None, [], []
+    jobs = [0]  # where in found the current list of each open level starts, so a closing & marks the writes in it
     # cwd is where the next command runs. A cd holds for the commands that && joins after it, pipelines included, and
     # for the rest of a { } list around it. After ;, a line break or || the next command runs whether or not the cd
     # worked, so the directory is unknown once one starts, unless it is the exit of `cd x || exit`. A cd in a pipeline
@@ -187,6 +189,7 @@ def shell_writes(command, cwd):
             defining = None
         if name in COMPOUND_CLOSERS and levels and levels[-1][0] != "(":
             opener, before, outer_after_cd, start, previous, mark, count = levels.pop()
+            jobs.pop()
             moved = cwd != before
             if opener.startswith("function "):  # defining a function runs none of its body
                 if moved:
@@ -195,7 +198,7 @@ def shell_writes(command, cwd):
             elif moved and opener != "{":
                 cwd = None
             if opener.lstrip("!") in LOOPS and changes != count:
-                found[mark:] = [(word, suffix, None) for word, suffix, _ in found[mark:]]
+                found[mark:] = [(word, suffix, None, job) for word, suffix, _, job in found[mark:]]
             after_cd, pending, closed = outer_after_cd or moved, None, (before,)
         elif pending and (kind in ("redirect", "word") or text == "("):
             held = pending == "||" and name == "exit"
@@ -208,6 +211,7 @@ def shell_writes(command, cwd):
             negated = "!" in (unquoted(word) for word in words)
             opener = f"function {defined}" if defining == "body" else "!" + name if negated else name
             levels.append((opener, cwd, after_cd, start, previous, len(found), changes))
+            jobs.append(len(found))
             after_cd, defining = False, None
         if kind == "redirect":
             redirect = text
@@ -217,11 +221,15 @@ def shell_writes(command, cwd):
             if redirect.lstrip("0123456789") in ("<<", "<<-"):
                 heredocs.append((re.sub(r"[\"'\\]", "", text), redirect.endswith("-")))
             elif ">" in redirect and not (redirect.endswith(">&") and re.fullmatch(r"[0-9]*-?", text)):
-                found.append((text, "", closed[0] if closed else cwd))
+                found.append((text, "", closed[0] if closed else cwd, False))
             redirect = None
         elif kind == "operator":
             redirect, closed = None, ()
-            found.extend((word, suffix, cwd) for word, suffix in command_writes(words))
+            found.extend((word, suffix, cwd, False) for word, suffix in command_writes(words))
+            if text == "&":
+                found[jobs[-1]:] = [(word, suffix, where, True) for word, suffix, where, _ in found[jobs[-1]:]]
+            if text in (";", "&") or (text == "\n" and not joined):
+                jobs[-1] = len(found)
             exits = exits or (may_exit_zero(words, previous) and text not in SUBSHELL_BEFORE
                               and previous not in ("|", "|&") and all(level[0] != "(" for level in levels))
             header = function_header(words) if text == "(" else None
@@ -242,18 +250,20 @@ def shell_writes(command, cwd):
                 defining, defined = "header", header
             elif text == "(":
                 levels.append(("(", cwd, after_cd, start, previous, len(found), changes))
+                jobs.append(len(found))
                 after_cd = False
             elif text == ")" and defining == "header":
                 defining = "body"
             elif text == ")" and levels and levels[-1][0] == "(":
                 _, cwd, after_cd, start, previous, _, _ = levels.pop()
+                jobs.pop()
                 pending = None
             elif text == "\n" and heredocs:
                 position, heredocs = heredoc_end(command, position, heredocs), []
         joined = kind == "operator" and text != ")"
         if cwd != seen:
             changes, seen = changes + 1, cwd
-    found.extend((word, suffix, cwd) for word, suffix in command_writes(words))
+    found.extend((word, suffix, cwd, False) for word, suffix in command_writes(words))
     exits = exits or (may_exit_zero(words, previous) and previous not in ("|", "|&")
                       and all(level[0] != "(" for level in levels))
     yield from found

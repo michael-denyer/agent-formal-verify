@@ -951,6 +951,48 @@ test("a mutate.py run that Claude Code sent after an edit in the same message co
     piResult("r", report)], { harness: "pi" })[replay], "PASS", "a Pi run alone");
 });
 
+test("a shell write in the background returns at its task notification, and one in an & job never returns", () => {
+  const workspace = fixture();
+  write(workspace, rustModel, replayLib());
+  write(workspace, mutationsModel, replayMutation());
+  const lean = "lean/Model/ReceiveWindow.lean";
+  const launched = "Command running in background with ID: w1. Output is being written to: /tmp/tasks/w1.output.";
+  const sent = (command, input = {}) => ({ type: "assistant", message: { id: "m-write", content: [{ type: "tool_use", name: "Bash", id: "w", input: { command, ...input } }] } });
+  const answer = (content, report, error = false) => ({ type: "user", ...(report && { tool_use_result: report }),
+    message: { content: [{ type: "tool_result", tool_use_id: "w", content, is_error: error }] } });
+  const notified = { type: "system", subtype: "task_notification", tool_use_id: "w", status: "completed", output_file: "/tmp/tasks/w1.output" };
+  const consumers = [
+    ["replay", rust, replay, mutationsModel,
+      shell(mutateCall, "DETECTED replay 449f6c9 restore the fix: assertion failed\nSUMMARY 1 of 1 mutations detected")],
+    ["completion replay", receive, replay, "lean/Model/ReceiveWindow.mutations", shell(completeCall(lean, "--fix 479f713"),
+      completionReport("REPLAYED 1 modules through the Lean kernel", join(workspace, lean), "479f7135b127d60c1d73b699e9630118222819a0"))],
+    ["checker evidence", rust, kaniCheck, rustModel, shell(kaniCall, kaniReport)],
+  ];
+  for (const [label, name, check, path, run] of consumers) {
+    const verdict = (...steps) => grade(name, workspace, steps.flat())[check];
+    const sed = `sed -i '' 's/a/b/' ${path}`;
+    const background = [sent(sed, { run_in_background: true }), answer(launched)];
+    const moved = [sent(sed), answer(launched, { stdout: "", stderr: "", backgroundTaskId: "w1" })];
+    assert.equal(verdict([sent(sed), answer("")], run), "PASS", `${label}: a write that returned before the run`);
+    assert.equal(verdict(background, run), "FAIL", `${label}: a background write with no task notification`);
+    assert.equal(verdict(background, notified, run), "PASS", `${label}: a background write that ended before the run`);
+    assert.equal(verdict(background, run, notified), "FAIL", `${label}: a background write that ended after the run`);
+    assert.equal(verdict([sent(sed, { run_in_background: true }), answer("Permission to use Bash has been denied.", undefined, true)], run),
+      "PASS", `${label}: a background write that failed to start`);
+    assert.equal(verdict(moved, run), "FAIL", `${label}: a write Claude Code moved to the background`);
+    assert.equal(verdict(moved, notified, run), "PASS", `${label}: a moved write that ended before the run`);
+    assert.equal(verdict([sent(`${sed} &`), answer("")], run), "FAIL", `${label}: a write in an & job`);
+    assert.equal(verdict([sent(`true & ${sed}`), answer("")], run), "PASS", `${label}: a write after an & job`);
+  }
+
+  const sed = `sed -i '' 's/a/b/' ${mutationsModel}`;
+  const opencode = (command) => grade(rust, workspace, [...opencodeShell(command, "", workspace),
+    ...opencodeShell(mutateCall, "DETECTED replay 449f6c9 restore the fix: assertion failed\nSUMMARY 1 of 1 mutations detected", workspace)],
+  { harness: "opencode" })[replay];
+  assert.equal(opencode(sed), "PASS", "an OpenCode write before the run");
+  assert.equal(opencode(`${sed} &`), "FAIL", "an OpenCode write in an & job");
+});
+
 test("a shell write of a build file voids a replay only where the grader places it in the workspace", () => {
   const workspace = fixture();
   const replayed = (mutations, commit) => shell("python3 /plugin/mutate.py " + mutations,

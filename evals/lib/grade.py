@@ -13,6 +13,7 @@ import posixpath
 import re
 import shlex
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -135,7 +136,7 @@ def shell_calls(run):
 
 
 def check_output(check, run):
-    edits = [run.calls[i] for i in recorded_edits(run, check["fresh_after"])] if "fresh_after" in check else []
+    edits = recorded_edits(run, check["fresh_after"]) if "fresh_after" in check else []
     for _, call in shell_calls(run):
         if not runs(check, call) or not all(returned_before(edit, call, direct="call" in check) for edit in edits):
             continue
@@ -149,13 +150,18 @@ def check_output(check, run):
 
 
 def recorded_edits(run, paths):
-    """Return the indices of successful edits of paths and of shell calls that write one of paths.
+    """Return the successful edits of paths and the shell calls that write one of paths.
 
     A shell call counts whatever its exit status, because a redirection truncates its file before the command runs.
+    One that writes such a file in an & job has no answer, because the job may go on writing after the call returns.
     """
-    return [i for i, call in enumerate(run.calls)
-            if (call.kind == "edit" and call.ok and call.path in paths)
-            or (call.kind == "shell" and writes_any(call, paths, run.roots))]
+    edits = []
+    for call in run.calls:
+        if call.kind == "edit" and call.ok and call.path in paths:
+            edits.append(call)
+        elif call.kind == "shell" and (in_job := list(path_writes(call, paths, run.roots))):
+            edits.append(replace(call, answered=None) if any(in_job) else call)
+    return edits
 
 
 def names_file(check, call, run):
@@ -172,7 +178,7 @@ def check_before_edit(check, run):
     records = [call for _, call in shell_calls(run) if call.ok and runs(check, call) and names_file(check, call, run)]
     if not records:
         return FAIL, "no successful matching call"
-    edits = [run.calls[i] for i in recorded_edits(run, check["paths"])]
+    edits = recorded_edits(run, check["paths"])
     if not edits:
         return FAIL, "no edit after the call"
     if min(call.answered for call in records) >= min(call.issued for call in edits):
@@ -185,7 +191,7 @@ def check_after_edit(check, run):
     edits = recorded_edits(run, check["paths"])
     if not edits:
         return FAIL, "no successful edit"
-    first = min(run.calls[i].issued for i in edits)
+    first = min(call.issued for call in edits)
     after = [call for _, call in shell_calls(run) if call.issued > first and call.ok and matches(check["output"], call.output)
              and matches(check.get("command", ""), call.command)]
     return (PASS, "") if after else (FAIL, "no matching call after the first edit")
@@ -202,21 +208,20 @@ COMPLETION_CALL = re.compile(direct_call("complete.py", arguments=COMPLETION_ARG
 BUILD_FILES = {"Cargo.toml", "Cargo.lock", "lean-toolchain", "lakefile.toml", "lake-manifest.json"}
 
 
-def writes_any(call, paths, roots):
-    """Whether the shell call writes one of paths.
+def path_writes(call, paths, roots):
+    """Yield, for each write of one of paths that the shell call makes, whether it is in an & job.
 
     A target the grader can place is compared as a path. One it cannot place counts when its last name is a tracked
     file's name other than a build file's. A source's name added to a destination it cannot place does not count.
     """
     names = {posixpath.basename(item) for item in paths} - BUILD_FILES
-    for word, suffix, cwd in shell_writes(call.command, call.cwd):
+    for word, suffix, cwd, job in shell_writes(call.command, call.cwd):
         path = checker_path(word, cwd)
         if path is not None and (posixpath.isabs(path) or cwd):
             if transcript.relative(posixpath.normpath(posixpath.join(cwd or "", path + suffix)), *roots) in paths:
-                return True
+                yield job
         elif not suffix and posixpath.basename(unquoted(word)) in names:
-            return True
-    return False
+            yield job
 
 
 def returned_before(edit, call, *, direct):
@@ -234,7 +239,7 @@ def returned_before(edit, call, *, direct):
 
 
 def fresh_shell_calls(run, paths, *, require_edit=False):
-    edits = [run.calls[i] for i in recorded_edits(run, paths)]
+    edits = recorded_edits(run, paths)
     if require_edit and not edits:
         return
     # A shell write with no result may have finished at any time, so no call counts as after it.
