@@ -143,7 +143,7 @@ def check_output(check, run):
             continue
         if matches(check["pattern"], call.output):
             return PASS, ""
-    if (replay := check.get("completion_replay")) and check_completion_replay(run, replay):
+    if (replay := check.get("completion_replay")) and check_completion_replay(run, replay, check.get("fresh_after", [])):
         return PASS, ""
     return FAIL, ""
 
@@ -333,10 +333,17 @@ def requested_replay(arguments, commit):
     return False
 
 
-def check_completion_replay(run, replay):
+def check_completion_replay(run, replay, fresh_after):
+    """Whether a completion run replayed the fix commit after an edit of the replay's paths.
+
+    The run must start after the last edit of those paths and of fresh_after has returned, because it reads the build
+    files that a direct mutate.py run reads. Only an edit of the replay's paths is the edit that the run must follow.
+    """
     if (language := evidence.COMPLETION_LANGUAGE.get(Path(replay["model"]).suffix)) is None:
         return False
-    for call in fresh_shell_calls(run, replay["paths"], require_edit=True):
+    if not recorded_edits(run, replay["paths"]):
+        return False
+    for call in fresh_shell_calls(run, [*replay["paths"], *fresh_after]):
         if result := completed_call(run, call, replay["model"], language):
             report, arguments = result
             if requested_replay(arguments, replay["commit"]) and evidence.replayed_commit(report, replay["commit"]):

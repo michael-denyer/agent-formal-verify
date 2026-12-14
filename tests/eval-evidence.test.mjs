@@ -1042,6 +1042,39 @@ test("a shell write of a build file voids a replay only where the grader places 
     "FAIL", "a write the grader cannot place still matches a mutations file by its last name");
 });
 
+test("a completion replay counts only after the last edit of the build files that a direct replay reads", () => {
+  const workspace = fixture();
+  const lean = "lean/Model/ReceiveWindow.lean";
+  const heredoc = (target) => `cat > ${target} <<'EOF'\n[package]\nEOF`;
+  for (const [name, model, completed, builds, scratch] of [
+    [rust, rustModel, shell(completeCall(rustModel), completionReport(kaniReport, join(workspace, rustModel))),
+      ["Cargo.toml", "Cargo.lock"], '"$SCRATCH/Cargo.toml"'],
+    [receive, lean, shell(completeCall(lean, "--fix 479f713"), completionReport("REPLAYED 1 modules through the Lean kernel",
+      join(workspace, lean), "479f7135b127d60c1d73b699e9630118222819a0")),
+      ["lean/lean-toolchain", "lean/lakefile.toml", "lean/lake-manifest.json"], '"$LAKE/lakefile.toml"'],
+  ]) {
+    const verdict = (...steps) => grade(name, workspace, steps.flat())[replay];
+    assert.equal(verdict(edit(model), completed), "PASS", `${name}: completion replay`);
+    for (const path of builds) {
+      assert.equal(verdict(edit(model), completed, edit(path)), "FAIL", `${name}: ${path} edited after the run`);
+      assert.equal(verdict(edit(model), edit(path), completed), "PASS", `${name}: ${path} edited before the run`);
+      assert.equal(verdict(edit(path), completed), "FAIL", `${name}: an edit of ${path} alone is not the edit the run must follow`);
+    }
+    assert.equal(verdict(edit(model), completed, shell(`sed -i '' 's/a/b/' ${builds[0]}`, "")), "FAIL",
+      `${name}: sed -i of the workspace's ${builds[0]}`);
+    assert.equal(verdict(edit(model), completed, shell(heredoc(scratch), "")), "PASS", `${name}: a scratch project's ${scratch}`);
+  }
+
+  const sent = (...blocks) => blocks.map((block) => ({ type: "assistant", message: { id: "m", content: [block] } }));
+  const result = (id, content) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
+  const cargo = { type: "tool_use", name: "Edit", id: "e", input: { file_path: "Cargo.toml" } };
+  const run = { type: "tool_use", name: "Bash", id: "r", input: { command: completeCall(rustModel) } };
+  const ran = result("r", completionReport(kaniReport, join(workspace, rustModel))), changed = result("e", "changed");
+  const kani = (...events) => grade(rust, workspace, [...edit(rustModel), ...events.flat()])[replay];
+  assert.equal(kani(sent(cargo, run), changed, ran), "PASS", "an edit of Cargo.toml and then the run in one message");
+  assert.equal(kani(sent(run, cargo), ran, changed), "FAIL", "the run and then an edit of Cargo.toml in one message");
+});
+
 test("a Claude Bash call starts in the directory that the calls before it left the shell in", () => {
   const workspace = fixture();
   write(workspace, rustModel, replayLib());
