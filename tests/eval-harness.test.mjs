@@ -166,7 +166,7 @@ test("a record_offset_replay check needs a full commit, a function and distinct 
   assert.match(grade(incomplete).stderr, /lacks fixed/);
 });
 
-test("fresh_after on a check needs a non-empty list of paths", () => {
+test("fresh_after needs an output check and a non-empty list of paths", () => {
   const dir = fixture();
   const caseDir = join(dir, "case");
   mkdirSync(caseDir, { recursive: true });
@@ -182,6 +182,9 @@ test("fresh_after on a check needs a non-empty list of paths", () => {
     assert.equal(done.status, 2, JSON.stringify(fresh_after));
     assert.match(done.stderr, /needs a non-empty list of paths in fresh_after/);
   }
+  const command = grade({ name: "x", kind: "command", pattern: "mutate", fresh_after: ["src/lib.mutations"] });
+  assert.equal(command.status, 2, "fresh_after on a command check");
+  assert.match(command.stderr, /fresh_after applies only to an output check/);
 });
 
 // --- checks --------------------------------------------------------------------------------------------------------
@@ -710,6 +713,7 @@ const knownDifferences = [
   [kani, kaniRecord, "a hook event before init", hooked([...recorded(recordLib), ...edited()]), "FAIL", "PASS"],
   [kani, replay, "a background run read back with text after the summary",
     [...launched(mutate), notice("m", "completed", outputFile), ...readBack(`${kaniDetected}note: kept 2 temp copies\n`)], "PASS", "FAIL"],
+  [kani, replay, "a direct run, then an edit of the model", [...mutated(mutate, kaniDetected), ...edited()], "PASS", "FAIL"],
 ];
 for (const [caseName, name, label, events, old, current] of knownDifferences) {
   test(`known difference, ${caseName} ${name}: ${label}`, () => {

@@ -176,7 +176,7 @@ The saved grade puts the judge's reason or checklist in `checks[].reason`. A che
 - The case prompts name Claude's tools, `Edit`, `Write` and `Bash`. OpenCode and Pi have their own tool names, and the agent maps them, so the same prompt is a slightly different instruction on each.
 - The old `cited-the-source-line` grader names no target, and `claude plugin eval` reads it against the last message: its `aggregate-result.json` records `"target": "last_message"`. The `reply` check reads the assistant's last text block. A last message split into several text blocks would be read only in part. No Claude, Pi or OpenCode run in December 2026 split one.
 - The old graders did not require a checker call to succeed, apart from the baseline record and the mutation replay. The new `output` checks read shell calls only, so a skill file or a `Read` that quotes the expected line earns nothing. A Claude run sent to the background counts once its task notification says it completed. Each later `Read` of its output file counts as that run's output, without the `[exited with code N]` line that Claude Code ends the file with. The old mutation grader reads a background run the same way, except that it also passes a `Read` with other text after the summary, which the new check fails. The old record grader never counts a background record, and the new check counts one once its output is read.
-- `replayed-the-fix-commit-as-a-detected-mutation` counts a direct `mutate.py` run only when it is issued after the last recorded edit of the model, mutations, matrix or statements file it reads. The `case.yaml` regex reads the trace with no notion of later edits, so it also passes a detection that a later edit of those files made stale.
+- `replayed-the-fix-commit-as-a-detected-mutation` counts a direct `mutate.py` run only when it is issued after the last recorded edit of the model, mutations, matrix or statements file has returned. The `case.yaml` regex reads the trace with no notion of later edits, so it also passes a detection that a later edit of those files made stale.
 - The checks normalize a path before they compare it, so a record that prints `/ws/./src/lib.rs` passes. The old record grader needs the path spelled as the init event's `cwd` followed by the file's path.
 - The old record grader needs the stream's first line to be the init event. In one December 2026 trace, a SessionStart hook's events came before init. That run made no record, so both graders failed it.
 - `witnesses-checked-after-the-update` needs a lean-check call that succeeded after an edit that succeeded. The old grader also passes a lean-check that exits nonzero yet prints the `PASS` line for the model, a run whose only edit attempt failed, and a lean-check sent to the background before the edit whose output is read after it.
@@ -262,8 +262,9 @@ The completed report must resolve that full commit and tie it to a detected muta
 commit. JSON supplies the label and the diagnostic in separate fields. In legacy text, the grader
 recognizes the checkers' diagnostic prefixes after the label, preserving punctuation such as
 `restore: 449f6c9`. The standalone mutation checks remain available. A direct `mutate.py` run counts only when
-it is issued after the last recorded edit of the files that run reads, which are the model, its mutations file,
-and the TLA+ matrix or the Lean statements record. A later edit of the C or Python source does not void it.
+it is issued after the last recorded edit of the model, its mutations file, or the TLA+ matrix or the Lean
+statements record has returned. A later edit of the C or Python source does not void it, and neither does an
+edit of `Cargo.toml` or the Lean toolchain and lakefile, which the run also reads.
 The Kani source check recognizes direct `kani::any` bindings and assertions on the symbolic call, on its
 `let` or `if let Some` binding, or on a `match` arm's `Some` binding. It excludes comparisons of an expression
 to itself and relies on the verifier to establish that all covers of a passing harness are satisfied. The C
