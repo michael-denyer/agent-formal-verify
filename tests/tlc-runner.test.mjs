@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fakeTlc, fixture, includes, logs, removeFixtures, root, run, scripts, tlcSuccess, untimed } from "./helpers.mjs";
+import { fakeTlc, fixture, includes, logs, removeFixtures, root, scripts, tlcSuccess, untimed } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 

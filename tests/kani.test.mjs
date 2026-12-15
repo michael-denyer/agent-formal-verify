@@ -255,7 +255,7 @@ test("Kani counts Undetermined checks by category after the checks that failed",
 });
 
 test("Kani reruns a failed assertion with concrete playback when an insufficient bound leaves the harness inconclusive", () => {
-  const { dir, name, report } = kaniFixture("failure");
+  const { dir, report } = kaniFixture("failure");
   const checks = report.verification_results.results[0].checks;
   checks.push({ ...checks[0], category: "unwind", status: "Failure", id: 2 });
   writeJson(join(dir, "report.json"), report);

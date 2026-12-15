@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { bundle, DRIVER, excludes, fixture, includes, KANI, logs, python, removeFixtures, run, scripts, writeJson } from "./helpers.mjs";
+import { bundle, DRIVER, excludes, fixture, includes, KANI, logs, python, removeFixtures, scripts, writeJson } from "./helpers.mjs";
 import { calls, runKani, kaniFixture, originalStep, mutatedStep, stepEdit, rustSource, rustMutation } from "./kani-fixture.mjs";
 
 afterEach(removeFixtures);

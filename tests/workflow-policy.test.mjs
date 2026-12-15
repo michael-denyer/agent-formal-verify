@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { command, removeFixtures, root } from "./helpers.mjs";
+import { removeFixtures, root } from "./helpers.mjs";
 import { read, workflows, parseYaml, shellCommands, jobStep } from "./workflow-source.mjs";
 
 afterEach(removeFixtures);
