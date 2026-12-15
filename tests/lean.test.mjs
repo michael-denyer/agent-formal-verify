@@ -6,7 +6,7 @@ import { existsSync, lutimesSync, mkdirSync, readdirSync, readFileSync, realpath
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { assertProcessStopped, command, disconnectProgress, elanListsPin, excludes, fixture, includes, leanPin, logs, removeFixtures, run, scripts, writeLeanProject } from "./helpers.mjs";
-import { audited, leanFixture, statement, statementAudit } from "./lean-fixture.mjs";
+import { audited, ledgerModel, leanFixture, statement, statementAudit } from "./lean-fixture.mjs";
 
 afterEach(removeFixtures);
 
@@ -536,11 +536,14 @@ test("the Lean checker passes properties without a checked witness and counts ea
   includes(result.stdout, "kernel replay unavailable, 1 witnesses checked, 1 absent, 1 unavailable, 1 properties without hypotheses\n");
 });
 
+const stepLedger = ledgerModel("- exact `step` model.c:3: the same increment.");
+const step = statement("Model.step", "definition");
+
 test("the Lean completion check requires a witness verdict from the target's audit", () => {
-  const { dir, complete } = leanFixture("lake-search.log");
+  const { dir, complete } = leanFixture("lake-search.log", { model: stepLedger });
   command(dir, "leanchecker", "exit 0");
   for (const verdict of ["checked", "no-hypotheses", "absent", "unavailable", "failed", ""]) {
-    const result = complete(`${verdict ? witness(verdict, "Model.step") + "\n" : ""}${audited}`);
+    const result = complete(`${verdict ? witness(verdict, "Model.step") + "\n" : ""}${step}\n${audited}`);
     const passing = verdict === "checked" || verdict === "no-hypotheses";
     includes(result.stdout, passing ? "CHECKER PASS" : "CHECKER INCOMPLETE");
     assert.equal(result.status, 1, result.stdout);
@@ -548,10 +551,10 @@ test("the Lean completion check requires a witness verdict from the target's aud
   }
 });
 
-test("Lean completion JSON distinguishes a built proof from its witnesses and kernel replay", () => {
-  const { complete } = leanFixture("lake-search.log");
+test("Lean completion JSON distinguishes a built proof from its witnesses, ledger and kernel replay", () => {
+  const { project, complete } = leanFixture("lake-search.log", { model: stepLedger });
   const evidence = (audit) => {
-    const result = complete(`${audit}\n${audited}`, "--json");
+    const result = complete(`${audit}\n${step}\n${audited}`, "--json");
     assert.equal(result.status, 1, result.stdout + result.stderr);
     return JSON.parse(result.stdout).checks.checker;
   };
@@ -561,11 +564,101 @@ test("Lean completion JSON distinguishes a built proof from its witnesses and ke
   assert.equal(checked.statements, "not_checked");
   assert.equal(checked.kernel_replay, "unavailable");
   assert.deepEqual(checked.witnesses, [{ theorem: "Model.step", status: "checked" }]);
+  assert.deepEqual(checked.ledgers, [{
+    source: `${project}/Model.lean`, status: "recorded",
+    entries: [{ class: "exact", declaration: "Model.step", location: "model.c:3", reason: "the same increment." }],
+  }]);
   const absent = evidence(witness("absent", "Model.«step: claim»", "no hypothesis witness"));
   assert.equal(absent.status, "fail");
   assert.equal(absent.proof.status, "pass");
   assert.equal(absent.kernel_replay, undefined);
   assert.deepEqual(absent.witnesses, [{ theorem: "Model.«step: claim»", status: "absent", reason: "no hypothesis witness" }]);
+  assert.equal(absent.ledgers, undefined);
+});
+
+test("the Lean checker prints each model's approximation ledger with its declarations qualified", () => {
+  const model = ledgerModel("- exact `step` model.c:3-5: the same increment", "  and guard.",
+    "- under `Model.State` model.c:1: no error path.", "- over `next` model.c:2: a `Nat` for a `uint8_t`.");
+  const audit = statementAudit(step, statement("Model.State", "inductive"), statement("Model.State.next", "definition"));
+  const { project, result } = leanFixture("lake-search.log", { audit, model });
+  assert.equal(result.status, 0, result.stdout);
+  includes(result.stdout, [
+    `LEDGER recorded ${project}/Model.lean: 1 exact, 1 over, 1 under, 0 divergent`,
+    "LEDGER exact Model.step model.c:3-5: the same increment and guard.",
+    "LEDGER under Model.State model.c:1: no error path.",
+    "LEDGER over Model.State.next model.c:2: a `Nat` for a `uint8_t`.",
+    "UNAVAILABLE kernel replay",
+  ].join("\n"));
+  includes(result.stdout, "\nPASS ");
+  // Model/Sub.lean declares nothing, so it needs no ledger.
+  excludes(result.stdout, "LEDGER absent");
+});
+
+test("a model without a ledger passes the Lean checker, which says so, and fails completion", () => {
+  const { dir, project, result, complete } = leanFixture("lake-search.log",
+    { audit: statementAudit(step), model: "/-!\nNo ledger.\n-/\n" });
+  assert.equal(result.status, 0, result.stdout);
+  includes(result.stdout, `LEDGER absent ${project}/Model.lean: the header comment has no Approximations section\n`);
+  command(dir, "leanchecker", "exit 0");
+  const completion = complete(`${witness("checked", "Model.step")}\n${step}\n${audited}`, "--json");
+  assert.equal(completion.status, 1, completion.stdout + completion.stderr);
+  const { checker } = JSON.parse(completion.stdout).checks;
+  assert.equal(checker.status, "fail");
+  assert.equal(checker.reason, "the model's header records no Approximations section");
+  assert.deepEqual(checker.ledgers, [{ source: `${project}/Model.lean`, status: "absent" }]);
+  assert.equal(checker.kernel_replay, undefined);
+  const text = complete(`${witness("checked", "Model.step")}\n${step}\n${audited}`);
+  includes(text.stdout, `FAIL ${project} (${project}/Model.lean only): the model's header records no Approximations section\n` +
+    "CHECKER INCOMPLETE");
+});
+
+test("the Lean checker fails a ledger entry that is malformed or names no single declaration, except when freezing", () => {
+  const model = ledgerModel(
+    "- exact `step` model.c:3: fine.",
+    "- unsure `step` model.c:3: an unknown class.",
+    "- exact `step`: no location.",
+    "- exact `step` model.c:4:",
+    "- over `gone` model.c:5: renamed away.",
+    "- under `State` model.c:7-6: two candidates and a reversed range.",
+    "Text after the entries.",
+  );
+  const audit = statementAudit(step, statement("Model.State", "inductive"), statement("Model.Old.State", "inductive"));
+  const { project, check, result } = leanFixture("lake-search.log", { audit, model });
+  assert.equal(result.status, 1, result.stdout);
+  const at = (line, problem) => `LEDGER invalid ${project}/Model.lean:${line}: ${problem}`;
+  includes(result.stdout, [
+    `FAIL ${project}: 1 approximation ledgers are malformed or name a declaration the model lacks`,
+    at(7, "unknown class unsure; use exact, over, under or divergent"),
+    at(8, "write the entry as - <class> `<declaration>` <path>:<line>: <reason>"),
+    at(9, "give the entry a reason after the location"),
+    at(10, "`gone` names no declaration of the model"),
+    at(11, "`State` names 2 declarations, Model.Old.State, Model.State; qualify it"),
+    at(11, "model.c:7-6 is not a line or a range of lines"),
+    at(12, "text after the first entry must be an entry or indented under one"),
+  ].join("\n") + "\n");
+  excludes(result.stdout, "PASS ");
+  const frozen = check(["--freeze", "Model.lean"]);
+  assert.equal(frozen.status, 0, frozen.stdout);
+  excludes(frozen.stdout, "LEDGER");
+});
+
+test("the ledger is the Approximations section of the first /-! comment, which may follow imports and nest comments", () => {
+  const audit = statementAudit(step);
+  const read = (model) => leanFixture("lake-search.log", { audit, model }).result;
+  const nested = read([
+    "-- License.", "import Model.Sub", "/-! Header with a /- nested -/ comment.", "### Approximations",
+    "- divergent `step` model.c:3: wraps at 255.", "## Notes", "- exact `missing` model.c:9: after the section.", "-/",
+    "/-!", "## Approximations", "- exact `missing` model.c:9: in a later comment.", "-/", "",
+  ].join("\n"));
+  assert.equal(nested.status, 0, nested.stdout);
+  includes(nested.stdout, "LEDGER divergent Model.step model.c:3: wraps at 255.\n");
+  excludes(nested.stdout, "missing");
+  const empty = read(ledgerModel());
+  assert.equal(empty.status, 1, empty.stdout);
+  includes(empty.stdout, "/Model.lean:4: the Approximations section has no entries; write each as - <class>");
+  const twice = read(ledgerModel("- exact `step` model.c:3: once.", "## Approximations", "- exact `step` model.c:3: twice."));
+  assert.equal(twice.status, 1, twice.stdout);
+  includes(twice.stdout, "/Model.lean:7: a second Approximations section; keep one\n");
 });
 
 test("missing Lean project files stay model failures", () => {

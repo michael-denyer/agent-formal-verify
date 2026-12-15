@@ -6,12 +6,13 @@
 Fails when the build fails, a source disables unfinished-proof warnings, the model declares an axiom, a
 declaration uses sorry or rests on an axiom beyond propext, Classical.choice and Quot.sound, no Lake library
 owns a .lean file in the project, a theorem named <Property>.witness does not state that the hypotheses of
-<Property> hold together, or the pin's leanchecker rejects a built module on kernel replay.
-Otherwise prints the build output, a WITNESS line for each property and PASS. A property without a witness passes,
-and so does a pin that ships no leanchecker; the PASS line counts the first and reports the replay as unavailable
-for the second. Named files limit the check to those sources, so agents that share a project can each check their
-own model; a run without them checks the whole project. Needs a pin of Lean 4.20.0 or later, the first whose Lake
-builds a module by its source path.
+<Property> hold together, a header's approximation ledger is malformed or names a declaration the model lacks,
+or the pin's leanchecker rejects a built module on kernel replay.
+Otherwise prints the build output, a WITNESS line for each property, the LEDGER lines of each model and PASS. A
+property without a witness passes, so does a model without a ledger, and so does a pin that ships no leanchecker;
+the PASS line counts the first and reports the replay as unavailable for the third. Named files limit the check to
+those sources, so agents that share a project can each check their own model; a run without them checks the whole
+project. Needs a pin of Lean 4.20.0 or later, the first whose Lake builds a module by its source path.
 
 Usage: lean.py check <lake-project-dir> [--freeze] [<file.lean> ...]
   The Lean checker; lean-check.sh runs it.
@@ -47,6 +48,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+import lean_ledger
 import processes
 import runner
 import storage
@@ -550,7 +552,8 @@ class Original:
 def verify_original(project, model, out, evidence):
     """Only a strict success with matched frozen statements may serve mutation preparation."""
     before = Original.capture(project, model)
-    status = check(str(project), [str(model)], False, out, require_witnesses=True, require_replay=True, evidence=evidence)
+    status = check(str(project), [str(model)], False, out, require_witnesses=True, require_replay=True,
+                   require_ledger=True, evidence=evidence)
     if status:
         return status, None
     if Original.capture(project, model) != before:
@@ -560,7 +563,8 @@ def verify_original(project, model, out, evidence):
     return 0, before if evidence["statements"] == "pass" else None
 
 
-def check(project, files, freeze, out, *, require_witnesses=False, require_replay=False, evidence=None):
+def check(project, files, freeze, out, *, require_witnesses=False, require_replay=False, require_ledger=False,
+          evidence=None):
     """Check a Lake project, or only the named sources in it, writing each output line to out; return the exit status.
 
     evidence, when given, receives the schema-1 report.
@@ -579,8 +583,8 @@ def check(project, files, freeze, out, *, require_witnesses=False, require_repla
     evidence.update(engine="Lean", toolchain=toolchain)
     with tempfile.TemporaryDirectory(prefix="lean-check.", dir=storage.ensure_temp_root()) as temporary:
         storage.warn_runtime()
-        return checked(project, toolchain, files, freeze, out, Path(temporary),
-                       require_witnesses=require_witnesses, require_replay=require_replay, evidence=evidence)
+        return checked(project, toolchain, files, freeze, out, Path(temporary), require_witnesses=require_witnesses,
+                       require_replay=require_replay, require_ledger=require_ledger, evidence=evidence)
 
 
 @dataclass(frozen=True)
@@ -752,6 +756,46 @@ def check_witnesses(run, audit, required):
     raise StageFailure(problem, [*shown, f"FAIL {run.scope}: {problem}"])
 
 
+def check_ledgers(run, build, required):
+    """Read each model's approximation ledger and resolve its declarations in the model's module.
+
+    A source that declares nothing, such as a root that only imports the models, needs no ledger unless required.
+    """
+    records = declarations(build.audit)[0]
+    ledgers, shown = [], []
+    for module, source in zip(build.modules, run.sources):
+        names = {record["name"] for record in records.get(module, [])}
+        if not names and not required:
+            continue
+        try:
+            text = Path(source).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise StageFailure("cannot read a model's approximation ledger",
+                               [f"FAIL {run.scope}: cannot read {source}: {error}"]) from error
+        ledger = lean_ledger.resolve(lean_ledger.read(text), names)
+        report = {"source": source, "status": ledger.status}
+        if ledger.status == "recorded":
+            report["entries"] = [entry.record() for entry in ledger.entries]
+            shown.append(f"LEDGER recorded {source}: {ledger.counts()}")
+            shown += [f"LEDGER {entry.kind} {entry.declaration} {entry.location}: {entry.reason}" for entry in ledger.entries]
+        elif ledger.status == "absent":
+            shown.append(f"LEDGER absent {source}: the header comment has no {lean_ledger.SECTION} section")
+        else:
+            report["problems"] = [{"line": line, "problem": problem} for line, problem in ledger.problems]
+            shown += [f"LEDGER invalid {source}:{line}: {problem}" for line, problem in ledger.problems]
+        ledgers.append(report)
+    run.evidence["ledgers"] = ledgers
+    if invalid := sum(ledger["status"] == "invalid" for ledger in ledgers):
+        raise StageFailure("an approximation ledger is malformed or names a declaration the model lacks",
+                           [(f"FAIL {run.scope}: {invalid} approximation ledgers are malformed or name a declaration "
+                             "the model lacks"), *shown])
+    if required and any(ledger["status"] == "absent" for ledger in ledgers):
+        problem = f"the model's header records no {lean_ledger.SECTION} section"
+        raise StageFailure(problem, [*shown, f"FAIL {run.scope}: {problem}"])
+    for line in shown:
+        run.out(line)
+
+
 def replay_modules(run, build, counts, require_replay):
     modules, libraries, audit, toolchain, scope = build.modules, build.libraries, build.audit, run.toolchain, run.scope
     # The build trusts a declaration that a command adds to the environment without a kernel check. leanchecker
@@ -805,8 +849,10 @@ def _failed(run, failure):
     return failure.status
 
 
-def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=False, require_replay=False, evidence):
-    """Build, audit, compare frozen statements, check witnesses and replay, in that order, stopping at the first failure.
+def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=False, require_replay=False,
+            require_ledger=False, evidence):
+    """Build, audit, compare frozen statements, check witnesses and ledgers and replay, in that order, stopping at the
+    first failure.
 
     An unfinished proof or an added axiom fails the audit but still lets the check compare the frozen statements.
     """
@@ -855,6 +901,7 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
         if freeze:
             return 0
         counts = check_witnesses(run, build.audit, require_witnesses)
+        check_ledgers(run, build, require_ledger)
         return replay_modules(run, build, counts, require_replay)
     except StageFailure as failure:
         return _failed(run, failure)

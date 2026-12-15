@@ -39,6 +39,8 @@ grep -q '^WITNESS checked BoundedQueue.consume_keeps_invariant$' "$work/vectors.
 grep -q '^WITNESS no-hypotheses BoundedQueue.claim_returns_some_iff$' "$work/vectors.out"
 grep -q '^WITNESS no-hypotheses BoundedQueue.consume_returns_some_iff$' "$work/vectors.out"
 grep -q '^PASS .* kernel replay passed, 2 witnesses checked, 0 absent, 0 unavailable, 3 properties without hypotheses$' "$work/vectors.out"
+grep -q '^LEDGER recorded .*/Model/BoundedQueue.lean: 1 exact, 1 over, 0 under, 2 divergent$' "$work/vectors.out"
+grep -q '^LEDGER divergent BoundedQueue.claim queue.c:16-21: the guard and the increment follow the code while `next` is below 65535\. ' "$work/vectors.out"
 grep -q 'VECTORS 9 hand-picked, 1000 generated$' "$work/vectors.out"
 bash "$ROOT/tests/queue-projection.sh" "$work/lean"
 # The generated vectors print from the built model, apart from the check. A pinned first line and a line at the
@@ -124,6 +126,12 @@ grep -q '^WITNESS checked Witness.Nested.narrow$' "$work/lean.out"
 sed -i.orig 's|∃ n m, n < 3 ∧|∃ n m, n < 5 ∧|' "$p/Model/Witness.lean"
 rejected bash "$scripts/lean-check.sh" "$p" Model/Witness.lean | tee "$work/lean.out"
 grep -qF 'WITNESS failed Witness.Nested.bounded: Witness.Nested.bounded.witness must state ∃ (n : Nat), ∃ (m : Nat), n < 3 ∧ m = n + 1' "$work/lean.out"
+
+# A ledger entry whose declaration was renamed away no longer describes the model.
+scenario lean-stale-ledger
+sed -i.orig 's|^- exact `init` queue.c:10-13:|- exact `initial` queue.c:10-13:|' "$p/Model/BoundedQueue.lean"
+rejected bash "$scripts/lean-check.sh" "$p" | tee "$work/lean.out"
+grep -q '^LEDGER invalid .*/Model/BoundedQueue.lean:[0-9]*: `initial` names no declaration of the model$' "$work/lean.out"
 
 scenario lean-unreachable
 sed -i.orig 's|if s.next < s.consumed + w then|if s.next < s.consumed + w - 1 then|' "$p/Model/BoundedQueue.lean"

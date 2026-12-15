@@ -4,17 +4,17 @@ Follow this brief to prove one sequential or arithmetic property with Lean 4. Yo
 
 ## Files
 
-Write `Model/<Name>.lean`, `Model/<Name>.mutations` and `Model/<Name>.statements` in the Lake project. Start a new model from the `BoundedQueue` files in `<skill-dir>/examples/lean-template/Model/`, and edit an existing model's files in place. Write no other file apart from the generated vectors' runner and output files below, so parallel agents share none. Put every declaration in `namespace <Name>`: the checker audits the project's modules together, and equal names clash. The header comment names the source files and line ranges the model follows, the functions it covers, the commit they were read at as `Source read at <commit>`, and each assumption it makes.
+Write `Model/<Name>.lean`, `Model/<Name>.mutations` and `Model/<Name>.statements` in the Lake project. Start a new model from the `BoundedQueue` files in `<skill-dir>/examples/lean-template/Model/`, and edit an existing model's files in place. Write no other file apart from the generated vectors' runner and output files below, so parallel agents share none. Put every declaration in `namespace <Name>`: the checker audits the project's modules together, and equal names clash. The header comment names the source files and line ranges the model follows, the functions it covers, the commit they were read at as `Source read at <commit>`, and each assumption it makes. It ends with the Approximations section described below.
 
 Every `.lean` file in the project must belong to a library in the lakefile. With the template's lakefile, that is every file under `Model/`. Add Mathlib only when the arithmetic needs it, since its dependencies can increase setup and build time.
 
 ## Existing model
 
-The row in your task gives the commits since the model was last synced and says whether any of them changed the guarantee on purpose. Change the transcription where it no longer describes the code. Change a theorem statement only with that evidence or a specification correction accepted by the main thread under step 3 of the skill. Re-freeze after either change, as the Check section allows. A model written before the template drew generated vectors has no `generated` or `printVectors`: add both as the template does and re-freeze, so the record covers them. Then rerun the differential vectors. Add a mutation for each branch or step the update adds. Update the header to the code you read.
+The row in your task gives the commits since the model was last synced and says whether any of them changed the guarantee on purpose. Change the transcription where it no longer describes the code. Change a theorem statement only with that evidence or a specification correction accepted by the main thread under step 3 of the skill. Re-freeze after either change, as the Check section allows. A model written before the template drew generated vectors has no `generated` or `printVectors`: add both as the template does and re-freeze, so the record covers them. Then rerun the differential vectors. Add a mutation for each branch or step the update adds. Update the header to the code you read, including its Approximations entries, and add the section to a model that lacks it.
 
 ## Model
 
-1. Transcribe the state type and functions with the code's integer widths, rounding, division and order of operations. Use `UInt32` or `Int` with explicit bounds where appropriate, and `Nat` only when values cannot go negative. Keep the source function names and cite `file:line` in doc comments. Preserve any bug during transcription so the model checks the code as written.
+1. Transcribe the state type and functions with the code's integer widths, rounding, division and order of operations. Use `UInt32` or `Int` with explicit bounds where appropriate, and `Nat` only when values cannot go negative. Keep the source function names and cite `file:line` in doc comments. Preserve any bug during transcription so the model checks the code as written. Record each construct in the header's Approximations section as you transcribe it.
 2. State the property as a `Prop` with a `Decidable` instance. It may describe an invariant, an encoder round trip, an index bound or states the machine must never reach.
 3. Write every theorem statement with `sorry` for its proof, then freeze the model with `bash <skill-dir>/scripts/lean-check.sh <absolute-project-path> --freeze Model/<Name>.lean`. This records types and definition bodies even while proofs are unfinished. The FROZEN line confirms the record, not a proof. Added axioms still fail. A later check that builds and audits the model prints `FROZEN <name>: statement changed` for a changed statement, even while proofs use `sorry`.
 4. Write and evaluate a bounded exhaustive check before proving the theorem. The template's `badPairs` finds states where one step breaks the invariant; evaluating `badPairs 2 6` at top level, as the template does, prints concrete counter-examples and `#guard` fails the build while any exist. Set the bound above the code's slot count, batch size, window and other constants so it includes boundary cases. Add a `#guard` that a bounded search from the initial state reaches the states the property depends on. The template's `reachable` search requires a full window.
@@ -33,6 +33,27 @@ elan run "$(cat <absolute-project-path>/lean-toolchain)" lake --dir <absolute-pr
 Write a test in the target repository's own framework that calls the production function on the inputs of both sets and compares its output. A mismatch is a bug in the production code or the transcription; establish which before reporting. State how many vectors of each set agree and the integer widths in both implementations. If the production comparison was not run, say so beside the proof verdict.
 
 When a theorem needs a proof beyond bounded search and the host offers Lean language-server tools for goals and diagnostics, use them to shorten the loop. This plugin neither requires nor configures such a server.
+
+## Approximations
+
+The header's Approximations section says how closely each part of the model follows the code, so that a reader knows which results carry over to the code. Write one entry for each construct the model transcribes: the state type, each function, each guard or arithmetic step whose width, rounding or overflow differs from the code's, each error path the model leaves out, and each theorem hypothesis that stands for a fact about the code. Properties, searches, vectors and witnesses need no entry. Start the section with the heading `## Approximations` and write each entry as one list item:
+
+```text
+- <class> `<declaration>` <path>:<line>: <reason>
+```
+
+The declaration is the Lean name the entry is about, qualified as far as needed to name one declaration of the model. The path and a line, or a range such as `queue.c:16-21`, give the code it follows. The reason says how the model follows that code and, for any class but `exact`, which inputs or behaviours differ. Continue a long reason on lines indented under the entry. Choose the class against the inputs the code's callers can pass:
+
+| Class | The model | A proof covers | A counter-example needs |
+| --- | --- | --- | --- |
+| `exact` | gives the code's result, each refusal included, on every such input | the code on those inputs | the reproduction any counter-example needs |
+| `over` | allows every result the code gives and more, such as a `Nat` field for a 16-bit counter or a parameter for a value the code computes | the code on those inputs | a reproduction before it is reported, because the code may not produce it |
+| `under` | keeps only some of the code's inputs or paths, such as when it leaves out an error path or a hypothesis excludes inputs callers pass | only the inputs and paths the model keeps | a reproduction, and evidence that callers can pass its input |
+| `divergent` | gives a different result on some inputs, such as an increment that goes past a width where the code's wraps | nothing about the code on those inputs | a check against the code when its input is one of those |
+
+Name those inputs in the reason. A class other than `exact` is a limit of the model to report, not a mistake to hide. Do not change a class to fit a proof you could not finish. The differential vectors test `exact` entries on their inputs: a disagreement shows an entry that is not exact or a bug in the code, and you establish which before reporting.
+
+The Lean checker prints a `LEDGER` line for each entry, with the declaration fully qualified. It fails an entry it cannot read, one with an unknown class, and one that names no declaration of the model or several. A model without the section passes the checker with a `LEDGER absent` line, but the completion check requires the section. The checker checks the form of each entry and the declaration it names, not that the class is right.
 
 ## Keep the model small
 
@@ -87,6 +108,7 @@ Report only after reading the output of both commands. If either exits 3 with `U
 - for each counter-example, concrete inputs to the code's function, the source line of the failing arithmetic, a unit test with those inputs and whether it fails on the production code, whether shipped callers can pass those inputs, the condition those inputs meet as a decidable `Prop` over the model's inputs, taken from the failing inputs, not from a fix, and the proposed fix;
 - the `.statements` path and any reason for re-freezing;
 - for a closed proof, its assumptions, including integer widths, bounds and each theorem hypothesis;
+- the checker's `LEDGER` lines, and for each entry that is not `exact`, what it leaves a proof or a counter-example short of;
 - each theorem's WITNESS status, with `absent` and `unavailable` reported as non-vacuity not checked;
 - whether the kernel replay passed or was unavailable;
 - the number of hand-picked and of generated differential vectors on which the model and production code agree, their integer widths, or an explicit statement that the comparison was not run.

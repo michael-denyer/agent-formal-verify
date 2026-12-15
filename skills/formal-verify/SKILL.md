@@ -113,7 +113,7 @@ Add CI only when the user asked for it or the repository already runs models in 
 
 Each fact about a model has one home:
 
-- The model's header comment names the source files and line ranges it follows, the functions and shared variables it covers, the commit they were read at as `Source read at <commit>`, and its assumptions. Refresh them when the code moves.
+- The model's header comment names the source files and line ranges it follows, the functions and shared variables it covers, the commit they were read at as `Source read at <commit>`, and its assumptions, with a Lean model's Approximations section. Refresh them when the code moves.
 - The mutations file lists the bugs the model detects.
 - The project's testing documentation, when it has any, has one row per model: what it checks, in the words the Reply section asks for, and its boundary configuration. Update the row when the model changes.
 - A pull request description tells its bug's story once and links to the model.
@@ -138,5 +138,5 @@ Write the reply, and any pull request or document, for a reader who knows the co
 2. Give a table with one row per target: what was checked, as a sentence about the code, and the verdict. Label each counter-example `reproduced`, `reachable at shipped settings`, or `model-only`. State each property as what it guarantees, such as "the bar never shows 100% before the work finishes". Add the model's name for it in backticks only so the reader can find it. For a model from an earlier run, add whether it was unchanged or updated, or is proposed for retirement, with its sync commit and the commits read for it. For each model, say whether its properties were reviewed, how many of the reviewer's mutations were detected and missed, and the reviewer's open questions.
 3. Read [evidence meanings](references/evidence.md) and state the matching meaning where each kind of evidence first appears.
 4. Give a term of any tool its meaning beside it: an invariant is always true, a liveness property says something eventually happens, fairness assumes a thread that can run does run, an axiom is taken without proof, and `sorry` marks an unfinished proof.
-5. Say what a pass leaves open: the sizes TLC checked, the code constraints the model omits, each theorem's hypotheses and integer widths, and the properties that could not be expressed.
+5. Say what a pass leaves open: the sizes TLC checked, the code constraints the model omits, each theorem's hypotheses and integer widths, each non-`exact` Lean Approximations entry, and the properties that could not be expressed.
 6. End with the commands to recheck. Use `<skill-dir>` for the formal-verify installation directory in those commands. Include the verdict and any SUMMARY line the checker printed. For UNAVAILABLE, give the printed remedy.

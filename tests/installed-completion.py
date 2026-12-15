@@ -127,7 +127,12 @@ def lean(skill, project):
     for name in ("lakefile.toml", "lake-manifest.json", "lean-toolchain"):
         shutil.copyfile(template / name, project / name)
     model = "Model/Step.lean"
-    original = """namespace Step
+    original = """/-!
+## Approximations
+
+- exact `step` step.c:1-3: the same increment.
+-/
+namespace Step
 def step (n : Nat) : Nat := n + 1
 theorem bounded (n : Nat) (h : n < 2) : step n < 3 := by simp [step]; omega
 end Step
@@ -148,6 +153,10 @@ end Step
     assert checker["engine"] == "Lean" and checker["proof"]["status"] == "pass", checker
     assert checker["statements"] == checker["kernel_replay"] == "pass", checker
     assert checker["witnesses"] == [{"theorem": "Step.bounded", "status": "checked"}], checker
+    ledger, = checker["ledgers"]
+    assert ledger["status"] == "recorded" and ledger["entries"] == [{
+        "class": "exact", "declaration": "Step.step", "location": "step.c:1-3", "reason": "the same increment.",
+    }], ledger
     assert healthy["baseline"]["outcome"] == "unchanged", healthy
     assert_detection(healthy, "increment by two", "proof_sensitivity", "theorem Step.bounded")
 
