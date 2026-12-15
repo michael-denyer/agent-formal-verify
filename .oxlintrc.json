@@ -1,0 +1,7 @@
+{
+  "env": { "node": true, "es2024": true },
+  "rules": {
+    "no-empty": ["error", { "allowEmptyCatch": true }],
+    "no-unused-vars": ["error", { "ignoreRestSiblings": true }]
+  }
+}

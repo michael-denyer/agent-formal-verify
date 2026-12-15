@@ -13,7 +13,7 @@ export const workflows = () => readdirSync(join(root, ".github/workflows")).filt
 function canStartQuote(text, index) {
   if (index === 0) return true;
   const prev = text[index - 1];
-  return /[\s:,\[\{]/.test(prev);
+  return /[\s:,[{]/.test(prev);
 }
 
 function stripYamlComment(text) {

@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, fakeTlc, fixture, includes, isStopped, logs, processesWhere, removeFixtures, root, run, runPython, scripts, waitFor } from "./helpers.mjs";
+import { assertProcessStopped, command, fakeTlc, fixture, includes, isStopped, logs, processesWhere, removeFixtures, root, runPython, scripts, waitFor } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 

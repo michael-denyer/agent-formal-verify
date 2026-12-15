@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fixture, removeFixtures, root, run } from "./helpers.mjs";
+import { fixture, removeFixtures } from "./helpers.mjs";
 import { models, baseline, lines, compared, compiles, edit, rewriteStatements, recordedThenEdited, assertChanged, assertUnchanged, rust, crate, harness, cargoToml } from "./baseline-fixture.mjs";
 
 afterEach(removeFixtures);

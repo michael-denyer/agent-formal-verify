@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fixture, includes, logs, removeFixtures, root, runPython, scripts } from "./helpers.mjs";
+import { includes, logs, removeFixtures, root, runPython, scripts } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
