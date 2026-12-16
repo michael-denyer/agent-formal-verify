@@ -18,6 +18,7 @@ project="$run/queue project"
 evidence="$run/evidence"
 mkdir "$project" "$evidence"
 cp -R "$skill/examples/tla-template" "$project/tla"
+chmod -R u+w "$project/tla"
 cd "$project" || exit
 find tla -type f | LC_ALL=C sort
 ```
@@ -83,9 +84,9 @@ source = model.read_text()
 assert source.count(old) == 1
 model.write_text(source.replace(old, "next <= consumed + Window"))
 PY
-status=0
-run_queue --json > "$evidence/queue-fail.json" 2> "$evidence/queue-fail.log" || status=$?
-test "$status" -eq 1
+queue_rc=0
+run_queue --json > "$evidence/queue-fail.json" 2> "$evidence/queue-fail.log" || queue_rc=$?
+test "$queue_rc" -eq 1
 python3 -B - "$evidence/queue-fail.json" <<'PY'
 import json
 import sys
@@ -111,10 +112,10 @@ is `unavailable`. The remedy is to install everystate and point `EVERYSTATE`
 at its executable if it is outside `PATH`.
 
 ```sh
-status=0
+queue_rc=0
 EVERYSTATE="$evidence/missing-everystate" run_queue --json \
-  > "$evidence/queue-unavailable.json" 2> "$evidence/queue-unavailable.log" || status=$?
-test "$status" -eq 3
+  > "$evidence/queue-unavailable.json" 2> "$evidence/queue-unavailable.log" || queue_rc=$?
+test "$queue_rc" -eq 3
 ```
 
 For an optional HTML summary, run the matrix directly and supply an output
@@ -175,7 +176,7 @@ Follow the project's existing layout when it already has verification files.
 | Deliverable | Producer, location and retention | How to inspect or repeat it |
 | --- | --- | --- |
 | TLA+ model, matrix and mutations | The agent writes `tla/BoundedQueue.tla`, `.matrix` and `.mutations` for the example's layout. The project retains the model and source header, configured checks and deliberate changes. | Run the matrix via `bash "$skill/scripts/tlc-matrix.sh" tla/BoundedQueue.matrix` and repeat completion with the example command above. |
-| Lean model and frozen statements | A Lean target retains `lean/Model/BoundedQueue.lean` and adjacent `.statements` and `.mutations`. The agent records the source, hypotheses and approximations. Lean produces the frozen declarations through the checker. Inspect evidence before agreeing to change a frozen guarantee. | From the project root run `python3 "$skill/scripts/lean.py" check lean lean/Model/BoundedQueue.lean`. Use the [Lean guide](lean-brief.md) for freeze and replay commands. |
+| Lean model and frozen statements | A Lean target retains `lean/Model/BoundedQueue.lean` and adjacent `.statements` and `.mutations`. The agent records the source, hypotheses and approximations. Lean produces the frozen declarations through the checker. Inspect evidence before agreeing to change a frozen guarantee. | From the project root run `python3 "$skill/scripts/lean.py" check lean Model/BoundedQueue.lean`. Use the [Lean guide](lean-brief.md) for freeze and replay commands. |
 | Rust harnesses and mutations | The agent adds `#[cfg(kani)] mod proofs` to the production Rust file, for example `src/lib.rs` with `src/lib.mutations` beside it. The project retains the harness bounds, assumptions, assertions, coverage and mutation targets. | In the crate run `python3 "$skill/scripts/kani.py" check .`. Inspect the per-harness result and each cover. See the [Rust guide](rust-brief.md) for the mutation run. |
 | Agent reply | Every run reports the finding and source locations, each target's verdict, bounds and assumptions, what remains unchecked, review outcome and reproduction commands. An unavailable check gives the prerequisite and remedy. The reply stays in the conversation unless saved. | Run the supplied commands against the same source and settings. Look for the failed property, concrete input or trace, and the evidence supporting the source-level verdict. |
 | Completion JSON and diagnostics | `complete.py --json` writes JSON to stdout and diagnostics to stderr. They persist where you redirect them, such as `queue-pass.json` and `queue-pass.log` in the evidence directory above. | Read `status` and each entry in `checks`. Keep the command, source revision and tool versions with a result you intend to replay. |
