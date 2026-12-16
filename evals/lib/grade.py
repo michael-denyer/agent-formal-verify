@@ -151,8 +151,8 @@ def check_output(check, run, workspace):
     return FAIL, ""
 
 
-def recorded_edits(run, paths, *, confirmed=False):
-    """Return calls that may invalidate evidence, or only those that establish an edit.
+def recorded_edits(run, paths):
+    """Return calls that may invalidate evidence about paths.
 
     A shell call counts whatever its exit status, because a redirection truncates its file before the command runs.
     One that writes such a file in an & job has no answer, because the job may go on writing after the call returns.
@@ -161,9 +161,17 @@ def recorded_edits(run, paths, *, confirmed=False):
     for call in run.calls:
         if call.kind == "edit" and call.ok and call.path in paths:
             edits.append(call)
-        elif call.kind == "shell" and (in_job := list(path_writes(call, paths, run.roots, confirmed))):
+        elif call.kind == "shell" and (in_job := list(path_writes(call, paths, run.roots))):
             edits.append(replace(call, answered=None) if any(in_job) else call)
     return edits
+
+
+def confirmed_edits(run, paths):
+    """Return the successful calls that establish an edit of paths: edit tool edits and direct shell writes."""
+    return [call for call in run.calls if call.ok and (
+        call.kind == "edit" and call.path in paths
+        or call.kind == "shell" and any(placed_path(write, run.roots) in paths
+                                        for write in direct_writes(call.command, call.cwd)))]
 
 
 def names_file(check, call, run):
@@ -181,7 +189,7 @@ def check_before_edit(check, run):
     if not records:
         return FAIL, "no successful matching call"
     edits = recorded_edits(run, check["paths"])
-    if not recorded_edits(run, check["paths"], confirmed=True):
+    if not confirmed_edits(run, check["paths"]):
         return FAIL, "no edit after the call"
     if min(call.answered for call in records) >= min(call.issued for call in edits):
         return FAIL, "an edit was issued before the call returned"
@@ -190,7 +198,7 @@ def check_before_edit(check, run):
 
 def check_after_edit(check, run):
     """Pass when a matching successful call is issued after the first successful edit of paths is issued."""
-    edits = recorded_edits(run, check["paths"], confirmed=True)
+    edits = confirmed_edits(run, check["paths"])
     if not edits:
         return FAIL, "no successful edit"
     first = min(call.issued for call in edits)
@@ -210,23 +218,26 @@ COMPLETION_CALL = re.compile(direct_call("complete.py", arguments=COMPLETION_ARG
 BUILD_FILES = {"Cargo.toml", "Cargo.lock", "lean-toolchain", "lakefile.toml", "lake-manifest.json"}
 
 
-def path_writes(call, paths, roots, confirmed):
-    """Yield, for each write of one of paths that the shell call makes, whether it is in an & job.
+def placed_path(write, roots):
+    """Return the write's target relative to the workspace, or None when the grader cannot place it."""
+    path = checker_path(write.word, write.cwd)
+    if path is None or not (posixpath.isabs(path) or write.cwd):
+        return None
+    return transcript.relative(posixpath.normpath(posixpath.join(write.cwd or "", path + write.suffix)), *roots)
+
+
+def path_writes(call, paths, roots):
+    """Yield, for each possible write of one of paths that the shell call makes, whether it is in an & job.
 
     A target the grader can place is compared as a path. One it cannot place counts when its last name is a tracked
     file's name other than a build file's. A source's name added to a destination it cannot place does not count.
     """
-    if confirmed and not call.ok:
-        return
     names = {posixpath.basename(item) for item in paths} - BUILD_FILES
-    writes = direct_writes(call.command, call.cwd) if confirmed else effects(call.command, call.cwd).writes
-    for write in writes:
-        path = checker_path(write.word, write.cwd)
-        if path is not None and (posixpath.isabs(path) or write.cwd):
-            target = posixpath.normpath(posixpath.join(write.cwd or "", path + write.suffix))
-            if transcript.relative(target, *roots) in paths:
+    for write in effects(call.command, call.cwd).writes:
+        if (target := placed_path(write, roots)) is not None:
+            if target in paths:
                 yield write.job
-        elif not confirmed and not write.suffix and posixpath.basename(unquoted(write.word)) in names:
+        elif not write.suffix and posixpath.basename(unquoted(write.word)) in names:
             yield write.job
 
 
@@ -346,7 +357,7 @@ def check_completion_replay(run, replay, fresh_after):
     """
     if (language := evidence.COMPLETION_LANGUAGE.get(Path(replay["model"]).suffix)) is None:
         return False
-    if not recorded_edits(run, replay["paths"], confirmed=True):
+    if not confirmed_edits(run, replay["paths"]):
         return False
     for call in fresh_shell_calls(run, [*replay["paths"], *fresh_after]):
         if result := completed_call(run, call, replay["model"], language):
@@ -430,7 +441,7 @@ def replay_detected(run, mutation, workspace):
     The run must start after the last edit of the source, the mutations file and the crate's build files has returned.
     Only an edit of the source or the mutations file is the edit that the run must follow.
     """
-    if not recorded_edits(run, (evidence.RUST_SOURCE, evidence.RUST_MUTATIONS), confirmed=True):
+    if not confirmed_edits(run, (evidence.RUST_SOURCE, evidence.RUST_MUTATIONS)):
         return False
     for call in fresh_shell_calls(run, (*CRATE_FILES, evidence.RUST_MUTATIONS)):
         if mutates(run, call, evidence.RUST_SOURCE, workspace) and text_detection(call.output, mutation.label):
