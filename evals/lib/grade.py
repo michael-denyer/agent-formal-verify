@@ -422,7 +422,7 @@ def mutates(run, call, model, workspace):
     operand = transcript.relative(requested, *run.roots, preserve_parents=True)
     if arguments or posixpath.normpath(operand) != str(target):
         return False
-    # Only inspect a supplied workspace. An archived run's cwd can now hold an unrelated project.
+    # Only inspect a supplied workspace, because an archived run's recorded cwd may hold an unrelated project by then.
     if workspace:
         try:
             root = Path(workspace).resolve()
