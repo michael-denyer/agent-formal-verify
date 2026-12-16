@@ -1,0 +1,150 @@
+// Copyright (c) 2026 Michael Denyer
+// SPDX-License-Identifier: GPL-3.0-only
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, test } from "node:test";
+import { fixture, gitEnv, removeFixtures, root } from "./helpers.mjs";
+import { jobStep, loadWorkflow } from "./workflow-source.mjs";
+
+afterEach(removeFixtures);
+
+const skill = "skills/formal-verify/";
+const lean = skill + "scripts/refute.py";
+
+function release() {
+  const cwd = join(fixture(), "clean checkout");
+  const options = { cwd, encoding: "utf8", env: gitEnv };
+  const git = (...args) => execFileSync("git", args, options).trim();
+  const write = (path, contents) => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), contents);
+  };
+  const version = (v) => write("package.json", JSON.stringify({
+    name: "test-release", version: v, files: ["skills/", "opencode.mjs", "CHANGES.md"],
+  }));
+  const commit = () => {
+    git("add", ".");
+    git("commit", "-qm", "candidate");
+    return git("rev-parse", "HEAD");
+  };
+  mkdirSync(cwd);
+  git("init", "-q");
+  write(".gitignore", ".agents/skills/\n");
+  for (const path of ["opencode.mjs", "CHANGES.md", "README.md", "LICENSE", skill + "SKILL.md"]) write(path, "initial\n");
+  version("0.4.33");
+  const base = commit();
+  const installed = join(cwd, ".agents/skills");
+  const check = (parent = base, afterCopy = () => {}) => {
+    rmSync(installed, { recursive: true, force: true });
+    cpSync(join(cwd, "skills"), installed, { recursive: true });
+    afterCopy(installed);
+    return spawnSync("python3", ["-I", join(root, ".github/check-promotion.py"), parent], options);
+  };
+  const digest = () => createHash("sha256").update(execFileSync("git", ["ls-tree", "-rz", "HEAD"], {
+    ...options, encoding: "buffer",
+  })).digest("hex");
+  return { write, version, commit, check, base, digest };
+}
+
+test("a version bump cannot ship a deferred helper already present on the base", () => {
+  const repo = release();
+  repo.write(lean, "# public command\n");
+  const contaminated = repo.commit();
+  repo.version("0.4.34");
+  repo.write("CHANGES.md", "Only caller checks.\n");
+  repo.commit();
+  const result = repo.check(contaminated);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /held.*refute\.py/);
+});
+
+test("compare each inventory with the tracked release, including files only one installer sees", () => {
+  const repo = release();
+  repo.version("0.4.34");
+  repo.commit();
+  const clean = repo.check();
+  assert.equal(clean.status, 0, clean.stderr);
+  const extra = repo.check(undefined, (copy) => writeFileSync(join(copy, "extra.py"), ""));
+  assert.match(extra.stderr, /installed.*extra\.py/);
+  const drift = repo.check(undefined, (copy) => writeFileSync(join(copy, "formal-verify/SKILL.md"), "refute.py"));
+  assert.match(drift.stderr, /installed.*SKILL\.md/);
+  repo.write("skills/formal-verify/.npmignore", "extra.py\n");
+  repo.write(skill + "extra.py", "");
+  repo.commit();
+  const omitted = repo.check();
+  assert.match(omitted.stderr, /npm.*extra\.py/);
+});
+
+test("a guide alone can still route users to a deferred command", () => {
+  const repo = release();
+  for (const command of ["compare-steps.py", "observed-probe.py", "refute.py"]) {
+    repo.write(skill + "SKILL.md", "Use scripts/" + command);
+    repo.commit();
+    const result = repo.check();
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /held.*SKILL\.md/);
+  }
+});
+
+function candidate() {
+  const repo = release();
+  repo.version("0.4.34");
+  repo.write(lean, "# command\n");
+  for (const name of ["lean-step-east", "lean-step-west"]) {
+    repo.write("evals/" + name + "/case.yaml", "fixture\n");
+    repo.write("evals/" + name + "/checks.json", "{}\n");
+  }
+  repo.commit();
+  const record = {
+    base: repo.base, candidate: repo.digest(), added: [lean],
+    evidence: "a".repeat(64), review: "approved", checks: "passed",
+    cases: { "lean-step-east": ["correct", "partial", "correct"], "lean-step-west": ["correct", "correct", "correct"] },
+  };
+  const issue = (changes = {}) => {
+    repo.write(".github/promotions/lean.json", JSON.stringify({ ...record, ...changes }));
+    return repo.commit();
+  };
+  return { ...repo, issue };
+}
+
+test("a reviewed candidate can ship alone, but cannot bring along another feature", () => {
+  const repo = candidate();
+  const previous = repo.issue();
+  const result = repo.check();
+  assert.equal(result.status, 0, result.stderr);
+  repo.write("README.md", "independent follow-up\n");
+  repo.commit();
+  assert.match(repo.check().stderr, /stale/);
+  assert.equal(repo.check(previous).status, 0);
+  repo.write(skill + "scripts/compare-steps.py", "");
+  repo.commit();
+  assert.match(repo.check(previous).stderr, /held comparison/);
+});
+
+test("the decision must cover the tested base, new files and both scored cases", () => {
+  const repo = candidate();
+  repo.issue({ base: "b".repeat(40) });
+  assert.match(repo.check().stderr, /stale/);
+  repo.issue({ added: [] });
+  assert.match(repo.check().stderr, /added/);
+  repo.issue({ checks: "deferred" });
+  assert.match(repo.check().stderr, /checks/);
+  repo.issue({ cases: { "lean-step-east": ["correct", "correct", "correct"] } });
+  assert.match(repo.check().stderr, /cases/);
+  repo.issue({ cases: { "lean-step-east": ["correct", "correct", "skipped"], "lean-step-west": ["correct", "correct", "correct"] } });
+  assert.match(repo.check().stderr, /lean-step-east/);
+});
+
+test("the required installation job checks the proposed merge against the PR base", () => {
+  const job = loadWorkflow("ci.yml").jobs["skills-only"];
+  const step = jobStep("ci.yml", "skills-only", "Check release eligibility");
+  assert.equal(job.steps[0].with["fetch-depth"], 2);
+  assert.ok(job.steps.some((item) => item.run === "diff -qr skills .agents/skills"));
+  assert.equal(job.steps.at(-1).name, step.name);
+  assert.equal(step.if, "github.event_name == 'pull_request' && github.base_ref == 'main'");
+  assert.equal(step.env.BASE_SHA, "${{ github.event.pull_request.base.sha }}");
+  assert.equal(step.run, 'python3 -I .github/check-promotion.py "$BASE_SHA"');
+});

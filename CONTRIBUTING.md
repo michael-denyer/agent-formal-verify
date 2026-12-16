@@ -48,6 +48,31 @@ Update the three plugin manifests, `package.json`, the Claude marketplace entry 
 
 After the release merges, tag the merge commit `v<version>` and push the tag. The publish workflow checks that the tag matches `package.json` and publishes to npm through trusted publishing with provenance. A new file that the Pi package or the OpenCode plugin loads at runtime belongs in the `files` list of `package.json` and in the package contents that the metadata test expects, which fails on any other difference from `npm pack`.
 
+### Promoting a gated feature
+
+Keep the work for each gated feature on an integration branch. The required `skills-only` job checks pull requests into `main` against both the installed copy and the offline npm listing. It holds a feature until its review and paired checks pass, even if its helper was already on the base and the proposed change only bumps the version. If a check fails late, leave that feature off the release branch. If it has reached `main`, qualify it or revert the files, case registrations and links to it together. Rerun the job on the new candidate.
+
+Keep the paths, command names and paired cases in [the promotion check](.github/check-promotion.py) current when a gated feature changes. The check recognises these names in shipped files and paths. Reviewers must also look for new entry points and verify the evidence. It cannot discover a renamed command or authenticate the underlying runs.
+
+For a first promotion, use a clean checkout containing the proposed merge and the release metadata. Run the same copy command as CI after installing the locked CLI in `tests/skills-cli`. Set `base` to the full commit of `main` used to assemble the candidate.
+
+```shell
+tests/skills-cli/node_modules/.bin/skills add ./skills --skill '*' --agent codex --yes --copy
+python3 -I .github/check-promotion.py "$base"
+```
+
+The hold reports the candidate digest. After independent review, add one `.github/promotions/<feature>.json` record using the feature name in the check. Keep the supporting evidence separately. Supply the following fields.
+
+| Field | Required value |
+| --- | --- |
+| `base`, `candidate` | Base commit and SHA-256 of the candidate's recursive, NUL-delimited Git tree listing, excluding this record |
+| `added` | Sorted list of all new paths under `skills/` relative to the repository root, counting a rename as a removal and addition |
+| `evidence` | SHA-256 of the retained evidence bundle that the reviewer checked |
+| `checks`, `review` | `passed` for the deterministic checks and regression comparison, and `approved` for the review |
+| `cases` | Object mapping each paired case name to its three scored outcomes. At least two per case must be `correct`. A `partial` result requires complete mandatory checks and no incorrect claim. A skipped check, unsupported claim or unresolved regression blocks promotion. |
+
+Commit the record, then run the check again. A changed base or candidate needs fresh verification. Check the base is still current before merging. A previously accepted record stays unchanged for unrelated work.
+
 ### Claude directory validation
 
 Validate both the plugin manifest and the marketplace; validating the repository root alone selects the marketplace:
