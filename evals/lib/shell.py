@@ -170,13 +170,14 @@ def direct_writes(command, cwd):
             redirect = None
         else:
             if text == "\n" and heredocs:
-                position, heredocs = heredoc_end(command, position, heredocs), []
+                position = heredoc_end(command, position, heredocs)
             if text not in (";", "\n") or command[position:].strip():
                 return ()
             break
     if command_words(words) != words or (words and unquoted(words[0]) in COMPOUND_OPENERS | {"[["}):
         return ()
-    return tuple(dict.fromkeys([*found, *command_writes(words, cwd)[1]]))
+    _, direct = command_writes(words, cwd)
+    return tuple(dict.fromkeys([*found, *direct]))
 
 
 def changed_directory(words, cwd):
