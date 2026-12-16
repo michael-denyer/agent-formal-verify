@@ -44,7 +44,7 @@ class Call:
     tool_id: str | None = None
     exit_code: int | None = None
     result_count: int = 0
-    invalid_exit: bool = False
+    invalid_reply: bool = False
 
 
 @dataclass(frozen=True)
@@ -215,6 +215,9 @@ def read_claude(lines, workspace=None):
                     if block.get("tool_use_id") not in background or block.get("is_error"):
                         call.update(ok=not block.get("is_error"), answered=position)
                         call["result_count"] = call.get("result_count", 0) + 1
+                        if ("is_error" in block and type(block["is_error"]) is not bool
+                                or call["kind"] == "shell" and not _foreground_exit_zero(report)):
+                            call["invalid_reply"] = True
                     if call["issued"] in exited:
                         exited[call["issued"]] = call["ok"] and _foreground_exit_zero(report)
                     owner = finished.get(call["path"]) if call["kind"] == "read" and call["ok"] else None
@@ -332,12 +335,16 @@ def _opencode_call(part):
     output = output if isinstance(output, str) else ""
     path = args.get("path") or args.get("filePath") or ""
     if name == "shell":
-        exit_code = ((state.get("metadata") or {}).get("metadata") or {}).get("exit")
+        outer = state.get("metadata", {})
+        metadata = outer.get("metadata", {}) if isinstance(outer, dict) else None
+        malformed = not isinstance(metadata, dict)
+        metadata = {} if malformed else metadata
+        exit_code = metadata.get("exit")
         workdir = args.get("workdir")
         call = _entry("shell", name, command=args.get("command", ""), output=output, ok=not failed and exit_code in (None, 0))
         return {**call, "cwd": workdir if isinstance(workdir, str) else None,
                 "exit_code": exit_code if not failed and type(exit_code) is int else None,
-                "invalid_exit": exit_code is not None and type(exit_code) is not int}
+                "invalid_reply": malformed or "exit" in metadata and type(exit_code) is not int}
     if name in OPENCODE_EDITS:
         return _entry("edit", name, path=path, output=output, ok=not failed)
     if name == "read":
@@ -376,6 +383,9 @@ def read_pi(lines, workspace=None):
             call = pending[message["toolCallId"]]
             call.update(output=_text_of(message.get("content")), ok=not message.get("isError"), answered=position,
                         result_count=call.get("result_count", 0) + 1)
+            if (message.get("toolName") != call["name"]
+                    or "isError" in message and type(message["isError"]) is not bool):
+                call["invalid_reply"] = True
     return _run((workspace, stream_cwd), entries, texts, Usage(requests, tokens_in, tokens_out))
 
 
