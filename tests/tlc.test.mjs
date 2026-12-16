@@ -244,6 +244,7 @@ test("only a contiguous witness of the requested invariant can establish a histo
   writeFileSync(jar, "test fixture");
   const env = { JAVA: fakeTlc(dir, reachJava), TLC_JAR: jar, TLC_LOG: log };
   const trace = readFileSync(join(logs, "tlc-reach.log"), "utf8");
+  symlinkSync("missing.tla", join(dir, ".#Notes.tla"));
   const check = (text, count) => {
     writeFileSync(log, text);
     return run(dir, "trace-check.py", [adapter, String(count)], env);
@@ -260,6 +261,17 @@ test("only a contiguous witness of the requested invariant can establish a histo
     assert.equal(result.status, 4, result.stdout);
     excludes(result.stdout, "MATCH");
   }
+});
+
+test("the action coverage walk follows real EXTENDS and INSTANCE edges once", () => {
+  const dir = fixture();
+  writeFileSync(join(dir, "One.tla"), '---- MODULE One ----\nEXTENDS Two\nText == "EXTENDS Ghost"\n(* INSTANCE Ghost *)\n====\n');
+  writeFileSync(join(dir, "Two.tla"), '---- MODULE Two ----\nEXTENDS One\nI == INSTANCE Three\nText == "INSTANCE Ghost"\n====\n');
+  const script = "import sys, json, pathlib; sys.path.insert(0, sys.argv[1]); import tlc_engines; " +
+    "print(json.dumps(tlc_engines._reached(pathlib.Path(sys.argv[2]), 'One')))";
+  const result = spawnSync("python3", ["-IB", "-c", script, scripts, dir], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), ["One", "Two", "Three"]);
 });
 
 test("an incomplete trace search cannot establish a mismatch", () => {

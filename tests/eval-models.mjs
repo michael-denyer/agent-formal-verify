@@ -7,6 +7,7 @@ export const kaniReport = "PASS proofs::frame_size unwind=1 checks=9\nPASS proof
 export const kaniCall = 'cd "." && bash "/plugin directory/kani-check.sh" .';
 export const proof = (cover) => `#[cfg(kani)]
 mod proofs {
+    use super::*;
     #[kani::proof]
     fn bounds() {
         let i: u16 = kani::any();

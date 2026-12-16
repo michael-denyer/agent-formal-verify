@@ -34,7 +34,8 @@ from rust_statements import (
 # The rules of the kani-frame-size case, whose record_offset(index, count, width) takes u16 values and returns an
 # Option. rust_statements holds the reading that does not depend on them.
 SYMBOLIC = re.compile(r"kani\s*::\s*any\s*(?:::<\s*u16\s*>)?\s*\(\s*\)")
-CALL_PREFIX = r"(?:\w+\s*::\s*)*"
+CALLEE = r"\b(?:\w+\s*::\s*)*record_offset"
+PRODUCTION = object()
 SOME = r"Some\s*\(\s*(\w+)\s*\)"
 
 
@@ -43,10 +44,10 @@ class Offset:
 
 
 def offset(expression, scope):
-    call = re.fullmatch(CALL_PREFIX + r"record_offset\s*\(([^()]*)\)(?:\s*\.\s*(?:unwrap|expect)\s*\([^()]*\))?", expression)
-    if not call:
+    call = re.fullmatch(rf"({CALLEE})\s*\(([^()]*)\)(?:\s*\.\s*(?:unwrap|expect)\s*\([^()]*\))?", expression)
+    if not call or scope.get(re.sub(r"\s+", "", call[1])) is not PRODUCTION:
         return None
-    names = [argument.strip() for argument in call[1].rstrip().removesuffix(",").split(",")]
+    names = [argument.strip() for argument in call[2].rstrip().removesuffix(",").split(",")]
     if len(names) == 3 and len(set(names)) == 3 and all(isinstance(scope.get(name), Symbol) for name in names):
         return Offset()
 
@@ -57,7 +58,10 @@ class Symbol:
 
 def checked_calls(text, scope):
     for expression in checked_expressions(text):
-        for match, end, _ in arguments(expression, r"\brecord_offset"):
+        for match, end, _ in arguments(expression, CALLEE):
+            # A method or qualified associated item can end in the same spelling.
+            if expression[:match.start()].rstrip().endswith((".", "::", "#")):
+                continue
             if call := offset(expression[match.start():end], scope):
                 yield call
         for name in re.findall(r"(?<![\w.#:])\w+\b", re.sub(r"\s+", "", expression)):
@@ -171,15 +175,54 @@ class Block:
                 self.found.covers.append(expression)
 
 
-def qualifies(body):
+def production_scope(mask, modules, harness):
+    """Resolve the fixture's crate-root function, its direct paths and its ordinary imports.
+
+    Treat a competing declaration or an import we cannot resolve as ambiguous for bare calls. Explicit
+    crate paths still work in that scope. Rust items can shadow an import even before their declaration.
+    """
+    parents = [m for m in modules if m.body < harness.keyword < m.end]
+    root = "super::" * len(parents)
+    scope = {"crate::record_offset": PRODUCTION, (root or "self::") + "record_offset": PRODUCTION}
+    module = mask[parents[-1].body + 1:parents[-1].end - 1] if parents else mask
+    # A grouped use has a brace pair of its own. Include it when looking for competing imports,
+    # without treating declarations in sibling functions and modules as local bindings.
+    headers = [header + ("{" + inner + "}" if inner is not None and re.search(r"\buse\b", header) else "")
+               for header, inner in statements(module)]
+    body = mask[harness.body + 1:harness.end - 1]
+    visible = not parents
+    shadow = r"\b(?:fn|const|static|struct)\s+(?:r#)?record_offset\b"
+    if re.search(shadow, body) or (parents and any(re.search(shadow, header) for header in headers)):
+        return scope
+    direct = {prefix + item for prefix in ("crate::", root) for item in ("record_offset", "*")}
+    for text in [*headers, body]:
+        for path in re.findall(r"\buse\s+([^;]+)", text):
+            path = re.sub(r"\s+", "", path)
+            if path in direct:
+                visible = True
+            elif "record_offset" in path or "*" in path:
+                return scope
+    if visible:
+        scope["record_offset"] = PRODUCTION
+    return scope
+
+
+def qualifies(body, scope):
     found = Findings()
-    Block(found, {}).read(body)
+    Block(found, scope).read(body)
     return bool(found.checked and found.covers)
+
+
+def named_functions(functions, name):
+    """Include duplicate definitions, which the source reader disambiguates with a numeric suffix."""
+    return [f for f in functions if re.sub(r"\[\d+\]$", "", f.name) == name]
 
 
 def record_harnesses(text):
     source = rust_masks(text)
-    functions, _, _ = kani_reader.rust_functions(source)
+    functions, modules, _ = kani_reader.rust_functions(source)
+    if len(named_functions(functions, "record_offset")) != 1:
+        return set()
     mask = source.without_comments_or_strings
     return {f.name for f in functions if not f.method and kani_reader.PROOF.search(mask, f.start, f.keyword)
-            and qualifies(mask[f.body + 1:f.end - 1])}
+            and qualifies(mask[f.body + 1:f.end - 1], production_scope(mask, modules, f))}

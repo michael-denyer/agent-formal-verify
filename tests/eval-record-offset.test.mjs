@@ -31,7 +31,7 @@ function creditedBounds(sources) {
 test("record-offset covers link the checker result to a symbolic harness", () => {
   const workspace = fixture();
   const path = "src/lib.rs";
-  const valid = proof("i == 1 && n == 2 && width == u16::MAX");
+  const valid = replayLib(replayGuard, proof("i == 1 && n == 2 && width == u16::MAX"));
   write(workspace, path, valid);
   for (const [label, cmd, report, error, expected] of [
     ["valid", kaniCall, kaniReport, false, "PASS"],
@@ -45,6 +45,27 @@ test("record-offset covers link the checker result to a symbolic harness", () =>
   }
   // Each row is [label, source, expected verdict of the cover criterion].
   const rows = [["missing production call", valid.replace("let actual = record_offset", "// let actual = record_offset"), "FAIL"]];
+  const oracle = "mod oracle { pub fn record_offset(i: u16, n: u16, _: u16) -> Option<u32> { (i < n).then_some(0) } }\n";
+  const shadow = "fn record_offset(i: u16, n: u16, _: u16) -> Option<u32> { (i < n).then_some(0) }";
+  rows.push(
+    ["missing production function", proof("i == 0"), "FAIL"],
+    ["two crate functions", shadow + "\n" + valid, "FAIL"],
+    ["no import", valid.replace("use super::*;", ""), "FAIL"],
+    ["explicit import", valid.replace("super::*", "crate::record_offset"), "PASS"],
+    ["other import", oracle + valid.replace("super::*", "crate::oracle::record_offset"), "FAIL"],
+    ["grouped shadow", oracle + valid.replace("use super::*;", "use super::*; use crate::oracle::{record_offset};"), "FAIL"],
+    ["shadowing import", oracle + valid.replace("fn bounds() {", "fn bounds() { use crate::oracle::record_offset;"), "FAIL"],
+    ["module shadow", valid.replace("use super::*;", shadow), "FAIL"],
+    ["local shadow", valid.replace("fn bounds() {", "fn bounds() { " + shadow), "FAIL"],
+    ["variable shadow", valid.replace("let actual", "let record_offset = oracle; let actual"), "FAIL"],
+  );
+  for (const [name, expected] of [["crate::record_offset", "PASS"], ["super :: record_offset", "PASS"],
+    ["crate::oracle::record_offset", "FAIL"], ["oracle :: record_offset", "FAIL"], ["self::record_offset", "FAIL"],
+    ["helper . record_offset", "FAIL"], ["<Other as Trait>::record_offset", "FAIL"]]) {
+    const bound = oracle + valid.replace("let actual = record_offset", "let actual = " + name);
+    rows.push([name, bound, expected], ["inline " + name,
+      bound.replace(/let actual = (.*);\n *assert_eq!\(actual/, "assert_eq!($1"), expected]);
+  }
   const call = "let actual = record_offset(i, n, width); assert_eq!(actual.is_none(), i >= n);";
   const statements = [
     ["let actual = record_offset(i, n, width); let actual = Some(i); assert!(actual.is_some());", "FAIL"],

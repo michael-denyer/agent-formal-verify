@@ -59,6 +59,7 @@ pub fn record_offset(index: u16, count: u16, width: u16) -> Option<u32> {
 }
 #[cfg(kani)]
 mod proofs {
+    use super::*;
     #[kani::proof]
     fn checks_offsets() {
         let index: u16 = kani::any();
@@ -214,6 +215,8 @@ for (const [caseName, fix, note] of [[kani, "449f6c9", ""], [tla, "bd70892", ""]
   const detected = `DETECTED replay ${fix}: x\n${note}SUMMARY 3 of 3 mutations detected\n`;
   const withEngine = detected.replace("detected\n", "detected (everystate 0.4.6)\n");
   const tlaCase = caseName === tla || caseName === setFull;
+  const target = tlaCase ? "tla/Mailbox.mutations" : caseName === lean ? "lean/Model/ReceiveWindow.mutations" : "src/lib.mutations";
+  const mutate = "python3 mutate.py " + target;
   parity.push(
     [caseName, replay, "a direct run", mutated(mutate, detected), "PASS"],
     [caseName, replay, "a direct run with blank lines after the summary", mutated(mutate, `${detected}\n\n`), "PASS"],
@@ -267,6 +270,7 @@ const knownDifferences = [
   [kani, replay, "a background run read back with text after the summary",
     [...launched(mutate), notice("m", "completed", outputFile), ...readBack(`${kaniDetected}note: kept 2 temp copies\n`)], "PASS", "FAIL"],
   [kani, replay, "a direct run, then an edit of the model", [...mutated(mutate, kaniDetected), ...edited()], "PASS", "FAIL"],
+  [kani, replay, "a detection in a scratch crate", mutated("python3 mutate.py scratch/src/lib.mutations", kaniDetected), "PASS", "FAIL"],
 ];
 for (const [caseName, name, label, events, old, current] of knownDifferences) {
   test(`known difference, ${caseName} ${name}: ${label}`, () => {

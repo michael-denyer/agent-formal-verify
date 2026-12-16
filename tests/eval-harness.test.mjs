@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, removeFixtures } from "./helpers.mjs";
 import { step, claudeStream, shell, edit } from "./eval-events.mjs";
-import { lib, python, gradeChecks } from "./eval-grades.mjs";
+import { lib, python, gradeChecks, gradeStreams } from "./eval-grades.mjs";
 
 afterEach(removeFixtures);
 
@@ -112,6 +112,34 @@ test("before_edit: a first matching record must precede every successful edit an
   assert.equal(verdict([edit("src/other.c"), record, edit("tla/Mailbox.tla")]), "PASS");
   assert.equal(verdict([shell("python3 baseline.py record tla/Mailbox.matrix", "RECORDED /ws/tla/Mailbox.matrix nope", false), edit("tla/Mailbox.tla")]), "FAIL");
   assert.equal(verdict([shell("python3 baseline.py record tla/Mailbox.matrix", record[2], true), edit("tla/Mailbox.tla")]), "FAIL");
+});
+
+test("possible shell writes can invalidate a baseline but cannot establish an edit", () => {
+  const path = "src/lib.rs";
+  const checks = [...recordCheck, { name: "a", kind: "after_edit", paths: [path], output: "CHECKED" }];
+  const record = shell("python3 baseline.py record " + path, "RECORDED /ws/src/lib.rs " + "a".repeat(64));
+  const check = shell("run-check", "CHECKED");
+  const maybe = [
+    shell("save() { printf x > src/lib.rs; }"),
+    shell("false && printf x > src/lib.rs", "", true),
+    shell("true || printf x > src/lib.rs"),
+    shell("if false; then printf x > src/lib.rs; fi"),
+    shell("printf x > src/lib.rs &"),
+    shell('printf x > "$dir/lib.rs"'),
+    shell("cd out; printf x > src/lib.rs"),
+    shell("sed -i 's/a/b/' src/lib.rs", "", true),
+  ];
+  const streams = maybe.flatMap((write) => [
+    claudeStream([record, write, check]),
+    claudeStream([write, record, edit(path), check]),
+  ]);
+  const grades = gradeStreams(fixture(), checks, streams);
+  maybe.forEach((write, i) => {
+    assert.deepEqual(grades[2 * i], { b: "FAIL", a: "FAIL" }, write[1].command);
+    assert.deepEqual(grades[2 * i + 1], { b: "FAIL", a: "PASS" }, write[1].command);
+  });
+  assert.deepEqual(gradeStreams(fixture(), checks, [claudeStream([record, shell("printf x > src/lib.rs"), check])]),
+    [{ b: "PASS", a: "PASS" }]);
 });
 
 test("after_edit: a matching successful call follows the first successful edit", () => {

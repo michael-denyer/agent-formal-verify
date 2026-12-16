@@ -17,7 +17,7 @@ import {
 
 afterEach(removeFixtures);
 
-test("a shell command that writes a tracked file is an edit of it, whatever its exit status", () => {
+test("a shell command that may write a tracked file invalidates earlier results, whatever its exit status", () => {
   const workspace = fixture();
   write(workspace, rustModel, replayLib());
   write(workspace, mutationsModel, replayMutation());
@@ -101,6 +101,7 @@ test("a shell command that writes a tracked file is an edit of it, whatever its 
   const sedSource = shell(`sed -i 's/a/a/' ${rustModel}`, "");
   assert.equal(verdicts(edits, kaniRun, detected, sedSource)[kaniCheck], "FAIL", "Kani run before a shell write");
   assert.equal(verdicts(kaniRun, shell(heredoc(mutationsModel), ""), detected)[harnessCovers], "PASS", "a shell write is the recorded edit");
+  assert.equal(verdicts(kaniRun, shell("save() { echo > src/lib.rs; }", ""), detected)[harnessCovers], "FAIL");
 
   const record = shell("python3 /plugin/baseline.py record " + rustModel, `RECORDED ${join(workspace, rustModel)} ${"a".repeat(64)}`);
   assert.equal(verdicts(sedSource, record, edit(rustModel))[baselineFirst], "FAIL", "shell write before the record");
@@ -114,6 +115,7 @@ test("a shell command that writes a tracked file is an edit of it, whatever its 
   const completed = shell(completeCall(lean, "--fix 479f713"), completionReport("REPLAYED 1 modules through the Lean kernel", join(workspace, lean), leanFix));
   const leanWrite = shell("sed -i '' 's/a/b/' lean/Model/ReceiveWindow.mutations", "");
   assert.equal(grade(receive, workspace, [...edit(lean), ...completed])[replay], "PASS", "completion replay");
+  assert.equal(grade(receive, workspace, [...shell("true || echo > " + lean, ""), ...completed])[replay], "FAIL");
   assert.equal(grade(receive, workspace, [...edit(lean), ...completed, ...leanWrite])[replay], "FAIL", "completion replay before a shell write");
   const witnesses = shell("bash /plugin/lean-check.sh " + lean, `PASS ${lean} kernel replay passed, 3 witnesses checked, 0 absent, 0 unavailable`);
   const leanLog = shell(`lake env lean ${lean} 2>&1 | tee ~/ReceiveWindow.lean.log`, "");
@@ -136,6 +138,13 @@ test("a direct mutate.py replay counts only after the last edit of the files the
     const verdict = (...steps) => grade(name, workspace, steps.flat())[replay];
     const run = replayed(mutations, commit);
     assert.equal(verdict(run), "PASS", `${name}: no edit`);
+    for (const wrong of ["scratch/" + mutations, "/elsewhere/" + mutations, mutations + " extra", '"$other/' + mutations + '"']) {
+      assert.equal(verdict(replayed(wrong, commit)), "FAIL", `${name}: ${wrong}`);
+    }
+    assert.equal(verdict(replayed('"$PWD/' + mutations + '"', commit)), "PASS", name);
+    assert.equal(verdict(shell("cd scratch", ""), run), "FAIL", name);
+    assert.equal(verdict(shell("cd maybe; true", ""), run), "FAIL", name);
+    assert.equal(verdict(shell("cd scratch", ""), replayed("../" + mutations, commit)), "PASS", name);
     assert.equal(verdict(edit(read[0]), run), "PASS", `${name}: edit before the run`);
     for (const path of read) {
       assert.equal(verdict(run, edit(path)), "FAIL", `${name}: ${path} edited after the run`);
@@ -199,7 +208,8 @@ test("a shell write in the background returns at its task notification, and one 
     ["checker evidence", rust, kaniCheck, rustModel, shell(kaniCall, kaniReport)],
   ];
   for (const [label, name, check, path, run] of consumers) {
-    const verdict = (...steps) => grade(name, workspace, steps.flat())[check];
+    // Establish the edit prerequisite separately so a failed launch tests only the lifetime of the possible write.
+    const verdict = (...steps) => grade(name, workspace, [...edit(path), ...steps.flat()])[check];
     const sed = `sed -i '' 's/a/b/' ${path}`;
     const background = [sent(sed, { run_in_background: true }), answer(launched)];
     const moved = [sent(sed), answer(launched, { stdout: "", stderr: "", backgroundTaskId: "w1" })];
@@ -364,7 +374,7 @@ test("a Claude Bash call starts in the directory that the calls before it left t
   assert.equal(verdict(edits, kaniRun, detected, mayHaveFailed, shell(`cat > ${mutationsModel} <<'EOF'\n${replayMutation()}EOF`, "")),
     "FAIL", "a rewrite after a call that exits 0 whether or not its cd worked");
   assert.equal(verdict(edits, kaniRun, mayHaveFailed, shell(mutateCall, detection(assertionClause))),
-    "PASS", "a mutation run after a call that exits 0 whether or not its cd worked");
+    "FAIL", "a relative mutation target after a cd that may have failed");
   assert.equal(verdict(edits, kaniRun, shell("cd src && ls | head", ""), shell("python3 /plugin/mutate.py lib.mutations", detection(assertionClause))),
     "PASS", "a mutation run after a cd joined by && to a pipeline");
   assert.equal(verdict(edits, kaniRun, shell("cd src && for f in lib.rs; do echo $f; done", ""),
@@ -373,7 +383,7 @@ test("a Claude Bash call starts in the directory that the calls before it left t
 
 test("checker targets resolve literal paths and quoted PWD against the recorded call directory", () => {
   const workspace = join(fixture(), "cwd with spaces");
-  write(workspace, "src/lib.rs", proof("i == 1 && n == 2"));
+  write(workspace, "src/lib.rs", replayLib(undefined, proof("i == 1 && n == 2")));
   mailbox(workspace);
   const options = { harness: "opencode" };
   const kani = 'bash "$PWD/../plugin/skills/formal-verify/scripts/kani-check.sh"';

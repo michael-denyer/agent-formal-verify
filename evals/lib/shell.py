@@ -1,10 +1,13 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Read a shell command without running it: its literal paths, the files it writes and the directories it moves to."""
+from __future__ import annotations
+
 import functools
 import posixpath
 import re
 import shlex
+from typing import NamedTuple
 
 CHECKER_WORD = r"""(?:"[^"\\]*"|'[^']*'|(?:\\[ \t]|[^\s"'\\])+)"""
 PWD_WORD = re.compile(r'"(?:\$PWD|\$\{PWD\})(/[^"$\x60\\]*)?"')
@@ -164,8 +167,8 @@ def simple_command(words, cwd, bodies, active):
     reads = [body_read(body, cwd, active & reach(body, functions), functions)
              for body in bodies[called] if body not in active]
     moves = (len(reads) < len(bodies[called]) or changed_directory(words, cwd) != cwd
-             or any(changes for _, _, changes in reads))
-    return writes + [write for found, _, _ in reads for write in found], None if moves else cwd
+             or any(read.moves for read in reads))
+    return writes + [write for read in reads for write in read.writes], None if moves else cwd
 
 
 @functools.lru_cache(maxsize=1024)
@@ -204,25 +207,49 @@ def function_header(words):
     return None
 
 
-def shell_writes(command, cwd):
-    """Yield (word, suffix, directory, job) for each file the command writes in a form the grader recognises.
+class Effects(NamedTuple):
+    """Distinct possible writes (word, suffix, directory, background), direct targets and directory effects."""
 
-    Each write's directory is None where the grader cannot tell it. job says that the write is in a list that & sends to
-    the background, which may go on writing after the command returns. A later wait is not read. Return the directory
-    the command ends in when it exits 0, or None.
+    writes: tuple
+    direct: frozenset
+    directory: str | None
+    moves: bool
+
+
+@functools.lru_cache(maxsize=256)
+def effects(command, cwd):
+    """Share the immutable analysis between directory tracking and all checks on the same call."""
+    return read_shell(command, cwd, {}, frozenset())
+
+
+def direct_targets(words, redirects):
+    """Destinations established by a successful, single foreground command.
+
+    Shell control flow and wrappers only supply possible writes. Keep ambiguous operands (a sed program,
+    a copy into a directory, a no-clobber copy) out of positive evidence.
     """
-    found, directory, _ = read_shell(command, cwd, {}, frozenset())
-    yield from found
-    return directory
+    if words and unquoted(words[0]) in PREFIXES | COMPOUND_OPENERS | {"[["}:
+        return frozenset()
+    targets = set(redirects)
+    if words:
+        name = posixpath.basename(unquoted(words[0]))
+        args = words[1:]
+        if name == "tee":
+            targets.update(operands(args))
+        elif ((name in ("sed", "gsed") and len(args) >= 3 and args[0] in ("-i", "--in-place"))
+              or (name in ("cp", "mv") and len(args) == 2 and not unquoted(args[0]).startswith("-"))):
+            targets.add(args[-1])
+    return frozenset(targets)
 
 
 def read_shell(command, cwd, bodies, active):
-    """Return the writes shell_writes yields, the directory it returns, and whether the command ever changes directory.
+    """Read possible writes and directory changes, retaining direct evidence only for a simple command.
 
     bodies maps each function defined before the command to the texts of its bodies in the order they were defined, and
     the command adds its own definitions to it. active holds the functions whose bodies are being read.
     """
     found, words, redirect, heredocs, levels = [], [], None, [], []
+    redirects, simple = [], True
     jobs = [0]  # where in found the current list of each open level starts, so a closing & marks the writes in it
     # cwd is where the next command runs. A cd holds for the commands that && joins after it, pipelines included, and
     # for the rest of a { } list around it. After ;, a line break or || the next command runs whether or not the cd
@@ -243,6 +270,7 @@ def read_shell(command, cwd, bodies, active):
     while position < len(command):
         token = SHELL_TOKEN.match(command, position)
         if token is None:  # an unterminated quote
+            simple = False
             position += 1
             continue
         position, kind, text = token.end(), token.lastgroup, token[0]
@@ -290,8 +318,15 @@ def read_shell(command, cwd, bodies, active):
                 heredocs.append((re.sub(r"[\"'\\]", "", text), redirect.endswith("-")))
             elif ">" in redirect and not (redirect.endswith(">&") and re.fullmatch(r"[0-9]*-?", text)):
                 found.append((text, "", closed[0] if closed else cwd, False))
+                if redirect.lstrip("0123456789") != "<>":
+                    redirects.append(text)
             redirect = None
         elif kind == "operator":
+            if text == "\n" and heredocs:
+                position, heredocs = heredoc_end(command, position, heredocs), []
+            if text in (";", "\n") and not command[position:].strip():
+                break
+            simple = False
             redirect, closed = None, ()
             header = function_header(words) if text == "(" else None
             writes, directory = ([], cwd) if header else simple_command(words, cwd, bodies, active)  # NAME ( calls nothing
@@ -325,8 +360,6 @@ def read_shell(command, cwd, bodies, active):
                 _, cwd, after_cd, start, previous, _, _, _ = levels.pop()
                 jobs.pop()
                 pending = None
-            elif text == "\n" and heredocs:
-                position, heredocs = heredoc_end(command, position, heredocs), []
         joined = kind == "operator" and text != ")"
         if cwd != seen:
             changes, seen = changes + 1, cwd
@@ -341,14 +374,6 @@ def read_shell(command, cwd, bodies, active):
         found[opens[0]:] = [(word, suffix, None, job) for word, suffix, _, job in found[opens[0]:]]
     if exits or opens or (directory != start and previous in MAY_SKIP_CD):
         directory = None
-    return found, directory, moves
-
-
-def end_directory(command, cwd):
-    """Return the directory the command ends in when it starts in cwd and exits 0, None when the grader cannot tell."""
-    walk = shell_writes(command, cwd)
-    while True:
-        try:
-            next(walk)
-        except StopIteration as stop:
-            return stop.value
+    # Union at each function boundary, before a parent can expand repeated calls again.
+    direct = direct_targets(words, redirects) if simple else frozenset()
+    return Effects(tuple(dict.fromkeys(found)), direct, directory, moves)

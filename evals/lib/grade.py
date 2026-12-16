@@ -22,7 +22,7 @@ import judging
 import probes
 import transcript
 from judging import FAIL, PASS, SKIP
-from shell import CHECKER_WORD, checker_path, shell_writes, unquoted
+from shell import CHECKER_WORD, checker_path, effects, unquoted
 
 KINDS = {
     "skill": ("skill",),
@@ -136,20 +136,23 @@ def shell_calls(run):
 
 def check_output(check, run):
     edits = recorded_edits(run, check["fresh_after"]) if "fresh_after" in check else []
+    replay = check.get("completion_replay")
     for _, call in shell_calls(run):
         if not runs(check, call) or not all(returned_before(edit, call, direct="call" in check) for edit in edits):
+            continue
+        if replay and not mutates(run, call, replay["model"]):
             continue
         if check.get("ok") and not call.ok:
             continue
         if matches(check["pattern"], call.output):
             return PASS, ""
-    if (replay := check.get("completion_replay")) and check_completion_replay(run, replay, check.get("fresh_after", [])):
+    if replay and check_completion_replay(run, replay, check.get("fresh_after", [])):
         return PASS, ""
     return FAIL, ""
 
 
-def recorded_edits(run, paths):
-    """Return the successful edits of paths and the shell calls that write one of paths.
+def recorded_edits(run, paths, *, confirmed=False):
+    """Return calls that may invalidate evidence, or only those that establish an edit.
 
     A shell call counts whatever its exit status, because a redirection truncates its file before the command runs.
     One that writes such a file in an & job has no answer, because the job may go on writing after the call returns.
@@ -158,7 +161,7 @@ def recorded_edits(run, paths):
     for call in run.calls:
         if call.kind == "edit" and call.ok and call.path in paths:
             edits.append(call)
-        elif call.kind == "shell" and (in_job := list(path_writes(call, paths, run.roots))):
+        elif call.kind == "shell" and (in_job := list(path_writes(call, paths, run.roots, confirmed))):
             edits.append(replace(call, answered=None) if any(in_job) else call)
     return edits
 
@@ -178,7 +181,7 @@ def check_before_edit(check, run):
     if not records:
         return FAIL, "no successful matching call"
     edits = recorded_edits(run, check["paths"])
-    if not edits:
+    if not recorded_edits(run, check["paths"], confirmed=True):
         return FAIL, "no edit after the call"
     if min(call.answered for call in records) >= min(call.issued for call in edits):
         return FAIL, "an edit was issued before the call returned"
@@ -187,7 +190,7 @@ def check_before_edit(check, run):
 
 def check_after_edit(check, run):
     """Pass when a matching successful call is issued after the first successful edit of paths is issued."""
-    edits = recorded_edits(run, check["paths"])
+    edits = recorded_edits(run, check["paths"], confirmed=True)
     if not edits:
         return FAIL, "no successful edit"
     first = min(call.issued for call in edits)
@@ -207,19 +210,24 @@ COMPLETION_CALL = re.compile(direct_call("complete.py", arguments=COMPLETION_ARG
 BUILD_FILES = {"Cargo.toml", "Cargo.lock", "lean-toolchain", "lakefile.toml", "lake-manifest.json"}
 
 
-def path_writes(call, paths, roots):
+def path_writes(call, paths, roots, confirmed):
     """Yield, for each write of one of paths that the shell call makes, whether it is in an & job.
 
     A target the grader can place is compared as a path. One it cannot place counts when its last name is a tracked
     file's name other than a build file's. A source's name added to a destination it cannot place does not count.
     """
+    if confirmed and not call.ok:
+        return
     names = {posixpath.basename(item) for item in paths} - BUILD_FILES
-    for word, suffix, cwd, job in shell_writes(call.command, call.cwd):
+    analysis = effects(call.command, call.cwd)
+    for word, suffix, cwd, job in analysis.writes:
+        if confirmed and (job or suffix or word not in analysis.direct):
+            continue
         path = checker_path(word, cwd)
         if path is not None and (posixpath.isabs(path) or cwd):
             if transcript.relative(posixpath.normpath(posixpath.join(cwd or "", path + suffix)), *roots) in paths:
                 yield job
-        elif not suffix and posixpath.basename(unquoted(word)) in names:
+        elif not confirmed and not suffix and posixpath.basename(unquoted(word)) in names:
             yield job
 
 
@@ -255,7 +263,7 @@ def checker_arguments(call, pattern, *, leading_json=False):
     cwd = call.cwd
     if match["directory"]:
         directory = checker_path(match["directory"], cwd)
-        if directory is None or directory.startswith("-"):
+        if directory is None or directory.startswith("-") or (not cwd and not posixpath.isabs(directory)):
             return None
         cwd = posixpath.join(cwd or "", directory)
     if not checker_path(match["script"], cwd):
@@ -266,7 +274,7 @@ def checker_arguments(call, pattern, *, leading_json=False):
         leading, raw = ["--json"], rest[1]
     argument = CHECKER_TARGET.match(raw)
     path = checker_path(argument["path"], cwd) if argument else None
-    if path is None or path.startswith("-"):
+    if path is None or path.startswith("-") or (not cwd and not posixpath.isabs(path)):
         return None
     rest = raw[argument.end():]
     if "$" in rest or "\x60" in rest:
@@ -339,7 +347,7 @@ def check_completion_replay(run, replay, fresh_after):
     """
     if (language := evidence.COMPLETION_LANGUAGE.get(Path(replay["model"]).suffix)) is None:
         return False
-    if not recorded_edits(run, replay["paths"]):
+    if not recorded_edits(run, replay["paths"], confirmed=True):
         return False
     for call in fresh_shell_calls(run, [*replay["paths"], *fresh_after]):
         if result := completed_call(run, call, replay["model"], language):
@@ -394,20 +402,23 @@ def structured_detection(report, mutation):
     return any(cause["kind"] in PROPERTY_CAUSES and cause["check"] == mutation.detects for cause in rows[0].get("causes", []))
 
 
+def mutates(run, call, model):
+    """A direct mutate.py invocation takes exactly the mutations file beside this model."""
+    parsed = checker_arguments(call, MUTATE_CALL)
+    return bool(parsed and not parsed[1] and transcript.relative(parsed[0], *run.roots) == str(Path(model).with_suffix(".mutations")))
+
+
 def replay_detected(run, mutation):
     """Whether a fresh, successful mutation run reported the mutation detected by a failed check other than a cover.
 
     The run must start after the last edit of the source, the mutations file and the crate's build files has returned.
     Only an edit of the source or the mutations file is the edit that the run must follow.
     """
-    if not recorded_edits(run, (evidence.RUST_SOURCE, evidence.RUST_MUTATIONS)):
+    if not recorded_edits(run, (evidence.RUST_SOURCE, evidence.RUST_MUTATIONS), confirmed=True):
         return False
     for call in fresh_shell_calls(run, (*CRATE_FILES, evidence.RUST_MUTATIONS)):
-        if parsed := checker_arguments(call, MUTATE_CALL):
-            requested, arguments = parsed
-            if (not arguments and transcript.relative(requested, *run.roots) == evidence.RUST_MUTATIONS
-                    and text_detection(call.output, mutation.label)):
-                return True
+        if mutates(run, call, evidence.RUST_SOURCE) and text_detection(call.output, mutation.label):
+            return True
         elif result := completed_call(run, call, evidence.RUST_SOURCE, "kani"):
             report, arguments = result
             if "--json" in completion_options(arguments):

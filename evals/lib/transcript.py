@@ -248,7 +248,7 @@ def _shell_directories(run, exited, working):
         if call.issued not in starts:
             starts[call.issued] = directory
             if exited.get(call.issued):
-                end = shell.end_directory(call.command, directory)
+                end = shell.effects(call.command, directory).directory
                 directory = end if end is None or _within(end, (*run.roots, *working)) else start
         yield replace(call, cwd=starts[call.issued])
 

@@ -4,11 +4,40 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fixture, removeFixtures } from "./helpers.mjs";
+import { assertProcessStopped, fixture, removeFixtures } from "./helpers.mjs";
 import { claudeStream } from "./eval-events.mjs";
 import { lib, python, gradeChecks } from "./eval-grades.mjs";
 
 afterEach(removeFixtures);
+
+test("a timed out judge stops its worker before returning SKIP", () => {
+  const dir = fixture();
+  const judge = join(dir, "judge.py");
+  writeFileSync(judge, `
+import subprocess, sys
+assert "café" in sys.stdin.buffer.read().decode("utf8")
+worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+with open(sys.argv[1], "w") as file:
+    print(worker.pid, file=file)
+worker.wait()
+`);
+  const script = `
+import sys
+sys.path.insert(0, sys.argv[1])
+import judging
+judging.JUDGE_TIMEOUT_SECONDS = 1
+command = (sys.executable, *sys.argv[2:])
+judge = judging.Judge((sys.executable, "-c", "print('unusable')"), command) if sys.argv[3].endswith("retry") else judging.Judge(command)
+print(*judging.evaluate(judge, {"focus": "reply", "criteria": "read"}, "café"))
+`;
+  for (const label of ["judge", "judge retry"]) {
+    const pid = join(dir, label);
+    const result = python(["-B", "-c", script, lib, judge, pid], { timeout: 15000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), "SKIP " + label + " timed out after 1 seconds");
+    assertProcessStopped(Number(readFileSync(pid, "utf8")));
+  }
+});
 
 test("file and judge checks read the workspace, and skip when there is none or no judge", () => {
   const dir = fixture();

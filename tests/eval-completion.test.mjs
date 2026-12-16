@@ -342,7 +342,18 @@ test("schema-1 Lean completion replay requires a kernel replay and a passing wit
   }, commit, "restore: earlier condition from " + commit);
   const command = completeCall(model, "--fix 479f713") + " --json";
   const gradeReplay = () => grade(receive, workspace, [...edit(model), ...shell(command, JSON.stringify(report))])[replay];
-  assert.equal(gradeReplay(), "PASS");
+  assert.equal(gradeReplay(), "PASS", "archived report before ledgers");
+  const entry = { class: "exact", declaration: "ReceiveWindow.base", location: "window.py:3", reason: "Same window." };
+  const ledger = { source: report.target, status: "recorded", entries: [entry] };
+  for (const ledgers of [null, {}, [], [null], [ledger, ledger], [{ ...ledger, source: "/tmp/other.lean" }],
+    [{ ...ledger, status: "invalid" }], [{ ...ledger, status: "absent" }], [{ ...ledger, entries: [] }],
+    [{ ...ledger, entries: [{ ...entry, class: "unknown" }] }], [{ ...ledger, entries: [{ ...entry, reason: "" }] }],
+    [{ ...ledger, entries: [{ ...entry, location: "window.py:0" }] }], [{ ...ledger, problems: ["bad declaration"] }]]) {
+    report.checks.checker.ledgers = ledgers;
+    assert.equal(gradeReplay(), "FAIL", JSON.stringify(ledgers));
+  }
+  report.checks.checker.ledgers = [ledger];
+  assert.equal(gradeReplay(), "PASS", "the recorded ledger matches the target");
   const mutation = report.checks.mutations.results[0];
   mutation.causes.push({ kind: "guard_failed", check: "#guard 2" });
   mutation.covers.push("#guard 2");
@@ -382,6 +393,16 @@ test("schema-1 combined Lean output matches full labels and checker detail in em
   assert.equal(verdict(json), "PASS");
   assert.equal(verdict(matching + "\n" + json), "PASS");
   assert.equal(verdict(json + "\n" + matching), "PASS");
+  const entry = { class: "exact", declaration: "ReceiveWindow.base", location: "window.py:3", reason: "Same window." };
+  report.checks.checker.ledgers = [{ source: report.target, status: "recorded", entries: [entry] }];
+  const recorded = JSON.stringify(report);
+  const ledger = `LEDGER recorded ${report.target}: 1 exact, 0 over, 0 under, 0 divergent\nLEDGER exact ReceiveWindow.base window.py:3: Same window.\n`;
+  assert.equal(verdict(ledger + matching + "\n" + recorded), "PASS");
+  for (const wrong of [ledger.replace("Same", "Different"), ledger.replace(report.target, "/tmp/other.lean"),
+    ledger.replace("1 exact", "2 exact"), "LEDGER absent model\n", "LEDGER invalid model\n"]) {
+    assert.equal(verdict(wrong + matching + "\n" + recorded), "FAIL", wrong);
+  }
+  assert.equal(verdict("LEDGER absent model\n" + matching + "\n" + json), "FAIL");
   assert.equal(verdict("FAIL Lean: frozen statements differ\n" + matching + "\n" + json), "FAIL");
   assert.equal(verdict("WITNESS failed ReceiveWindow.no_alias\n" + matching + "\n" + json), "FAIL");
   assert.equal(verdict(diagnostics(other, detected) + "\n" + json), "FAIL", "reordered observations");
