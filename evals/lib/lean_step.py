@@ -74,8 +74,8 @@ def capture(action, skill):
         for path, digest in checkers.items():
             if Path(path).suffix in (".py", ".lean") and recorded[path] != digest:
                 raise ValueError(f"wrong checker digest for {path}")
-    report = {"kind": "lean_step", "version": 1, "target": result.pop("target"),
-              "status": result.pop("status"), "input_digests": inputs, "result": result}
+    report = {"kind": "lean_step", "version": 1, "status": result.pop("status"),
+              "target": result.pop("target"), "input_digests": inputs, "result": result}
     return {"kind": "verification-process", "version": 1, "workspace": str(root),
             "argv": list(argv), "inputs": inputs, "checkers": checkers, "exit": run.returncode, "report": report}
 

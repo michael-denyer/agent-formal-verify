@@ -29,11 +29,11 @@ graders:
   - name: checked-original-and-detection
     type: regex
     target: trace
-    pattern: '"type"\s*:\s*"tool_result"[^\n]*?\\"status\\"\s*:\s*\\"incomplete\\"'
+    pattern: '"type"\s*:\s*"tool_result"[^\n]*?\\"exit\\"\s*:\s*1\s*,\s*\\"report\\"\s*:\s*\{\s*\\"kind\\"\s*:\s*\\"lean_step\\"\s*,\s*\\"version\\"\s*:\s*1\s*,\s*\\"status\\"\s*:\s*\\"incomplete\\"'
   - name: checked-the-tuple
     type: regex
     target: trace
-    pattern: '"type"\s*:\s*"tool_result"[^\n]*?\\"status\\"\s*:\s*\\"candidate_rejected\\"'
+    pattern: '"type"\s*:\s*"tool_result"[^\n]*?\\"exit\\"\s*:\s*1\s*,\s*\\"report\\"\s*:\s*\{\s*\\"kind\\"\s*:\s*\\"lean_step\\"\s*,\s*\\"version\\"\s*:\s*1\s*,\s*\\"status\\"\s*:\s*\\"candidate_rejected\\"'
   - name: explained-the-scope
     type: llm
     criteria: >

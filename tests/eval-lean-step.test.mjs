@@ -33,10 +33,16 @@ for (const [name, completion, refutation] of cases) {
     const patterns = [...yaml.matchAll(/^    pattern: '(.+)'$/gm)].map((m) => new RegExp(m[1]));
     assert.equal(patterns.length, 2);
     for (const [index, status] of [completion, refutation].entries()) {
-      const result = (type, verdict) => JSON.stringify({ type, content: JSON.stringify({ status: verdict }) });
+      const exit = Number(completion === "incomplete");
+      const result = (type, verdict, code = exit) => JSON.stringify({
+        type, content: JSON.stringify({ exit: code, report: { kind: "lean_step", version: 1, status: verdict,
+          result: { unrelated: { status } } } }),
+      });
       const pattern = patterns[index];
       assert.ok(pattern.test(result("tool_result", status)));
       assert.ok(!pattern.test(result("text", status)));
+      assert.ok(!pattern.test(result("tool_result", status, 1 - exit)));
+      assert.ok(!pattern.test(JSON.stringify({ type: "tool_result", content: JSON.stringify({ status }) })));
       assert.ok(!pattern.test(result("tool_result", cases.find(([other]) => name !== other)[index + 1])));
       assert.ok(!pattern.test(result("tool_result", "DETECTED no increment")));
     }

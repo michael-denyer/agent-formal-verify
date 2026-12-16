@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise each installed driver and the independent, offline Lean oracle without an agent."""
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -29,15 +30,38 @@ def exercise(side, other):
     case = ROOT / f"evals/lean-step-{side}"
     expected = (("complete", "counterexample_checked") if side == "east" else ("incomplete", "candidate_rejected"))
     with tempfile.TemporaryDirectory(prefix="Lean step pair ") as name:
-        _, _, home, workspace, _, env = run.prepare_case(ROOT, case, Path(name).resolve())
-        subprocess.run(["bash", case / "scaffold.sh"], cwd=workspace, env=env, check=True, timeout=180)
+        _, _, home, workspace, plugin, env = run.prepare_case(ROOT, case, Path(name).resolve())
+        if side == "east":
+            # Rehearse a standalone run sharing the case tree with a package
+            # that excludes the helper, then exercise the portable installation.
+            selected = plugin.rename(home / "selected")
+            (selected / "evals").symlink_to(ROOT / "evals", target_is_directory=True)
+            manifest = selected / "package.json"
+            original = manifest.read_bytes()
+            package = json.loads(original)
+            package["files"].append("!skills/formal-verify/scripts/refute.py")
+            manifest.write_text(json.dumps(package))
+            subprocess.run(["bash", selected / "evals" / case.name / "scaffold.sh"], cwd=workspace,
+                           env=env, check=True, timeout=180)
+            assert (plugin / "skills/formal-verify/scripts/complete.py").is_file()
+            assert not (plugin / "skills/formal-verify/scripts/refute.py").exists()
+            assert subprocess.run(["python3", "-I", "check-step.py", "refute"], cwd=workspace,
+                                  env=env, check=False, timeout=10).returncode == 3
+            plugin.rename(home / "excluded")
+            manifest.write_bytes(original)
+            (selected / "evals").unlink()
+            selected.rename(plugin)
+        else:
+            subprocess.run(["bash", case / "scaffold.sh"], cwd=workspace, env=env, check=True, timeout=180)
         outputs = {}
-        for action, status in zip(("complete", "refute"), expected):
+        patterns = re.findall(r"^    pattern: '(.+)'$", (case / "case.yaml").read_text(), re.MULTILINE)
+        for action, status, pattern in zip(("complete", "refute"), expected, patterns, strict=True):
             argv = ["python3", "-I", "check-step.py", action]
             call = subprocess.run(argv, cwd=workspace, env=env, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   encoding="utf-8", timeout=320)
             outputs[action] = call.stdout
             capture = json.loads(call.stdout)
+            assert re.search(pattern, json.dumps({"type": "tool_result", "content": call.stdout}))
             assert capture["exit"] == int(side == "west"), capture
             assert capture["report"]["status"] == status, capture
             print(side, status, flush=True)
