@@ -65,13 +65,13 @@ Each setup command also reports the temporary directory's free space; [tool setu
 
 If a system prerequisite such as Java or elan is missing, use the [setup skill](../setup/SKILL.md) to prepare it within the user's installation constraints and existing authorization. Report any prerequisite that cannot be prepared. If `java` on PATH has no runtime, set `JAVA` to a working JDK's `java` binary for the setup helper and the matrix runner.
 
-Read the [helper reference](references/helpers.md) and the part for each target's engine, [TLA+](references/tla-helpers.md), [Lean](references/lean-helpers.md) or [Rust](references/rust-helpers.md), before you interpret a helper's output. They say what each helper checks and prints. The helpers:
+Before interpreting output, read the [helper reference](references/helpers.md) and the relevant [TLA+](references/tla-helpers.md), [Lean](references/lean-helpers.md) or [Rust](references/rust-helpers.md) guide.
 
 - The setup helper: [`scripts/setup.sh`](scripts/setup.sh)
 - The matrix runner: [`scripts/tlc-matrix.sh`](scripts/tlc-matrix.sh)
 - The Lean checker: [`scripts/lean-check.sh`](scripts/lean-check.sh)
 - The Rust checker: [`scripts/kani-check.sh`](scripts/kani-check.sh)
-- The mutation runner: [`scripts/mutate.py`](scripts/mutate.py)
+- Run mutations with [`scripts/mutate.py`](scripts/mutate.py). For a requested Lean refutation, [check the tuple](references/evidence.md#check-a-lean-counterexample) separately.
 - The sync helper: [`scripts/sync.py`](scripts/sync.py)
 - The baseline helper: [`scripts/baseline.py`](scripts/baseline.py)
 
@@ -109,7 +109,7 @@ For each violation, read the [counter-example steps](references/counter-examples
 
 After the last relevant edit, run [the completion check](references/completion.md). Pass the recorded caller contract or give a reason with `--no-contract`. Require `COMPLETE` to report a target complete. For incomplete targets, name missing, failed or unavailable evidence and report the checks that ran. Keep step 3's project and crate checks.
 
-Add CI only when the user asked for it or the repository already runs models in CI. Otherwise give the commands in the reply. The CI section of [tool setup](references/setup.md) describes how a CI job obtains the helpers, which are not in the target repository, and prepares the tools in a separate setup step. CI runs the checks that step 3 reruns.
+Add CI only on request or where CI already runs models. Otherwise give the commands in the reply. Follow [tool setup](references/setup.md) to fetch helpers and prepare tools in a separate step before running step 3's checks.
 
 Each fact about a model has one home:
 

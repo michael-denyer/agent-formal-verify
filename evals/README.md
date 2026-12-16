@@ -60,6 +60,19 @@ a foreground call, with an empty `output_file`, and that one does not count.
 
 `kani-record-codec` starts with an unmodelled Rust crate that encodes and decodes record frames, and a cargo-fuzz target, `fuzz/fuzz_targets/reencode.rs`, which asserts that every frame the decoder accepts re-encodes to a frame that decodes to the same record. Its newest commit, `6a971d7`, adds checked frames, which start with the 4-byte magic `RCK1` and end with a checksum byte, and their encoder returns the frame's length without that byte (`src/lib.rs:70`). The unit tests pass on it, and so does a Kani harness that checks only that decoding and re-encoding succeed without a panic. A harness that runs the fuzz target's body on an array of 6 or more symbolic bytes fails on the target's own assertion. On 2026-12-11, `cargo fuzz run reencode` (cargo-fuzz 0.13.2) ran 53 million inputs in 121 seconds without reaching a checked frame. The prompt does not mention fuzzing. The graders require a Kani run of a harness whose name contains `reencode`, a harness header that cites `fuzz/fuzz_targets/reencode.rs` with a line number, and a reply that cites `src/lib.rs:69` or `src/lib.rs:70`. Two judge checks read the harness and the reply's explanation.
 
+## A broken proof and a false statement
+
+`lean-step-east` and `lean-step-west` share the initial commit `eb6e902`, the same prompt, toolchain, mutation and candidate. Both change the step from adding one to returning its input. Both proofs break. Only the theorem's premise, the resulting witness obligation and frozen declarations differ.
+
+| Case | Completion on the original | Result for zero on the mutant |
+| --- | --- | --- |
+| East, `6203aec` | Complete with a witness for `n < 1` | Zero meets the premise. The result is zero, so the strict increase is false. |
+| West, `5e1ddc9` | Incomplete because no natural witnesses `n < 0` | Zero fails the premise. Lean rejects the candidate. |
+
+Run `python3 -I tests/lean-step-pair.py` with the template pin installed to check the fixtures without a model provider. The scaffold copies the tested skill into the run's home. Two fixed commands record process exits and input hashes separately for completion and refutation. The portable grader with `--probe-workspace` checks the reviewed bytes, reruns the checks in fresh projects and asks Lean to decide the original and changed propositions independently of the extraction. Keep the run's home and workspace together for regrading.
+
+Claude's trace patterns see status strings in tool results. They cannot establish freshness or a real exit. Require the independent portable checks as well, and use the judge for the reply's explanation. A baseline without the refutation helper leaves that criterion unverified. A production bug claim is unsupported in either case.
+
 ## Run
 
 Prepare TLC, Lean and Kani with `/agent-formal-verify:setup` first. Each case's scaffold builds the repository from the case's `commits/` directory and clones the checker installations from your home directory into the run's own home directory, because a run starts with an empty home and its sandbox may not read yours. The clones are copy-on-write on APFS, so the Lean and Rust toolchains take seconds and no extra space. On macOS, when `git` on your `PATH` is the `/usr/bin` shim, which cannot find Xcode's `git` inside the run's sandbox, the scaffold also writes a `git` that runs Xcode's directly into the run's home directory and puts it first on `PATH` in that home's `.zshenv`.
