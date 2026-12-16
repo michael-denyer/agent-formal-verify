@@ -449,7 +449,7 @@ def check_verification_result(check, run, workspace):
         return FAIL, "no fresh verification result with a matching process exit and input identity"
     call = max(enumerate(matching), key=lambda item: (item[1].issued, item[0]))[1]
     if (not call.tool_id or sum(other.tool_id == call.tool_id for other in run.calls) != 1
-            or call.answered is None or call.result_count != 1 or call.invalid_exit
+            or call.answered is None or call.result_count != 1 or call.invalid_reply
             or not all(returned_before(edit, call, direct=True) for edit in edits)):
         return FAIL, "verification call is unmatched, duplicate or stale"
     try:
