@@ -158,3 +158,26 @@ A reported TLA+ discrepancy requires the engine's invariant-violation exit,
 a finished trace, and an independent one-state replay of the attributed row.
 A truncated prefix cannot turn its final printed row into a counterexample,
 even if it retains the original log footer.
+
+When `--tla` is requested, the entry module, installed projection helper,
+adapter, imported module directories and their TLA+ file membership are
+captured before either driver starts. The same lexical bindings and bytes
+must remain unchanged before the third stage and at the final verdict.
+Adding an undeclared TLA+ sibling also invalidates the requested third check.
+A change confined to TLA+ preserves a fresh two-way verdict but leaves the
+full agreement request inconclusive. Missing TLA+ inputs at the start remain
+unavailable even if they appear later; the two drivers may still establish
+their separate result. A complete two-way discrepancy skips the third stage
+and retains exit 1, including when the requested TLA+ inputs are unavailable.
+
+The installed adapter must also match its independently pinned digest; changing
+both the supplied and installed copies does not establish a new trusted mapping.
+All local Python imports in the comparison process use a fresh bytecode prefix,
+with bytecode writes disabled. The staged modules, generated vectors and matrix
+must retain their expected bytes and directory membership through the engine runs.
+The checker also verifies the private modules and configuration consumed by the
+invariant, reach and isolated-row replay tasks. Native searches run from their
+private task directories with Java launcher and library environment overrides
+removed. Install model dependencies beside the entry module to include them in
+the inventory. The selected native executable and its standard library remain
+trusted.

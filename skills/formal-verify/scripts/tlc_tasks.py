@@ -3,6 +3,7 @@
 """Run one matrix task on an engine and read its result from the engine's log."""
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import time
@@ -20,7 +21,27 @@ def reduced_trace(log):
     return lines if lines is not None else [line for line in log.split("\n") if line.strip()][-40:]
 
 
-def run_task(checker, task, work, source=None, traces=False):
+def require_task_modules(directory, expected):
+    modules = [path for path in directory.iterdir() if path.suffix.lower() == '.tla']
+    actual = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+              for path in modules if not path.is_symlink() and path.is_file()}
+    if actual != expected or len(actual) != len(modules):
+        raise ValueError('TLA modules supplied to the engine changed')
+
+
+def run_engine(checker, directory, module, cfg, expected, **options):
+    if expected is not None:
+        require_task_modules(directory, expected)
+    result = checker.run(directory, module, cfg, **options)
+    if expected is not None:
+        require_task_modules(directory, expected)
+        config_path = directory / 'MC.cfg'
+        if config_path.is_symlink() or not config_path.is_file() or config_path.read_bytes() != cfg.encode('utf-8'):
+            raise ValueError('TLA configuration supplied to the engine changed')
+    return result
+
+
+def run_task(checker, task, work, source=None, traces=False, *, expected_modules=None):
     """Execute a resolved matrix task, optionally replacing its spec in the private run directory.
 
     With traces, a FAIL or WITNESS result holds the parsed trace for the HTML report.
@@ -31,12 +52,15 @@ def run_task(checker, task, work, source=None, traces=False):
     if not module.is_file():
         return RunResult(task, Outcome.MISSING, detail=task.spec)
     with run_directory(module, work, "run.", source) as directory:
+        expected = None if expected_modules is None else dict(expected_modules)
+        if expected is not None and source is not None:
+            expected[module.name] = hashlib.sha256(source.encode('utf-8')).hexdigest()
         cfg = config(task)
         engine_name = getattr(checker, "name", "TLC")
         if not operator:
             start = time.monotonic()
-            status, log, timed_out = checker.run(
-                directory, name, cfg + "\n".join(check.line for check in task.checks) + "\n",
+            status, log, timed_out = run_engine(
+                checker, directory, name, cfg + "\n".join(check.line for check in task.checks) + "\n", expected,
                 reach=False, progress_label=f"{name} {run.label}",
             )
             elapsed = time.monotonic() - start
@@ -46,12 +70,15 @@ def run_task(checker, task, work, source=None, traces=False):
                            trace_finished=bool(re.search(r"^Finished in .+\n?\s*$", log, re.MULTILINE)))
         wrapper = f"Reach{uuid.uuid4().hex}"
         invariant = f"{wrapper}Negated"
-        (directory / f"{wrapper}.tla").write_text(f"---- MODULE {wrapper} ----\nEXTENDS {name}\n{invariant} == ~{operator}\n====\n", encoding="utf-8")
+        wrapper_source = f"---- MODULE {wrapper} ----\nEXTENDS {name}\n{invariant} == ~{operator}\n====\n"
+        (directory / f"{wrapper}.tla").write_text(wrapper_source, encoding="utf-8")
+        if expected is not None:
+            expected[f'{wrapper}.tla'] = hashlib.sha256(wrapper_source.encode('utf-8')).hexdigest()
         # Exhaustive UNREACHED checks in reach: mutations do not depend on shortest-trace determinism.
         reach_workers = checker.workers if source is not None else "1"
         start = time.monotonic()
-        status, log, timed_out = checker.run(
-            directory, wrapper, cfg + f"INVARIANT {invariant}\n",
+        status, log, timed_out = run_engine(
+            checker, directory, wrapper, cfg + f"INVARIANT {invariant}\n", expected,
             reach=True, workers=reach_workers, progress_label=f"{name} reach {operator} {run.label}",
         )
         elapsed = time.monotonic() - start

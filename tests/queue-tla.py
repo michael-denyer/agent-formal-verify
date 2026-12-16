@@ -106,6 +106,38 @@ with tempfile.TemporaryDirectory(prefix='queue tla ') as temp:
             check('terminal trace ' + fault, 4)
     model.write_text(original)
 
+    # Substituting healthy staged bytes must not claim to have checked the
+    # original broken source, even when every engine task reports agreement.
+    model.write_text(original.replace("consumed' = consumed + 1", "consumed' = consumed"))
+    native_matrix = comparison_tla.tlc.check_matrix
+
+    def replace_staged_model(matrix, *args, **kwargs):
+        Path(matrix).with_name('BoundedQueue.tla').write_text(original)
+        return native_matrix(matrix, *args, **kwargs)
+
+    with patch.object(comparison_tla.tlc, 'check_matrix', replace_staged_model):
+        staged = check('changed staged source', 4)
+        assert 'TLA modules supplied to the engine changed' in staged['reason'], staged
+
+    def replace_engine_copy(self, directory, *args, **kwargs):
+        (directory / 'BoundedQueue.tla').write_text(original)
+        return native(self, directory, *args, **kwargs)
+
+    with patch.object(checker, 'run', replace_engine_copy):
+        staged = check('changed engine copy', 4)
+        assert 'TLA modules supplied to the engine changed' in staged['reason'], staged
+    model.write_text(original)
+
+    def replace_engine_config(self, directory, *args, **kwargs):
+        result = native(self, directory, *args, **kwargs)
+        with (directory / 'MC.cfg').open('a', encoding='utf-8') as config:
+            config.write('\nCHECK_DEADLOCK FALSE\n')
+        return result
+
+    with patch.object(checker, 'run', replace_engine_config):
+        staged = check('changed engine configuration', 4)
+        assert 'TLA configuration supplied to the engine changed' in staged['reason'], staged
+
     # Resolve imports from the entry module's own directory, even when the entry is a link.
     source = work / 'source'
     source.mkdir()
@@ -120,6 +152,22 @@ with tempfile.TemporaryDirectory(prefix='queue tla ') as temp:
     check('transitive sibling import', 0)
     (work / 'Rules.tla').write_text('---- MODULE Rules ----\nIncrement == 0\n====\n')
     check('changed transitive sibling', 1, 'w1-0-0-claim')
+
+    ambient = work / 'ambient library'
+    ambient.mkdir()
+    (ambient / 'Rules.tla').write_text('---- MODULE Rules ----\nIncrement == 1\n====\n')
+    (work / 'Rules.tla').unlink()
+    before = Path.cwd()
+    try:
+        os.chdir(ambient)
+        check('the host working directory cannot supply a missing transitive import', 4)
+    finally:
+        os.chdir(before)
+    if checker is tlc_engines.Tlc:
+        for option in ('JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS'):
+            with patch.dict(os.environ, {option: f'-DTLA-Library="{ambient}"'}):
+                result = check('ambient library option ' + option, 4)
+                assert not any(Path(name).name == 'Rules.tla' for name in result['inputs']), result
 
     # Keep the native engine's version checks and real watched-process timeout,
     # but substitute a sleeping executable for searches. A huge finite domain
