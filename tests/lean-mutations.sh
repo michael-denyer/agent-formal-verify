@@ -16,6 +16,7 @@ trap 'rm -rf "$work" "$LEAN_ANALYSIS_CACHE"' EXIT
 source "$ROOT/tests/lib.sh"
 lean_project "$work"
 if [ "$#" -gt 0 ]; then printf '%s\n' "$1" > "$work/lean-toolchain"; fi
+bash "$ROOT/tests/lean-refutation.sh" "$(cat "$work/lean-toolchain")"
 
 cat > "$work/Model/Step.lean" <<'EOF'
 namespace Step
