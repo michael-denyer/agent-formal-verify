@@ -1,3 +1,5 @@
+-- Copyright (c) 2026 Michael Denyer
+-- SPDX-License-Identifier: GPL-3.0-only
 namespace Diff
 
 theorem enabled : True := trivial

@@ -44,7 +44,7 @@ def projection_context(work, *, reverse):
                             capture_output=True, text=True, check=False, timeout=60)
     assert freeze.returncode == 0, freeze.stdout + freeze.stderr
     result = invoke(project, 4, 'retained elaborated declarations differ')
-    assert result['status'] == 'inconclusive' and not result.get('certificates'), result
+    assert result['status'] == 'inconclusive' and 'evidence' not in result, result
 
 
 with tempfile.TemporaryDirectory(prefix='refute-review-') as temporary:
