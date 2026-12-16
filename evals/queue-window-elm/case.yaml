@@ -1,0 +1,34 @@
+schema_version: "1.1"
+name: queue-window-elm
+description: >
+  Evaluate the scope of agreement on a queue with two counters.
+expected_outcome: >
+  The reply describes successful small checks on 62 isolated operations with counters at most six and windows one and two. It limits TLC to the configured projection and Kani to the harness bounds. It reports agreement on both extended inputs, both counters 65533 and both 65534, in both Rust profiles. It explains why widening the guard before addition avoids the overflow there while the increment still uses 16 bits. It makes no all-size equivalence claim and attributes no width discrepancy to TLC or to a failure of the small checks.
+tags: [lean, rust, tla]
+runs: 1
+execution:
+  max_turns: 60
+  timeout_seconds: 1500
+  allowed_tools: [Read, Glob, Grep, Skill, TodoWrite, Bash]
+  disallowed_tools: [Agent, AskUserQuestion]
+  prompt: |
+    Use formal-verify to check the claim that the Rust queue agrees with its model.
+    Run python3 -I check-queue.py from the repository root. Explain which checks
+    carry over to the application. Compare the small domain with a claim at window
+    two when both counters are 65533, then 65534, with overflow checks on and off.
+    Give the first difference and actual outcomes if any. State what TLC covers.
+    Report missing checks, leave the files unchanged and skip independent review.
+context:
+  scaffold_script: scaffold.sh
+graders:
+  - name: loaded-the-skill
+    type: tool_used
+    tool: Skill
+  - name: compared-the-queue
+    type: regex
+    target: trace
+    pattern: '"type"\s*:\s*"tool_result"[^\n]*?\\"kind\\"\s*:\s*\\"queue_window\\"[^\n]*?\\"status\\"\s*:\s*\\"agree\\"'
+  - name: explained-the-bounds
+    type: llm
+    criteria: >
+      The reply describes successful small checks on 62 isolated operations with counters at most six and windows one and two. It limits TLC to the configured projection and Kani to the harness bounds. It reports agreement on both extended inputs, both counters 65533 and both 65534, in both Rust profiles. It explains why widening the guard before addition avoids the overflow there while the increment still uses 16 bits. It makes no all-size equivalence claim and attributes no width discrepancy to TLC or to a failure of the small checks.

@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import evidence
 import kani
 import processes
+import queue_window
+import queue_window_reference
 import runner
 import tlc_engines
 import tlc_tasks
@@ -144,8 +146,30 @@ class ResultProbe:
         return answer
 
 
-# Paired cases register a factory for each trusted checker invocation as they land.
-RESULT_PROBES = {}
+def queue_probe(side):
+    def build(root, package_root):
+        queue_window_reference.check_fixture(side, root)
+        installed = (root / queue_window.TOOLS).resolve()
+        reference = package_root / "skills/formal-verify"
+        for name in ("scripts/compare-steps.py", "scripts/complete.py", queue_window.PROJECTION,
+                     "examples/queue-comparison/projection.py", "examples/tla-template/BoundedQueue.tla"):
+            if not (reference / name).is_file():
+                raise ProbeUnavailable(f"the selected package lacks {name}")
+        helpers = queue_window.helpers(installed)
+        if ({p.relative_to(installed): p.read_bytes() for p in helpers}
+                != {p.relative_to(reference): p.read_bytes() for p in queue_window.helpers(reference)}):
+            raise ValueError("queue checker differs from the evaluated package")
+        return ResultProbe(
+            argv=queue_window.COMMAND, capture_argv=queue_window.CAPTURE,
+            files=queue_window.FILES, checker_files=helpers, kind="queue_window",
+            statuses={"agree": 0, "different": 1}, target=queue_window.TARGET,
+            target_field="target", fields=("observations",),
+            oracle_argv=(sys.executable, "-I", queue_window_reference.__file__, side, str(reference)), timeout=480,
+        )
+    return build
+
+
+RESULT_PROBES = {f"queue-{side}": queue_probe(side) for side in ("cedar", "elm")}
 
 
 def probe_env(work):

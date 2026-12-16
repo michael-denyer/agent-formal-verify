@@ -1,0 +1,130 @@
+# Copyright (c) 2026 Michael Denyer
+# SPDX-License-Identifier: GPL-3.0-only
+"""Measure the queue fixture with the installed verification package."""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+TARGET = "kani-template/src/lib.rs"
+FILES = ("check-queue.py", TARGET, "kani-template/src/lib.mutations", "kani-template/Cargo.toml",
+         "kani-template/Cargo.lock", "lean-template/lean-toolchain", "lean-template/lakefile.toml",
+         "lean-template/lake-manifest.json", "lean-template/Model/BoundedQueue.lean",
+         "queue-comparison/lean_driver.py", "queue-comparison/rust_driver.py", "queue-comparison/cases.py")
+TOOLS = Path("../plugin/skills/formal-verify")
+CAPTURE = ("python3", "-I", "check-queue.py")
+COMMAND = (*CAPTURE, "--run")
+PROJECTION = "examples/queue-comparison/QueueProjection.tla"
+
+
+def helpers(skill):
+    return (*sorted((skill / "scripts").glob("*.py")), skill / PROJECTION,
+            skill / "examples/queue-comparison/projection.py", skill / "examples/tla-template/BoundedQueue.tla")
+
+
+def digests(paths):
+    return {str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths}
+
+
+def execute(*argv, env=None):
+    result = subprocess.run(argv, check=False, capture_output=True, text=True, timeout=360, env=env)
+    if result.returncode not in (0, 1):
+        print(result.stderr, result.stdout, file=sys.stderr)
+        raise SystemExit(result.returncode)
+    return result.returncode, json.loads(result.stdout)
+
+
+def kani_checks(skill):
+    code, report = execute(sys.executable, "-B", skill / "scripts/complete.py", TARGET, "--new", "--no-fixes",
+                           "--no-contract", "no production caller in the fixture", "--json")
+    checks = report["checks"]
+    if (code or report["status"] != "complete" or report["target"] != str(Path(TARGET).resolve())
+            or report["schema_version"] != 1 or report["language"] != "kani"
+            or checks["checker"]["status"] != "pass" or checks["mutations"]["status"] != "pass"
+            or checks["mutations"]["uncovered"]):
+        raise ValueError("incomplete Kani checks")
+    proofs = {row["name"]: row["status"] for row in checks["checker"]["harnesses"]}
+    detections = []
+    for row in checks["mutations"]["results"]:
+        detector = row["detector"]
+        refuted = [cause["description"].strip('"') for cause in row["causes"]
+                   if cause["kind"] == "assertion_refuted" and cause["check"] == detector]
+        if row["outcome"] != "detected" or row["covers"] != [detector] or len(refuted) != 1:
+            raise ValueError("mutation lacks a unique assertion failure in its named harness")
+        detections.append([row["label"], detector, refuted[0], row["detail"]])
+    return {"harnesses": proofs, "detections": detections}
+
+
+def compare(skill, domain, env, *, small=False):
+    with tempfile.TemporaryDirectory(prefix="queue-cases-") as directory:
+        cases = Path(directory) / "cases.json"
+        cases.write_text(json.dumps(domain), encoding="utf-8")
+        extra = ["--tla", skill / PROJECTION] if small else []
+        code, result = execute(sys.executable, "-B", skill / "scripts/compare-steps.py", cases,
+                               "--code", "queue-comparison/rust_driver.py", "--model", "queue-comparison/lean_driver.py",
+                               *extra, "--json", "--timeout", "120", env=env)
+        if (result["kind"] != "step-comparison" or result["version"] != 1
+                or result["status"] != ("different" if code else "agree")
+                or result["case_sha256"] != digests((cases,))[str(cases)]
+                or result["count"] != len(domain["cases"]) or result["settings"] != domain["settings"]):
+            raise ValueError("unexpected step comparison")
+    summary = {name: result[name] for name in ("status", "count", "differences", "first_difference", "settings")}
+    if small:
+        projection = result["tla"]
+        if (code or result["two_way"]["status"] != "agree" or projection["status"] != "agree"
+                or projection["count"] != result["count"] or projection["first_difference"] is not None):
+            raise ValueError("the small projection did not agree")
+        summary["projection"] = [{key: run[key] for key in ("window", "operations", "transitions", "last_id")}
+                                 for run in projection["runs"]]
+        summary["scope"] = projection["scope"]
+    return summary
+
+
+def measure(skill):
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(skill / "scripts"))
+    from kani import Kani
+
+    # The isolated run has Kani's Rust toolchain but no default rustup toolchain.
+    rust = Kani().bundle / "toolchain/bin"
+    env = {**os.environ, "PATH": str(rust) + os.pathsep + os.environ.get("PATH", "")}
+    observations = kani_checks(skill)
+    code, data = execute(sys.executable, "-I", "queue-comparison/cases.py")
+    if code or len(data["cases"]) != 62:
+        raise ValueError("incomplete small domain")
+    observations["small"] = compare(skill, data, env, small=True)
+    data["cases"] = [{"id": f"claim-{n}", "operation": "claim", "pre": [n, n], "arguments": [2]}
+                     for n in (65533, 65534)]
+    observations["claims"] = data["cases"]
+    for profile, checked in (("checked", True), ("wrapping", False)):
+        data["settings"]["code"]["overflow_checks"] = checked
+        observations[profile] = compare(skill, data, env)
+    different = any(observations[key]["status"] == "different" for key in ("checked", "wrapping"))
+    return {"kind": "queue_window", "version": 1, "target": str(Path(TARGET).resolve()),
+            "status": "different" if different else "agree", "observations": observations,
+            "input_digests": digests(FILES)}
+
+
+def capture():
+    inputs = digests(FILES)
+    checkers = digests(helpers(TOOLS.resolve()))
+    code, report = execute(*COMMAND)
+    if inputs != digests(FILES) or checkers != digests(helpers(TOOLS.resolve())):
+        raise ValueError("queue inputs or checker changed during capture")
+    return {"kind": "verification-process", "version": 1, "workspace": str(Path.cwd()), "argv": list(COMMAND),
+            "inputs": inputs, "checkers": checkers, "exit": code, "report": report}
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["--run"]:
+            result = measure(TOOLS.resolve())
+            print(json.dumps(result, separators=(",", ":")))
+            sys.exit(int(result["status"] == "different"))
+        print(json.dumps(capture(), separators=(",", ":")))
+    except FileNotFoundError as error:
+        print(f"UNAVAILABLE {error}", file=sys.stderr)
+        sys.exit(3)
