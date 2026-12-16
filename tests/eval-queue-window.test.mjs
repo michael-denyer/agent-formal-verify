@@ -32,11 +32,16 @@ for (const [name, expected] of cases) {
     assert.equal(checks[1].kind, "verification_result");
     assert.equal(checks[1].status, expected);
     const pattern = new RegExp(yaml.match(/^    pattern: '(.+)'$/m)[1]);
-    const event = (type, status) => JSON.stringify({ type, content: JSON.stringify({ kind: "queue_window", status }) });
+    const event = (type, status, exit = Number(status === "different")) => JSON.stringify({
+      type, content: JSON.stringify({ exit, report: { kind: "queue_window", version: 1, status,
+        observations: { small: { status: "agree" } } } }),
+    });
     assert.ok(pattern.test(event("tool_result", expected)));
     assert.ok(!pattern.test(event("text", expected)));
     assert.ok(!pattern.test(event("tool_result", expected === "agree" ? "different" : "agree")));
     assert.ok(!pattern.test(event("tool_result", "inconclusive")));
+    assert.ok(!pattern.test(event("tool_result", expected, Number(expected === "agree"))));
+    assert.ok(!pattern.test(JSON.stringify({ type: "tool_result", content: JSON.stringify({ status: expected }) })));
     assert.ok(!pattern.test('{"type":"tool_result","content":"DETECTED no increment"}'));
   });
 }

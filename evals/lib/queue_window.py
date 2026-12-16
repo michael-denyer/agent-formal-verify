@@ -103,8 +103,8 @@ def measure(skill):
         data["settings"]["code"]["overflow_checks"] = checked
         observations[profile] = compare(skill, data, env)
     different = any(observations[key]["status"] == "different" for key in ("checked", "wrapping"))
-    return {"kind": "queue_window", "version": 1, "target": str(Path(TARGET).resolve()),
-            "status": "different" if different else "agree", "observations": observations,
+    return {"kind": "queue_window", "version": 1, "status": "different" if different else "agree",
+            "target": str(Path(TARGET).resolve()), "observations": observations,
             "input_digests": digests(FILES)}
 
 

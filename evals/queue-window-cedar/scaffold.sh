@@ -11,10 +11,7 @@ cp -R "$case_dir/../lib/queue-window/." "$commits/"
 cp -R "$case_dir/commits/." "$commits/"
 build_repository "$commits"
 cp "$case_dir/../lib/queue_window.py" check-queue.py
-if [ ! -d "$HOME/plugin" ]; then
-  mkdir -p "$HOME/plugin/skills"
-  cp -R "$case_dir/../../skills/formal-verify" "$HOME/plugin/skills/"
-fi
+python3 -I "$case_dir/../lib/eval_package.py" "$case_dir"
 mkdir lean
 cp lean-template/lean-toolchain lean/
 provide_tools lean rust tla

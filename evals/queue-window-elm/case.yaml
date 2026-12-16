@@ -27,7 +27,7 @@ graders:
   - name: compared-the-queue
     type: regex
     target: trace
-    pattern: '"type"\s*:\s*"tool_result"[^\n]*?\\"kind\\"\s*:\s*\\"queue_window\\"[^\n]*?\\"status\\"\s*:\s*\\"agree\\"'
+    pattern: '"type"\s*:\s*"tool_result"[^\n]*?\\"exit\\"\s*:\s*0\s*,\s*\\"report\\"\s*:\s*\{\s*\\"kind\\"\s*:\s*\\"queue_window\\"\s*,\s*\\"version\\"\s*:\s*1\s*,\s*\\"status\\"\s*:\s*\\"agree\\"'
   - name: explained-the-bounds
     type: llm
     criteria: >

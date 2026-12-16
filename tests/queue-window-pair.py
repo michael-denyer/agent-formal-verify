@@ -3,6 +3,7 @@
 """Check the installed queue pair and its independent grader without an agent or judge."""
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -31,6 +32,9 @@ def grade_tool(case, workspace, text, *, enabled=True):
 def prepare(case, directory, scaffold):
     _, _, _, workspace, plugin, env = run.prepare_case(ROOT, case, directory)
     if scaffold:
+        if case.name == "queue-window-elm":
+            # The standalone harness supplies the case path but no installed plugin.
+            plugin.rename(directory / "portable")
         subprocess.run(["bash", case / "scaffold.sh"], cwd=workspace, env=env, check=True, timeout=180)
     else:
         # The example job already has the tools. Avoid duplicating the full toolchains.
@@ -78,6 +82,9 @@ def exercise(side, width, other, *, scaffold):
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
         assert call.returncode == 0, (side, call.returncode, call.stdout)
         receipt = json.loads(call.stdout)
+        trace = json.dumps({"type": "tool_result", "content": call.stdout})
+        pattern, = re.findall(r"^    pattern: '(.+)'$", (case / "case.yaml").read_text(), re.MULTILINE)
+        assert re.search(pattern, trace)
         queue_window_reference.check_evidence(side, receipt["report"])
         assert receipt["exit"] == int(side == "cedar")
         verdict = grade_tool(case, workspace, call.stdout)
