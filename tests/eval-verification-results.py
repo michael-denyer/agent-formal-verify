@@ -229,6 +229,22 @@ class Grader(unittest.TestCase):
             trace[-1]["message"].update(extra)
             self.assertEqual(self.answer("pi", trace), "FAIL")
 
+    def test_background_launch_cannot_replace_or_complete_a_typed_receipt(self):
+        spec = recipe("comparison")
+        receipt = self.invoke(spec.capture_argv).stdout
+        trace = self.events("claude", spec.capture_argv, "", 0)
+        launch = self.events("claude", spec.capture_argv, receipt, 0)[-1]
+        launch["tool_use_result"] = {"backgroundTaskId": "job"}
+        self.assertEqual(self.answer("claude", [*trace, launch]), "FAIL")
+
+        finish = {"type": "system", "subtype": "task_notification", "tool_use_id": "call",
+                  "status": "completed", "output_file": "/tmp/unused-evaluation-log"}
+        launch["tool_use_result"]["returnCodeInterpretation"] = "Exit code 1"
+        self.assertEqual(self.answer("claude", [*trace[:-1], launch, finish]), "FAIL")
+        del launch["tool_use_result"]["returnCodeInterpretation"]
+        launch["message"]["content"][0]["is_error"] = []
+        self.assertEqual(self.answer("claude", [*trace[:-1], launch, finish]), "FAIL")
+
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] in ("report", "oracle"):
