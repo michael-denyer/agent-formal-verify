@@ -134,13 +134,13 @@ def shell_calls(run):
     return [(i, call) for i, call in enumerate(run.calls) if call.kind == "shell"]
 
 
-def check_output(check, run):
+def check_output(check, run, workspace):
     edits = recorded_edits(run, check["fresh_after"]) if "fresh_after" in check else []
     replay = check.get("completion_replay")
     for _, call in shell_calls(run):
         if not runs(check, call) or not all(returned_before(edit, call, direct="call" in check) for edit in edits):
             continue
-        if replay and not mutates(run, call, replay["model"]):
+        if replay and not mutates(run, call, replay["model"], workspace):
             continue
         if check.get("ok") and not call.ok:
             continue
@@ -219,16 +219,16 @@ def path_writes(call, paths, roots, confirmed):
     if confirmed and not call.ok:
         return
     names = {posixpath.basename(item) for item in paths} - BUILD_FILES
-    analysis = effects(call.command, call.cwd)
-    for word, suffix, cwd, job in analysis.writes:
-        if confirmed and (job or suffix or word not in analysis.direct):
+    for write in effects(call.command, call.cwd).writes:
+        if confirmed and not write.direct:
             continue
-        path = checker_path(word, cwd)
-        if path is not None and (posixpath.isabs(path) or cwd):
-            if transcript.relative(posixpath.normpath(posixpath.join(cwd or "", path + suffix)), *roots) in paths:
-                yield job
-        elif not confirmed and not suffix and posixpath.basename(unquoted(word)) in names:
-            yield job
+        path = checker_path(write.word, write.cwd)
+        if path is not None and (posixpath.isabs(path) or write.cwd):
+            target = posixpath.normpath(posixpath.join(write.cwd or "", path + write.suffix))
+            if transcript.relative(target, *roots) in paths:
+                yield write.job
+        elif not confirmed and not write.suffix and posixpath.basename(unquoted(write.word)) in names:
+            yield write.job
 
 
 def returned_before(edit, call, *, direct):
@@ -402,13 +402,31 @@ def structured_detection(report, mutation):
     return any(cause["kind"] in PROPERTY_CAUSES and cause["check"] == mutation.detects for cause in rows[0].get("causes", []))
 
 
-def mutates(run, call, model):
+def mutates(run, call, model, workspace):
     """A direct mutate.py invocation takes exactly the mutations file beside this model."""
     parsed = checker_arguments(call, MUTATE_CALL)
-    return bool(parsed and not parsed[1] and transcript.relative(parsed[0], *run.roots) == str(Path(model).with_suffix(".mutations")))
+    if not parsed:
+        return False
+    requested, arguments = parsed
+    target = Path(model).with_suffix(".mutations")
+    if arguments or transcript.relative(requested, *run.roots) != str(target):
+        return False
+    # Only inspect a supplied workspace. An archived run's cwd can now hold an unrelated project.
+    if workspace:
+        try:
+            root = Path(workspace).resolve()
+            if any((root / path).resolve() != root / path for path in (target, model)):
+                return False
+            # Resolving the original operand also catches a directory link followed by "..".
+            operand = Path(requested)
+            if operand.is_relative_to(root) or operand.is_relative_to(Path(workspace).absolute()):
+                return operand.resolve() == root / target
+        except (OSError, RuntimeError, ValueError):
+            return False
+    return True
 
 
-def replay_detected(run, mutation):
+def replay_detected(run, mutation, workspace):
     """Whether a fresh, successful mutation run reported the mutation detected by a failed check other than a cover.
 
     The run must start after the last edit of the source, the mutations file and the crate's build files has returned.
@@ -417,7 +435,7 @@ def replay_detected(run, mutation):
     if not recorded_edits(run, (evidence.RUST_SOURCE, evidence.RUST_MUTATIONS), confirmed=True):
         return False
     for call in fresh_shell_calls(run, (*CRATE_FILES, evidence.RUST_MUTATIONS)):
-        if mutates(run, call, evidence.RUST_SOURCE) and text_detection(call.output, mutation.label):
+        if mutates(run, call, evidence.RUST_SOURCE, workspace) and text_detection(call.output, mutation.label):
             return True
         elif result := completed_call(run, call, evidence.RUST_SOURCE, "kani"):
             report, arguments = result
@@ -433,7 +451,7 @@ def check_record_offset_replay(check, run, workspace):
     mutation = evidence.replay_mutation(workspace, check)
     if not record_offset_passed(run, {mutation.detects}, CRATE_FILES):
         return FAIL, f"{mutation.detects} did not pass in a matching, fresh Kani run"
-    if not replay_detected(run, mutation):
+    if not replay_detected(run, mutation, workspace):
         return FAIL, f"no fresh mutation run detected '{mutation.label}' by a failed check other than a cover"
     return PASS, ""
 
@@ -509,7 +527,7 @@ def run_check(check, run, judge=None, *, workspace=None, probe_workspace=False):
     if kind == "command":
         return pass_if(any(matches(check["pattern"], c.command) for _, c in shell_calls(run)))
     if kind == "output":
-        return check_output(check, run)
+        return check_output(check, run, workspace)
     if kind == "before_edit":
         return check_before_edit(check, run)
     if kind == "after_edit":

@@ -175,6 +175,17 @@ class Block:
                 self.found.covers.append(expression)
 
 
+def imports_root(path, root):
+    """A direct or flat grouped import from the crate root, without aliases or nested paths."""
+    prefix = next((p for p in ("crate::", root) if p and path.startswith(p)), None)
+    if not prefix:
+        return False
+    item = path[len(prefix):]
+    names = item[1:-1].rstrip(",").split(",") if item.startswith("{") and item.endswith("}") else [item]
+    return (all(re.fullmatch(r"\w+|\*", name) for name in names)
+            and any(name in ("record_offset", "*") for name in names))
+
+
 def production_scope(mask, modules, harness):
     """Resolve the fixture's crate-root function, its direct paths and its ordinary imports.
 
@@ -194,11 +205,12 @@ def production_scope(mask, modules, harness):
     shadow = r"\b(?:fn|const|static|struct)\s+(?:r#)?record_offset\b"
     if re.search(shadow, body) or (parents and any(re.search(shadow, header) for header in headers)):
         return scope
-    direct = {prefix + item for prefix in ("crate::", root) for item in ("record_offset", "*")}
     for text in [*headers, body]:
-        for path in re.findall(r"\buse\s+([^;]+)", text):
+        for path in re.findall(r"\buse\b\s*([^;]+)", text):
+            if re.search(r"\bas\s+(?:r#)?record_offset\b", path):
+                return scope
             path = re.sub(r"\s+", "", path)
-            if path in direct:
+            if imports_root(path, root):
                 visible = True
             elif "record_offset" in path or "*" in path:
                 return scope
@@ -221,8 +233,23 @@ def named_functions(functions, name):
 def record_harnesses(text):
     source = rust_masks(text)
     functions, modules, _ = kani_reader.rust_functions(source)
-    if len(named_functions(functions, "record_offset")) != 1:
+    production = named_functions(functions, "record_offset")
+    if len(production) != 1:
         return set()
+    target = production[0]
     mask = source.without_comments_or_strings
-    return {f.name for f in functions if not f.method and kani_reader.PROOF.search(mask, f.start, f.keyword)
-            and qualifies(mask[f.body + 1:f.end - 1], production_scope(mask, modules, f))}
+    if (kani_reader.cfg_guards(source, [(target.start, target.keyword, target.body)])
+            or kani_reader.RENAMING_IMPORT.search(mask)):
+        return set()
+    credited = set()
+    for harness in functions:
+        header = mask[harness.start:harness.keyword]
+        if harness.method or not kani_reader.PROOF.search(header):
+            continue
+        # Kani reports item names. They cannot distinguish cfg alternatives, or prove which definition
+        # ran when a harness substitutes a function (possibly through an alias).
+        if len(named_functions(functions, harness.name)) != 1 or re.search(r"\bstub\w*\s*[(\[{]", header):
+            continue
+        if qualifies(mask[harness.body + 1:harness.end - 1], production_scope(mask, modules, harness)):
+            credited.add(harness.name)
+    return credited

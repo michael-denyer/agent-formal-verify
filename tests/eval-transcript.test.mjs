@@ -233,7 +233,7 @@ test("the shell reader names no directory that a real shell may not end or write
     "import shell",
     "def view(command):",
     "    result = shell.effects(command, '/W')",
-    "    writes = [[word + suffix, cwd] + (['&'] if job else []) for word, suffix, cwd, job in result.writes]",
+    "    writes = [[w.word + w.suffix, w.cwd] + (['&'] if w.job else []) for w in result.writes]",
     "    return [result.directory, writes]",
     "print(json.dumps([view(command) for command in json.loads(sys.argv[2])]))",
   ].join("\n");

@@ -9,10 +9,15 @@ import { root } from "./helpers.mjs";
 export const lib = join(root, "evals/lib");
 export const python = (args, options = {}) => spawnSync("python3", ["-I", ...args], { encoding: "utf8", ...options });
 
-export function gradeChecks(dir, checks, stream, { harness = "claude", args = [] } = {}) {
+function writeCase(dir, checks) {
   const caseDir = join(dir, "case");
   mkdirSync(caseDir, { recursive: true });
   writeFileSync(join(caseDir, "checks.json"), JSON.stringify(checks));
+  return caseDir;
+}
+
+export function gradeChecks(dir, checks, stream, { harness = "claude", args = [] } = {}) {
+  const caseDir = writeCase(dir, checks);
   writeFileSync(join(dir, "events.jsonl"), stream);
   const done = python([join(lib, "grade.py"), caseDir, harness, join(dir, "events.jsonl"), ...args]);
   assert.equal(done.status, 0, done.stderr);
@@ -31,9 +36,7 @@ export function verdicts(report) {
 // Grades each Claude stream as grade.py does, in one Python process: a grade.py run spends most of its time starting
 // Python and compiling the skill's scripts, which it never caches.
 export function gradeStreams(dir, checks, streams) {
-  const caseDir = join(dir, "case");
-  mkdirSync(caseDir, { recursive: true });
-  writeFileSync(join(caseDir, "checks.json"), JSON.stringify(checks));
+  const caseDir = writeCase(dir, checks);
   const files = streams.map((stream, i) => {
     const file = join(dir, `events-${i}.jsonl`);
     writeFileSync(file, stream);

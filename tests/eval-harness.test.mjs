@@ -127,6 +127,10 @@ test("possible shell writes can invalidate a baseline but cannot establish an ed
     shell("printf x > src/lib.rs &"),
     shell('printf x > "$dir/lib.rs"'),
     shell("cd out; printf x > src/lib.rs"),
+    shell("tee --help src/lib.rs"),
+    shell("tee src/lib.rs --version"),
+    shell("sed -i --version src/lib.rs"),
+    shell("cp -n tmp src/lib.rs"),
     shell("sed -i 's/a/b/' src/lib.rs", "", true),
   ];
   const streams = maybe.flatMap((write) => [
@@ -138,8 +142,9 @@ test("possible shell writes can invalidate a baseline but cannot establish an ed
     assert.deepEqual(grades[2 * i], { b: "FAIL", a: "FAIL" }, write[1].command);
     assert.deepEqual(grades[2 * i + 1], { b: "FAIL", a: "PASS" }, write[1].command);
   });
-  assert.deepEqual(gradeStreams(fixture(), checks, [claudeStream([record, shell("printf x > src/lib.rs"), check])]),
-    [{ b: "PASS", a: "PASS" }]);
+  const direct = ["printf x > src/lib.rs", "tee -a src/lib.rs", "sed -i '' 's/a/b/' src/lib.rs", "cp tmp src/lib.rs"];
+  const written = gradeStreams(fixture(), checks, direct.map((command) => claudeStream([record, shell(command), check])));
+  assert.deepEqual(written, direct.map(() => ({ b: "PASS", a: "PASS" })));
 });
 
 test("after_edit: a matching successful call follows the first successful edit", () => {

@@ -299,7 +299,10 @@ that a direct `mutate.py` run reads, has returned. The command must explicitly r
 The completed report must resolve that full commit and tie it to a detected mutation whose label names the
 commit. JSON supplies the label and the diagnostic in separate fields. In legacy text, the grader
 recognizes the checkers' diagnostic prefixes after the label, preserving punctuation such as
-`restore: 449f6c9`. The standalone mutation checks remain available. A direct `mutate.py` run counts only when
+`restore: 449f6c9`. The standalone mutation checks remain available.
+When a workspace is supplied, the grader rejects a mutation path or model redirected by a symlink.
+Archived transcripts use the recorded path without opening files at the recorded location.
+A direct `mutate.py` run counts only when
 it is issued after the last recorded edit of a file the run reads has returned: the model, its mutations file,
 the TLA+ matrix or the Lean statements record, `Cargo.toml` and `Cargo.lock` for Kani, and `lean-toolchain`,
 `lakefile.toml` and `lake-manifest.json` for Lean. A Claude Code run sent after an edit tool's edit of such a
@@ -311,8 +314,10 @@ the grader places the write in the workspace, so a scratch crate's `"$dir/Cargo.
 same-message rule holds for a direct completion run and for the direct checker and mutation runs that the Kani
 and mailbox checks read: one that Claude Code sent after an edit tool's edit in the same message counts as
 issued after that edit returned.
-The Kani source check requires a unique crate-root `record_offset`. It follows direct `crate::` and
-`super::` paths and bare calls in the defining module or with an unambiguous direct import such as
+The Kani source check requires a unique crate-root `record_offset` and a unique harness name.
+It declines credit for ambiguous conditional definitions, renamed Kani attributes and harnesses with stubs.
+It follows direct `crate::` and
+`super::` paths and bare calls in the defining module or with an unambiguous direct or grouped import such as
 `use super::*;`. A same-named function in another module earns no credit. The reader conservatively
 rejects ambiguous bare calls and does not resolve aliases. It recognizes direct `kani::any` bindings and assertions on the symbolic call, on its
 `let` or `if let Some` binding, or on a `match` arm's `Some` binding. It excludes comparisons of an expression

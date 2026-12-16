@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Michael Denyer
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
+import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, removeFixtures } from "./helpers.mjs";
@@ -121,6 +122,24 @@ test("a shell command that may write a tracked file invalidates earlier results,
   const leanLog = shell(`lake env lean ${lean} 2>&1 | tee ~/ReceiveWindow.lean.log`, "");
   assert.equal(grade(receive, workspace, [...leanLog, ...witnesses])[leanWitnesses], "FAIL", "a log named after the model is no edit");
   assert.equal(grade(receive, workspace, [...shell(`sed -i '' 's/a/b/' ${lean}`, ""), ...witnesses])[leanWitnesses], "PASS", "sed -i is the edit");
+});
+
+test("a workspace mutations link cannot redirect a direct replay to a scratch crate", () => {
+  const workspace = fixture();
+  write(workspace, "scratch/src/lib.mutations", replayMutation());
+  const run = shell(mutateCall, detection(assertionClause));
+  const init = { type: "system", subtype: "init", cwd: workspace };
+  mkdirSync(join(workspace, "src"));
+  symlinkSync("../scratch/src/lib.mutations", join(workspace, mutationsModel));
+  assert.equal(grade(rust, workspace, [init, ...run])[replay], "FAIL");
+  assert.equal(grade(rust, undefined, [init, ...run])[replay], "PASS", "an archive does not inspect the recorded cwd");
+
+  const linked = fixture();
+  write(linked, "scratch/src/lib.mutations", replayMutation());
+  write(linked, mutationsModel, replayMutation());
+  symlinkSync("scratch/src", join(linked, "alias"));
+  const diverted = shell("python3 mutate.py alias/../src/lib.mutations", detection(assertionClause));
+  assert.equal(grade(rust, linked, diverted)[replay], "FAIL", "resolve directory links before parent components");
 });
 
 test("a direct mutate.py replay counts only after the last edit of the files the mutation run reads", () => {

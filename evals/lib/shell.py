@@ -82,23 +82,40 @@ def command_words(words):
     return words
 
 
-def command_writes(words):
-    """Return (word, suffix) for each file a simple command writes as tee, sed in place, cp or mv.
+class Write(NamedTuple):
+    """Only a direct target of a successful foreground command can establish an edit."""
+
+    word: str
+    cwd: str | None
+    suffix: str = ""
+    job: bool = False
+    direct: bool = False
+
+
+def command_writes(words, cwd):
+    """Classify destinations together. Unknown options can invalidate results but earn no credit.
 
     A cp or mv destination can be a directory, so the destination with each source's name added counts too.
     """
-    words = command_words(words)
     name = posixpath.basename(unquoted(words[0])) if words else ""
     if name not in ("tee", "sed", "gsed", "cp", "mv"):
         return []
     arguments = words[1:]
     values = [unquoted(word) for word in arguments]
     if name == "tee":
-        return [(word, "") for word in operands(arguments)]
+        flags = {"-a", "-i", "--append", "--ignore-interrupts", "--"}
+        direct = all(value in flags or (not value.startswith("-") and checker_path(word, cwd) is not None)
+                     for word, value in zip(arguments, values))
+        return [Write(word, cwd, direct=direct) for word in operands(arguments)]
     if name in ("sed", "gsed"):
         in_place = any(value == "--in-place" or value.startswith("--in-place=")
                        or (re.match(r"-[^-]", value) and "i" in value) for value in values)
-        return [(word, "") for word in operands(arguments)] if in_place else []
+        if not in_place:
+            return []
+        # One script and one file, with either GNU or BSD spelling of an empty backup suffix.
+        direct = (values[0] in ("-i", "--in-place") and (len(values) == 3 or len(values) == 4 and values[1] == "")
+                  and not values[-2].startswith(("-", "$", "\x60")) and not values[-1].startswith("-"))
+        return [Write(word, cwd, direct=direct and word == arguments[-1]) for word in operands(arguments)]
     target = None
     for index, value in enumerate(values):
         if value == "--target-directory" and index + 1 < len(arguments):
@@ -113,7 +130,8 @@ def command_writes(words):
             return []
         target, sources = sources[-1], sources[:-1]
     names = [posixpath.basename(unquoted(word).rstrip("/")) for word in sources]
-    return [(target, ""), *((target, "/" + name) for name in names if name)]
+    direct = len(arguments) == 2 and not values[0].startswith("-") and checker_path(arguments[0], cwd) is not None
+    return [Write(target, cwd, direct=direct), *(Write(target, cwd, "/" + name) for name in names if name)]
 
 
 def changed_directory(words, cwd):
@@ -160,7 +178,7 @@ def simple_command(words, cwd, bodies, active):
     """
     named = command_words(words)
     called = unquoted(named[0]) if named else None
-    writes = [(word, suffix, cwd, False) for word, suffix in command_writes(words)]
+    writes = command_writes(named, cwd)
     if called not in bodies:
         return writes, changed_directory(words, cwd)
     functions = frozenset(bodies.items())
@@ -208,10 +226,9 @@ def function_header(words):
 
 
 class Effects(NamedTuple):
-    """Distinct possible writes (word, suffix, directory, background), direct targets and directory effects."""
+    """Distinct writes and directory effects for a command or function body."""
 
-    writes: tuple
-    direct: frozenset
+    writes: tuple[Write, ...]
     directory: str | None
     moves: bool
 
@@ -222,26 +239,6 @@ def effects(command, cwd):
     return read_shell(command, cwd, {}, frozenset())
 
 
-def direct_targets(words, redirects):
-    """Destinations established by a successful, single foreground command.
-
-    Shell control flow and wrappers only supply possible writes. Keep ambiguous operands (a sed program,
-    a copy into a directory, a no-clobber copy) out of positive evidence.
-    """
-    if words and unquoted(words[0]) in PREFIXES | COMPOUND_OPENERS | {"[["}:
-        return frozenset()
-    targets = set(redirects)
-    if words:
-        name = posixpath.basename(unquoted(words[0]))
-        args = words[1:]
-        if name == "tee":
-            targets.update(operands(args))
-        elif ((name in ("sed", "gsed") and len(args) >= 3 and args[0] in ("-i", "--in-place"))
-              or (name in ("cp", "mv") and len(args) == 2 and not unquoted(args[0]).startswith("-"))):
-            targets.add(args[-1])
-    return frozenset(targets)
-
-
 def read_shell(command, cwd, bodies, active):
     """Read possible writes and directory changes, retaining direct evidence only for a simple command.
 
@@ -249,7 +246,7 @@ def read_shell(command, cwd, bodies, active):
     the command adds its own definitions to it. active holds the functions whose bodies are being read.
     """
     found, words, redirect, heredocs, levels = [], [], None, [], []
-    redirects, simple = [], True
+    simple = True
     jobs = [0]  # where in found the current list of each open level starts, so a closing & marks the writes in it
     # cwd is where the next command runs. A cd holds for the commands that && joins after it, pipelines included, and
     # for the rest of a { } list around it. After ;, a line break or || the next command runs whether or not the cd
@@ -294,7 +291,7 @@ def read_shell(command, cwd, bodies, active):
             elif moved and opener != "{":
                 cwd = None
             if opener.lstrip("!") in LOOPS and changes != count:
-                found[mark:] = [(word, suffix, None, job) for word, suffix, _, job in found[mark:]]
+                found[mark:] = [write._replace(cwd=None) for write in found[mark:]]
             after_cd, pending, closed = outer_after_cd or moved, None, (before,)
         elif pending and (kind in ("redirect", "word") or text == "("):
             held = pending == "||" and name == "exit"
@@ -317,9 +314,7 @@ def read_shell(command, cwd, bodies, active):
             if redirect.lstrip("0123456789") in ("<<", "<<-"):
                 heredocs.append((re.sub(r"[\"'\\]", "", text), redirect.endswith("-")))
             elif ">" in redirect and not (redirect.endswith(">&") and re.fullmatch(r"[0-9]*-?", text)):
-                found.append((text, "", closed[0] if closed else cwd, False))
-                if redirect.lstrip("0123456789") != "<>":
-                    redirects.append(text)
+                found.append(Write(text, closed[0] if closed else cwd, direct=redirect.lstrip("0123456789") != "<>"))
             redirect = None
         elif kind == "operator":
             if text == "\n" and heredocs:
@@ -332,7 +327,7 @@ def read_shell(command, cwd, bodies, active):
             writes, directory = ([], cwd) if header else simple_command(words, cwd, bodies, active)  # NAME ( calls nothing
             found.extend(writes)
             if text == "&":
-                found[jobs[-1]:] = [(word, suffix, where, True) for word, suffix, where, _ in found[jobs[-1]:]]
+                found[jobs[-1]:] = [write._replace(job=True) for write in found[jobs[-1]:]]
             if text in (";", "&") or (text == "\n" and not joined):
                 jobs[-1] = len(found)
             exits = exits or (may_exit_zero(words, previous) and text not in SUBSHELL_BEFORE
@@ -371,9 +366,10 @@ def read_shell(command, cwd, bodies, active):
     # } closes only as a command's first word here, so a body still open may have closed, as with a } right after fi.
     opens = [mark for opener, _, _, _, _, mark, _, _ in levels if opener.startswith("function ")]
     if opens:
-        found[opens[0]:] = [(word, suffix, None, job) for word, suffix, _, job in found[opens[0]:]]
+        found[opens[0]:] = [write._replace(cwd=None) for write in found[opens[0]:]]
     if exits or opens or (directory != start and previous in MAY_SKIP_CD):
         directory = None
     # Union at each function boundary, before a parent can expand repeated calls again.
-    direct = direct_targets(words, redirects) if simple else frozenset()
-    return Effects(tuple(dict.fromkeys(found)), direct, directory, moves)
+    if not simple or (words and (command_words(words) != words or unquoted(words[0]) in COMPOUND_OPENERS | {"[["})):
+        found = [write._replace(direct=False) for write in found]
+    return Effects(tuple(dict.fromkeys(found)), directory, moves)

@@ -52,13 +52,32 @@ test("record-offset covers link the checker result to a symbolic harness", () =>
     ["two crate functions", shadow + "\n" + valid, "FAIL"],
     ["no import", valid.replace("use super::*;", ""), "FAIL"],
     ["explicit import", valid.replace("super::*", "crate::record_offset"), "PASS"],
+    ["grouped root import", valid.replace("super::*", "super::{record_offset, MAX_RECORDS}"), "PASS"],
+    ["grouped crate import", valid.replace("super::*", "crate::{MAX_RECORDS, record_offset,}"), "PASS"],
+    ["disabled production definition", oracle + valid
+      .replace("pub fn record_offset", "#[cfg(kani)] pub use oracle::record_offset;\n#[cfg(not(kani))] pub fn record_offset")
+      .replace("let actual = record_offset", "let actual = crate::record_offset"), "FAIL"],
     ["other import", oracle + valid.replace("super::*", "crate::oracle::record_offset"), "FAIL"],
     ["grouped shadow", oracle + valid.replace("use super::*;", "use super::*; use crate::oracle::{record_offset};"), "FAIL"],
+    ["braced shadow", oracle + valid.replace("use super::*;", "use super::*; use {crate::oracle::record_offset};"), "FAIL"],
+    ["braced local shadow", oracle + valid.replace("fn bounds() {", "fn bounds() { use{crate::oracle::record_offset};"), "FAIL"],
     ["shadowing import", oracle + valid.replace("fn bounds() {", "fn bounds() { use crate::oracle::record_offset;"), "FAIL"],
     ["module shadow", valid.replace("use super::*;", shadow), "FAIL"],
     ["local shadow", valid.replace("fn bounds() {", "fn bounds() { " + shadow), "FAIL"],
     ["variable shadow", valid.replace("let actual", "let record_offset = oracle; let actual"), "FAIL"],
   );
+  const stub = "kani::stub(crate::record_offset, crate::oracle::record_offset)";
+  const proofBody = valid.slice(valid.indexOf("#[kani::proof]"), valid.lastIndexOf("}"));
+  const alternate = "#[cfg(not(kani))]\n" + proofBody + "#[cfg(kani)]\n" +
+    proofBody.replace("let actual = record_offset", "let actual = crate::oracle::record_offset");
+  rows.push(["two bounds harnesses", oracle + valid.replace(proofBody, alternate), "FAIL"]);
+  rows.push(["renamed stub", "use kani::stub as replace;\n" + oracle + valid.replace("#[kani::proof]",
+    "#[kani::proof]\n    #[replace(crate::record_offset, crate::oracle::record_offset)]"), "FAIL"]);
+  for (const attribute of [stub, `cfg_attr(kani, ${stub})`, "kani::stub(other_name, crate::oracle::record_offset)"]) {
+    const source = valid.replace("let actual = record_offset", "let actual = crate::record_offset")
+      .replace("#[kani::proof]", `#[kani::proof]\n    #[${attribute}]`);
+    rows.push([attribute, oracle + source, "FAIL"]);
+  }
   for (const [name, expected] of [["crate::record_offset", "PASS"], ["super :: record_offset", "PASS"],
     ["crate::oracle::record_offset", "FAIL"], ["oracle :: record_offset", "FAIL"], ["self::record_offset", "FAIL"],
     ["helper . record_offset", "FAIL"], ["<Other as Trait>::record_offset", "FAIL"]]) {
