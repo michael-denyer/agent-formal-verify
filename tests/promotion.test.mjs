@@ -31,7 +31,7 @@ function release() {
     return git("rev-parse", "HEAD");
   };
   mkdirSync(cwd);
-  git("init", "-q");
+  git("init", "-q", "-b", "main");
   write(".gitignore", ".agents/skills/\n");
   write(skill + "scripts/lean.py", "# shared code\n");
   for (const path of ["opencode.mjs", "CHANGES.md", "README.md", "LICENSE", skill + "SKILL.md"]) write(path, "initial\n");
@@ -44,10 +44,13 @@ function release() {
     afterCopy(installed);
     return spawnSync("python3", ["-I", join(root, ".github/check-promotion.py"), parent], options);
   };
-  const digest = () => createHash("sha256").update(execFileSync("git", ["ls-tree", "-rz", "HEAD"], {
-    ...options, encoding: "buffer",
-  })).digest("hex");
-  return { write, version, commit, check, base, digest };
+  const digest = () => {
+    git("add", ".");
+    return createHash("sha256").update(execFileSync("git", ["ls-tree", "-rz", git("write-tree")], {
+      ...options, encoding: "buffer",
+    })).digest("hex");
+  };
+  return { write, version, commit, check, base, digest, git };
 }
 
 test("a version bump cannot ship a deferred helper already present on the base", () => {
@@ -90,8 +93,13 @@ test("a guide alone can still route users to a deferred command", () => {
   }
 });
 
-function candidate({ omitChecks = false } = {}) {
+function candidate({ omitChecks = false, advance = false } = {}) {
   const repo = release();
+  if (advance) {
+    repo.write("README.md", "independent change on main\n");
+    repo.commit();
+  }
+  const current = repo.git("rev-parse", "HEAD");
   repo.version("0.4.34");
   repo.write(lean, "# command\n");
   repo.write(skill + "scripts/lean.py", 'result = "candidate_rejected"\n');
@@ -99,7 +107,6 @@ function candidate({ omitChecks = false } = {}) {
     repo.write("evals/" + name + "/case.yaml", "fixture\n");
     if (!omitChecks) repo.write("evals/" + name + "/checks.json", "{}\n");
   }
-  repo.commit();
   const record = {
     base: repo.base, candidate: repo.digest(), added: [lean],
     evidence: "a".repeat(64), review: "approved", checks: "passed",
@@ -109,7 +116,7 @@ function candidate({ omitChecks = false } = {}) {
     repo.write(".github/promotions/lean.json", JSON.stringify({ ...record, ...changes }));
     return repo.commit();
   };
-  return { ...repo, issue };
+  return { ...repo, issue, current };
 }
 
 test("a reviewed candidate can ship alone, but cannot bring along another feature", () => {
@@ -180,6 +187,24 @@ test("a release cannot inherit an invalid decision from the base", () => {
   repo.commit();
   assert.match(repo.check(contaminated).stderr, /missing lean-step-east\/checks\.json/);
 });
+
+for (const merge of ["merge", "squash"]) {
+  test(`a ${merge} cannot revive an approval based on an older main commit`, () => {
+    const repo = candidate({ advance: true });
+    if (merge === "merge") repo.git("checkout", "-qb", "feature");
+    repo.issue();
+    if (merge === "merge") {
+      repo.git("checkout", "-q", "main");
+      repo.git("merge", "--no-ff", "-qm", "promotion", "feature");
+    }
+    const landed = repo.git("rev-parse", "HEAD");
+    assert.equal(repo.git("rev-parse", "HEAD^1"), repo.current);
+    assert.match(repo.check(repo.current).stderr, /stale promotion/);
+    repo.version("0.4.35");
+    repo.commit();
+    assert.match(repo.check(landed).stderr, /stale.*base/);
+  });
+}
 
 test("the required installation job checks the proposed merge against the PR base", () => {
   const job = loadWorkflow("ci.yml").jobs["skills-only"];

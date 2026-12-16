@@ -114,14 +114,10 @@ def approve(path, base, candidate, feature, files, tracked):
         if git("rev-parse", "--is-shallow-repository").strip() == b"true":
             raise SystemExit("need complete history to verify a previous promotion")
         approved = git("log", "--first-parent", "-1", "--format=%H", base, "--", path).decode().strip()
-        if not approved or digest(tree_at(approved), path) != record["candidate"]:
-            raise SystemExit(f"{path}: stale recorded candidate")
         check_unchanged(approved, record, markers, pair)
-        base = record["base"]
-        if not re.fullmatch("[0-9a-f]{40}", base):
-            raise SystemExit(f"{path}: invalid recorded base")
-        git("merge-base", "--is-ancestor", base, approved)
-    elif record["base"] != base or record["candidate"] != candidate:
+        base = git("rev-parse", "--verify", approved + "^1").decode().strip()
+        candidate = digest(tree_at(approved), path)
+    if record["base"] != base or record["candidate"] != candidate:
         raise SystemExit(f"{path}: stale promotion for base {base}, candidate {candidate}")
     added = git("diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", base, approved, "--", "skills/")
     if record["added"] != sorted(filter(None, added.decode().split("\0"))):
