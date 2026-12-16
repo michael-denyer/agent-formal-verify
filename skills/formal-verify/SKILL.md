@@ -5,7 +5,9 @@ description: "Model-check thread and interprocess protocols with TLA+ and TLC, p
 
 # Formal verify
 
-Model individual protocols or sequential invariants. Map counter-examples to events and locations in the source code. Before reporting a pass, confirm that each checked property detects a relevant mutation and that its checker passes.
+Model protocols and sequential invariants. Map counterexamples to events and source locations. Report a pass only after the checker passes and each property detects a relevant mutation.
+
+See the [walkthrough](references/first-run.md).
 
 Choose tools according to the target:
 
