@@ -136,6 +136,17 @@ class Grader(unittest.TestCase):
         self.assertEqual([value for _, value in selected], ["baseline", "candidate"])
         self.assertTrue(all(not directory.exists() for directory, _ in selected))
 
+        # A standalone scaffold starts with an empty home. A portable run
+        # has already installed its selected package in the same location.
+        work = self.package.parent / "run home/cwd"
+        work.mkdir(parents=True)
+        script = Path(__file__).resolve().parents[1] / "evals/lib/eval_package.py"
+        for package in (linked, self.package):
+            subprocess.run([sys.executable, "-I", script, package / "evals/fixture"], cwd=work, check=True)
+            installed = work.parent / "plugin/skills"
+            self.assertEqual((installed / "kept.py").read_text(), "baseline")
+            self.assertFalse((installed / "excluded.py").exists())
+
     def test_real_positive_and_negative_process_results(self):
         spec = recipe("comparison")
         result = self.invoke(spec.argv)
