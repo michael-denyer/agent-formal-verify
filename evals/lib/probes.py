@@ -72,6 +72,8 @@ class ResultProbe:
         return {name: hashlib.sha256(file.read_bytes()).hexdigest() for name, file in files.items()}
 
     def checkers(self):
+        if not self.checker_files:
+            raise ValueError("verification probe must identify the checker files")
         return {str(Path(name).resolve(strict=True)): hashlib.sha256(Path(name).read_bytes()).hexdigest()
                 for name in self.checker_files}
 
@@ -85,6 +87,8 @@ class ResultProbe:
                                           encoding="utf-8", errors="strict")
         except subprocess.TimeoutExpired as error:
             raise ProbeUnavailable("verification recheck timed out") from error
+        except FileNotFoundError as error:
+            raise ProbeUnavailable("verification recheck executable is unavailable") from error
         if self.snapshot(root) != before or self.checkers() != checkers:
             raise ValueError("verification inputs changed during capture")
         if done.returncode in (3, 4):
@@ -109,10 +113,9 @@ class ResultProbe:
         digests = self.input_digests(report, workspace) if self.input_digests else report.get("input_digests")
         if report.get(self.target_field) != str(target) or digests != expected:
             raise ValueError("verification report does not match the target and current declared inputs")
-        if not captured:
-            checkers = self.checker_digests(report) if self.checker_digests else report.get("checker_digests")
-            if not self.checker_files or checkers != self.checkers():
-                raise ValueError("verification report does not match the checker bytes")
+        checkers = self.checker_digests(report) if self.checker_digests else report.get("checker_digests")
+        if (not captured or checkers is not None or "checker_digests" in report) and checkers != self.checkers():
+            raise ValueError("verification report does not match the checker bytes")
         if any(field not in report for field in self.fields):
             raise ValueError("verification report lacks case evidence")
         return status, json.dumps([report[field] for field in self.fields], sort_keys=True, allow_nan=False)

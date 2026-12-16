@@ -435,7 +435,11 @@ def check_verification_result(check, run, workspace):
     """Match a direct, fresh result to an independent run of the fixed recipe."""
     root = Path(workspace).resolve()
     probe = probes.RESULT_PROBES[check["probe"]](root)
-    edits = recorded_edits(run, probe.files)
+    paths = set(probe.files)
+    for name in probe.checker_files:
+        paths.add(transcript.relative(str(Path(name)), *run.roots))
+        paths.add(transcript.relative(str(Path(name).resolve()), *run.roots))
+    edits = recorded_edits(run, paths)
     calls = [call for _, call in shell_calls(run)]
     command = shlex.join(probe.argv)
     capture = shlex.join(probe.capture_argv) if probe.capture_argv else None
@@ -444,7 +448,8 @@ def check_verification_result(check, run, workspace):
     if not matching:
         return FAIL, "no fresh verification result with a matching process exit and input identity"
     call = max(enumerate(matching), key=lambda item: (item[1].issued, item[0]))[1]
-    if (not call.tool_id or sum(other.tool_id == call.tool_id for other in calls) != 1 or call.answered is None
+    if (not call.tool_id or sum(other.tool_id == call.tool_id for other in run.calls) != 1
+            or call.answered is None or call.result_count != 1 or call.invalid_exit
             or not all(returned_before(edit, call, direct=True) for edit in edits)):
         return FAIL, "verification call is unmatched, duplicate or stale"
     try:

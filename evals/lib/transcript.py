@@ -43,6 +43,8 @@ class Call:
     message_id: str | None = None
     tool_id: str | None = None
     exit_code: int | None = None
+    result_count: int = 0
+    invalid_exit: bool = False
 
 
 @dataclass(frozen=True)
@@ -178,6 +180,7 @@ def read_claude(lines, workspace=None):
             call = pending.get(event.get("tool_use_id"))
             if call is not None and call["kind"] == "shell" and event.get("output_file"):
                 call.update(ok=event.get("status") == "completed", answered=position)
+                call["result_count"] = call.get("result_count", 0) + 1
                 finished[event["output_file"]] = call
         elif kind == "result" and isinstance(event.get("usage"), dict):
             results.append(event["usage"])
@@ -211,6 +214,7 @@ def read_claude(lines, workspace=None):
                     call["output"] = _text_of(block.get("content"))
                     if block.get("tool_use_id") not in background or block.get("is_error"):
                         call.update(ok=not block.get("is_error"), answered=position)
+                        call["result_count"] = call.get("result_count", 0) + 1
                     if call["issued"] in exited:
                         exited[call["issued"]] = call["ok"] and _foreground_exit_zero(report)
                     owner = finished.get(call["path"]) if call["kind"] == "read" and call["ok"] else None
@@ -313,7 +317,8 @@ def _opencode_calls(part):
     state = part.get("state") or {}
     args, time = state.get("input") or {}, state.get("time") or {}
     call = {**_opencode_call(part), "issued": time.get("start"), "answered": time.get("end"),
-            "tool_id": tool_id(part.get("callID")) or tool_id(part.get("id"))}
+            "tool_id": tool_id(part.get("callID")) or tool_id(part.get("id")),
+            "result_count": int(state.get("status") in ("completed", "error"))}
     if call["kind"] != "edit" or call["path"]:
         return [call]
     return [{**call, "path": path} for path in PATCH_FILE.findall(args.get("patchText") or "")] or [call]
@@ -331,7 +336,8 @@ def _opencode_call(part):
         workdir = args.get("workdir")
         call = _entry("shell", name, command=args.get("command", ""), output=output, ok=not failed and exit_code in (None, 0))
         return {**call, "cwd": workdir if isinstance(workdir, str) else None,
-                "exit_code": exit_code if not failed and type(exit_code) is int else None}
+                "exit_code": exit_code if not failed and type(exit_code) is int else None,
+                "invalid_exit": exit_code is not None and type(exit_code) is not int}
     if name in OPENCODE_EDITS:
         return _entry("edit", name, path=path, output=output, ok=not failed)
     if name == "read":
@@ -367,8 +373,9 @@ def read_pi(lines, workspace=None):
                     entries.append({**_pi_call(part), "issued": position, "tool_id": tool_id(part.get("id"))})
                     pending[part.get("id")] = entries[-1]
         elif message.get("role") == "toolResult" and message.get("toolCallId") in pending:
-            pending[message["toolCallId"]].update(output=_text_of(message.get("content")), ok=not message.get("isError"),
-                                                  answered=position)
+            call = pending[message["toolCallId"]]
+            call.update(output=_text_of(message.get("content")), ok=not message.get("isError"), answered=position,
+                        result_count=call.get("result_count", 0) + 1)
     return _run((workspace, stream_cwd), entries, texts, Usage(requests, tokens_in, tokens_out))
 
 

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
@@ -158,6 +159,50 @@ class Grader(unittest.TestCase):
         (self.work / "candidate.json").write_text('"missing"')
         result["input_digests"] = spec.snapshot(self.work)
         self.assertEqual(self.answer("opencode", self.events("opencode", spec.argv, json.dumps(result), 1)), "SKIP")
+
+    def test_duplicate_replies_and_reused_id_are_rejected(self):
+        spec = recipe("comparison")
+        receipt = self.invoke(spec.capture_argv).stdout
+        for harness in ("claude", "pi"):
+            trace = self.events(harness, spec.capture_argv, receipt, 0)
+            failed_reply = self.events(harness, spec.capture_argv, "timed out", 4)[-1]
+            self.assertEqual(self.answer(harness, [*trace[:-1], failed_reply, trace[-1]]), "FAIL")
+        trace = self.events("opencode", spec.capture_argv, receipt, 0)
+        edit = {"type": "tool_use", "part": {"tool": "edit", "callID": "call", "state": {
+            "status": "completed", "input": {"path": "unrelated.txt"}, "output": "edited",
+        }}}
+        self.assertEqual(self.answer("opencode", [*trace, edit]), "FAIL")
+
+    def test_capture_rejects_conflicting_checker_identity_and_exit(self):
+        spec = recipe("comparison")
+        receipt = json.loads(self.invoke(spec.capture_argv).stdout)
+        receipt["report"]["checker_digests"][SELF] = "f" * 64
+        for harness in ("claude", "opencode", "pi"):
+            self.assertEqual(self.answer(harness, self.events(harness, spec.capture_argv, json.dumps(receipt), 0)), "FAIL")
+
+        receipt = self.invoke(spec.capture_argv).stdout
+        self.assertEqual(self.answer("opencode", self.events("opencode", spec.capture_argv, receipt, False)), "FAIL")
+        without_checker = replace(spec, checker_files=())
+        probes.RESULT_PROBES["comparison"] = lambda _: without_checker
+        receipt = json.loads(receipt)
+        receipt["checkers"] = {}
+        self.assertEqual(self.answer("opencode", self.events("opencode", spec.capture_argv, json.dumps(receipt), 0)), "FAIL")
+
+    def test_a_later_checker_edit_and_restore_invalidates_result(self):
+        spec = recipe("comparison")
+        receipt = self.invoke(spec.capture_argv).stdout
+        trace = self.events("pi", spec.capture_argv, receipt, 0)
+        for ident in ("edit", "restore"):
+            trace.extend([{"type": "message_end", "message": {"role": "assistant", "content": [
+                {"type": "toolCall", "id": ident, "name": "write", "arguments": {"path": SELF}}]}},
+                {"type": "message_end", "message": {"role": "toolResult", "toolCallId": ident, "content": "wrote"}}])
+        self.assertEqual(self.answer("pi", trace), "FAIL")
+
+    def test_missing_oracle_executable_is_unavailable(self):
+        spec = recipe("comparison")
+        result = self.invoke(spec.argv)
+        probes.RESULT_PROBES["comparison"] = lambda _: replace(spec, oracle_argv=(str(self.work / "absent"),))
+        self.assertEqual(self.answer("opencode", self.events("opencode", spec.argv, result.stdout, 1)), "SKIP")
 
 
 if __name__ == "__main__":
