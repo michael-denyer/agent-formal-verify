@@ -281,3 +281,98 @@ test("profiling preserves valid keyword dispatch", (t) => {
   writeFileSync(join(cwd, "window.py"), variants.full.replace("self.slots[self.slot(seq)]", "self.slots[ReceiveWindow.slot(self=self, seq=seq)]"));
   outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), 0, /^PASS 7\/7/);
 });
+
+test("probe-triggered last calls cannot supply receive coverage", (t) => {
+  const deferred = variants.full.replace("        self.slots[self.slot(seq)] = (seq, payload)", "        self.pending = (seq, payload)")
+    .replace("        return self.base + self.size - 1", `        self.flush()
+        return self.base + self.size - 1
+
+    def flush(self):
+        if getattr(self, "pending", None) is not None:
+            seq, payload = self.pending
+            self.slots[self.slot(seq)] = (seq, payload)
+            self.pending = None`)
+    .replace("        out = []", "        self.flush()\n        out = []");
+  for (const [source, expected] of [[variants.full, 0], [deferred, 1]]) {
+    const cwd = fixture(t);
+    observedWindow(cwd, "full");
+    const digest = record(cwd);
+    writeFileSync(join(cwd, "window.py"), source);
+    outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), expected, expected ? /^CONTRADICTION/ : /^PASS/);
+    const code = `import json, runpy, sys, window
+observe = runpy.run_path('probe.py')['observe']
+slot_code = window.ReceiveWindow.slot.__code__
+edges = []
+def trace(frame, event, result):
+    if event == 'call' and frame.f_code is slot_code:
+        caller = frame.f_back
+        while caller.f_back and caller.f_back.f_code is not observe.__code__:
+            caller = caller.f_back
+        edges.append(caller.f_code.co_name)
+sys.setprofile(trace)
+case = json.load(open('cases.json'))['size_4_base_0']['input']
+result = observe(case)
+sys.setprofile(None)
+assert edges == [call['operation'] for call in result['calls']]
+assert edges.count('receive') == ${expected ? 0 : 2}
+assert result['observed_coverage']['receive']['observations'] == edges.count('receive')
+`;
+    const command = freshProbe(cwd);
+    const result = spawnSync(command[0], [...command.slice(1, -1), "-c", code], { cwd, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+  }
+});
+
+test("native prior profilers remain installed and unsupported hooks are inconclusive", (t) => {
+  const cwd = fixture(t);
+  observedWindow(cwd, "full");
+  const digest = record(cwd);
+  const code = `import cProfile, runpy, sys
+active = cProfile.Profile()
+active.enable()
+prior = sys.getprofile()
+unsupported = prior is not None and not callable(prior)
+try:
+    runpy.run_path('probe.py', run_name='__main__')
+except RuntimeError as error:
+    assert unsupported and str(error) == 'unsupported non-callable prior profiler'
+    assert sys.getprofile() is prior
+    print('UNSUPPORTED_PRESERVED', file=sys.stderr)
+    raise SystemExit(7)
+else:
+    assert not unsupported
+    assert sys.getprofile() is prior
+finally:
+    active.disable()
+`;
+  const command = freshProbe(cwd);
+  const result = run(cwd, "check", "cases.json", digest, "--", command[0], ...command.slice(1, -1), "-c", code);
+  if (result.stderr.includes("UNSUPPORTED_PRESERVED")) {
+    outcome(result, 3, /^INCONCLUSIVE probe exited 7/);
+  } else {
+    outcome(result, 0, /^PASS 7\/7/);
+  }
+});
+
+test("unsupported profiler rejection happens before construction or profiler mutation", (t) => {
+  const cwd = fixture(t);
+  observedWindow(cwd, "full");
+  const code = `import runpy, sys, window
+observe = runpy.run_path('probe.py')['observe']
+prior = object()
+def forbidden(*args):
+    raise AssertionError('mutated before rejection')
+window.ReceiveWindow.__init__ = forbidden
+sys.getprofile = lambda: prior
+sys.setprofile = forbidden
+try:
+    observe({'size': 4, 'operations': []})
+except RuntimeError as error:
+    assert str(error) == 'unsupported non-callable prior profiler'
+else:
+    raise AssertionError('unsupported hook accepted')
+`;
+  const command = freshProbe(cwd);
+  const result = spawnSync(command[0], [...command.slice(1, -1), "-c", code], { cwd, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+});

@@ -10,12 +10,14 @@ from window import ReceiveWindow
 
 
 def observe(case):
+    previous_profile = sys.getprofile()
+    if previous_profile is not None and not callable(previous_profile):
+        raise RuntimeError("unsupported non-callable prior profiler")
     calls = []
     public = []
     slot_code = ReceiveWindow.slot.__code__
     operation = "constructor"
     active = {}
-    previous_profile = sys.getprofile()
 
     def profile(frame, event, result):
         if frame.f_code is slot_code:
@@ -45,10 +47,14 @@ def observe(case):
                 window.receive(seq, seq)
                 operation = "deliver"
                 delivered.extend(window.deliver())
+            operation = "accepts"
+            accepts = [window.accepts(seq) for seq in case["sequences"]]
+            operation = "last"
+            last = window.last()
             return {
                 "delivered": delivered,
-                "accepts": [window.accepts(seq) for seq in case["sequences"]],
-                "last": window.last(),
+                "accepts": accepts,
+                "last": last,
             }
         for step in case["operations"]:
             operation = step[0]
@@ -58,7 +64,9 @@ def observe(case):
                 result = window.deliver()
             else:
                 raise ValueError(f"unknown operation {operation!r}")
-            public.append({"operation": operation, "result": result, "last": window.last()})
+            operation = "last"
+            last = window.last()
+            public.append({"operation": step[0], "result": result, "last": last})
     finally:
         sys.setprofile(previous_profile)
     coverage = {}
