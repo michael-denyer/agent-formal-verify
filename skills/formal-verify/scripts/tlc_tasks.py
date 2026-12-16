@@ -42,7 +42,8 @@ def run_task(checker, task, work, source=None, traces=False):
             elapsed = time.monotonic() - start
             shutil.rmtree(directory / "states", ignore_errors=True)
             result = ordinary(task, status, log, checker.limit if timed_out else None, traces, engine_name=engine_name)
-            return replace(result, duration_s=elapsed)
+            return replace(result, duration_s=elapsed, exit_code=status,
+                           trace_finished=bool(re.search(r"^Finished in .+\n?\s*$", log, re.MULTILINE)))
         wrapper = f"Reach{uuid.uuid4().hex}"
         invariant = f"{wrapper}Negated"
         (directory / f"{wrapper}.tla").write_text(f"---- MODULE {wrapper} ----\nEXTENDS {name}\n{invariant} == ~{operator}\n====\n", encoding="utf-8")
@@ -55,7 +56,8 @@ def run_task(checker, task, work, source=None, traces=False):
         )
         elapsed = time.monotonic() - start
         result = witness(task, invariant, status, log, checker.limit if timed_out else None, traces, engine_name=engine_name)
-        return replace(result, duration_s=elapsed)
+        return replace(result, duration_s=elapsed, exit_code=status,
+                       trace_finished=bool(re.search(r"^Finished in .+\n?\s*$", log, re.MULTILINE)))
 
 
 def _timed_out(engine_name, limit, log):

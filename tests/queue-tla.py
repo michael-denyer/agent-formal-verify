@@ -8,9 +8,11 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/formal-verify/scripts'))
 import comparison_tla
+import tlc_engines
 
 root = Path(__file__).resolve().parents[1]
 
@@ -60,6 +62,8 @@ with tempfile.TemporaryDirectory(prefix='queue tla ') as temp:
     model.write_text(original)
     for name, changed in [
         ('skipped row', adapter.replace('cursor + 1', 'cursor + 2')),
+        ('duplicate claim rows', adapter.replace('row == Rows[cursor]',
+             'row == Rows[IF cursor % 2 = 0 THEN cursor - 1 ELSE cursor]')),
         ('wrong cursor', adapter.replace("cursor' = cursor + 1", "cursor' = cursor")),
         ('no initial states', adapter.replace('cursor = 1', 'cursor \\in {}')),
         ('parse failure', adapter.replace('ProjectionOK ==', 'ProjectionOK == ???')),
@@ -67,12 +71,40 @@ with tempfile.TemporaryDirectory(prefix='queue tla ') as temp:
         module.write_text(changed)
         check(name, 4)
     module.write_text(adapter)
+    model.write_text(original.replace('Claim(w) ==', 'Claim(w) == ???'))
+    check('model parse failure', 4)
+    model.write_text(original)
     altered = copy.deepcopy(rows)
     altered[3]['outcome'] = 'refused'
     check('wrong expected outcome with unchanged counters', 1, 'w1-1-0-consume', altered)
     for name, incomplete in [('missing case', rows[:-1]), ('extra case', rows + rows[:1]),
                              ('reordered cases', [rows[1], rows[0], *rows[2:]])]:
         check(name, 4, inputs=incomplete)
+
+    # Corrupt a real row-4 violation, including a footer retained after the
+    # terminal state was dropped. The one-state replay must reject row 3.
+    model.write_text(original.replace("consumed' = consumed + 1", "consumed' = consumed"))
+    checker = type(tlc_engines.engine())
+    native = checker.run
+    for fault in ('cut', 'interrupted', 'footer retained'):
+        def truncated(self, *args, fault=fault, **kwargs):
+            status, log, timeout = native(self, *args, **kwargs)
+            if not kwargs['reach'] and kwargs.get('progress_label', '').endswith('window=1'):
+                assert '\nState 4:' in log, log
+                prefix, tail = log.split('\nState 4:', 1)
+                if fault == 'footer retained':
+                    lines = tail.splitlines()
+                    footer = next(i for i, line in enumerate(lines) if ' states generated, ' in line)
+                    log = prefix + '\n' + '\n'.join(lines[footer:]) + '\n'
+                else:
+                    log = prefix + '\n'
+                if fault == 'interrupted':
+                    status = -15
+            return status, log, timeout
+
+        with patch.object(checker, 'run', truncated):
+            check('terminal trace ' + fault, 4)
+    model.write_text(original)
 
     # Resolve imports from the entry module's own directory, even when the entry is a link.
     source = work / 'source'
@@ -89,17 +121,28 @@ with tempfile.TemporaryDirectory(prefix='queue tla ') as temp:
     (work / 'Rules.tla').write_text('---- MODULE Rules ----\nIncrement == 0\n====\n')
     check('changed transitive sibling', 1, 'w1-0-0-claim')
 
-    # Real timeout rather than a nonzero return masquerading as an invariant violation.
+    # Keep the native engine's version checks and real watched-process timeout,
+    # but substitute a sleeping executable for searches. A huge finite domain
+    # can consume gigabytes before the deadline; timeout coverage needs no states.
     module.unlink()
-    module.write_text(adapter.replace('VARIABLES cursor,', 'VARIABLES delay, cursor,')
-                      .replace('vars == <<cursor,', 'vars == <<delay, cursor,')
-                      .replace('cursor = 1', 'cursor = 1 /\\ delay \\in 1..1000000000')
-                      .replace("cursor' = cursor + 1", "cursor' = cursor + 1 /\\ UNCHANGED delay"))
+    module.write_text(adapter)
     model.write_text(original)
     previous = os.environ.get('TLC_TIMEOUT')
     os.environ.update(TLC_TIMEOUT='1s')
+    native_watch = checker._run_watched
+    timed_searches = []
+
+    def delayed_search(self, command, log, progress_label=""):
+        result = native_watch(self, ['/bin/sleep', '30'], log, progress_label)
+        timed_searches.append(result)
+        return result
+
     try:
-        check('timeout', 4)
+        with patch.object(checker, '_run_watched', delayed_search):
+            check('timeout', 4)
+        assert len(timed_searches) == 4, timed_searches
+        assert all(timed_out and status != 0 and not log.strip()
+                   for status, log, timed_out in timed_searches), timed_searches
     finally:
         if previous is None:
             os.environ.pop('TLC_TIMEOUT', None)

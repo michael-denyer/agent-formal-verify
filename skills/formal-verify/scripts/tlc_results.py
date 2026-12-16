@@ -173,6 +173,8 @@ class RunResult:
     trace: tlc_trace.Trace | None = None
     transitions: int | None = None
     search_finished: bool | None = None
+    exit_code: int | None = None
+    trace_finished: bool = False
 
     @property
     def category(self):
