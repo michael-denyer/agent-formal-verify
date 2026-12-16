@@ -17,13 +17,23 @@ SCRIPTS = ROOT / "skills/formal-verify/scripts"
 TEMPLATE = ROOT / "skills/formal-verify/examples/kani-template"
 CLAIM = "proofs::claim_keeps_invariant"
 CONSUME = "proofs::consume_keeps_invariant"
+CLAIM_GUARD = "    if state.next < state.consumed + window {"
+CONSUME_GUARD = "    if state.consumed < state.next {"
 DETECTORS = {
-    "claim past the full window": (CLAIM, "claim enabledness"),
-    "consume from the empty queue": (CONSUME, "consume enabledness"),
-    "refuse a claim from the empty queue": (CLAIM, "claim enabledness"),
-    "refuse to consume the last pending item": (CONSUME, "consume enabledness"),
-    "claim without advancing the counter": (CLAIM, "claim counter update"),
-    "consume without advancing the counter": (CONSUME, "consume counter update"),
+    "claim past the full window": (CLAIM, "claim enabledness", CLAIM_GUARD,
+                                   "    if state.next <= state.consumed + window {"),
+    "consume from the empty queue": (CONSUME, "consume enabledness", CONSUME_GUARD,
+                                     "    if state.consumed <= state.next {"),
+    "refuse a claim from the empty queue": (CLAIM, "claim enabledness", CLAIM_GUARD,
+                                           "    if state.consumed < state.next && state.next < state.consumed + window {"),
+    "refuse to consume the last pending item": (CONSUME, "consume enabledness", CONSUME_GUARD,
+                                                "    if state.consumed + 1 < state.next {"),
+    "claim without advancing the counter": (CLAIM, "claim counter update",
+                                            "        Some(State { next: state.next + 1, ..state })",
+                                            "        Some(state)"),
+    "consume without advancing the counter": (CONSUME, "consume counter update",
+                                              "        Some(State { consumed: state.consumed + 1, ..state })",
+                                              "        Some(state)"),
 }
 
 
@@ -42,9 +52,9 @@ def stage(crate, width, *, adapt=True):
         shutil.copyfile(TEMPLATE / name, crate / name)
     model = crate / "src/lib.rs"
     source = (TEMPLATE / "src/lib.rs").read_text(encoding="utf-8")
-    if source.count("state.next < state.consumed + window") != 1:
+    if source.count(CLAIM_GUARD) != 1:
         raise ValueError("the shipped claim guard no longer matches the fixture")
-    model.write_text(f"type Guard = {width};\n\n" + with_width(source), encoding="utf-8")
+    model.write_text(f"type Guard = {width};\n\n" + source.replace(CLAIM_GUARD, with_width(CLAIM_GUARD)), encoding="utf-8")
     if adapt:
         mutations = model.with_suffix(".mutations")
         mutations.write_text(with_width(mutations.read_text(encoding="utf-8")), encoding="utf-8")
@@ -66,20 +76,42 @@ def check_harnesses(crate):
     print(output, end="")
 
 
+def expected_mutations(path):
+    entries = mutate.parse(path)
+    if [label for label, _ in entries] != list(DETECTORS):
+        raise ValueError("expected the six named queue mutations in order")
+    for label, directives in entries:
+        harness, _, before, after = DETECTORS[label]
+        if dict(directives) != {"detects": harness, "-": with_width(before), "+": with_width(after)} or len(directives) != 3:
+            raise ValueError(f"unexpected edit or detector for {label}")
+
+
 def check_mutations(model):
+    expected_mutations(model.with_suffix(".mutations"))
     suite = mutate.Suite()
     status = mutate.check(model.with_suffix(".mutations"), expected_model=model.resolve(), suite=suite)
     if status or not suite.finished or suite.uncovered or [row.label for row in suite.results] != list(DETECTORS):
         raise ValueError("the six queue mutations did not all reach a detected verdict")
     for row in suite.results:
-        harness, assertion = DETECTORS[row.label]
+        harness, assertion, _, _ = DETECTORS[row.label]
+        lines = model.read_text(encoding="utf-8").splitlines()
+        sites = [index for index, line in enumerate(lines, 1)
+                 if line.lstrip().startswith("assert!(") and line.endswith(f', "{assertion}");')]
         if (row.verdict is not mutate.Verdict.DETECTED or row.detector != harness or row.covers != {harness}
+                or len(sites) != 1 or f'assertion Failure: "{assertion}" at src/lib.rs:{sites[0]}:' not in row.detail
                 or not any(cause["kind"] == "assertion_refuted" and cause["check"] == harness
                            and cause["description"].strip('"') == assertion for cause in row.causes)):
             raise ValueError(f"{row.label} lacks the intended {harness} assertion: {row.report()}")
 
 
 def check_boundaries(model, wide):
+    lines = model.read_text(encoding="utf-8").splitlines()
+    def site(line):
+        [number] = [index for index, text in enumerate(lines, 1) if text == line]
+        return str(number)
+
+    guard = site(with_width(CLAIM_GUARD))
+    increment = site(DETECTORS["claim without advancing the counter"][2])
     for overflow in ("yes", "no"):
         profile = model.parents[1] / ("overflow-" + overflow)
         profile.mkdir()
@@ -89,7 +121,7 @@ def check_boundaries(model, wide):
         run(["rustc", *flags, "--crate-name", "bounded_queue", "--crate-type", "lib", model, "-o", lib], profile)
         run(["rustc", *flags, "--extern", f"bounded_queue={lib}", Path(__file__).with_name("boundaries.rs"),
              "-o", exe], profile)
-        print(run([exe, "wide" if wide else "narrow", overflow], profile), end="")
+        print(run([exe, "wide" if wide else "narrow", overflow, model, guard, increment], profile), end="")
 
 
 def reject_unadapted_mutations(crate):
@@ -110,6 +142,46 @@ def reject_unadapted_mutations(crate):
     raise ValueError("unadapted edits unexpectedly yielded a mutation verdict")
 
 
+def reject_changed_mutations(crate):
+    path = stage(crate, "u32").with_suffix(".mutations")
+    original = path.read_text(encoding="utf-8")
+    for label, replacement in (
+        ("refuse a claim from the empty queue", DETECTORS["claim past the full window"][3]),
+        ("claim without advancing the counter",
+         '        { assert!(state.consumed > state.next, "claim counter update"); Some(state) }'),
+    ):
+        replacement = "+ " + with_width(replacement)
+        expected = "+ " + with_width(DETECTORS[label][3])
+        start = original.index("mutation " + label + "\n")
+        changed = original[:start] + original[start:].replace(expected, replacement, 1)
+        if changed == original:
+            raise ValueError(f"negative control missed the edit for {label}")
+        path.write_text(changed, encoding="utf-8")
+        try:
+            expected_mutations(path)
+        except ValueError as error:
+            if str(error) != f"unexpected edit or detector for {label}":
+                raise
+            print(f"PASS wrong edit rejected for {label}")
+        else:
+            raise ValueError(f"wrong edit accepted for {label}")
+
+
+def reject_eager_increment(crate):
+    model = stage(crate, "u32")
+    original = model.read_text(encoding="utf-8")
+    guard = with_width(CLAIM_GUARD)
+    model.write_text(original.replace(guard, "    std::hint::black_box(state.next + 1);\n" + guard), encoding="utf-8")
+    try:
+        check_boundaries(model, wide=True)
+    except ValueError as error:
+        if "increment-boundary panic site" not in str(error):
+            raise
+        print("PASS eager increment rejected at its different panic site")
+    else:
+        raise ValueError("eager increment passed the boundary attribution control")
+
+
 def main():
     with TemporaryDirectory(prefix="queue-width-") as temporary:
         work = Path(temporary)
@@ -120,6 +192,8 @@ def main():
             check_mutations(model)
             check_boundaries(model, width == "u32")
         reject_unadapted_mutations(work / "unadapted")
+        reject_changed_mutations(work / "changed")
+        reject_eager_increment(work / "eager")
     return 0
 
 
