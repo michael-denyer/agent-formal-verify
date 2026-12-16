@@ -217,18 +217,25 @@ test("class dispatch and construction calls cannot bypass slot observation", (t)
     writeFileSync(join(cwd, "window.py"), source);
     const result = outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), 1, /^CONTRADICTION/);
     assert.match(result, /"sequence": -1/);
+    if (source.includes("self.slot(-1)")) assert.match(result, /"operation": "constructor"/);
   }
 });
 
-test("class instrumentation restores the real method after every observation and exception", (t) => {
+test("profiling restores the prior profiler after every observation and exception", (t) => {
   const cwd = fixture(t);
   observedWindow(cwd, "full");
-  const code = `import json, runpy, window
+  const code = `import json, runpy, sys, window
 observe = runpy.run_path('probe.py')['observe']
 real = window.ReceiveWindow.slot
+seen = []
+def prior(frame, event, result):
+    if frame.f_code is real.__code__ and event == 'call':
+        seen.append(frame.f_locals['seq'])
+sys.setprofile(prior)
 for case in json.load(open('cases.json')).values():
     observe(case['input'])
     assert window.ReceiveWindow.slot is real
+    assert sys.getprofile() is prior
 for case in [{'size': 0, 'operations': []}, {'size': 4, 'operations': [['invalid']]}]:
     try:
         observe(case)
@@ -237,8 +244,40 @@ for case in [{'size': 0, 'operations': []}, {'size': 4, 'operations': [['invalid
     else:
         raise AssertionError('expected failure')
     assert window.ReceiveWindow.slot is real
+    assert sys.getprofile() is prior
+assert seen
+sys.setprofile(None)
+observe({'size': 4, 'operations': []})
+assert sys.getprofile() is None
 `;
   const command = freshProbe(cwd);
   const result = spawnSync(command[0], [...command.slice(1, -1), "-c", code], { cwd, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
+});
+
+test("profiling observes aliases, pre-bound methods and caught failing slot entries", (t) => {
+  const caught = variants.full.replace("return seq % self.size", 'if not self.accepts(seq):\n            raise ValueError("outside window")\n        return seq % self.size')
+    .replace("        if not self.accepts(seq):\n            return False\n        self.slots[self.slot(seq)] = (seq, payload)", "        try:\n            index = self.slot(seq)\n        except ValueError:\n            return False\n        self.slots[index] = (seq, payload)");
+  for (const [label, source] of [
+    ["alias", variants.full.replace("if not self.accepts(seq):", "if not self.accepts(seq):\n            real_slot(self, seq)") + "\nreal_slot = ReceiveWindow.slot\n"],
+    ["prebound", variants.full.replace("if not self.accepts(seq):", "if not self.accepts(seq):\n            refusal_slot(seq)") + "\nrefusal_slot = ReceiveWindow(4).slot\n"],
+    ["class alias", variants.full.replace("    def receive(self, seq, payload):", "    _slot = slot\n\n    def receive(self, seq, payload):").replace("if not self.accepts(seq):", "if not self.accepts(seq):\n            self._slot(seq)")],
+    ["caught", caught],
+  ]) {
+    const cwd = fixture(t);
+    observedWindow(cwd, "full");
+    const digest = record(cwd);
+    writeFileSync(join(cwd, "window.py"), source);
+    const result = outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), 1, /^CONTRADICTION/);
+    assert.match(result, /"sequence": -1/, label);
+    if (label === "caught") assert.match(result, /"failed": "no index returned"/);
+  }
+});
+
+test("profiling preserves valid keyword dispatch", (t) => {
+  const cwd = fixture(t);
+  observedWindow(cwd, "full");
+  const digest = record(cwd);
+  writeFileSync(join(cwd, "window.py"), variants.full.replace("self.slots[self.slot(seq)]", "self.slots[ReceiveWindow.slot(self=self, seq=seq)]"));
+  outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), 0, /^PASS 7\/7/);
 });

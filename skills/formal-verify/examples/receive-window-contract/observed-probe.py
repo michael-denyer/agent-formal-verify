@@ -12,20 +12,33 @@ from window import ReceiveWindow
 def observe(case):
     calls = []
     public = []
-    real_slot = ReceiveWindow.slot
-    operation = None
+    slot_code = ReceiveWindow.slot.__code__
+    operation = "constructor"
+    active = {}
+    previous_profile = sys.getprofile()
 
-    def slot(window, seq):
-        base, size = window.base, window.size
-        index = real_slot(window, seq)
-        calls.append({"operation": operation, "base": base, "size": size,
-                      "sequence": seq, "index": index})
-        return index
+    def profile(frame, event, result):
+        if frame.f_code is slot_code:
+            if event == "call":
+                receiver = frame.f_locals["self"]
+                call = {"operation": operation, "base": receiver.base,
+                        "size": receiver.size, "sequence": frame.f_locals["seq"],
+                        "index": {"failed": "no return observed"}}
+                calls.append(call)
+                active[frame] = call
+            elif event == "return":
+                call = active.pop(frame)
+                # Profiling reports None for exceptional exits as well as a
+                # normal None return. Neither supplies the required slot index.
+                call["index"] = result if result is not None else {"failed": "no index returned"}
+        if previous_profile is not None:
+            previous_profile(frame, event, result)
 
-    ReceiveWindow.slot = slot
+    sys.setprofile(profile)
     try:
         window = ReceiveWindow(case["size"])
         if "operations" not in case:
+            # Legacy cases retain their public-only result schema.
             delivered = []
             for seq in range(case["advance"]):
                 operation = "receive"
@@ -47,7 +60,7 @@ def observe(case):
                 raise ValueError(f"unknown operation {operation!r}")
             public.append({"operation": operation, "result": result, "last": window.last()})
     finally:
-        ReceiveWindow.slot = real_slot
+        sys.setprofile(previous_profile)
     coverage = {}
     for caller in ("receive", "deliver"):
         edge = [call for call in calls if call["operation"] == caller]
