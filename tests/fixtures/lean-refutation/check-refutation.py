@@ -21,6 +21,7 @@ from refute import (
     projection,
     require_attribution,
     select_edit,
+    source_environment,
 )
 from refute import analysis_tool as fixture_tool
 
@@ -53,14 +54,19 @@ def queue_controls(template, work, pin):
     require_attribution(original, mutant, edit, QUEUE, baseline, pin)
 
     retained_original, retained_mutant = check_projection(pin, original, mutant, edit)
-    opposite, proposed = json.loads(fixture_tool(pin, "derive", "Model.BoundedQueue", QUEUE, json.dumps(TUPLE),
-                                                 library=baseline / ".lake/build/lib/lean"))
+    inputs = ("Model.BoundedQueue", QUEUE, json.dumps(TUPLE))
+    library = baseline / ".lake/build/lib/lean"
+    opposite, proposed = json.loads(fixture_tool(pin, "derive", *inputs, library=library))
+    keys = json.loads(fixture_tool(pin, "keys", *inputs, library=library))
+    original_env = source_environment(pin, original, work / "queue-original.json", original=True)
+    mutant_env = source_environment(pin, mutant, work / "queue-mutant.json", original=False)
     if lean.Original.capture(baseline, original) != snapshot:
         raise Rejected("original model inputs changed")
 
     control = work / "fresh control"
-    certificate(template, control, source.name, retained_original, opposite)
-    certificate(template, work / "fresh mutant", source.name, retained_mutant, proposed)
+    certificate(template, control, source.name, retained_original, opposite, environment=original_env, expected_key=keys[0])
+    certificate(template, work / "fresh mutant", source.name, retained_mutant, proposed,
+                environment=mutant_env, expected_key=keys[1])
     print(f"PASS replayed control and counterexample for {QUEUE}: {proposed}")
 
     must_reject("unrelated theorem", "target has no proof sensitivity", lambda: require_attribution(
@@ -73,13 +79,14 @@ def queue_controls(template, work, pin):
     missing = b"\n".join(line for line in retained_mutant.splitlines()
                          if not line.startswith((b"def Invariant", b"instance (w : Nat)")))
     must_reject("missing declaration", "Unknown identifier `Invariant`", lambda: certificate(
-        template, work / "missing definition", source.name, missing, proposed))
+        template, work / "missing definition", source.name, missing, proposed, environment=mutant_env, expected_key=keys[1]))
     if not (control / ".lake/build/lib/lean/Model/BoundedQueue.olean").is_file():
         raise Rejected("stale-module test has no compiled control")
     must_reject("stale compiled module", "File exists", lambda: certificate(
-        template, control, source.name, retained_mutant, proposed))
+        template, control, source.name, retained_mutant, proposed, environment=mutant_env, expected_key=keys[1]))
     must_reject("unfinished proof", "declaration uses", lambda: certificate(
-        template, work / "unfinished proof", source.name, retained_mutant, proposed, tactic="sorry"))
+        template, work / "unfinished proof", source.name, retained_mutant, proposed,
+        environment=mutant_env, expected_key=keys[1], tactic="sorry"))
     imported = work / "Imported.lean"
     imported.write_bytes(b"import Lean\n" + source.read_bytes())
     must_reject("explicit import", "explicit imports are outside", lambda: projection(pin, imported))
@@ -103,11 +110,15 @@ end Step
     mutant.write_text(edit.apply(), encoding="utf-8")
     require_attribution(original, mutant, edit, "Step.vacuous", baseline, pin)
     _, retained = check_projection(pin, original, mutant, edit)
-    opposite, proposed = json.loads(fixture_tool(pin, "derive", "Model.Step", "Step.vacuous", "[0]",
-                                                 library=baseline / ".lake/build/lib/lean"))
+    inputs = ("Model.Step", "Step.vacuous", "[0]")
+    library = baseline / ".lake/build/lib/lean"
+    opposite, proposed = json.loads(fixture_tool(pin, "derive", *inputs, library=library))
+    keys = json.loads(fixture_tool(pin, "keys", *inputs, library=library))
+    mutant_env = source_environment(pin, mutant, work / "vacuous-mutant.json", original=False)
     must_reject("vacuous premise", "proposition", lambda: certificate(
-        template, work / "vacuous mutant", "Step.lean", retained, proposed))
-    certificate(template, work / "vacuous opposite", "Step.lean", retained, opposite)
+        template, work / "vacuous mutant", "Step.lean", retained, proposed, environment=mutant_env, expected_key=keys[1]))
+    certificate(template, work / "vacuous opposite", "Step.lean", retained, opposite,
+                environment=mutant_env, expected_key=keys[0])
 
 
 def main():
