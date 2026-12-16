@@ -106,9 +106,13 @@ first. `TLC_TIMEOUT=30s` bounds each TLA+ run; `--timeout` continues to bound
 each production or Lean driver. The bundled adapter imports the existing
 `examples/tla-template/BoundedQueue.tla`. For a target-owned adapter, copy
 `QueueProjection.tla` and `BoundedQueue.tla` together and supply the copied
-entry path. Imported sibling modules retain their names and relationships;
+entry path. Keep the adapter byte-for-byte identical to the installed copy;
+edit the sibling queue model. Altered adapters leave the check inconclusive.
+Imported sibling modules retain their names and relationships;
 the report records their resolved paths and digests. `QueueVectors.tla` is
-reserved for the generated observations and must not already exist there.
+reserved for the generated observations and must not already exist there,
+including under another capitalization. Case-folding module-name collisions
+and nonstandard filename suffixes are rejected before staging.
 
 Only complete two-way agreement enters this check. The exact domain remains
 13 states for window 1 and 18 for window 2, each with a claim and a consume.
@@ -142,3 +146,15 @@ timeouts, incomplete traversal and unsupported domains return 4 with
 differs, the third check is `not_run` and the pair's exit 1 is preserved.
 No projected result changes the ordinary completion schema or substitutes
 for the individual models' proof obligations.
+
+The third stage loads the current Python projection source directly, without
+reading or writing its bytecode cache, and records its digest. It rechecks the
+case file, both drivers, source-root aliases and every declared source after
+TLA+ finishes. A changed or missing input invalidates both nested verdicts;
+the original digests remain diagnostic evidence only. A missing third-stage
+helper leaves the full request inconclusive even when two-way agreement holds.
+
+A reported TLA+ discrepancy requires the engine's invariant-violation exit,
+a finished trace, and an independent one-state replay of the attributed row.
+A truncated prefix cannot turn its final printed row into a counterexample,
+even if it retains the original log footer.
