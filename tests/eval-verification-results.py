@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
 import grade
 import probes
+from eval_package import copy_package
 
 SELF = str(Path(__file__).resolve())
 FILES = ("candidate.json", "driver.py", "helper.py", "build.txt")
@@ -57,7 +58,8 @@ class Grader(unittest.TestCase):
         self.package = Path(self.temp.name).resolve() / "package"
         self.work = self.package / "evals" / "fixture"
         self.work.mkdir(parents=True)
-        (self.package / "package.json").write_text('{"files": ["skills/", "!skills/excluded.py"]}')
+        self.manifest = {"name": "test-plugin", "version": "1.0.0", "files": ["skills/", "!skills/excluded.py"]}
+        (self.package / "package.json").write_text(json.dumps(self.manifest))
         for name, contents in zip(FILES, ("0", "65508", "32740", "1")):
             (self.work / name).write_text(contents)
         for name in ("comparison", "refutation"):
@@ -93,6 +95,20 @@ class Grader(unittest.TestCase):
 
     def invoke(self, argv):
         return subprocess.run(argv, cwd=self.work, capture_output=True, text=True, check=False, timeout=5)
+
+    def test_package_uses_npm_exclusions_even_for_zero_directory_matches(self):
+        source = self.package / "skills/scripts"
+        source.mkdir(parents=True)
+        (source / "refute.py").write_text("excluded")
+        (source / "kept.py").write_text("kept")
+        for i, exclusion in enumerate(("!skills/scripts/**/refute.py", "!skills/scripts/{refute,other}.py", "!skills/")):
+            with self.subTest(exclusion=exclusion):
+                self.manifest["files"] = ["skills/", exclusion]
+                (self.package / "package.json").write_text(json.dumps(self.manifest))
+                staged = self.package.parent / f"plugin-{i}"
+                copy_package(self.package, staged)
+                self.assertFalse((staged / "skills/scripts/refute.py").exists())
+                self.assertEqual((staged / "skills/scripts/kept.py").is_file(), exclusion != "!skills/")
 
     def test_linked_cases_use_the_selected_package_and_its_exclusions(self):
         # The evaluation cases may be shared by two different package roots.
@@ -195,7 +211,11 @@ class Grader(unittest.TestCase):
         for harness in ("claude", "pi"):
             trace = self.events(harness, spec.capture_argv, receipt, 0)
             failed_reply = self.events(harness, spec.capture_argv, "timed out", 4)[-1]
+            unrelated = self.events(harness, spec.capture_argv, "timed out", 4, ident="other")[-1]
+            self.assertEqual(self.answer(harness, [trace[0], unrelated, *trace[1:]]), "PASS")
+            self.assertEqual(self.answer(harness, [trace[0], failed_reply, *trace[1:]]), "FAIL")
             self.assertEqual(self.answer(harness, [*trace[:-1], failed_reply, trace[-1]]), "FAIL")
+            self.assertEqual(self.answer(harness, [*trace, failed_reply]), "FAIL")
         trace = self.events("opencode", spec.capture_argv, receipt, 0)
         edit = {"type": "tool_use", "part": {"tool": "edit", "callID": "call", "state": {
             "status": "completed", "input": {"path": "unrelated.txt"}, "output": "edited",
@@ -245,10 +265,17 @@ class Grader(unittest.TestCase):
         del trace[0]["part"]["state"]["metadata"]
         self.assertEqual(self.answer("opencode", trace), "PASS")
 
-        for extra in ({"returnCodeInterpretation": "Exit code 1"}, {"backgroundTaskId": "job"}):
+        for extra in ({"returnCodeInterpretation": "Exit code 1"}, {"backgroundTaskId": "job"},
+                      {"interrupted": True}, {"interrupted": 0}, {"interrupted": None},
+                      {"backgroundTaskId": []}, {"returnCodeInterpretation": []}, ["Exit code 1"], None):
             trace = self.events("claude", spec.capture_argv, receipt, 0)
             trace[-1]["tool_use_result"] = extra
-            self.assertEqual(self.answer("claude", trace), "FAIL")
+            with self.subTest(metadata=extra):
+                self.assertEqual(self.answer("claude", trace), "FAIL")
+        trace = self.events("claude", spec.capture_argv, receipt, 0)
+        self.assertEqual(self.answer("claude", trace), "PASS")
+        trace[-1]["tool_use_result"] = {"interrupted": False, "stdout": receipt, "stderr": ""}
+        self.assertEqual(self.answer("claude", trace), "PASS")
         trace = self.events("claude", spec.capture_argv, receipt, 0)
         trace[-1]["message"]["content"][0]["is_error"] = []
         self.assertEqual(self.answer("claude", trace), "FAIL")
@@ -273,6 +300,23 @@ class Grader(unittest.TestCase):
         del launch["tool_use_result"]["returnCodeInterpretation"]
         launch["message"]["content"][0]["is_error"] = []
         self.assertEqual(self.answer("claude", [*trace[:-1], launch, finish]), "FAIL")
+
+    def test_supplied_claude_stdout_agrees_with_the_visible_receipt(self):
+        spec = recipe("comparison")
+        receipt = self.invoke(spec.capture_argv).stdout
+        helper = self.work / "helper.py"
+        helper.write_text("65508")
+        other = self.invoke(spec.capture_argv).stdout
+        helper.write_text("32740")
+        self.assertEqual(json.loads(other)["exit"], 0)
+        malformed = receipt.replace('"version": 1', '"version": true', 1)
+        reformatted = json.dumps(json.loads(receipt), sort_keys=True)
+        for raw, expected in ((receipt, "PASS"), (reformatted, "PASS"), (other, "FAIL"),
+                              (malformed, "FAIL"), (receipt * 2, "FAIL"), ([True], "FAIL"), (None, "FAIL")):
+            with self.subTest(raw=raw):
+                trace = self.events("claude", spec.capture_argv, receipt, 0)
+                trace[-1]["tool_use_result"] = {"stdout": raw, "stderr": "", "interrupted": False}
+                self.assertEqual(self.answer("claude", trace), expected)
 
 
 if __name__ == "__main__":
