@@ -219,7 +219,7 @@ BUILD_FILES = {"Cargo.toml", "Cargo.lock", "lean-toolchain", "lakefile.toml", "l
 
 
 def placed_path(write, roots):
-    """Return the write's target relative to the workspace, or None when the grader cannot place it."""
+    """Return the write's target relative to the workspace, absolute outside it, or None when it cannot be placed."""
     path = checker_path(write.word, write.cwd)
     if path is None or not (posixpath.isabs(path) or write.cwd):
         return None

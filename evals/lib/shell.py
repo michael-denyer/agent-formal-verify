@@ -83,7 +83,11 @@ def command_words(words):
 
 
 class Write(NamedTuple):
-    """A file a command may write: its word, the directory it resolves from, and whether an & job writes it."""
+    """A file a command may write.
+
+    It holds the word, the directory the word resolves from, the /name that a cp or mv into a directory adds, and
+    whether an & job writes the file.
+    """
 
     word: str
     cwd: str | None
@@ -92,10 +96,12 @@ class Write(NamedTuple):
 
 
 def command_writes(words, cwd):
-    """Return the files a simple command writes as tee, sed in place, cp or mv, and those that establish an edit.
+    """Return the files a simple command writes as tee, sed in place, cp or mv, and those that may establish an edit.
 
-    A cp or mv destination can be a directory, so the destination with each source's name added counts too. Only a
-    literal target with no unknown option establishes an edit; the others can still invalidate earlier results.
+    A cp or mv destination can be a directory, so the destination with each source's name added counts too. Only the
+    plainest forms may establish an edit: tee with known options and literal files, sed in place with one script and
+    one file, and cp or mv with two operands and a literal source. The grader still credits only a target it can
+    place, and every write can invalidate earlier results.
     """
     name = posixpath.basename(unquoted(words[0])) if words else ""
     if name not in ("tee", "sed", "gsed", "cp", "mv"):
@@ -143,11 +149,12 @@ def writes_target(redirect, word):
 
 @functools.lru_cache(maxsize=256)
 def direct_writes(command, cwd):
-    """Return the writes that establish an edit: those of one foreground simple command with literal targets.
+    """Return the writes that may establish an edit: those of one foreground simple command.
 
     The command may end in ; or a line break and carry heredocs. A redirection's target counts, except <>, which opens
-    the file without truncating it. Any other operator, a compound command, a wrapper or a leading assignment counts
-    for nothing here, though read_shell still reads its possible writes.
+    the file without truncating it. Any other operator, a compound command, a function definition, a wrapper or a
+    leading assignment counts for nothing here, though read_shell still reads its possible writes. The grader credits
+    only a target it can place.
     """
     words, found, heredocs, redirect, position = [], [], [], None, 0
     while position < len(command):
@@ -174,7 +181,7 @@ def direct_writes(command, cwd):
             if text not in (";", "\n") or command[position:].strip():
                 return ()
             break
-    if command_words(words) != words or (words and unquoted(words[0]) in COMPOUND_OPENERS | {"[["}):
+    if command_words(words) != words or (words and unquoted(words[0]) in COMPOUND_OPENERS | {"[[", "function"}):
         return ()
     _, direct = command_writes(words, cwd)
     return tuple(dict.fromkeys([*found, *direct]))
