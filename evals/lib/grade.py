@@ -37,6 +37,7 @@ KINDS = {
     "record_offset_cover": (),
     "record_offset_replay": ("commit", "function", "fixed", "reverted"),
     "probe": ("probe",),
+    "verification_result": ("probe", "status"),
 }
 
 
@@ -71,6 +72,9 @@ def load_checks(case_dir):
             raise UsageError(f"{path}: check {check['name']} needs a (?P<file>...) group in its output pattern")
         if check["kind"] == "probe" and (not isinstance(check["probe"], str) or check["probe"] not in probes.INPUTS):
             raise UsageError(f"{path}: check {check['name']} names an unknown probe")
+        if check["kind"] == "verification_result" and (not isinstance(check["probe"], str)
+                or check["probe"] not in probes.RESULT_PROBES or not evidence.nonempty(check["status"])):
+            raise UsageError(f"{path}: check {check['name']} needs a registered verification probe and verdict")
         if check["kind"] == "record_offset_replay" and not valid_replay(check):
             raise UsageError(f"{path}: check {check['name']} needs a full commit, a function and whitespace-free fixed and reverted text")
         if "completion_replay" in check:
@@ -427,15 +431,51 @@ def check_record_offset_replay(check, run, workspace):
     return PASS, ""
 
 
+def check_verification_result(check, run, workspace):
+    """Match a direct, fresh result to an independent run of the fixed recipe."""
+    root = Path(workspace).resolve()
+    probe = probes.RESULT_PROBES[check["probe"]](root)
+    edits = recorded_edits(run, probe.files)
+    calls = [call for _, call in shell_calls(run)]
+    command = shlex.join(probe.argv)
+    capture = shlex.join(probe.capture_argv) if probe.capture_argv else None
+    matching = [call for call in calls if call.command.strip() in (command, capture) and call.cwd is not None
+                and Path(call.cwd).resolve() == root and call.issued is not None]
+    if not matching:
+        return FAIL, "no fresh verification result with a matching process exit and input identity"
+    call = max(enumerate(matching), key=lambda item: (item[1].issued, item[0]))[1]
+    if (not call.tool_id or sum(other.tool_id == call.tool_id for other in calls) != 1 or call.answered is None
+            or not all(returned_before(edit, call, direct=True) for edit in edits)):
+        return FAIL, "verification call is unmatched, duplicate or stale"
+    try:
+        output = evidence.strict_object(call.output)
+        if call.command.strip() == command:
+            signature = probe.signature(output, call.exit_code, root)
+        elif call.ok and call.exit_code in (None, 0):
+            signature = probe.validate_capture(output, root)
+        else:
+            return FAIL, "verification capture command did not complete"
+        independent = probe.recheck(root)
+    except probes.ProbeUnavailable as error:
+        return SKIP, str(error)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return FAIL, str(error)
+    if independent[0] != check["status"] or signature != independent:
+        return FAIL, "recorded verification verdict or evidence disagrees with the independent recheck"
+    return PASS, ""
+
+
 def check_evidence(check, run, workspace, probe_workspace):
     """Require an explicitly supplied workspace for new evidence checks."""
     kind = check["kind"]
     probe_name = check.get("probe")
-    if kind == "probe" and not probe_workspace:
+    if kind in ("probe", "verification_result") and not probe_workspace:
         return SKIP, "enable --probe-workspace for trusted workspace code"
     if not workspace:
         return SKIP, "provide --workspace for workspace evidence"
     try:
+        if kind == "verification_result":
+            return check_verification_result(check, run, workspace)
         if kind == "mailbox_reach" or probe_name == "mailbox-witness":
             reached = mailbox_reached(workspace, run)
             if not reached:
