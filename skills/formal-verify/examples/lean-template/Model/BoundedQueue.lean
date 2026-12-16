@@ -9,12 +9,15 @@ This model checks the counters of a bounded queue with ordered output.
    follows, the functions it covers, the commit they were read at as
    `Source read at <commit>`, and each assumption it makes.
 2. Transcribe the state and steps from the code with the same arithmetic.
-3. State the invariant as a `Prop` with a `Decidable` instance.
-4. Run `#eval badPairs` to find states where a step violates the invariant
+3. Replace the Approximations section's note and entries with an entry for
+   each construct you transcribe: how closely it follows the code, and the
+   source line.
+4. State the invariant as a `Prop` with a `Decidable` instance.
+5. Run `#eval badPairs` to find states where a step violates the invariant
    within the chosen bound, and keep the `#guard` that fails the build on one.
-5. Prove when each step succeeds, what it returns, and that it preserves the
+6. Prove when each step succeeds, what it returns, and that it preserves the
    invariant for every size.
-6. For each theorem with hypotheses, prove `<theorem>.witness` on concrete
+7. For each theorem with hypotheses, prove `<theorem>.witness` on concrete
    values that satisfy all of them at once. `lean-check.sh` prints the
    statement it expects and checks the one it finds.
 
@@ -25,6 +28,25 @@ library in the lakefile owns.
 Each model is one file under `Model/` in a namespace named after it, so the
 models of a repository share one Lake project and their names do not clash.
 `BoundedQueue.mutations` lists the bugs this model must detect.
+
+## Approximations
+
+These entries describe a hypothetical `queue.c` with 16-bit unsigned
+counters. `lean-check.sh` checks their form and that each names a
+declaration of this model.
+
+- over `State` queue.c:4-7: the two counters of `struct queue` as `Nat`,
+  which also holds values above 65535 that the code's counters cannot.
+- exact `init` queue.c:10-13: both counters start at zero.
+- divergent `claim` queue.c:16-21: the guard and the increment follow the
+  code while `next` is below 65535. There the code's increment wraps to 0
+  and the model's goes on to 65536, so no proof or counter-example covers
+  a trace through a claim at 65535, and the invariant theorems say nothing
+  about the code after one. Counters of the code's width, `UInt16`, would
+  show the wrap instead.
+- exact `consume` queue.c:24-29: the guard keeps `consumed` below `next`,
+  so on every state the code's counters can hold the increment stays below
+  65536 and nothing wraps.
 -/
 
 namespace BoundedQueue

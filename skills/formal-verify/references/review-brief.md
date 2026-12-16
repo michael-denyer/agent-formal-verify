@@ -10,7 +10,7 @@ Read each source file in full, then the model:
 - for Lean, the public theorems with their hypotheses and the definitions they mention;
 - for Kani, each harness's `kani::assume` calls, assertions and `kani::cover!` witnesses.
 
-Read the assumptions in the model's header and the fix commits in the row.
+Read the assumptions in the model's header, a Lean model's Approximations section, and the fix commits in the row.
 
 ## Questions
 
@@ -21,6 +21,8 @@ Ask each of these about every property:
 3. Would a plausible bug still pass, such as an off-by-one at a boundary, a lost wakeup, a double free, results in the wrong order, or a fix commit from the row undone?
 4. Does the model leave out a branch, error path or step that the code has? Name the code line.
 5. Does each check compare the result with a value computed from the input and the documented rule, independently of the code under test, or does it check only the result's length, that the call succeeded, or that two functions of the same code agree, such as a decoder and its encoder? Name the check and the value it should compare. A check copied from the project's fuzz or property test stays as it is; propose the independent comparison as a check beside it.
+
+For a Lean model, also check its Approximations section against the code. Name each construct the model transcribes that has no entry, and each entry whose class does not hold for the code it cites, such as an `exact` entry whose arithmetic wraps in the code and not in the model, or an `exact` entry whose model leaves out an error path callers reach: `under` when it excludes those inputs, `divergent` when it runs the success path on them. Give the class the code supports and the inputs that show it.
 
 ## Proposed mutations
 
@@ -35,7 +37,7 @@ detects <TLA+ property, reach:<Operator> or fully qualified Kani harness>
 
 For TLA+ and Kani, write one `detects` line naming a check that should catch the bug. The check can be too weak to catch it. For TLA+, use a property from a `check` line or `reach:<Operator>` from a `reach` line. The matrix must run that check for this spec. Report an unchecked or missing property as an open finding. For Kani, use the fully qualified name of an existing harness. For Lean, propose the mutation without a `detects` line.
 
-Use one consecutive block of original lines that occurs exactly once in the model. Prefix each original line with `-` and a space, then each replacement line with `+` and a space. A deletion has no `+` lines.
+Use one consecutive block of original lines that occurs exactly once in the model, outside comments for Lean. Prefix each original line with `-` and a space, then each replacement line with `+` and a space. A deletion has no `+` lines.
 
 A mutation edits only the model file beside the mutations file. For a Kani harness kept apart from the production code, a bug in the code cannot be written this way; report it as an open finding.
 
@@ -44,7 +46,7 @@ A mutation edits only the model file beside the mutations file. For a Kani harne
 Give:
 
 - each proposed mutation, with the question it answers and the source `file:line` it rests on;
-- each finding that no mutation can express, such as a guarantee that no property states or a code path the model leaves out, with its source `file:line`;
+- each finding that no mutation can express, such as a guarantee that no property states, a code path the model leaves out or an Approximations class that does not hold, with its source `file:line`;
 - "no findings" when there are none.
 
 Do not restate the model, grade it or propose rewrites of its proofs.

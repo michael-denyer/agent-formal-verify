@@ -12,7 +12,12 @@ Include the matching meaning from this table where each kind of evidence first a
 | Kani passes | Kani checked every input within the stated bounds and found no violation. Larger inputs are not covered. |
 | Lean passes | Lean proved the property for every input, under the listed assumptions. |
 | Kernel replay passed | Lean's kernel checked every declaration of the built modules a second time, including any that a command added without a check. `unavailable` means the pinned Lean has no `leanchecker`, so this second check did not run. |
-| Witness checked | A Lean proof shows that some concrete values satisfy all of a property's hypotheses at once, so the property is not true merely because nothing meets its conditions. `absent` and `unavailable` mean this was not checked. |
+| Witness checked | A Lean proof shows that some concrete values satisfy all of a property's hypotheses at once, so the property is not true merely because nothing meets its conditions. `absent` and `unavailable` mean this was not checked. Through an `over` or `divergent` Approximations entry, the values may be ones the code never holds. |
+| Approximations `exact` | By the modelling agent's reading, the model gives the code's result on every input its callers can pass, so a proof about it carries over to the code. The differential vectors test that reading on their inputs. |
+| Approximations `over` | The model allows every result the code gives, and more. A proof that every result the model allows meets the property carries over to the code; one that a step succeeds does not. A witness, an example or a counter-example may use a result the code cannot produce until a reproduction confirms it. |
+| Approximations `under` | The model keeps only some of the code's inputs or paths. A proof covers only those; a counter-example on them is one the code can show. |
+| Approximations `divergent` | The model's result differs from the code's on the inputs the entry names. Neither a proof, a witness nor a counter-example says anything about the code on those inputs, or on any later state a trace reaches through them. |
+| `LEDGER absent` | The model's header does not record how closely it follows the code. |
 | A bounded search passes | Every input up to the stated bound was tried. |
 | Mutations detected | Deliberate bugs were planted in copies of the model, and the checks caught each one. For Lean, this shows that existing proofs fail, not that the mutated statements are false. |
 | Past fix detected | The checks fail on the behaviour before a recorded bug fix. For Lean, report proof sensitivity separately from whether a checked counterexample establishes that the property rules out that bug. |

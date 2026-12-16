@@ -6,14 +6,14 @@ import { command, elanListsPin, fixture, logs, run, writeLeanProject } from "./h
 
 export const audited = "AUDITED 37 declarations";
 
-export function leanFixture(log, { status = 0, audit = audited, files = [] } = {}) {
+export function leanFixture(log, { status = 0, audit = audited, files = [], model = "" } = {}) {
   const dir = fixture();
   const project = join(realpathSync(dir), "model");
   writeLeanProject(project);
   const lib = ".lake/build/lib/lean";
   for (const file of ["Model.lean", "Model/Sub.lean", `${lib}/Model.olean`, `${lib}/Model/Sub.olean`, `${lib}/Ghost.olean`, ".lake/packages/dep/Dep.lean"]) {
     mkdirSync(join(project, file, ".."), { recursive: true });
-    writeFileSync(join(project, file), "");
+    writeFileSync(join(project, file), file === "Model.lean" ? model : "");
   }
   command(dir, "lean", "exit 0");
   command(dir, "elan", [
@@ -44,3 +44,6 @@ export const statement = (name, kind = "theorem", typeExpr = "type", valueExpr =
   "STATEMENT " + JSON.stringify({ module, name, kind, typeExpr, valueExpr, type: typeExpr });
 
 export const statementAudit = (...records) => [...records, audited].join("\n");
+
+// A model source whose header comment holds an Approximations section with these entries, from line 6.
+export const ledgerModel = (...entries) => ["/-!", "Header.", "", "## Approximations", "", ...entries, "-/", "namespace Model", ""].join("\n");

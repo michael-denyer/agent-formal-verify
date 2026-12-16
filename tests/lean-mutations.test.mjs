@@ -86,6 +86,9 @@ function leanMutations(model, frozen, baseline, mutations, outcomes, env = {}, l
 
 const noStep = "mutation no step\n- n + 1\n+ n\n";
 
+// The Approximations section that Lean completion requires, after the model so that its lines keep their numbers.
+const ledger = "/-!\n## Approximations\n\n- exact `step` step.c:1: the same increment.\n-/\n";
+
 function completeLean(dir, mutations, env, properties, ...args) {
   const witnesses = properties.map((theorem) => "WITNESS " + JSON.stringify({ status: "no-hypotheses", theorem, reason: "" }));
   return run(dir, "complete.py",
@@ -94,7 +97,7 @@ function completeLean(dir, mutations, env, properties, ...args) {
 }
 
 test("a successful strict Lean check serves the original once and leaves both source analyses intact", () => {
-  const model = "def step (n : Nat) : Nat := n + 1\n";
+  const model = "def step (n : Nat) : Nat := n + 1\n" + ledger;
   const decls = [leanDecl("Step.property", 2)];
   const outcomes = [{ text: ":= n\n", analysis: leanAnalysis(decls, [leanError(2)]) }];
   for (const args of [[], ["--json"]]) {
@@ -137,7 +140,7 @@ for path in (model, model.with_suffix(".statements"), project / "lean-toolchain"
 });
 
 test("Lean completion requires a kernel replayer even when standalone checking and mutation coverage pass", () => {
-  const model = "def step (n : Nat) : Nat := n + 1\n";
+  const model = "def step (n : Nat) : Nat := n + 1\n" + ledger;
   const decls = [leanDecl("Step.property", 2)];
   const outcomes = [{ text: ":= n\n", analysis: leanAnalysis(decls, [leanError(2)]) }];
   const unavailable = `UNAVAILABLE kernel replay: ${leanPin} ships no leanchecker\n`;
@@ -168,7 +171,7 @@ test("Lean completion requires a kernel replayer even when standalone checking a
 });
 
 test("the Lean completion check refuses unfrozen public properties", () => {
-  const model = "def step (n : Nat) : Nat := n + 1\n";
+  const model = "def step (n : Nat) : Nat := n + 1\n" + ledger;
   const decls = [leanDecl("Step.property", 2), leanDecl("Step.fresh", 3)];
   const outcomes = [{ text: ":= n\n", analysis: leanAnalysis(decls, [leanError(2)]) }];
   const standalone = leanMutations(model, ["Step.property"], leanAnalysis(decls), noStep, outcomes);
@@ -335,7 +338,7 @@ test("Lean completion records proof, guard and example sensitivity as distinct c
   const decls = [leanDecl("Step.property", 2)];
   const commands = [leanCommand("#guard", 3), leanCommand("example", 4)];
   const model = "def step (n : Nat) : Nat := n + 1\n"
-    + "theorem property : step 0 = 1 := rfl\n#guard step 0 == 1\nexample : step 0 = 1 := rfl\n";
+    + "theorem property : step 0 = 1 := rfl\n#guard step 0 == 1\nexample : step 0 = 1 := rfl\n" + ledger;
   const launch = (dir, _script, [mutations], env) => {
     command(dir, "leanchecker", "exit 0");
     return completeLean(dir, mutations, env, ["Step.property"], "--json");

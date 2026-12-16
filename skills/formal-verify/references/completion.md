@@ -43,8 +43,10 @@ theorem the audit identifies to have a checked witness or a
 `WITNESS no-hypotheses` verdict. Freeze every public property so the mutation
 runner can require coverage for it. The no-hypotheses verdict covers a theorem with no explicit
 proposition binders. Read the theorem's types and definitions for implicit
-preconditions. Lean completion also requires kernel replay with a pin that
-ships `leanchecker`. Lean 4.20.0, the oldest pin the standalone checker
+preconditions. Lean completion also requires an Approximations section in the
+model's header, which the Lean checker reads and fails when it is malformed;
+`LEDGER absent` leaves the target incomplete, also for a model from an earlier run. It also requires kernel replay
+with a pin that ships `leanchecker`. Lean 4.20.0, the oldest pin the standalone checker
 supports, ships no `leanchecker` and leaves completion unavailable.
 
 For any existing target, use the digest from the pre-edit baseline. If a
@@ -122,6 +124,11 @@ or `not_checked`. Fields for work the checker did not reach are omitted.
   For Lean, `proof` covers the build and declaration audit, `statements`
   records the frozen comparison, and `witnesses` lists theorem verdicts.
   `kernel_replay` reports replay separately, including when it was unavailable.
+  `ledgers` lists the target's Approximations section with its `source` and
+  `status` (`recorded`, `absent` or `invalid`). A `recorded` section adds its
+  `entries`, each with `class`, the fully qualified `declaration`, `location`
+  and `reason`, and an `invalid` one its `problems`, each with `line` and
+  `problem`; an `absent` one has neither.
   For Kani, `harnesses` gives each harness verdict, unwind bound and any cover
   verdicts returned by Kani.
 - `reach` gives the requested TLA+ operators and whether the target spec

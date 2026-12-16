@@ -4,6 +4,10 @@ Mutation checks measure whether a model's existing properties detect a planted c
 
 ## Language
 
+**Approximations section**
+
+The section of a Lean model's header comment that classes each construct the model transcribes as `exact`, `over`, `under` or `divergent` against the code it cites. The class says which proofs, witnesses and counter-examples about that construct carry over to the code.
+
 **Matrix execution plan**
 
 The ordered TLC runs for a matrix, with the checks in effect at each run. Each reach check belongs to the first matching run in its own spec section, even when another section names the same spec.
