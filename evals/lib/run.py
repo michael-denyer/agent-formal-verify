@@ -17,13 +17,11 @@ import json
 import os
 import pwd
 import re
-import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from fnmatch import fnmatch
 from pathlib import Path
 from typing import Literal
 
@@ -32,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grade
 import judging
 import transcript
+from eval_package import copy_package
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 SCAFFOLD_TIMEOUT_SECONDS = 1800
@@ -97,27 +96,6 @@ def case_timeout(yaml_text):
 
 def real_home():
     return pwd.getpwuid(os.getuid()).pw_dir
-
-
-def copy_package(root, plugin):
-    """Copy what the npm package ships: the entries of package.json files, less its exclusions."""
-    package = json.loads((root / "package.json").read_text(encoding="utf8"))
-    files = package.get("files", [])
-    entries = [name for name in files if not name.startswith("!")]
-    excluded = [name[1:].rstrip("/") for name in files if name.startswith("!")]
-
-    def ignore(directory, names):
-        base = Path(directory).relative_to(root)
-        return [n for n in names if any(fnmatch((base / n).as_posix(), pattern) for pattern in excluded)]
-
-    plugin.mkdir(parents=True)
-    shutil.copy2(root / "package.json", plugin / "package.json")
-    for name in entries:
-        source = root / name.rstrip("/")
-        if source.is_dir():
-            shutil.copytree(source, plugin / source.name, ignore=ignore)
-        elif source.is_file():
-            shutil.copy2(source, plugin / source.name)
 
 
 def agent_env(home):

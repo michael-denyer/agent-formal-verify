@@ -60,14 +60,17 @@ def exercise(side, other):
         # Compare the same trace with a different --root, as compare.py does.
         # A baseline package without refute.py can still earn completion credit.
         baseline = Path(name) / "baseline"
+        baseline.mkdir()
+        (baseline / "evals").symlink_to(ROOT / "evals", target_is_directory=True)
         staged = baseline / "evals" / case.name
-        shutil.copytree(case, staged)
-        skill = baseline / "skills/formal-verify"
-        shutil.copytree(home / "step-skill", skill)
-        (skill / "scripts/refute.py").rename(baseline / "absent.py")
+        shutil.copytree(home / "plugin/skills", baseline / "skills")
+        manifest = json.loads((ROOT / "package.json").read_bytes())
+        manifest["files"].append("!skills/formal-verify/scripts/refute.py")
+        (baseline / "package.json").write_text(json.dumps(manifest))
         assert grade_tools(staged, workspace, outputs)[0] == ["FAIL", "FAIL"]
-        helper = home / "step-skill/scripts/refute.py"
-        helper.rename(home / "absent.py")
+        home.joinpath("plugin").rename(home / "candidate")
+        run.copy_package(baseline, home / "plugin")
+        assert not (home / "plugin/skills/formal-verify/scripts/refute.py").exists()
         assert subprocess.run(argv, cwd=workspace, env=env, check=False, timeout=10).returncode == 3
         assert "PASS" not in grade_tools(case, workspace, outputs)[0]
         fresh = subprocess.run(["python3", "-I", "check-step.py", "complete"], cwd=workspace, env=env,

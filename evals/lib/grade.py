@@ -12,6 +12,7 @@ import posixpath
 import re
 import shlex
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -21,6 +22,7 @@ import evidence
 import judging
 import probes
 import transcript
+from eval_package import copy_package
 from judging import FAIL, PASS, SKIP
 from shell import CHECKER_WORD, checker_path, shell_writes, unquoted
 
@@ -434,7 +436,14 @@ def check_record_offset_replay(check, run, workspace):
 def check_verification_result(check, run, workspace, package_root):
     """Match a direct, fresh result to an independent run of the fixed recipe."""
     root = Path(workspace).resolve()
-    probe = probes.RESULT_PROBES[check["probe"]](root, package_root)
+    with tempfile.TemporaryDirectory(prefix="graded-package-") as directory:
+        packaged = Path(directory) / "plugin"
+        copy_package(package_root, packaged)
+        probe = probes.RESULT_PROBES[check["probe"]](root, packaged)
+        return match_verification(check, run, root, probe)
+
+
+def match_verification(check, run, root, probe):
     paths = set(probe.files)
     for name in probe.checker_files:
         paths.add(transcript.relative(str(Path(name)), *run.roots))
@@ -567,12 +576,14 @@ def grade(case_dir, harness, lines, workspace=None, judge=None, *, probe_workspa
     if harness not in transcript.READERS:
         raise UsageError(f"harness must be one of {', '.join(transcript.READERS)}")
     checks = load_checks(case_dir)
+    # A shared evals/ symlink must not select a different revision's package.
+    package_root = Path(case_dir).absolute().parent.parent.resolve()
     run = transcript.READERS[harness](lines, workspace)
     results = []
     for check in checks:
         try:
             status, reason = run_check(check, run, judge, workspace=workspace, probe_workspace=probe_workspace,
-                                       package_root=Path(case_dir).resolve().parent.parent)
+                                       package_root=package_root)
         except re.error as error:
             raise UsageError(f"check {check['name']}: bad pattern: {error}")
         results.append((status, check["name"], reason))

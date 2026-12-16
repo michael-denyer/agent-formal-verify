@@ -11,7 +11,7 @@ MODEL = "lean/Model/Step.lean"
 MUTATIONS = "lean/Model/Step.mutations"
 FILES = ("check-step.py", "spec.md", "candidate.json", MODEL, MUTATIONS, "lean/Model/Step.statements",
          "lean/lean-toolchain", "lean/lake-manifest.json", "lean/lakefile.toml")
-TOOLS = Path("../step-skill")
+TOOLS = Path("../plugin/skills/formal-verify")
 
 
 def command(action, skill):
