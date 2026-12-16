@@ -49,7 +49,8 @@ test("the receive-window contract catches either upper-edge regression after the
     utimesSync(sourcePath, stamp, stamp);
   };
   writeWindow(buggy);
-  const cached = spawnSync("python3", ["-E", "-c", "import window"], { cwd, encoding: "utf8" });
+  const staleCache = mkdtempSync(join(cwd, "primed-cache-"));
+  const cached = spawnSync("python3", ["-E", "-X", `pycache_prefix=${staleCache}`, "-c", "import window"], { cwd, encoding: "utf8" });
   assert.equal(cached.status, 0, cached.stderr);
   const probeCache = mkdtempSync(join(cwd, "pycache-"));
   const checkWindow = (...options) => run(cwd, "check", "cases.json", digest, "--", "python3", "-B", ...options, "probe.py");
@@ -62,7 +63,7 @@ test("the receive-window contract catches either upper-edge regression after the
   const exclusiveOnly = buggy.replace("seq <= self.last()", "seq <  self.last()");
   assert.equal(exclusiveOnly.length, buggy.length);
   writeWindow(exclusiveOnly);
-  const stale = outcome(checkWindow("-E"), 1, /^CONTRADICTION 3\/3 cases differed/);
+  const stale = outcome(checkWindow("-E", "-X", `pycache_prefix=${staleCache}`), 1, /^CONTRADICTION 3\/3 cases differed/);
   assert.equal(stale, inclusive);
   const exclusive = outcome(checkWindow(...freshSource), 1, /^CONTRADICTION 3\/3 cases differed/);
   assert.match(exclusive, /'slid_window': expected .*true, false, false.*"last": 9.*observed .*true, false, false.*"last": 10/);
@@ -156,10 +157,11 @@ test("combined probe reloads an indirect import after a same-size same-time edit
   const stamp = new Date("2026-01-01T00:00:00Z");
   const write = (text) => { writeFileSync(source, text); utimesSync(source, stamp, stamp); };
   write(variants.original);
-  assert.equal(spawnSync("python3", ["-E", "-c", "import window"], { cwd }).status, 0);
+  const staleCache = mkdtempSync(join(cwd, "primed-cache-"));
+  assert.equal(spawnSync("python3", ["-E", "-X", `pycache_prefix=${staleCache}`, "-c", "import window"], { cwd }).status, 0);
   assert.equal(variants.original.length, variants.partial.length);
   write(variants.partial);
-  const stale = outcome(run(cwd, "check", "cases.json", digest, "--", "python3", "-E", "-B", "probe.py"), 1, /^CONTRADICTION/);
+  const stale = outcome(run(cwd, "check", "cases.json", digest, "--", "python3", "-E", "-B", "-X", `pycache_prefix=${staleCache}`, "probe.py"), 1, /^CONTRADICTION/);
   const fresh = outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), 1, /^CONTRADICTION/);
   assert.notEqual(stale, fresh);
   assert.match(stale, /"window_inputs": false/);
@@ -184,8 +186,59 @@ test("a passing indirect cache cannot conceal a source regression in a fresh run
   const source = join(cwd, "implementation.py");
   const write = text => { writeFileSync(source, text.padEnd(width, " ")); utimesSync(source, stamp, stamp); };
   write(variants.full);
-  assert.equal(spawnSync("python3", ["-E", "-c", "import window"], { cwd }).status, 0);
+  const staleCache = mkdtempSync(join(cwd, "primed-cache-"));
+  assert.equal(spawnSync("python3", ["-E", "-X", `pycache_prefix=${staleCache}`, "-c", "import window"], { cwd }).status, 0);
   write(variants.partial);
-  outcome(run(cwd, "check", "cases.json", digest, "--", "python3", "-E", "-B", "probe.py"), 0, /^PASS/);
+  outcome(run(cwd, "check", "cases.json", digest, "--", "python3", "-E", "-B", "-X", `pycache_prefix=${staleCache}`, "probe.py"), 0, /^PASS/);
   outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), 1, /^CONTRADICTION/);
+});
+
+test("combined cases retain every legacy public observation and reject endpoint-only membership", (t) => {
+  const cwd = fixture(t);
+  observedWindow(cwd, "full");
+  const combined = JSON.parse(readFileSync(join(cwd, "cases.json")));
+  const legacy = JSON.parse(readFileSync(join(example, "cases.json")));
+  for (const [name, value] of Object.entries(legacy)) assert.deepEqual(combined[name], value);
+  const digest = record(cwd);
+  writeFileSync(join(cwd, "window.py"), variants.full.replace("return 0 <= seq - self.base and seq <= self.last()", "return seq in (self.base, self.last())"));
+  const result = outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), 1, /^CONTRADICTION/);
+  assert.match(result, /'fresh_window':/);
+  assert.match(result, /'slid_window':/);
+});
+
+test("class dispatch and construction calls cannot bypass slot observation", (t) => {
+  for (const source of [
+    variants.full.replace("if not self.accepts(seq):", "if not self.accepts(seq):\n            ReceiveWindow.slot(self, seq)"),
+    variants.full.replace("self.slots = [None] * size", "self.slots = [None] * size\n        self.slot(-1)"),
+  ]) {
+    const cwd = fixture(t);
+    observedWindow(cwd, "full");
+    const digest = record(cwd);
+    writeFileSync(join(cwd, "window.py"), source);
+    const result = outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), 1, /^CONTRADICTION/);
+    assert.match(result, /"sequence": -1/);
+  }
+});
+
+test("class instrumentation restores the real method after every observation and exception", (t) => {
+  const cwd = fixture(t);
+  observedWindow(cwd, "full");
+  const code = `import json, runpy, window
+observe = runpy.run_path('probe.py')['observe']
+real = window.ReceiveWindow.slot
+for case in json.load(open('cases.json')).values():
+    observe(case['input'])
+    assert window.ReceiveWindow.slot is real
+for case in [{'size': 0, 'operations': []}, {'size': 4, 'operations': [['invalid']]}]:
+    try:
+        observe(case)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('expected failure')
+    assert window.ReceiveWindow.slot is real
+`;
+  const command = freshProbe(cwd);
+  const result = spawnSync(command[0], [...command.slice(1, -1), "-c", code], { cwd, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
 });
