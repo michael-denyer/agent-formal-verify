@@ -147,17 +147,37 @@ def check_projection(pin, original, mutant, edit):
     return b"\n\n".join(before), b"\n\n".join(after)
 
 
-def certificate(template, project, file, source, proposition, *, tactic="decide", expected_key=None):
+def source_environment(pin, model, record, *, original):
+    mode = "original" if original else "mutant"
+    raw = analysis_tool(pin, "environment", model, "Model." + model.stem, mode)
+    record.write_text(raw, encoding="utf-8")
+    return record
+
+
+def require_compiled_environment(project, model, expected):
+    library = project / ".lake/build/lib/lean"
+    raw = analysis_tool(lean.pin(project), "compiled-environment", "Model." + model.stem, expected, library=library)
+    before = json.loads(expected.read_bytes(), object_pairs_hook=unique_object)
+    after = json.loads(raw, object_pairs_hook=unique_object)
+
+    def canonical(record):
+        return (sorted(record["roots"]), sorted(record["declarations"], key=lambda entry: entry["name"]))
+
+    if canonical(before) != canonical(after):
+        raise Rejected("retained elaborated declarations differ from the full model environment")
+
+
+def certificate(template, project, file, source, proposition, *, environment, expected_key, tactic="decide"):
     theorem = f"\n\ntheorem feasibility_certificate : {proposition} := by {tactic}\n"
     model = copy_project(template, project, file, source + theorem.encode("utf-8"))
     checked(project, model)
+    require_compiled_environment(project, model, environment)
     observed = analysis_tool(lean.pin(project), "type", "Model." + model.stem, "feasibility_certificate",
                             library=project / ".lake/build/lib/lean")
-    if expected_key is not None:
-        actual_key = analysis_tool(lean.pin(project), "key", "Model." + model.stem, "feasibility_certificate",
-                                   library=project / ".lake/build/lib/lean")
-        if actual_key != expected_key:
-            raise Rejected("certificate elaborated expression differs from the selected candidate proposition")
+    actual_key = analysis_tool(lean.pin(project), "key", "Model." + model.stem, "feasibility_certificate",
+                               library=project / ".lake/build/lib/lean")
+    if actual_key != expected_key:
+        raise Rejected("certificate elaborated expression differs from the selected candidate proposition")
     if observed != proposition:
         raise Rejected("the replayed certificate has a different proposition")
     return {"proposition": proposition, "audit": "pass", "kernel_replay": "pass",
@@ -271,8 +291,9 @@ def check_candidate(mutation_path, candidate_path, work):
     mutant.write_text(edit.apply(), encoding="utf-8")
     statement = require_attribution(original, mutant, edit, candidate["theorem"], baseline, pin)
     original_source, mutant_source = check_projection(pin, original, mutant, edit)
-    analysis_tool(pin, "closed", original)
-    analysis_tool(pin, "closed", mutant)
+    original_env = source_environment(pin, original, work / "original-environment.json", original=True)
+    mutant_env = source_environment(pin, mutant, work / "mutant-environment.json", original=False)
+    require_compiled_environment(baseline, original, original_env)
     arguments = ("Model." + model.stem, candidate["theorem"], json.dumps(candidate["inputs"]))
     library = baseline / ".lake/build/lib/lean"
     opposite, proposed = json.loads(analysis_tool(pin, "derive", *arguments, library=library))
@@ -284,17 +305,21 @@ def check_candidate(mutation_path, candidate_path, work):
     keys = json.loads(analysis_tool(pin, "keys", *arguments, library=library))
     if not isinstance(keys, list) or len(keys) != 2 + len(parts) or not all(isinstance(key, str) for key in keys):
         raise Rejected("invalid candidate expression identities")
-    control = certificate(baseline, work / "control", model.name, original_source, opposite, expected_key=keys[0])
+    control = certificate(baseline, work / "control", model.name, original_source, opposite,
+                          environment=original_env, expected_key=keys[0])
     try:
-        mutant_certificate = certificate(baseline, work / "positive", model.name, mutant_source, proposed, expected_key=keys[1])
+        mutant_certificate = certificate(baseline, work / "positive", model.name, mutant_source, proposed,
+                                          environment=mutant_env, expected_key=keys[1])
         status, code, unsatisfied = "counterexample_checked", 0, None
     except CertificateFailure:
         # Failure supplies no evidence. A separate proof must establish the opposite.
-        mutant_certificate = certificate(baseline, work / "negative", model.name, mutant_source, opposite, expected_key=keys[0])
+        mutant_certificate = certificate(baseline, work / "negative", model.name, mutant_source, opposite,
+                                          environment=mutant_env, expected_key=keys[0])
         status, code, unsatisfied = "candidate_rejected", 1, None
         for index, (part, negated) in enumerate(parts):
             try:
-                explanation = certificate(baseline, work / f"part-{index}", model.name, mutant_source, negated, expected_key=keys[2 + index])
+                explanation = certificate(baseline, work / f"part-{index}", model.name, mutant_source, negated,
+                                          environment=mutant_env, expected_key=keys[2 + index])
             except CertificateFailure:
                 continue
             unsatisfied = {"kind": "hypothesis" if index < len(parts) - 1 else "negated_conclusion",
