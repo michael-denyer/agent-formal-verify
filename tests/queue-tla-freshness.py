@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import py_compile
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,7 +31,7 @@ class FreshnessTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.exercise(change)
 
-    def exercise(self, change=None, missing=False):
+    def exercise(self, change=None, missing=False, early=False, differs=False):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             for name in ('code', 'model'):
@@ -38,6 +39,14 @@ class FreshnessTests(unittest.TestCase):
                 (root / name / 'driver.py').write_text('# trusted test driver\n')
                 (root / name / 'lib.rs').write_text('// original source\n')
                 (root / f'{name}-root').symlink_to(root / name, target_is_directory=True)
+            queue = root / 'examples/queue-comparison'
+            queue.mkdir(parents=True)
+            for name in ('projection.py', 'QueueProjection.tla'):
+                (queue / name).write_bytes((scripts.parent / 'examples/queue-comparison' / name).read_bytes())
+            target = root / 'examples/tla-template'
+            target.mkdir()
+            model = target / 'BoundedQueue.tla'
+            model.write_text('original' if change != 'tla-repair' else 'broken')
             cases = root / 'cases.json'
             data = {'version': 1, 'widths': {'input': 16, 'output': 64}, 'constants': {},
                     'settings': {'code': {}, 'model': {}},
@@ -47,17 +56,28 @@ class FreshnessTests(unittest.TestCase):
             cases.write_text(json.dumps(data))
             args = argparse.Namespace(cases=str(cases), code=str(root / 'code-root/driver.py'),
                                       model=str(root / 'model-root/driver.py'), timeout=1,
-                                      tla='QueueProjection.tla')
+                                      tla=str(queue / 'QueueProjection.tla'))
 
             def driver(command, request, work, timeout):
+                if early and request['side'] == 'code':
+                    third(None, None, None, {'status': 'inconclusive'})
                 return subprocess.CompletedProcess(command, 0, json.dumps({
                     'settings': data['settings'], 'tools': {'test': '1'}, 'imports': [],
-                    'results': [{'input': data['cases'][0], 'outcome': 'accepted', 'value': None, 'post': [1, 0]}]
+                    'results': [{'input': data['cases'][0], 'outcome': 'accepted', 'value': None, 'post': [int(not differs or request['side'] == 'code'), 0]}]
                 }).encode(), b'')
 
-            def third(module, inputs, rows, report):
+            def third(module, inputs, rows, report, *, initial=None):
                 self.assertEqual(report['status'], 'inconclusive')
-                if change == 'source':
+                if change in ('tla-break', 'tla-repair'):
+                    model.write_text('broken' if change == 'tla-break' else 'original')
+                elif change == 'tla-extra':
+                    (model.parent / 'Added.tla').write_text('new module')
+                elif change in ('tla-entry-alias', 'tla-helper-alias'):
+                    path = queue / ('projection.py' if change == 'tla-helper-alias' else 'QueueProjection.tla')
+                    moved = root / 'moved'
+                    path.rename(moved)
+                    path.symlink_to(moved)
+                elif change == 'source':
                     (root / 'code/lib.rs').write_text('// changed source\n')
                 elif change == 'case':
                     cases.write_text(json.dumps({**data, 'cases': []}))
@@ -79,7 +99,8 @@ class FreshnessTests(unittest.TestCase):
                 return 0
 
             report = {'status': 'inconclusive'}
-            with patch.object(compare, 'run_driver', side_effect=driver):
+            with patch.object(compare, 'run_driver', side_effect=driver), \
+                    patch.object(comparison_tla, '__file__', str(root / 'scripts/comparison_tla.py')):
                 if missing:
                     with patch.object(comparison_tla, 'queue_projection', side_effect=FileNotFoundError('projection.py')):
                         self.assertEqual(compare.compare(args, report), 3)
@@ -87,8 +108,15 @@ class FreshnessTests(unittest.TestCase):
                     self.assertEqual(report['tla']['status'], 'inconclusive')
                     self.assertEqual(report['two_way']['status'], 'agree')
                 else:
-                    with patch.object(comparison_tla, 'compare', side_effect=third):
-                        if change:
+                    with patch.object(comparison_tla, 'compare', side_effect=third) as third_stage:
+                        if change and change.startswith('tla-'):
+                            self.assertEqual(compare.compare(args, report), 1 if differs else 4)
+                            self.assertEqual(report['two_way']['status'], 'different' if differs else 'agree')
+                            self.assertEqual(report['tla']['status'], 'not_run' if differs else 'inconclusive')
+                            self.assertNotIn('runs', report['tla'])
+                            if early:
+                                third_stage.assert_not_called()
+                        elif change:
                             with self.assertRaises(RuntimeError):
                                 compare.compare(args, report)
                             for section in (report, report['two_way'], report['tla']):
@@ -99,6 +127,15 @@ class FreshnessTests(unittest.TestCase):
                             self.assertEqual(compare.compare(args, report), 0)
                             self.assertEqual(report['two_way']['status'], 'agree')
                             self.assertEqual(report['tla']['status'], 'agree')
+
+    def test_tla_drift_before_and_during_third_stage(self):
+        for early in (True, False):
+            for change in ('tla-break', 'tla-repair', 'tla-extra', 'tla-entry-alias', 'tla-helper-alias'):
+                with self.subTest(early=early, change=change):
+                    self.exercise(change, early=early)
+
+    def test_complete_two_way_disagreement_skips_changed_tla(self):
+        self.exercise('tla-break', early=True, differs=True)
 
     def test_unchanged_inputs_preserve_agreement(self):
         self.exercise()
@@ -124,6 +161,41 @@ class FreshnessTests(unittest.TestCase):
             self.assertEqual(loaded.value, 0)
             self.assertEqual(loaded.source_sha256, hashlib.sha256(helper.read_bytes()).hexdigest())
             self.assertEqual(cache.read_bytes(), before)
+
+    def test_parent_local_imports_ignore_stale_bytecode(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            installed = Path(temporary) / 'scripts'
+            shutil.copytree(scripts, installed, ignore=shutil.ignore_patterns('__pycache__'))
+            helper = installed / 'comparison_tla.py'
+            current = helper.read_text() + '\nCACHE_MARKER = 0\n'
+            helper.write_text(current.replace('CACHE_MARKER = 0', 'CACHE_MARKER = 1'))
+            stat = helper.stat()
+            with patch.object(sys, 'pycache_prefix', None):
+                py_compile.compile(str(helper), doraise=True)
+            helper.write_text(current)
+            os.utime(helper, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            self.assertEqual(helper.stat().st_size, stat.st_size)
+            setup = f'import sys; sys.path.insert(0, {str(installed)!r}); '
+            inspect = 'import comparison_tla; print(comparison_tla.CACHE_MARKER)'
+            for boot, expected in [('', '1'),
+                                   (f'import runpy; runpy.run_path({str(installed / "compare-steps.py")!r}); ', '0')]:
+                result = subprocess.run([sys.executable, '-B', '-c', setup + boot + inspect],
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout.strip(), expected)
+
+    def test_installed_adapter_must_match_independent_pin(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            queue = root / 'examples/queue-comparison'
+            queue.mkdir(parents=True)
+            for name in ('projection.py', 'QueueProjection.tla'):
+                (queue / name).write_bytes((scripts.parent / 'examples/queue-comparison' / name).read_bytes())
+            (root / 'examples/tla-template').mkdir()
+            adapter = queue / 'QueueProjection.tla'
+            adapter.write_text(adapter.read_text().replace('row == Rows[cursor]', 'row == Rows[1]'))
+            with patch.object(comparison_tla, '__file__', str(root / 'scripts/comparison_tla.py')), \
+                    self.assertRaisesRegex(ValueError, 'trusted adapter'):
+                comparison_tla.snapshot_inputs(str(adapter))
 
     def test_module_collisions_and_reserved_variants_stop_before_engine(self):
         rows = json.loads((scripts.parents[2] / 'tests/fixtures/queue-comparison/rows.json').read_text())
