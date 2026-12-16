@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[3]
 SKILL = ROOT / 'skills/formal-verify'
 
 
-def invoke(project, code, reason, *extra, env=None):
-    done = subprocess.run([sys.executable, '-B', SKILL / 'scripts/refute.py', project / 'Model/Step.mutations',
+def invoke(project, code, reason, *extra, env=None, module='Step'):
+    done = subprocess.run([sys.executable, '-B', SKILL / 'scripts/refute.py', project / 'Model' / (module + '.mutations'),
                            project / 'candidate.json', '--json', *extra], capture_output=True, text=True, env=env,
                           timeout=200, check=False)
     report = json.loads(done.stdout)
@@ -97,6 +97,12 @@ with tempfile.TemporaryDirectory(prefix='refute-review-') as temporary:
     assert not list(scratch.iterdir()), list(scratch.iterdir())
     print('PASS deadline removes all worker temporary artifacts', flush=True)
     record = two / 'Model/BoundedQueue.statements'
+    valid = json.loads(record.read_bytes())
+    for format_value in (True, 1.0, 2.0, 3, None):
+        record.write_text(json.dumps({**valid, 'format': format_value}), encoding='utf-8')
+        result = invoke(two, 2, 'unsupported frozen statements format', env=env, module='BoundedQueue')
+        assert result['status'] == 'invalid_input' and 'evidence' not in result, result
+    record.write_text(json.dumps(valid), encoding='utf-8')
     record.write_text(record.read_text().replace('"module":', '"module":"Wrong","module":', 1))
     done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=200, check=False)
     assert done.returncode == 2 and 'duplicate JSON field' in json.loads(done.stdout)['reason'], done.stdout
