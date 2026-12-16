@@ -38,7 +38,8 @@ Mutations file (a line starting with # is a comment):
   detects reach:<Operator>  TLA+ only: the reach check that must fail
   only <label-substring>    TLA+ only, optional: limits the matrix runs
   - <text>                  a line of the model to replace; the text of
-                            consecutive lines must occur exactly once
+                            consecutive lines must occur exactly once, in a
+                            Lean model outside comments
   + <text>                  a line of the replacement; none deletes the text
 
 A TLA+ or Rust mutation needs one detects line. It must leave that operator
@@ -46,7 +47,9 @@ or harness, including the harness's attributes, intact. A Lean mutation takes
 no detects line. The runner reads every mutation and applies it to the model's text
 before it runs any tool, so a malformed mutation stops the run first. It
 prints a FAIL line for each malformed mutation, and names the lines where
-- text that occurs more than once starts.
+- text that occurs more than once starts. A Lean model's comments, such as the
+Approximations section of its header, may quote the text: only matches outside
+comments count, and the mutation replaces the one there.
 
 Usage: mutate.py <Name.mutations>
   The environment settings of tlc-matrix.sh apply to TLA+ mutations. A matrix
@@ -68,13 +71,14 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from enum import Enum
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 
 # Copied skills can be read-only. Keep imported helpers from writing __pycache__ there.
 sys.dont_write_bytecode = True
 
 import kani
+import lean_ledger
 import lean_mutations
 import runner
 import storage
@@ -98,6 +102,8 @@ class Language:
     needs_detects: bool
     takes_only: bool
     runner: Callable
+    # The (start, end, closed) spans of the model's comments, whose text a mutation's - lines may also match.
+    comments: Callable = lambda text: ()
 
 
 @dataclass(frozen=True)
@@ -243,11 +249,14 @@ def make_mutation(label, directives, model, text, language):
     if lines["only"] and not language.takes_only:
         raise ValueError(f"mutation '{label}': {language.name} mutations do not support 'only'")
     old = "\n".join(lines["-"])
-    starts = occurrences(text, old)
+    spans = language.comments(text)
+    commented = [start for start in occurrences(text, old) if any(low <= start < high for low, high, _ in spans)]
+    starts = [start for start in occurrences(text, old) if start not in commented]
     if len(starts) != 1:
         where = sorted({text.count("\n", 0, start) + 1 for start in starts})
         at = f" (lines {', '.join(map(str, where))})" if len(starts) > 1 else ""
-        raise ValueError(f"mutation '{label}': its - text occurs {len(starts)} times in {model}, want 1{at}")
+        besides = f"; {len(commented)} more in comments do not count" if commented else ""
+        raise ValueError(f"mutation '{label}': its - text occurs {len(starts)} times in {model}, want 1{at}{besides}")
     detects, only = (lines[keyword][0].strip() if lines[keyword] else "" for keyword in SINGLE)
     new = "\n".join(lines["+"])
     return Mutation(label, detects, only, old, new, text, starts[0])
@@ -475,7 +484,9 @@ def rust_runner(model, mutations, run):
 # A TLA+ or Rust mutation covers the name it detects; a Lean mutation covers the theorems that fail on it.
 LANGUAGES = {
     ".tla": Language("TLA+", needs_detects=True, takes_only=True, runner=tla_runner),
-    ".lean": Language("Lean", needs_detects=False, takes_only=False, runner=lean_runner),
+    # Every mutation of a model reads the same comments, so they are found once per model text.
+    ".lean": Language("Lean", needs_detects=False, takes_only=False, runner=lean_runner,
+                      comments=lru_cache(maxsize=2)(lean_ledger.comments)),
     ".rs": Language("Rust", needs_detects=True, takes_only=False, runner=rust_runner),
 }
 

@@ -27,6 +27,51 @@ for i, edit in enumerate(edits):
   assert.equal(result.status, 0, result.stderr);
 });
 
+test("a Lean mutation counts its - text only outside comments, and replaces the match in the code", () => {
+  const program = `
+import sys
+sys.path.insert(0, sys.argv[1])
+from mutate import LANGUAGES, make_mutation
+lean = LANGUAGES[".lean"]
+model = """/-!
+## Approximations
+
+- exact \`claim\` queue.c:16: \`if s.next < s.consumed + w then\` as in the code.
+-/
+-- \`if s.next < s.consumed + w then\` is the guard.
+def label := "if s.next < s.consumed + w then -- not a comment"
+def claim (w : Nat) (s : State) : Option State :=
+  if s.next < s.consumed + w then some s else none
+"""
+guard = [("-", "  if s.next < s.consumed + w then some s else none"), ("+", "  if s.next <= s.consumed + w then some s else none")]
+edit = make_mutation("guard", guard, "Model.lean", model, lean)
+assert edit.apply() == model.replace("  if s.next < s.consumed + w then some", "  if s.next <= s.consumed + w then some"), edit.apply()
+# The string literal is code, so a match in it counts and the comment marks inside it do not start a comment.
+bare = [("-", "if s.next < s.consumed + w then"), ("+", "if true then")]
+try:
+    make_mutation("bare", bare, "Model.lean", model, lean)
+except ValueError as error:
+    assert str(error) == ("mutation 'bare': its - text occurs 2 times in Model.lean, want 1 (lines 7, 9); "
+                          "2 more in comments do not count"), error
+else:
+    raise AssertionError("two matches in the code passed")
+only = [("-", "is the guard."), ("+", "is not.")]
+try:
+    make_mutation("only", only, "Model.lean", model, lean)
+except ValueError as error:
+    assert str(error) == "mutation 'only': its - text occurs 0 times in Model.lean, want 1; 1 more in comments do not count", error
+else:
+    raise AssertionError("a match only in a comment passed")
+# TLA+ and Rust count every match, as before.
+try:
+    make_mutation("tla", [("detects", "Safe"), ("-", "x"), ("+", "y")], "One.tla", "(* x *)" + chr(10) + "x", LANGUAGES[".tla"])
+except ValueError as error:
+    assert "occurs 2 times" in str(error), error
+`;
+  const result = spawnSync("python3", ["-B", "-c", program, scripts], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 function tlaMutations(checks, mutations, log = "tlc-invariant.log", specPath = "One.tla", matrix,
   spec = "---- MODULE One ----\nStep == x' = x + 1\nSmall == TRUE\nOther == TRUE\nEnds == TRUE\nSafe == TRUE\n====\n") {
   const dir = fixture();

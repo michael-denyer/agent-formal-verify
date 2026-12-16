@@ -37,7 +37,7 @@ detects <TLA+ property, reach:<Operator> or fully qualified Kani harness>
 
 For TLA+ and Kani, write one `detects` line naming a check that should catch the bug. The check can be too weak to catch it. For TLA+, use a property from a `check` line or `reach:<Operator>` from a `reach` line. The matrix must run that check for this spec. Report an unchecked or missing property as an open finding. For Kani, use the fully qualified name of an existing harness. For Lean, propose the mutation without a `detects` line.
 
-Use one consecutive block of original lines that occurs exactly once in the model. Prefix each original line with `-` and a space, then each replacement line with `+` and a space. A deletion has no `+` lines.
+Use one consecutive block of original lines that occurs exactly once in the model, outside comments for Lean. Prefix each original line with `-` and a space, then each replacement line with `+` and a space. A deletion has no `+` lines.
 
 A mutation edits only the model file beside the mutations file. For a Kani harness kept apart from the production code, a bug in the code cannot be written this way; report it as an open finding.
 

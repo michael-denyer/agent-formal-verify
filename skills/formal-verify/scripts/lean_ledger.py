@@ -68,48 +68,62 @@ def entryish(text):
     return ENTRYISH.match(text[len(m[0]):] if (m := MARKERS.match(text)) else text) is not None
 
 
-def opening(text):
-    """Return the offset just after the first /-! that starts a line outside any other comment, or None."""
-    depth, position, line_start = 0, 0, True
-    while position < len(text):
-        if text.startswith("\n", position):
-            line_start, position = True, position + 1
-        elif not depth and line_start and text.startswith("/-!", position):
-            return position + 3
-        elif not depth and text.startswith("--", position):
-            position = text.find("\n", position)
-            position = len(text) if position < 0 else position
+# Lean's character literals; a quote after an identifier character is a prime, as in x'.
+CHARACTER = re.compile(r"'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'")
+RAW_STRING = re.compile(r'r(#*)"')
+
+
+def comments(text):
+    """Return (start, end, closed) for each outermost Lean comment, in order.
+
+    A comment is a line comment from -- to the end of its line or a block comment from /- to its matching -/, which
+    may nest. end is just past the comment, or the end of the text when a block comment is not closed. Comment marks
+    inside string and character literals do not count.
+    """
+    spans, position, length = [], 0, len(text)
+    while position < length:
+        after_name = position > 0 and (text[position - 1].isalnum() or text[position - 1] in "_'!?")
+        if text.startswith("--", position):
+            end = text.find("\n", position)
+            end = length if end < 0 else end
+            spans.append((position, end, True))
+            position = end
         elif text.startswith("/-", position):
-            depth, position, line_start = depth + 1, position + 2, False
-        elif depth and text.startswith("-/", position):
-            depth, position = depth - 1, position + 2
+            depth, scan = 1, position + 2
+            while scan < length and depth:
+                if text.startswith("/-", scan):
+                    depth, scan = depth + 1, scan + 2
+                elif text.startswith("-/", scan):
+                    depth, scan = depth - 1, scan + 2
+                else:
+                    scan += 1
+            spans.append((position, scan, not depth))
+            position = scan
+        elif text[position] == '"':
+            scan = position + 1
+            while scan < length and text[scan] != '"':
+                scan += 2 if text[scan] == "\\" else 1
+            position = scan + 1
+        elif not after_name and (raw := RAW_STRING.match(text, position)) is not None:
+            end = text.find('"' + raw[1], raw.end())
+            position = length if end < 0 else end + 1 + len(raw[1])
+        elif text[position] == "'" and not after_name and (character := CHARACTER.match(text, position)) is not None:
+            position = character.end()
         else:
-            line_start = line_start and text[position] in " \t"
             position += 1
-    return None
+    return spans
 
 
 def header(text):
     """Return the header comment's lines after /-! as (line number, text) pairs, or None when there is none."""
-    start = opening(text)
-    if start is None:
-        return None
-    first = text.count("\n", 0, start)
-    # Lean's block comments nest.
-    depth, position = 1, start
-    while position < len(text):
-        if text.startswith("/-", position):
-            depth, position = depth + 1, position + 2
-        elif text.startswith("-/", position):
-            depth -= 1
-            if not depth:
-                break
-            position += 2
-        else:
-            position += 1
-    else:
-        return None
-    return [(first + 1 + offset, line) for offset, line in enumerate(text[start:position].split("\n"))]
+    for start, end, closed in comments(text):
+        line_start = text.rfind("\n", 0, start) + 1
+        if text.startswith("/-!", start) and not text[line_start:start].strip(" \t"):
+            if not closed:
+                return None
+            first = text.count("\n", 0, start)
+            return [(first + 1 + offset, line) for offset, line in enumerate(text[start + 3:end - 2].split("\n"))]
+    return None
 
 
 def heading(line):
