@@ -214,14 +214,16 @@ test('a killed driver retains its session until surviving children are stopped',
     writeFileSync(join(f.root, 'code.py'), `import os, subprocess, time\nfrom pathlib import Path\nchild = subprocess.Popen(['/bin/sleep', '30'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\nPath(${JSON.stringify(ids)}).write_text(f'{os.getpid()} {child.pid}')\n${signal === 'exit' ? 'os._exit(7)' : 'time.sleep(30)'}\n${driver.replace('VALUE', '1')}`);
     f.save();
     const result = new Promise((res, rej) => {
-      const p = spawn('python3', f.args()); let out = '';
+      const p = spawn('python3', [...f.args(), '--timeout', '5']); let out = '';
       p.stdout.on('data', b => { out += b; }); p.on('error', rej);
       p.on('close', code => res({ code, report: JSON.parse(out) }));
     });
     for (let i = 0; (!existsSync(ids) || !readFileSync(ids, 'utf8').trim()) && i < 300; i++) await new Promise(res => setTimeout(res, 10));
     const [leader, child] = readFileSync(ids, 'utf8').split(' ').map(Number);
+    const killedAt = Date.now();
     if (signal !== 'exit') process.kill(leader, signal);
     const r = await result; assert.equal(r.code, 4); assert.equal(r.report.status, 'inconclusive');
+    assert.ok(Date.now() - killedAt < 15000, 'cleanup should finish within the bounded timeout');
     const status = spawnSync('ps', ['-p', String(child), '-o', 'stat='], { encoding: 'utf8' });
     assert.ok(status.status === 1 || status.stdout.trim().startsWith('Z'), status.stdout);
   }

@@ -35,7 +35,7 @@ class ProjectionTests(unittest.TestCase):
             self.results.extend([
                 RunResult(task, Outcome.PASS, states=len(rows), search_finished=True),
                 RunResult(replace(task, checks=(), reach=Reach('LastRow', f'window={window}')),
-                          Outcome.WITNESS, transitions=len(rows) - 1, trace=trace),
+                          Outcome.WITNESS, transitions=len(rows) - 1, trace=trace, exit_code=12, trace_finished=True),
             ])
 
     def assess(self, results):
@@ -78,7 +78,7 @@ class ProjectionTests(unittest.TestCase):
 
     def test_exact_reach(self):
         reach = self.results[1]
-        for changes in ({'outcome': Outcome.UNREACHED}, {'transitions': 24}, {'trace': None},
+        for changes in ({'exit_code': -15}, {'trace_finished': False}, {'outcome': Outcome.UNREACHED}, {'transitions': 24}, {'trace': None},
                         {'trace': replace(reach.trace, steps=reach.trace.steps[1:])},
                         {'task': replace(reach.task, reach=Reach('Other', 'window=1'))}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
@@ -87,10 +87,11 @@ class ProjectionTests(unittest.TestCase):
     def test_failure_requires_named_invariant_and_valid_row(self):
         trace = replace(self.results[1].trace, steps=self.results[1].trace.steps[:3])
         failed = replace(self.results[0], outcome=Outcome.FAIL, search_finished=False,
-                         violation=Violation('Invariant', 'ProjectionOK', False), trace=trace)
+                         violation=Violation('Invariant', 'ProjectionOK', False), trace=trace,
+                         exit_code=12, trace_finished=True)
         differences, _ = self.assess([failed, *self.results[1:]])
         self.assertEqual(differences[0]['id'], 'w1-1-0-claim')
-        for changes in ({'violation': None}, {'violation': Violation('Invariant', 'Other', False)},
+        for changes in ({'exit_code': -15}, {'trace_finished': False}, {'violation': None}, {'violation': Violation('Invariant', 'Other', False)},
                         {'violation': Violation('Property', 'ProjectionOK', False)}, {'trace': None},
                         {'trace': replace(trace, steps=trace.steps[1:])},
                         {'trace': replace(trace, steps=(*trace.steps[:2], replace(trace.steps[2], values=(('cursor', '3'), ('next', '0'), ('consumed', '0')))))}):

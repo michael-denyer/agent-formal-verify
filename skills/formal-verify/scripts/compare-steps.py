@@ -80,6 +80,7 @@ def inventory(spec, base, driver, bindings):
         path = root / relative
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError('source must be a regular file without symlinks')
+        bindings.append((path, path))
         if '__pycache__' in relative.parts or path.suffix in ('.pyc', '.pyo', '.so', '.pyd'):
             raise ValueError('cached or native Python modules are unsupported')
         if name in found:
@@ -204,24 +205,46 @@ def compare(args, report):
             for name, entry in entries.items():
                 if digest(source / name) != entry['sha256']:
                     raise RuntimeError('staged input changed')
-    check_bindings(bindings)
-    for entries, _ in inventories.values():
-        if any(digest(Path(entry['path'])) != entry['sha256'] for entry in entries.values()):
-            raise RuntimeError('declared input changed')
-    if digest(path) != initial:
-        raise RuntimeError('case file changed')
+    def revalidate():
+        try:
+            check_bindings(bindings)
+            for entries, _ in inventories.values():
+                if any(digest(Path(entry['path'])) != entry['sha256'] for entry in entries.values()):
+                    raise RuntimeError('declared input changed')
+            if digest(path) != initial:
+                raise RuntimeError('case file changed')
+        except OSError as error:
+            raise RuntimeError(f'comparison input no longer available: {error}') from error
+
+    revalidate()
     differences = [{'id': case['id'], 'code': code, 'model': model}
                    for case, code, model in zip(data['cases'], all_rows['code'], all_rows['model'])
                    if render(code) != render(model)]
     report.update(status='different' if differences else 'agree', differences=len(differences),
                   first_difference=differences[0] if differences else None)
-    if args.tla:
+    if args.tla is not None:
         report['two_way'] = {name: report[name] for name in ('status', 'differences', 'first_difference')}
         report['tla'] = {'status': 'not_run', 'reason': 'requires complete two-way agreement'}
         if not differences:
-            import comparison_tla
+            report['status'] = 'inconclusive'
+            report['tla'] = {'status': 'inconclusive'}
+            try:
+                import comparison_tla
 
-            status = comparison_tla.compare(args.tla, data, all_rows['code'], report['tla'])
+                status = comparison_tla.compare(args.tla, data, all_rows['code'], report['tla'])
+            except (ImportError, FileNotFoundError) as error:
+                report['tla']['reason'], status = str(error), 3
+            finally:
+                try:
+                    revalidate()
+                except RuntimeError as error:
+                    # Both conclusions rely on the same inputs remaining bound.
+                    # Retain the original input digests for diagnosis, not verdicts.
+                    report['two_way'] = {'status': 'inconclusive', 'reason': str(error)}
+                    report['tla'] = {'status': 'inconclusive', 'reason': str(error)}
+                    report.pop('differences', None)
+                    report.pop('first_difference', None)
+                    raise
             report['status'] = report['tla']['status']
             if status in (3, 4):
                 report['reason'] = report['tla']['reason']
@@ -245,6 +268,8 @@ def main():
               'python': sys.version.split()[0],
               'bootstrap_sha256': digest(Path(__file__).with_name('comparison_driver.py'))}
     try:
+        if args.tla is not None and not args.tla.strip():
+            raise ValueError('--tla requires a nonempty entry path')
         if not 0 < args.timeout <= 3600:
             raise ValueError('timeout must be in (0, 3600]')
         with processes.signal_cleanup():
