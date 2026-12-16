@@ -36,11 +36,19 @@ Python runs with interpreter isolation, no site hooks and no ambient import
 roots. Only declared source files are copied; no bytecode is copied or written,
 including for indirect imports. Imported source names are recorded and bound
 through the report's original resolved paths and SHA-256 digests. Both original
-and staged bytes must remain unchanged. The standard library, drivers and native
+and staged bytes must remain unchanged. Case, driver and source-root aliases must
+continue resolving to their original locations. Explicit Python file loaders
+are also checked against the declared staging inventory. The standard library, drivers and native
 tools remain trusted. Drivers must declare all source and build inputs and
 faithfully report settings, versions and observations. They are adapters, not
 hostile programs in a sandbox. Custom loaders and native wrappers must not hide
-dependencies. Ordinary Python children and shell wrappers are rejected; drivers
+dependencies. Interpreter children, executable scripts and shell wrappers are rejected; drivers
 requiring them need a provenance-aware adapter. A native tool's own dependencies
 and system libraries remain outside the source digest. Neither side of a
 discrepancy is automatically correct.
+
+A driver completion record is accepted only after its process session has been
+stopped and checked for remaining live processes. This includes successful and
+failed drivers with background children whose output streams were redirected.
+Unavailable process inspection leaves the comparison inconclusive. Drivers and
+native tools must not deliberately detach work to evade their process session.

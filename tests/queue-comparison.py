@@ -30,6 +30,12 @@ with tempfile.TemporaryDirectory(prefix='queue comparison ') as tmp:
         print(f"{report['status']} {first or report['count']}")
 
     check(0)
+    for value in (1, 1.0):
+        data['settings']['code']['overflow_checks'] = value
+        cases.write_text(json.dumps(data))
+        check(4)
+    data['settings']['code']['overflow_checks'] = True
+    cases.write_text(json.dumps(data))
     rust = skill / 'examples/kani-template/src/lib.rs'
     original = rust.read_text()
     rust.write_text(original.replace('state.next < state.consumed + window', 'state.next <= state.consumed + window'))

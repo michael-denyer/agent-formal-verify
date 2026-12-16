@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def run(data, side):
-    if data['settings'][side] != {'overflow_checks': True}:
+    if data['settings'][side].keys() != {'overflow_checks'} or data['settings'][side]['overflow_checks'] is not True:
         raise ValueError('unsupported Rust build settings')
     source = Path(__file__).parents[1] / 'kani-template/src/lib.rs'
     subprocess.run(['rustc', '--edition=2021', '--crate-type=lib', '--crate-name=bounded_queue',

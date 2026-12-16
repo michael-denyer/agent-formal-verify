@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -64,11 +65,11 @@ def validate(data):
         integers(case['arguments'], data['widths']['input'])
 
 
-def inventory(spec, base, driver):
+def inventory(spec, base, driver, bindings):
     fields(spec, 'root files')
     if not isinstance(spec['root'], str) or not isinstance(spec['files'], list) or not spec['files']:
         raise ValueError('source root and files required')
-    root = (base / spec['root']).resolve(strict=True)
+    root = bind(base / spec['root'], bindings)
     found = {}
     for name in spec['files']:
         if not isinstance(name, str):
@@ -113,15 +114,61 @@ def outputs(response, data):
     return rows
 
 
+def bind(path, bindings):
+    lexical = path.absolute()
+    resolved = lexical.resolve(strict=True)
+    bindings.append((lexical, resolved))
+    return resolved
+
+
+def check_bindings(bindings):
+    if any(lexical.resolve(strict=True) != resolved for lexical, resolved in bindings):
+        raise RuntimeError('lexical input path changed')
+
+
+def run_driver(command, request, work, timeout):
+    # The bootstrap remains alive after writing its result, reserving its session
+    # until cleanup finishes. This also covers successful and failed drivers whose
+    # background children closed their output streams.
+    result = work / 'driver-result.json'
+    with tempfile.TemporaryFile() as inputs, tempfile.TemporaryFile() as errors:
+        inputs.write(json.dumps(request).encode())
+        inputs.seek(0)
+
+        def collect(process):
+            deadline = time.monotonic() + timeout
+            while not result.exists():
+                if process.poll() is not None:
+                    raise RuntimeError('driver exited without a completion record')
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                time.sleep(0.01)
+            record = read_object(result.read_bytes(), 'driver completion')
+            process.stop()
+            listing = processes._listing('pid=,stat=', processes.SURVIVOR_PS_TIMEOUT)
+            if listing is None or any(len(row) == 2 and row[0].isdigit()
+                                      and not row[1].startswith('Z')
+                                      and processes._in_session(int(row[0]), process.pid)
+                                      for row in listing):
+                raise RuntimeError('driver process cleanup could not be established')
+            errors.seek(0)
+            return subprocess.CompletedProcess(command, record['status'],
+                                               record['stdout'].encode(), errors.read())
+
+        return processes.guarded(command + [str(result)], collect, own_session=True,
+                                 stdin=inputs, stdout=errors, stderr=errors, cwd=work)
+
+
 def compare(args, report):
-    path = Path(args.cases).resolve(strict=True)
+    bindings = []
+    path = bind(Path(args.cases), bindings)
     initial = digest(path)
     data = read_object(path.read_bytes(), 'cases')
     validate(data)
-    drivers = {side: Path(getattr(args, side)).resolve(strict=True) for side in ('code', 'model')}
+    drivers = {side: bind(Path(getattr(args, side)), bindings) for side in ('code', 'model')}
     if drivers['code'] == drivers['model']:
         raise ValueError('distinct drivers required')
-    inventories = {side: inventory(data['sources'][side], path.parent, drivers[side]) for side in drivers}
+    inventories = {side: inventory(data['sources'][side], Path(args.cases).absolute().parent, drivers[side], bindings) for side in drivers}
     report.update(case_file=str(path), case_sha256=initial, widths=data['widths'],
                   constants=data['constants'], settings=data['settings'], count=len(data['cases']), drivers={})
     all_rows = {}
@@ -140,21 +187,23 @@ def compare(args, report):
             request = {'data': data, 'source': str(source), 'driver': driver, 'files': list(entries), 'side': side}
             report['drivers'][side] = {'path': str(driver_path), 'inputs': entries}
             try:
-                process = processes.run_captured(
+                process = run_driver(
                     [sys.executable, '-I', '-S', '-B', str(Path(__file__).with_name('comparison_driver.py'))],
-                    input=json.dumps(request).encode(), cwd=work, timeout=args.timeout, text=False)
+                    request, work, args.timeout)
             except subprocess.TimeoutExpired as error:
                 raise RuntimeError(f'{side} driver timed out') from error
             if process.returncode == 3:
                 raise FileNotFoundError(process.stderr.decode(errors='replace').strip())
             if process.returncode:
                 raise RuntimeError(f'{side} driver failed: {process.stderr.decode(errors="replace").strip()}')
+            check_bindings(bindings)
             response = read_object(process.stdout, side)
             all_rows[side] = outputs(response, data)
             report['drivers'][side].update(tools=response['tools'], imports=response['imports'])
             for name, entry in entries.items():
                 if digest(source / name) != entry['sha256']:
                     raise RuntimeError('staged input changed')
+    check_bindings(bindings)
     for entries, _ in inventories.values():
         if any(digest(Path(entry['path'])) != entry['sha256'] for entry in entries.values()):
             raise RuntimeError('declared input changed')

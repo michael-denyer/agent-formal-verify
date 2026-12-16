@@ -7,8 +7,10 @@ import io
 import json
 import pathlib
 import runpy
+import shutil
 import sys
 import sysconfig
+import time
 
 
 def main():
@@ -46,9 +48,21 @@ def main():
 
     def audit(event, args):
         if event == 'subprocess.Popen':
-            executable = pathlib.Path(args[0]).name.lower()
-            if 'python' in executable or executable in ('sh', 'bash', 'zsh', 'env'):
+            executable_path = pathlib.Path(shutil.which(args[0]) or args[0]).resolve(strict=True)
+            executable = executable_path.name.lower()
+            with executable_path.open('rb') as stream:
+                scripted = stream.read(2) == b'#!'
+            if scripted or 'python' in executable or 'pypy' in executable or executable in ('sh', 'bash', 'zsh', 'env'):
                 raise RuntimeError('Python children and shell wrappers have no established provenance')
+        if event == 'exec':
+            filename = pathlib.Path(args[0].co_filename)
+            if filename.is_absolute():
+                origin = filename.resolve()
+                if origin in allowed:
+                    if str(origin.relative_to(root)) != request['driver']:
+                        seen.add(str(origin.relative_to(root)))
+                elif stdlib not in origin.parents or 'site-packages' in origin.parts:
+                    raise ImportError('executed Python source outside declared staging')
         if event in ('os.system', 'os.exec', 'os.posix_spawn'):
             raise RuntimeError('untracked process launch')
 
@@ -59,15 +73,21 @@ def main():
     if not isinstance(response, dict) or response.keys() != {'results', 'tools', 'settings'}:
         raise ValueError('driver must return results, tools and settings')
     response['imports'] = sorted(seen)
-    print(json.dumps(response))
+    return json.dumps(response)
 
 
 if __name__ == '__main__':
+    destination = pathlib.Path(sys.argv[1])
     try:
-        main()
+        completed = {'status': 0, 'stdout': main()}
     except FileNotFoundError as error:
-        print(str(error), file=sys.stderr)
-        sys.exit(3)
-    except Exception as error:  # noqa: BLE001 - any driver failure leaves evidence unfinished
-        print(str(error), file=sys.stderr)
-        sys.exit(4)
+        print(str(error), file=sys.stderr, flush=True)
+        completed = {'status': 3, 'stdout': ''}
+    except BaseException as error:  # noqa: BLE001 - reserve the session even after a driver failure
+        print(str(error), file=sys.stderr, flush=True)
+        completed = {'status': 4, 'stdout': ''}
+    temporary = destination.with_suffix('.pending')
+    temporary.write_text(json.dumps(completed))
+    temporary.replace(destination)
+    while True:
+        time.sleep(60)

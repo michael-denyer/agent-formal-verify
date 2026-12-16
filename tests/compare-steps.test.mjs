@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, statSync, utimesSync, readFileSync, mkdirSync, symlinkSync, renameSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync, spawn } from 'node:child_process';
@@ -123,4 +123,64 @@ test('a declared source cannot shadow a bootstrap module silently', t => {
   writeFileSync(join(f.root, 'json.py'), 'VALUE = 2\n');
   f.data.sources.code.files.push('json.py');
   const r = f.run(); assert.equal(r.code, 4); assert.match(r.report.reason, /ambiguous source/);
+});
+test('shebang children and explicit external loaders cannot reuse stale bytecode', t => {
+  const f = fixture(t);
+  const target = join(f.root, 'target.py');
+  writeFileSync(target, 'VALUE = 1\n');
+  assert.equal(spawnSync('python3', ['-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
+  const old = statSync(target);
+  writeFileSync(target, 'VALUE = 2\n'); utimesSync(target, old.atime, old.mtime);
+  assert.equal(spawnSync('python3', ['-B', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
+  const script = join(f.root, 'step');
+  writeFileSync(script, '#!/usr/bin/env python3\nfrom target import VALUE\nprint(VALUE)\n', { mode: 0o755 });
+  f.data.sources.code.files.push('target.py', 'step');
+  writeFileSync(join(f.root, 'code.py'), `import subprocess\n${driver.replace('VALUE', `int(subprocess.check_output([${JSON.stringify(script)}]))`)}`);
+  assert.equal(f.run().code, 4);
+  const load = `import importlib.util\nspec = importlib.util.spec_from_file_location('target', ${JSON.stringify(target)})\nmodule = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\n`;
+  writeFileSync(join(f.root, 'code.py'), load + driver.replace('VALUE', 'module.VALUE'));
+  assert.equal(f.run().code, 4);
+  f.data.sources.code.files = ['code.py'];
+  assert.equal(f.run().code, 4);
+  // A file loader pointing at the declared staged source is supported and fresh.
+  f.data.sources.code.files.push('target.py');
+  writeFileSync(join(f.root, 'code.py'), load.replace(JSON.stringify(target), "__file__.replace('code.py', 'target.py')") + driver.replace('VALUE', 'module.VALUE'));
+  const r = f.run(); assert.equal(r.code, 1); assert.equal(r.report.first_difference.code.value, 2);
+  assert.ok(r.report.drivers.code.imports.includes('target.py'));
+});
+test('background native children are stopped after success, failure and timeout', t => {
+  const f = fixture(t);
+  for (const mode of ['pass', "raise RuntimeError('failed')", 'time.sleep(5)']) {
+    const pid = join(f.root, 'child.pid');
+    const body = `import subprocess, time\nfrom pathlib import Path\nchild = subprocess.Popen(['/bin/sleep', '30'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\nPath(${JSON.stringify(pid)}).write_text(str(child.pid))\n${mode}\n`;
+    writeFileSync(join(f.root, 'code.py'), body + driver.replace('VALUE', '1'));
+    const r = f.run(['--timeout', '0.6']);
+    assert.equal(r.code, mode === 'pass' ? 0 : 4);
+    const status = spawnSync('ps', ['-p', readFileSync(pid, 'utf8'), '-o', 'stat='], { encoding: 'utf8' });
+    assert.ok(status.status === 1 || status.stdout.trim().startsWith('Z'), status.stdout);
+  }
+});
+test('retargeting a release alias invalidates case, driver and root bindings', async t => {
+  const f = fixture(t);
+  const alias = join(f.root, 'current');
+  const replacement = join(f.root, 'replacement');
+  mkdirSync(replacement);
+  symlinkSync(f.root, alias, 'dir');
+  for (const side of ['code', 'model']) {
+    f.data.sources[side].root = alias;
+    writeFileSync(join(replacement, `${side}.py`), driver.replace('VALUE', '2'));
+  }
+  const marker = join(f.root, 'started');
+  writeFileSync(join(f.root, 'code.py'), `import time\nfrom pathlib import Path\nPath(${JSON.stringify(marker)}).touch()\ntime.sleep(.5)\n${driver.replace('VALUE', '1')}`);
+  f.save(); writeFileSync(join(replacement, 'cases.json'), JSON.stringify(f.data));
+  const args = f.args().map(arg => arg.startsWith(f.root + '/') ? arg.replace(f.root + '/', alias + '/') : arg);
+  const result = new Promise((res, rej) => {
+    const p = spawn('python3', args); let out = '';
+    p.stdout.on('data', b => { out += b; }); p.on('error', rej);
+    p.on('close', code => res({ code, report: JSON.parse(out) }));
+  });
+  for (let i = 0; !existsSync(marker) && i < 300; i++) await new Promise(res => setTimeout(res, 10));
+  assert.ok(existsSync(marker));
+  symlinkSync(replacement, join(f.root, 'next'), 'dir'); renameSync(join(f.root, 'next'), alias);
+  const r = await result; assert.equal(r.code, 4); assert.match(r.report.reason, /lexical input path changed/);
 });
