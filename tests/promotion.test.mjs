@@ -33,6 +33,7 @@ function release() {
   mkdirSync(cwd);
   git("init", "-q");
   write(".gitignore", ".agents/skills/\n");
+  write(skill + "scripts/lean.py", "# shared code\n");
   for (const path of ["opencode.mjs", "CHANGES.md", "README.md", "LICENSE", skill + "SKILL.md"]) write(path, "initial\n");
   version("0.4.33");
   const base = commit();
@@ -89,13 +90,14 @@ test("a guide alone can still route users to a deferred command", () => {
   }
 });
 
-function candidate() {
+function candidate({ omitChecks = false } = {}) {
   const repo = release();
   repo.version("0.4.34");
   repo.write(lean, "# command\n");
+  repo.write(skill + "scripts/lean.py", 'result = "candidate_rejected"\n');
   for (const name of ["lean-step-east", "lean-step-west"]) {
     repo.write("evals/" + name + "/case.yaml", "fixture\n");
-    repo.write("evals/" + name + "/checks.json", "{}\n");
+    if (!omitChecks) repo.write("evals/" + name + "/checks.json", "{}\n");
   }
   repo.commit();
   const record = {
@@ -153,6 +155,30 @@ test("a past approval covers the original helper, even if its replacement alread
   repo.write(lean, "# command\n");
   repo.commit();
   assert.equal(repo.check(contaminated).status, 0);
+});
+
+test("a shared helper can change independently until a registered verdict changes", () => {
+  const repo = candidate();
+  const approved = repo.issue();
+  const shared = skill + "scripts/lean.py";
+  repo.write(shared, 'result = "candidate_rejected"\n# unrelated edit\n');
+  const advanced = repo.commit();
+  assert.equal(repo.check(approved).status, 0);
+  repo.write(shared, 'result = "counterexample_checked"\n# unrelated edit\n');
+  const contaminated = repo.commit();
+  assert.match(repo.check(advanced).stderr, /stale.*lean\.py/);
+  repo.version("0.4.35");
+  repo.commit();
+  assert.match(repo.check(contaminated).stderr, /stale.*lean\.py/);
+});
+
+test("a release cannot inherit an invalid decision from the base", () => {
+  const repo = candidate({ omitChecks: true });
+  const contaminated = repo.issue();
+  assert.match(repo.check().stderr, /missing lean-step-east\/checks\.json/);
+  repo.version("0.4.35");
+  repo.commit();
+  assert.match(repo.check(contaminated).stderr, /missing lean-step-east\/checks\.json/);
 });
 
 test("the required installation job checks the proposed merge against the PR base", () => {

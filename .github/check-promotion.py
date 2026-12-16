@@ -75,6 +75,22 @@ def digest(tree, record):
     return hashlib.sha256(b"".join(row for file, row in tree.items() if file != record)).hexdigest()
 
 
+def check_unchanged(approved, record, markers, pair):
+    changes = git("diff", "--no-renames", "--name-only", "-z", approved, "HEAD", "--", "skills/", "evals/")
+    for file in changes.decode().split("\0"):
+        if (file in record["added"] or any(marker in file for marker in markers)
+                or any(file.startswith(f"evals/{case}/") for case in pair)):
+            raise SystemExit(f"stale approval for {file}")
+    # Shared files may change independently. Recheck edits to the lines that
+    # expose a command or a verdict, including a reference that disappeared.
+    pattern = "|".join(re.escape(marker) for marker in markers)
+    routes = git("diff", "--no-renames", "--name-only", "-z", "-G", pattern, approved, "HEAD",
+                 "--", "skills/", "opencode.mjs", "package.json", "README.md", "CHANGES.md")
+    if routes:
+        first = routes.decode().split("\0", 1)[0]
+        raise SystemExit(f"stale approval for entry point in {first}")
+
+
 def approve(path, base, candidate, feature, files, tracked):
     required, markers, pair = feature
     record = json.loads(Path(path).read_bytes(), object_pairs_hook=unique)
@@ -93,21 +109,21 @@ def approve(path, base, candidate, feature, files, tracked):
 
     # A changed helper might already be on the base. Compare with the tree
     # where the record landed on main, not just with the latest PR diff.
+    approved = "HEAD"
     if not git("diff", "--name-only", base, "HEAD", "--", path):
         if git("rev-parse", "--is-shallow-repository").strip() == b"true":
             raise SystemExit("need complete history to verify a previous promotion")
         approved = git("log", "--first-parent", "-1", "--format=%H", base, "--", path).decode().strip()
         if not approved or digest(tree_at(approved), path) != record["candidate"]:
             raise SystemExit(f"{path}: stale recorded candidate")
-        changes = git("diff", "--no-renames", "--name-only", "-z", approved, "HEAD", "--", "skills/", "evals/")
-        for file in changes.decode().split("\0"):
-            if (file in record["added"] or any(marker in file for marker in markers)
-                    or any(file.startswith(f"evals/{case}/") for case in pair)):
-                raise SystemExit(f"{path}: stale approval for {file} (base {base}, candidate {candidate})")
-        return
-    if record["base"] != base or record["candidate"] != candidate:
+        check_unchanged(approved, record, markers, pair)
+        base = record["base"]
+        if not re.fullmatch("[0-9a-f]{40}", base):
+            raise SystemExit(f"{path}: invalid recorded base")
+        git("merge-base", "--is-ancestor", base, approved)
+    elif record["base"] != base or record["candidate"] != candidate:
         raise SystemExit(f"{path}: stale promotion for base {base}, candidate {candidate}")
-    added = git("diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", base, "HEAD", "--", "skills/")
+    added = git("diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", base, approved, "--", "skills/")
     if record["added"] != sorted(filter(None, added.decode().split("\0"))):
         raise SystemExit(f"{path}: added skill files differ from the reviewed list")
     for source in required:
@@ -131,6 +147,7 @@ def check(base):
         path = f".github/promotions/{name}.json"
         candidate = digest(tracked, path)
         if path in tracked:
+            print(f"Checking {path} against base {base}, candidate {candidate}")
             approve(path, base, candidate, feature, files, tracked)
             continue
         for file, data in sorted(files.items()):
