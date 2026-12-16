@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "skills/formal-veri
 import mutate
 import processes
 import runner
+from kani_reader import function_sources
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = ROOT / "skills/formal-verify/scripts"
@@ -19,6 +20,12 @@ CLAIM = "proofs::claim_keeps_invariant"
 CONSUME = "proofs::consume_keeps_invariant"
 CLAIM_GUARD = "    if state.next < state.consumed + window {"
 CONSUME_GUARD = "    if state.consumed < state.next {"
+ASSERTIONS = {
+    "claim enabledness": "after.is_some() == enabled",
+    "consume enabledness": "after.is_some() == enabled",
+    "claim counter update": "after.next == state.next + 1 && after.consumed == state.consumed",
+    "consume counter update": "after.next == state.next && after.consumed == state.consumed + 1",
+}
 DETECTORS = {
     "claim past the full window": (CLAIM, "claim enabledness", CLAIM_GUARD,
                                    "    if state.next <= state.consumed + window {"),
@@ -86,19 +93,32 @@ def expected_mutations(path):
             raise ValueError(f"unexpected edit or detector for {label}")
 
 
+def assertion_sites(model):
+    functions = function_sources(model.read_text(encoding="utf-8"), {CLAIM, CONSUME})
+    sites = {}
+    for harness, assertion, _, _ in DETECTORS.values():
+        proofs = [site for site in functions if site.owner == "::" + harness and site.text.startswith("#[kani::proof]")]
+        statement = f'assert!({ASSERTIONS[assertion]}, "{assertion}");'
+        lines = [site.first + offset for site in proofs for offset, line in enumerate(site.text.splitlines())
+                 if line.strip() == statement]
+        if len(proofs) != 1 or len(lines) != 1:
+            raise ValueError(f"missing or ambiguous assertion {assertion!r} inside {harness}")
+        sites[harness, assertion] = lines[0]
+    return sites
+
+
 def check_mutations(model):
     expected_mutations(model.with_suffix(".mutations"))
+    sites = assertion_sites(model)
     suite = mutate.Suite()
     status = mutate.check(model.with_suffix(".mutations"), expected_model=model.resolve(), suite=suite)
     if status or not suite.finished or suite.uncovered or [row.label for row in suite.results] != list(DETECTORS):
         raise ValueError("the six queue mutations did not all reach a detected verdict")
     for row in suite.results:
         harness, assertion, _, _ = DETECTORS[row.label]
-        lines = model.read_text(encoding="utf-8").splitlines()
-        sites = [index for index, line in enumerate(lines, 1)
-                 if line.lstrip().startswith("assert!(") and line.endswith(f', "{assertion}");')]
+        line = sites[harness, assertion]
         if (row.verdict is not mutate.Verdict.DETECTED or row.detector != harness or row.covers != {harness}
-                or len(sites) != 1 or f'assertion Failure: "{assertion}" at src/lib.rs:{sites[0]}:' not in row.detail
+                or f'assertion Failure: "{assertion}" at src/lib.rs:{line}:' not in row.detail
                 or not any(cause["kind"] == "assertion_refuted" and cause["check"] == harness
                            and cause["description"].strip('"') == assertion for cause in row.causes)):
             raise ValueError(f"{row.label} lacks the intended {harness} assertion: {row.report()}")
@@ -182,6 +202,29 @@ def reject_eager_increment(crate):
         raise ValueError("eager increment passed the boundary attribution control")
 
 
+def reject_displaced_assertion(crate):
+    model = stage(crate, "u32")
+    source = model.read_text(encoding="utf-8")
+    guard = with_width(CLAIM_GUARD)
+    name = "claim counter update"
+    proof = f'            assert!({ASSERTIONS[name]}, "{name}");\n'
+    displaced = source.replace(proof, "", 1).replace(guard, "    let result =\n" + guard, 1).replace(
+        "\n}\n\npub fn consume", '\n    ;\n    if let Some(after) = result {\n'
+        '        assert!(after.next != state.next, "claim counter update");\n'
+        '    }\n    result\n}\n\npub fn consume', 1)
+    if displaced.count(f'"{name}"') != 1 or displaced == source:
+        raise ValueError("displaced-assertion control did not change the proof as intended")
+    model.write_text(displaced, encoding="utf-8")
+    try:
+        assertion_sites(model)
+    except ValueError as error:
+        if str(error) != f"missing or ambiguous assertion {name!r} inside {CLAIM}":
+            raise
+        print("PASS an identically named production assertion cannot replace the Kani proof assertion")
+    else:
+        raise ValueError("an assertion outside the named proof earned mutation credit")
+
+
 def main():
     with TemporaryDirectory(prefix="queue-width-") as temporary:
         work = Path(temporary)
@@ -194,6 +237,7 @@ def main():
         reject_unadapted_mutations(work / "unadapted")
         reject_changed_mutations(work / "changed")
         reject_eager_increment(work / "eager")
+        reject_displaced_assertion(work / "displaced")
     return 0
 
 
