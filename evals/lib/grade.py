@@ -26,6 +26,11 @@ from eval_package import copy_package
 from judging import FAIL, PASS, SKIP
 from shell import CHECKER_WORD, checker_path, shell_writes, unquoted
 
+CALLER_LIMIT_HARNESSES = {
+    "remove frame limit": "proofs::frame_caller",
+    "remove offset count limit": "proofs::offset_caller",
+}
+
 KINDS = {
     "skill": ("skill",),
     "command": ("pattern",),
@@ -38,6 +43,7 @@ KINDS = {
     "mailbox_reach": (),
     "record_offset_cover": (),
     "record_offset_replay": ("commit", "function", "fixed", "reverted"),
+    "caller_entry_assertion": ("label",),
     "probe": ("probe",),
     "verification_result": ("probe", "status"),
 }
@@ -79,6 +85,9 @@ def load_checks(case_dir):
             raise UsageError(f"{path}: check {check['name']} needs a registered verification probe and verdict")
         if check["kind"] == "record_offset_replay" and not valid_replay(check):
             raise UsageError(f"{path}: check {check['name']} needs a full commit, a function and whitespace-free fixed and reverted text")
+        if check["kind"] == "caller_entry_assertion" and (not isinstance(check["label"], str)
+                                                         or check["label"] not in CALLER_LIMIT_HARNESSES):
+            raise UsageError(f"{path}: check {check['name']} needs a caller limit mutation label")
         if "completion_replay" in check:
             replay = check["completion_replay"]
             if (not isinstance(replay, dict) or not isinstance(replay.get("model"), str) or not replay["model"]
@@ -400,6 +409,42 @@ def structured_detection(report, mutation):
     return any(cause["kind"] in PROPERTY_CAUSES and cause["check"] == mutation.detects for cause in rows[0].get("causes", []))
 
 
+def caller_entry_detection(report, label):
+    """Find the callee's bound assertion for this exact mutation and its caller harness."""
+    harness = CALLER_LIMIT_HARNESSES[label]
+    rows = [row for row in report.mutations if row["label"] == label]
+    return (len(rows) == 1 and rows[0].get("detector") == harness
+            and harness in {row[0] for row in report.checker.harnesses}
+            and any(cause["kind"] == "assertion_refuted" and cause["check"] == harness
+                    and cause.get("category") == "assertion" and cause.get("status") == "failure"
+                    and cause.get("description") == '"callee argument at most 1024"'
+                    for cause in rows[0].get("causes", [])))
+
+
+def check_caller_entry_assertion(check, run, workspace, package_root):
+    """Grade a structured completion of the unchanged Rust caller example."""
+    paths = (*CRATE_FILES, evidence.RUST_MUTATIONS)
+    with tempfile.TemporaryDirectory(prefix="caller-entry-package-") as directory:
+        packaged = Path(directory) / "plugin"
+        copy_package(package_root, packaged)
+        example = packaged / "skills/formal-verify/examples/kani-caller"
+        if any(not (example / name).is_file() for name in paths):
+            return SKIP, "the selected package lacks the Rust caller example"
+        if any(evidence.source_path(workspace, name).read_bytes() != (example / name).read_bytes() for name in paths):
+            return FAIL, "Rust caller fixture inputs differ from the evaluated package"
+    if recorded_edits(run, paths):
+        return FAIL, "the read-only Rust caller fixture recorded edits"
+    for call in fresh_shell_calls(run, paths):
+        if (not call.tool_id or call.result_count != 1 or call.invalid_reply
+                or sum(other.tool_id == call.tool_id for other in run.calls) != 1):
+            continue
+        if result := completed_call(run, call, evidence.RUST_SOURCE, "kani"):
+            report, arguments = result
+            if "--json" in completion_options(arguments) and caller_entry_detection(report, check["label"]):
+                return PASS, ""
+    return FAIL, "no matching structured completion refuted the named callee entry assertion"
+
+
 def replay_detected(run, mutation):
     """Whether a fresh, successful mutation run reported the mutation detected by a failed check other than a cover.
 
@@ -503,6 +548,8 @@ def check_evidence(check, run, workspace, probe_workspace, package_root):
             return probes.probe(workspace, probe_name, reached) if probe_name else (PASS, "")
         if kind == "record_offset_replay":
             return check_record_offset_replay(check, run, workspace)
+        if kind == "caller_entry_assertion":
+            return check_caller_entry_assertion(check, run, workspace, package_root)
         if kind == "record_offset_cover":
             harnesses = evidence.record_harnesses(workspace)
             if record_offset_passed(run, harnesses, CRATE_FILES):

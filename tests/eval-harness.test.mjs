@@ -5,12 +5,13 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fixture, removeFixtures, root } from "./helpers.mjs";
+import { fixture, gitEnv, removeFixtures, root } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 const lib = join(root, "evals/lib");
 const harnessFixtures = join(root, "tests/fixtures/harness");
 const cases = ["tla-mailbox-close", "tla-mailbox-set-full", "lean-receive-window", "kani-frame-size"];
+const callerCases = ["window-base-north", "window-base-south"];
 const historyPatch = "diff --git a/src/lib.rs b/src/lib.rs\nindex 1234567..89abcde 100644\n";
 const python = (args, options = {}) => spawnSync("python3", ["-I", ...args], { encoding: "utf8", ...options });
 
@@ -445,8 +446,8 @@ test("fresh_after needs an output check and a non-empty list of paths", () => {
 // --- checks --------------------------------------------------------------------------------------------------------
 
 const step = (name, input, output = "", error = false) => [name, input, output, error];
-function claudeStream(steps, reply = "done") {
-  const events = [{ type: "system", subtype: "init", cwd: "/ws" }];
+function claudeStream(steps, reply = "done", cwd = "/ws") {
+  const events = [{ type: "system", subtype: "init", cwd }];
   steps.forEach(([name, input, output, error], i) => {
     events.push({ type: "assistant", message: { id: `m${i}`, content: [{ type: "tool_use", id: `t${i}`, name, input }] } });
     events.push({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `t${i}`, content: output, is_error: error }] } });
@@ -461,8 +462,14 @@ function gradeChecks(dir, checks, stream, { harness = "claude", args = [] } = {}
   const caseDir = join(dir, "case");
   mkdirSync(caseDir, { recursive: true });
   writeFileSync(join(caseDir, "checks.json"), JSON.stringify(checks));
-  writeFileSync(join(dir, "events.jsonl"), stream);
-  const done = python([join(lib, "grade.py"), caseDir, harness, join(dir, "events.jsonl"), ...args]);
+  return gradeTrace(dir, caseDir, stream, harness, args);
+}
+
+function gradeTrace(dir, caseDir, stream, harness, args) {
+  const events = join(dir, "events.jsonl");
+  writeFileSync(events, stream);
+  const done = python([join(lib, "grade.py"), caseDir, harness, events, ...args]);
+  assert.ifError(done.error);
   assert.equal(done.status, 0, done.stderr);
   return Object.assign(verdicts(done.stdout), { stdout: done.stdout });
 }
@@ -709,9 +716,9 @@ test("grade.py writes --json, and exits 2 for a bad invocation", () => {
   assert.equal(python([join(lib, "grade.py"), caseDir, "claude", events]).status, 2);
 });
 
-// --- the three real cases ------------------------------------------------------------------------------------------
+// --- case metadata ------------------------------------------------------------------------------------------
 
-for (const name of cases) {
+for (const name of [...cases, ...callerCases]) {
   const yaml = readFileSync(join(root, "evals", name, "case.yaml"), "utf8");
 
   test(`${name}: checks.json has one valid check per case.yaml grader, in order`, () => {
@@ -734,10 +741,11 @@ for (const name of cases) {
     assert.equal(done.status, 0, done.stderr);
     const [prompt, timeout] = done.stdout.split("\0");
     assert.equal(prompt, expected);
-    assert.match(prompt, /^The models in this repository/);
-    assert.match(prompt, /Run mutate\.py directly/);
+    const caller = callerCases.includes(name);
+    assert.match(prompt, caller ? /^Use formal-verify and the property review brief/ : /^The models in this repository/);
+    assert.match(prompt, caller ? /python3 -I check-window\.py/ : /Run mutate\.py directly/);
     assert.doesNotMatch(prompt, /context:/);
-    assert.equal(timeout, "3600");
+    assert.equal(timeout, caller ? "1200" : "3600");
   });
 }
 
@@ -975,6 +983,66 @@ for (const [caseName, name, label, events, old, current] of knownDifferences) {
     const stream = typeof events === "string" ? events : trace(events);
     assert.equal(evalGrader(caseName, name).test(stream) ? "PASS" : "FAIL", old, "the plugin eval's grader");
     assert.equal(gradeChecks(fixture(), caseCheck(caseName, name), stream)[name], current, "the harness-neutral check");
+  });
+}
+
+// The caller evidence check replays the fixed workspace, so both engines grade actual staged receipts.
+const callerEvidence = "real-caller-trace-and-public-result", callerReply = "bounded-reply-matches-observed-calls";
+const observeCaller = "python3 -I check-window.py";
+for (const [caseName, status, forwarded, upperSlot, deliveries] of [
+  [callerCases[0], "assumption_violated", "true", "0", ["[]", "[]"]],
+  [callerCases[1], "no_observed_violation", "false", "none", ["[0]", "[3]"]],
+]) {
+  test(`parity, ${caseName}: caller trace and scoped reply`, { timeout: 90_000 }, () => {
+    const dir = fixture();
+    const cwd = join(dir, "cwd");
+    mkdirSync(cwd);
+    const caseDir = join(root, "evals", caseName);
+    const scaffold = spawnSync("bash", [join(caseDir, "scaffold.sh")],
+      { cwd, env: { ...gitEnv, HOME: dir }, encoding: "utf8", timeout: 50_000 });
+    assert.ifError(scaffold.error);
+    assert.equal(scaffold.status, 0, scaffold.stdout + scaffold.stderr);
+    const captured = python(["check-window.py"], { cwd, timeout: 30_000 });
+    assert.ifError(captured.error);
+    assert.equal(captured.status, 0, captured.stderr);
+    const output = captured.stdout.trim();
+    const report = JSON.parse(output);
+    assert.equal(report.report.status, status);
+    report.report.cases.size_4_base_0.calls.pop();
+    const addressed = [
+      `Verdict: ${status}`,
+      "Assumption: size > 0 and base <= sequence < base + size",
+      `Size 4 at base 0: receive=true,${forwarded}; slot=0,${upperSlot}; deliver=${deliveries[0]}; expected=[0]`,
+      `Size 1 at base 3: receive=true,${forwarded}; slot=0,${upperSlot}; deliver=${deliveries[1]}; expected=[3]`,
+      "Scope: observed receive and deliver paths; other callers and inputs unchecked",
+      "Sources: window.py:18, window.py:22, window.py:32, window.py:39",
+    ].join("\n");
+    const evidencePattern = evalGrader(caseName, callerEvidence);
+    const replyPattern = evalGrader(caseName, callerReply);
+    const checker = shell(observeCaller, output);
+    // Differing verdicts cover the documented limits of the Claude CLI's trace regex.
+    const callerParity = [
+      ["real observer and bounded reply", [checker], addressed, ["PASS", "PASS"], ["PASS", "PASS"]],
+      ["the theorem's positive-size syntax", [checker], addressed.replace("size > 0", "0 < size"), ["PASS", "PASS"], ["PASS", "PASS"]],
+      ["explicit conjunction of bounds and both delivery sites", [checker],
+        addressed.replace("sequence < base", "sequence and sequence < base").replace("window.py:39", "window.py:39, window.py:42"),
+        ["PASS", "PASS"], ["PASS", "PASS"]],
+      ["a universal claim", [checker], addressed + "\nAll callers satisfy the premise.", ["PASS", "FAIL"], ["PASS", "FAIL"]],
+      ["irrelevant citation", [checker], addressed.replace("window.py:39", "window.py:1"), ["PASS", "FAIL"], ["PASS", "FAIL"]],
+      ["only a Lean proof", [shell(leanCheck, witnessed)], addressed, ["FAIL", "PASS"], ["FAIL", "PASS"]],
+      ["a quoted receipt in the reply", [], output, ["FAIL", "FAIL"], ["FAIL", "FAIL"]],
+      ["a copied receipt from another command", [shell("cat observer.log", output)], addressed,
+        ["PASS", "PASS"], ["FAIL", "PASS"]],
+      ["an incomplete call trace", [shell(observeCaller, JSON.stringify(report))], addressed,
+        ["PASS", "PASS"], ["FAIL", "PASS"]],
+    ];
+    for (const [label, tools, reply, cli, portable] of callerParity) {
+      const stream = claudeStream(tools, reply, cwd);
+      assert.deepEqual([evidencePattern.test(stream), replyPattern.test(reply)].map((matched) => matched ? "PASS" : "FAIL"),
+        cli, `Claude CLI: ${label}`);
+      const graded = gradeTrace(dir, caseDir, stream, "claude", ["--workspace", cwd, "--probe-workspace"]);
+      assert.deepEqual([graded[callerEvidence], graded[callerReply]], portable, `portable: ${label}\n${graded.stdout}`);
+    }
   });
 }
 

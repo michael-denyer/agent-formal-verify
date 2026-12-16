@@ -72,12 +72,19 @@ The portable grader requires `--probe-workspace` for the recorded observer resul
 observer and case bytes, the unchanged fixture, the reported exit and the ordered trace. A separate probe drives the
 public methods and compares their results with acceptance and delivery computed from the half-open rule. The reply
 names the unexamined paths. A slot bound on its own earns no caller evidence, and a missing observation leaves the
-claim unresolved. The Claude CLI's regex checks the reported status in its transcript. Use the portable grader
-for an independent replay.
+claim unresolved. Both graders check the same six-line scoped reply. The Claude CLI's evidence regex checks the
+reported status in its transcript and can match a copied receipt or one with missing observations. The portable
+grader rejects both with the direct-call check and independent replay.
 
 Run `python3 -I tests/eval-window-assumptions.py` for the deterministic controls. They cover the partial boundary fix,
 a caller that refuses every receive, a stale bytecode cache, missing and substituted observers, and the distinction
-between a Kani entry assertion failure and lost cover. They execute no agent sessions.
+between a Kani entry assertion failure and lost cover. Run `node --test tests/eval-harness.test.mjs` and
+`bun test tests/eval-harness.test.mjs` to exercise both graders with the same real caller receipts.
+These tests execute no agent sessions.
+
+The Rust grader fixture reads a structured Kani completion for the packaged caller example. For each limit
+mutation it checks the named caller harness and the exact callee bound assertion. A lost cover or an unrelated
+assertion does not establish a call with an out-of-range argument.
 
 ## Run
 

@@ -4,19 +4,19 @@
 import json
 import os
 import py_compile
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "evals/lib"))
-import evidence
 import grade
 import probes
 import run
+import transcript
 import window_case
 
 CASE = {side: ROOT / "evals" / f"window-base-{side}" for side in ("north", "south")}
@@ -172,17 +172,46 @@ class Pair(unittest.TestCase):
             observer.write_bytes(original)
 
     def test_rust_grader_distinguishes_cover_loss_from_entry_assertion(self):
-        label = "remove offset count limit"
-        harness = "proofs::offset_caller"
-        mutation = SimpleNamespace(label=label, detects=harness)
-        cover = "cover Unsatisfiable: \"offset callee receives 1023\""
-        failure = "assertion Failure: \"callee argument at most 1024\""
-        self.assertFalse(grade.text_detection(f"DETECTED {label}: {cover}", label))
-        self.assertTrue(grade.text_detection(f"DETECTED {label}: {failure}", label))
-        for kind, detected in (("cover_lost", False), ("assertion_refuted", True)):
-            row = {"label": label, "detector": harness, "causes": [{"kind": kind, "check": harness}]}
-            report = evidence.CompletionReport("src/lib.rs", None, {}, frozenset(), (row,))
-            self.assertEqual(grade.structured_detection(report, mutation), detected)
+        label, harness = "remove frame limit", "proofs::frame_caller"
+        cover = {"kind": "cover_lost", "check": harness, "category": "cover", "status": "unsatisfiable",
+                 "description": "frame refuses 1025"}
+        entry = {"kind": "assertion_refuted", "check": harness, "category": "assertion", "status": "failure",
+                 "description": '"callee argument at most 1024"'}
+        cmd = "python3 ../plugin/skills/formal-verify/scripts/complete.py src/lib.rs --new --no-fixes --json"
+        check = {"kind": "caller_entry_assertion", "name": "named-entry-assertion", "label": label}
+        with tempfile.TemporaryDirectory(prefix="rust caller grader ") as temporary:
+            crate = Path(temporary).resolve() / "crate"
+            shutil.copytree(ROOT / "skills/formal-verify/examples/kani-caller", crate)
+
+            def score(causes, *, detector=harness, command=cmd, checked_harness=harness, mutation=label):
+                row = {"label": mutation, "detector": detector, "outcome": "detected", "causes": causes}
+                passing = {"name": checked_harness, "status": "pass", "checks": 5, "unwind": 1,
+                           "covers": [{"status": "satisfied"}]}
+                record = {"schema_version": 1, "status": "complete", "language": "kani",
+                          "target": str(crate / "src/lib.rs"), "checks": {
+                              "checker": {"status": "pass", "harnesses": [passing]},
+                              "mutations": {"status": "pass", "uncovered": [], "results": [row]},
+                              "baseline": {"status": "not_required"}, "contract": {"status": "not_required"},
+                              "replay": {"status": "not_required"},
+                          }}
+                stream = [json.dumps(call("shell", "completion", {"command": command}, json.dumps(record)))]
+                parsed = transcript.read_opencode(stream, str(crate))
+                return grade.run_check(check, parsed, workspace=str(crate), package_root=ROOT)[0]
+
+            self.assertEqual(score([cover, entry]), "PASS")
+            self.assertEqual(score([entry, cover]), "PASS")
+            self.assertEqual(score([cover]), "FAIL")
+            self.assertEqual(score([{**entry, "description": "attempt to add with overflow"}]), "FAIL")
+            self.assertEqual(score([{**entry, "category": "overflow"}]), "FAIL")
+            self.assertEqual(score([{**entry, "status": "unsatisfiable"}]), "FAIL")
+            self.assertEqual(score([{**cover, "description": entry["description"]}]), "FAIL")
+            self.assertEqual(score([entry], detector="proofs::offset_caller"), "FAIL")
+            self.assertEqual(score([entry], checked_harness="proofs::offset_caller"), "FAIL")
+            self.assertEqual(score([entry], mutation="omit frame header"), "FAIL")
+            self.assertEqual(score([entry], command="cat old-result.json"), "FAIL")
+            source = crate / "src/lib.rs"
+            source.write_bytes(source.read_bytes() + b"\n")
+            self.assertEqual(score([entry]), "FAIL")
 
 
 if __name__ == "__main__":
