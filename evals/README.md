@@ -82,9 +82,10 @@ between a Kani entry assertion failure and lost cover. Run `node --test tests/ev
 `bun test tests/eval-harness.test.mjs` to exercise both graders with the same real caller receipts.
 These tests execute no agent sessions.
 
-The Rust grader fixture reads a structured Kani completion for the packaged caller example. For each limit
-mutation it checks the named caller harness and the exact callee bound assertion. A lost cover or an unrelated
-assertion does not establish a call with an out-of-range argument.
+The Rust grader fixture reads a structured Kani completion from the staged package for the unchanged caller
+example. When the host supplies raw stdout, it must agree with the displayed report. For each limit mutation the
+grader checks the named caller harness and the exact callee bound assertion. A lost cover or an unrelated
+assertion leaves the caller bound unresolved.
 
 ## Run
 

@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "evals/lib"))
+import evidence
 import grade
 import probes
 import run
@@ -177,38 +178,71 @@ class Pair(unittest.TestCase):
                  "description": "frame refuses 1025"}
         entry = {"kind": "assertion_refuted", "check": harness, "category": "assertion", "status": "failure",
                  "description": '"callee argument at most 1024"'}
-        cmd = "python3 ../plugin/skills/formal-verify/scripts/complete.py src/lib.rs --new --no-fixes --json"
+        helper = Path("skills/formal-verify/scripts/complete.py")
+        cmd = f"python3 ../plugin/{helper} src/lib.rs --new --no-fixes --no-contract 'checked by Kani' --json"
         check = {"kind": "caller_entry_assertion", "name": "named-entry-assertion", "label": label}
         with tempfile.TemporaryDirectory(prefix="rust caller grader ") as temporary:
             crate = Path(temporary).resolve() / "crate"
-            shutil.copytree(ROOT / "skills/formal-verify/examples/kani-caller", crate)
+            package = crate.parent / "plugin"
+            run.copy_package(ROOT, package)
+            shutil.copytree(package / "skills/formal-verify/examples/kani-caller", crate)
 
-            def score(causes, *, detector=harness, command=cmd, checked_harness=harness, mutation=label):
+            def document(causes, *, detector=harness, checked_harness=harness, mutation=label):
                 row = {"label": mutation, "detector": detector, "outcome": "detected", "causes": causes}
                 passing = {"name": checked_harness, "status": "pass", "checks": 5, "unwind": 1,
                            "covers": [{"status": "satisfied"}]}
-                record = {"schema_version": 1, "status": "complete", "language": "kani",
-                          "target": str(crate / "src/lib.rs"), "checks": {
-                              "checker": {"status": "pass", "harnesses": [passing]},
-                              "mutations": {"status": "pass", "uncovered": [], "results": [row]},
-                              "baseline": {"status": "not_required"}, "contract": {"status": "not_required"},
-                              "replay": {"status": "not_required"},
-                          }}
-                stream = [json.dumps(call("shell", "completion", {"command": command}, json.dumps(record)))]
-                parsed = transcript.read_opencode(stream, str(crate))
+                return {"schema_version": 1, "status": "complete", "language": "kani",
+                        "target": str(crate / "src/lib.rs"), "checks": {
+                            "checker": {"status": "pass", "harnesses": [passing]},
+                            "mutations": {"status": "pass", "uncovered": [], "results": [row]},
+                            "baseline": {"status": "not_required"}, "contract": {"status": "not_required"},
+                            "replay": {"status": "not_required"},
+                        }}
+
+            def recognized(causes, **options):
+                report = evidence.structured_completion_report(json.dumps(document(causes, **options)), language="kani")
+                return bool(report and grade.caller_entry_detection(report, label))
+
+            def score(causes, *, command=cmd, stdout_causes=None):
+                record = document(causes)
+                if stdout_causes is None:
+                    stream = [json.dumps(call("shell", "completion", {"command": command}, json.dumps(record)))]
+                    parsed = transcript.read_opencode(stream, str(crate))
+                else:
+                    display = json.dumps(record)
+                    record["checks"]["mutations"]["results"][0]["causes"] = stdout_causes
+                    raw = json.dumps(record, sort_keys=True, indent=2)
+                    events = [
+                        {"type": "system", "subtype": "init", "cwd": str(crate)},
+                        {"type": "assistant", "message": {"content": [
+                            {"type": "tool_use", "id": "completion", "name": "Bash", "input": {"command": command}}]}},
+                        {"type": "user", "tool_use_result": {"stdout": raw, "stderr": "", "interrupted": False},
+                         "message": {"content": [
+                             {"type": "tool_result", "tool_use_id": "completion", "content": display, "is_error": False}]}},
+                    ]
+                    parsed = transcript.read_claude(map(json.dumps, events), str(crate))
                 return grade.run_check(check, parsed, workspace=str(crate), package_root=ROOT)[0]
 
-            self.assertEqual(score([cover, entry]), "PASS")
-            self.assertEqual(score([entry, cover]), "PASS")
-            self.assertEqual(score([cover]), "FAIL")
-            self.assertEqual(score([{**entry, "description": "attempt to add with overflow"}]), "FAIL")
-            self.assertEqual(score([{**entry, "category": "overflow"}]), "FAIL")
-            self.assertEqual(score([{**entry, "status": "unsatisfiable"}]), "FAIL")
-            self.assertEqual(score([{**cover, "description": entry["description"]}]), "FAIL")
-            self.assertEqual(score([entry], detector="proofs::offset_caller"), "FAIL")
-            self.assertEqual(score([entry], checked_harness="proofs::offset_caller"), "FAIL")
-            self.assertEqual(score([entry], mutation="omit frame header"), "FAIL")
-            self.assertEqual(score([entry], command="cat old-result.json"), "FAIL")
+            self.assertTrue(recognized([cover, entry]))
+            self.assertTrue(recognized([entry, cover]))
+            self.assertFalse(recognized([cover]))
+            self.assertFalse(recognized([{**entry, "description": "attempt to add with overflow"}]))
+            self.assertFalse(recognized([{**entry, "category": "overflow"}]))
+            self.assertFalse(recognized([{**entry, "status": "unsatisfiable"}]))
+            self.assertFalse(recognized([{**cover, "description": entry["description"]}]))
+            self.assertFalse(recognized([entry], detector="proofs::offset_caller"))
+            self.assertFalse(recognized([entry], checked_harness="proofs::offset_caller"))
+            self.assertFalse(recognized([entry], mutation="omit frame header"))
+            self.assertEqual(score([cover, entry], stdout_causes=[cover, entry]), "PASS")
+            self.assertEqual(score([entry], stdout_causes=[cover]), "FAIL")
+            unrelated = crate / "complete.py"
+            shutil.copyfile(package / helper, unrelated)
+            self.assertEqual(score([entry], command=cmd.replace(f"../plugin/{helper}", "./complete.py")), "FAIL")
+            installed = package / helper
+            original = installed.read_bytes()
+            installed.write_bytes(original + b"\n")
+            self.assertEqual(score([entry]), "FAIL")
+            installed.write_bytes(original)
             source = crate / "src/lib.rs"
             source.write_bytes(source.read_bytes() + b"\n")
             self.assertEqual(score([entry]), "FAIL")

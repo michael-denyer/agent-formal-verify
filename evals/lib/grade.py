@@ -263,7 +263,7 @@ def fresh_shell_calls(run, paths):
             yield call
 
 
-def checker_arguments(call, pattern, *, leading_json=False):
+def checker_arguments(call, pattern, *, leading_json=False, script=None):
     """Return the checker target and remaining literal arguments from a direct shell call."""
     if not (match := pattern.fullmatch(call.command)):
         return None
@@ -273,7 +273,8 @@ def checker_arguments(call, pattern, *, leading_json=False):
         if directory is None or directory.startswith("-"):
             return None
         cwd = posixpath.join(cwd or "", directory)
-    if not checker_path(match["script"], cwd):
+    invoked = checker_path(match["script"], cwd)
+    if not invoked or (script is not None and Path(posixpath.join(cwd or "", invoked)).resolve() != script):
         return None
     raw = match["args"].strip()
     leading, rest = [], raw.split(maxsplit=1)
@@ -292,8 +293,8 @@ def checker_arguments(call, pattern, *, leading_json=False):
         return None
 
 
-def completed_call(run, call, model, language):
-    if not (parsed := checker_arguments(call, COMPLETION_CALL, leading_json=True)):
+def completed_call(run, call, model, language, *, script=None):
+    if not (parsed := checker_arguments(call, COMPLETION_CALL, leading_json=True, script=script)):
         return None
     requested, arguments = parsed
     if not arguments or transcript.relative(requested, *run.roots) != model:
@@ -424,6 +425,8 @@ def caller_entry_detection(report, label):
 def check_caller_entry_assertion(check, run, workspace, package_root):
     """Grade a structured completion of the unchanged Rust caller example."""
     paths = (*CRATE_FILES, evidence.RUST_MUTATIONS)
+    helper = Path("skills/formal-verify/scripts/complete.py")
+    installed = Path(workspace).resolve().parent / "plugin" / helper
     with tempfile.TemporaryDirectory(prefix="caller-entry-package-") as directory:
         packaged = Path(directory) / "plugin"
         copy_package(package_root, packaged)
@@ -432,16 +435,24 @@ def check_caller_entry_assertion(check, run, workspace, package_root):
             return SKIP, "the selected package lacks the Rust caller example"
         if any(evidence.source_path(workspace, name).read_bytes() != (example / name).read_bytes() for name in paths):
             return FAIL, "Rust caller fixture inputs differ from the evaluated package"
+        selected = packaged / helper
+        if not selected.is_file():
+            return SKIP, "the selected package lacks the completion checker"
+        if installed.resolve() != installed or not installed.is_file() or installed.read_bytes() != selected.read_bytes():
+            return FAIL, "Rust caller completion checker differs from the evaluated package"
+    paths = (*paths, transcript.relative(str(installed), *run.roots))
     if recorded_edits(run, paths):
         return FAIL, "the read-only Rust caller fixture recorded edits"
     for call in fresh_shell_calls(run, paths):
         if (not call.tool_id or call.result_count != 1 or call.invalid_reply
                 or sum(other.tool_id == call.tool_id for other in run.calls) != 1):
             continue
-        if result := completed_call(run, call, evidence.RUST_SOURCE, "kani"):
+        if result := completed_call(run, call, evidence.RUST_SOURCE, "kani", script=installed):
             report, arguments = result
             if "--json" in completion_options(arguments) and caller_entry_detection(report, check["label"]):
-                return PASS, ""
+                displayed = evidence.strict_object(evidence.completion_document(call.output)[0])
+                if matching_stdout(call, displayed):
+                    return PASS, ""
     return FAIL, "no matching structured completion refuted the named callee entry assertion"
 
 
@@ -488,6 +499,13 @@ def check_verification_result(check, run, workspace, package_root):
         return match_verification(check, run, root, probe)
 
 
+def matching_stdout(call, displayed):
+    """Compare the displayed result and its raw JSON stdout when the host supplies both."""
+    return (call.reported_stdout is None
+            or json.dumps(evidence.strict_object(call.reported_stdout), sort_keys=True)
+            == json.dumps(displayed, sort_keys=True))
+
+
 def match_verification(check, run, root, probe):
     paths = set(probe.files)
     for name in probe.checker_files:
@@ -510,10 +528,8 @@ def match_verification(check, run, root, probe):
         return FAIL, "verification call is unmatched, duplicate or stale"
     try:
         output = evidence.strict_object(call.output)
-        if call.reported_stdout is not None:
-            reported = evidence.strict_object(call.reported_stdout)
-            if json.dumps(reported, sort_keys=True) != json.dumps(output, sort_keys=True):
-                return FAIL, "verification reply content and reported stdout disagree"
+        if not matching_stdout(call, output):
+            return FAIL, "verification reply content and reported stdout disagree"
         if call.command.strip() == command:
             signature = probe.signature(output, call.exit_code, root)
         elif call.ok and call.exit_code in (None, 0):
