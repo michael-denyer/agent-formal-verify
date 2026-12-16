@@ -412,6 +412,31 @@ def unique_fields(pairs):
     return result
 
 
+def strict_object(output):
+    def reject_constant(value):
+        raise ValueError(f"non-JSON number {value}")
+
+    if not isinstance(output, str) or len(output) > SOURCE_LIMIT:
+        raise ValueError("missing or oversized verification result")
+    value = json.loads(output, object_pairs_hook=unique_fields, parse_constant=reject_constant)
+    if not isinstance(value, dict):
+        raise TypeError("verification result must be one JSON object")
+    return value
+
+
+def verification_report(report, kind, exit_code, statuses):
+    """A process result is creditable only when its reported verdict and exit agree."""
+    if (not isinstance(report, dict) or report.get("kind") != kind
+            or type(report.get("version")) is not int or report["version"] != 1):
+        raise ValueError("unexpected verification report kind or version")
+    status = report.get("status")
+    if not isinstance(status, str) or status not in statuses:
+        raise ValueError("verification report has no supported verdict")
+    if type(exit_code) is not int or exit_code != statuses[status]:
+        raise ValueError("process exit does not substantiate the verification verdict")
+    return status
+
+
 def rows(value):
     return isinstance(value, list) and all(isinstance(row, dict) for row in value)
 
