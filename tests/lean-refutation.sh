@@ -28,5 +28,6 @@ else
 fi
 python3 -B "$ROOT/tests/fixtures/lean-refutation/public.py" "$template" "$work"
 if [ "$pin" != 'leanprover/lean4:v4.20.0' ]; then
+  python3 -B "$ROOT/tests/fixtures/lean-refutation/transient.py" "$ROOT/skills/formal-verify"
   python3 -B "$ROOT/tests/installed-completion.py" refute
 fi

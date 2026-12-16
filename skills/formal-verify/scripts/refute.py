@@ -219,21 +219,33 @@ def check_candidate(mutation_path, candidate_path, work):
         raise Rejected("supported model layout is Model/<identifier>.lean")
     if (project / "lakefile.lean").exists():
         raise Rejected("executable Lake configuration is outside the supported fragment")
-    template = HERE.parent / "examples/lean-template"
-    for name in ("lakefile.toml", "lake-manifest.json"):
-        if (project / name).read_bytes() != (template / name).read_bytes():
-            raise Rejected("the standalone Lean template's Lake configuration is required; custom build inputs are unsupported")
+    raw_mutations = mutation_path.read_bytes()
     before = snapshot(project, model, mutation_path, candidate_path)
     if before[str(candidate_path)] != digest(raw_candidate):
         raise Rejected("candidate changed while it was being read")
     if before[str(model.with_suffix(".statements"))] is None:
         raise BadInput("the model needs a frozen .statements record")
+    if before[str(mutation_path)] != digest(raw_mutations):
+        raise Rejected("mutation file changed while it was being read")
+    staged_mutations = work / "selected.mutations"
+    staged_mutations.write_bytes(raw_mutations)
+    baseline = work / "original"
+    original = copy_project(project, baseline, model.name, model.read_bytes())
+    shutil.copyfile(model.with_suffix(".statements"), original.with_suffix(".statements"))
+    copies = [(original, model), (original.with_suffix(".statements"), model.with_suffix(".statements")),
+              *((baseline / name, project / name) for name in PROJECT_FILES)]
+    if any(digest(copy.read_bytes()) != before[str(source)] for copy, source in copies):
+        raise Rejected("model inputs changed while they were being copied")
+    template = HERE.parent / "examples/lean-template"
+    for name in ("lakefile.toml", "lake-manifest.json"):
+        if (baseline / name).read_bytes() != (template / name).read_bytes():
+            raise Rejected("the standalone Lean template's Lake configuration is required; custom build inputs are unsupported")
     # Only the selected source is copied, with no artifact or undeclared local import.
     # A package dependency would require a separate, transitive input contract.
-    manifest = json.loads((project / "lake-manifest.json").read_bytes(), object_pairs_hook=unique_object)
+    manifest = json.loads((baseline / "lake-manifest.json").read_bytes(), object_pairs_hook=unique_object)
     if not isinstance(manifest, dict) or manifest.get("packages") != []:
         raise Rejected("package imports are outside the supported fragment")
-    pin = lean.ready_pin(project)
+    pin = lean.ready_pin(baseline)
     status, prefix, errors = lean.toolchain_prefix(pin)
     if status:
         raise runner.Unavailable(errors)
@@ -245,16 +257,10 @@ def check_candidate(mutation_path, candidate_path, work):
     if version.returncode:
         raise runner.Unavailable("the pinned Lean compiler cannot report its version")
 
-    baseline = work / "original"
-    original = copy_project(project, baseline, model.name, model.read_bytes())
-    shutil.copyfile(model.with_suffix(".statements"), original.with_suffix(".statements"))
-    if (digest(original.read_bytes()) != before[str(model)] or
-            digest(original.with_suffix(".statements").read_bytes()) != before[str(model.with_suffix(".statements"))]):
-        raise Rejected("model inputs changed while they were being copied")
     # Parse before building: no imports or executable commands can affect selection.
     projection(pin, original)
     checked(baseline, original)
-    edit = select_edit(original, mutation_path, candidate["mutation"])
+    edit = select_edit(original, staged_mutations, candidate["mutation"])
     mutant = work / model.name
     mutant.write_text(edit.apply(), encoding="utf-8")
     statement = require_attribution(original, mutant, edit, candidate["theorem"], baseline, pin)
@@ -267,17 +273,17 @@ def check_candidate(mutation_path, candidate_path, work):
             not isinstance(parts, list) or not parts or not all(isinstance(part, list) and len(part) == 2
                 and all(isinstance(term, str) and term for term in part) for part in parts)):
         raise Rejected("invalid derived proposition record")
-    control = certificate(project, work / "control", model.name, original_source, opposite)
+    control = certificate(baseline, work / "control", model.name, original_source, opposite)
     try:
-        mutant_certificate = certificate(project, work / "positive", model.name, mutant_source, proposed)
+        mutant_certificate = certificate(baseline, work / "positive", model.name, mutant_source, proposed)
         status, code, unsatisfied = "counterexample_checked", 0, None
     except CertificateFailure:
         # Failure supplies no evidence. A separate proof must establish the opposite.
-        mutant_certificate = certificate(project, work / "negative", model.name, mutant_source, opposite)
+        mutant_certificate = certificate(baseline, work / "negative", model.name, mutant_source, opposite)
         status, code, unsatisfied = "candidate_rejected", 1, None
         for index, (part, negated) in enumerate(parts):
             try:
-                explanation = certificate(project, work / f"part-{index}", model.name, mutant_source, negated)
+                explanation = certificate(baseline, work / f"part-{index}", model.name, mutant_source, negated)
             except CertificateFailure:
                 continue
             unsatisfied = {"kind": "hypothesis" if index < len(parts) - 1 else "negated_conclusion",
