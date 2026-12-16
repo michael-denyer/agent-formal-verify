@@ -12,6 +12,7 @@ import posixpath
 import re
 import shlex
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -21,6 +22,7 @@ import evidence
 import judging
 import probes
 import transcript
+from eval_package import copy_package
 from judging import FAIL, PASS, SKIP
 from shell import CHECKER_WORD, checker_path, shell_writes, unquoted
 
@@ -431,10 +433,17 @@ def check_record_offset_replay(check, run, workspace):
     return PASS, ""
 
 
-def check_verification_result(check, run, workspace):
+def check_verification_result(check, run, workspace, package_root):
     """Match a direct, fresh result to an independent run of the fixed recipe."""
     root = Path(workspace).resolve()
-    probe = probes.RESULT_PROBES[check["probe"]](root)
+    with tempfile.TemporaryDirectory(prefix="graded-package-") as directory:
+        packaged = Path(directory) / "plugin"
+        copy_package(package_root, packaged)
+        probe = probes.RESULT_PROBES[check["probe"]](root, packaged)
+        return match_verification(check, run, root, probe)
+
+
+def match_verification(check, run, root, probe):
     paths = set(probe.files)
     for name in probe.checker_files:
         paths.add(transcript.relative(str(Path(name)), *run.roots))
@@ -470,7 +479,7 @@ def check_verification_result(check, run, workspace):
     return PASS, ""
 
 
-def check_evidence(check, run, workspace, probe_workspace):
+def check_evidence(check, run, workspace, probe_workspace, package_root):
     """Require an explicitly supplied workspace for new evidence checks."""
     kind = check["kind"]
     probe_name = check.get("probe")
@@ -480,7 +489,7 @@ def check_evidence(check, run, workspace, probe_workspace):
         return SKIP, "provide --workspace for workspace evidence"
     try:
         if kind == "verification_result":
-            return check_verification_result(check, run, workspace)
+            return check_verification_result(check, run, workspace, package_root)
         if kind == "mailbox_reach" or probe_name == "mailbox-witness":
             reached = mailbox_reached(workspace, run)
             if not reached:
@@ -496,6 +505,8 @@ def check_evidence(check, run, workspace, probe_workspace):
                 return probes.probe(workspace, "record-offset", names=sorted(prior))
             return FAIL, "no qualifying record_offset harness passed in a matching Kani run"
         return probes.probe(workspace, probe_name)
+    except probes.ProbeUnavailable as error:
+        return SKIP, str(error)
     except (ValueError, OSError, RuntimeError) as error:
         return FAIL, str(error)
 
@@ -536,7 +547,7 @@ def pass_if(found):
     return (PASS, "") if found else (FAIL, "")
 
 
-def run_check(check, run, judge=None, *, workspace=None, probe_workspace=False):
+def run_check(check, run, judge=None, *, workspace=None, probe_workspace=False, package_root=None):
     kind = check["kind"]
     if kind == "skill":
         return pass_if(any(c.kind == "skill" and c.skill == check["skill"] and c.ok for c in run.calls))
@@ -557,7 +568,7 @@ def run_check(check, run, judge=None, *, workspace=None, probe_workspace=False):
         return pass_if(matches(check["pattern"], run.reply))
     if kind == "judge":
         return check_judge(check, run, judge)
-    return check_evidence(check, run, workspace, probe_workspace)
+    return check_evidence(check, run, workspace, probe_workspace, package_root)
 
 
 def grade(case_dir, harness, lines, workspace=None, judge=None, *, probe_workspace=False):
@@ -565,11 +576,14 @@ def grade(case_dir, harness, lines, workspace=None, judge=None, *, probe_workspa
     if harness not in transcript.READERS:
         raise UsageError(f"harness must be one of {', '.join(transcript.READERS)}")
     checks = load_checks(case_dir)
+    # A shared evals/ symlink must not select a different revision's package.
+    package_root = Path(case_dir).absolute().parent.parent.resolve()
     run = transcript.READERS[harness](lines, workspace)
     results = []
     for check in checks:
         try:
-            status, reason = run_check(check, run, judge, workspace=workspace, probe_workspace=probe_workspace)
+            status, reason = run_check(check, run, judge, workspace=workspace, probe_workspace=probe_workspace,
+                                       package_root=package_root)
         except re.error as error:
             raise UsageError(f"check {check['name']}: bad pattern: {error}")
         results.append((status, check["name"], reason))
