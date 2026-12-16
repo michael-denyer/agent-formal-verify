@@ -31,6 +31,11 @@ class RustFunction(NamedTuple):
     method: bool = False
 
 
+def unsuffixed(name):
+    """Return a function name without the [N] that rust_functions adds to the Nth definition of a repeated name."""
+    return re.sub(r"\[\d+\]$", "", name)
+
+
 RUST_ITEM = re.compile(r"\b(fn|mod)\s+((?:r#)?\w+)\b|\b(impl|trait)\b")
 
 
@@ -353,7 +358,7 @@ def function_sources(raw, names):
     file_attributes = inner_attributes(0)
     sites = []
     for function in functions:
-        owner = "::" + item_path(re.sub(r"\[\d+\]$", "", function.name))
+        owner = "::" + item_path(unsuffixed(function.name))
         if function.method or not any(name.endswith(owner) for name in qualified):
             continue
         start = item_start(function)
@@ -399,7 +404,7 @@ def compiled_problems(path, surface, recorded=None, copies=None):
         return mask.count("\n", 0, position) + 1
 
     # Each harness's owner, the item path that Kani's name must end with, and the lines of its header.
-    headers = [(function.name, "::" + item_path(re.sub(r"\[\d+\]$", "", function.name)),
+    headers = [(function.name, "::" + item_path(unsuffixed(function.name)),
                 line(re.compile(r"[\s\ufeff]*").match(mask, function.start).end()), line(function.body))
                for function in rust_functions(source)[0] if function.name in owners]
     lines, named = [], []

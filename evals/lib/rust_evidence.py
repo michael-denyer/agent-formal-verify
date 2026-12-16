@@ -227,7 +227,7 @@ def qualifies(body, scope):
 
 def named_functions(functions, name):
     """Include duplicate definitions, which the source reader disambiguates with a numeric suffix."""
-    return [f for f in functions if re.sub(r"\[\d+\]$", "", f.name) == name]
+    return [f for f in functions if kani_reader.unsuffixed(f.name) == name]
 
 
 def record_harnesses(text):

@@ -60,6 +60,7 @@ from kani_reader import (
     cargo_package,
     compiled_problems,
     kani_surface,
+    unsuffixed,
 )
 from lean_records import LEGACY_FORMAT as LEGACY_LEAN_FORMAT
 from lean_records import read_record as read_lean_record
@@ -338,7 +339,7 @@ class KaniKind:
             # An added harness can shadow a function that recorded code calls or takes as a value.
             references = kani_references(recorded)
             lines += [f"  added harness {owner}" for owner in added
-                      if re.sub(r"\[\d+\]$", "", owner.rsplit("::", 1)[-1]).removeprefix("r#") in references]
+                      if unsuffixed(owner.rsplit("::", 1)[-1]).removeprefix("r#") in references]
         unchecked = ("  not checked against Kani at record, so compare cannot tell a harness that "
                      "stopped compiling from one that never compiled")
         try:
