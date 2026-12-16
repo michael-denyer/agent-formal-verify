@@ -22,7 +22,7 @@ import judging
 import probes
 import transcript
 from judging import FAIL, PASS, SKIP
-from shell import CHECKER_WORD, checker_path, effects, unquoted
+from shell import CHECKER_WORD, checker_path, direct_writes, effects, unquoted
 
 KINDS = {
     "skill": ("skill",),
@@ -219,9 +219,8 @@ def path_writes(call, paths, roots, confirmed):
     if confirmed and not call.ok:
         return
     names = {posixpath.basename(item) for item in paths} - BUILD_FILES
-    for write in effects(call.command, call.cwd).writes:
-        if confirmed and not write.direct:
-            continue
+    writes = direct_writes(call.command, call.cwd) if confirmed else effects(call.command, call.cwd).writes
+    for write in writes:
         path = checker_path(write.word, write.cwd)
         if path is not None and (posixpath.isabs(path) or write.cwd):
             target = posixpath.normpath(posixpath.join(write.cwd or "", path + write.suffix))
