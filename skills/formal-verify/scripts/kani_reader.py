@@ -117,7 +117,10 @@ HARNESS_ATTRIBUTE = re.compile(r"kani::(?:should_panic(?:\(\)|\[\]|\{\})?|unwind
 KANI_TOKEN = re.compile(r"\bkani\s*::\s*(?:assume|any_where|cover|stub|proof|should_panic|unwind)\w*\b")
 ATTRIBUTE = re.compile(r"#\s*(!\s*)?\[")
 INNER_ATTRIBUTE = re.compile(r"[\s\ufeff]*#\s*!\s*\[")
-RENAMING_IMPORT = re.compile(r"\buse\s+[^;]*?(?<![\w:])(?:::\s*)?kani\b[^;]*?(?:\bas\b|\*|\b(?:assume|any_where|cover|stub|proof|should_panic|unwind)\w*\b)|\bextern\s+crate\s+kani\s+as\b")
+# Braced and absolute imports need no space after use. A precise capture such as use<'a> is not an import.
+RENAMING_IMPORT = re.compile(r"\buse(?=\s|\{|::)(?:\s*::\s*|[^;]*?(?<![\w:])(?:::\s*)?)kani\b"
+                             r"[^;]*?(?:\bas\b|\*|\b(?:assume|any_where|cover|stub|proof|should_panic|unwind)\w*\b)"
+                             r"|\bextern\s+crate\s+kani\s+as\b")
 
 
 def applies_cfg(attribute):

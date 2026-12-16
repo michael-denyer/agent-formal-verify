@@ -140,6 +140,11 @@ test("a workspace mutations link cannot redirect a direct replay to a scratch cr
   symlinkSync("scratch/src", join(linked, "alias"));
   const diverted = shell("python3 mutate.py alias/../src/lib.mutations", detection(assertionClause));
   assert.equal(grade(rust, linked, diverted)[replay], "FAIL", "resolve directory links before parent components");
+  const recorded = { ...init, cwd: "/ws" };
+  assert.equal(grade(rust, linked, [recorded, ...run])[replay], "PASS", "a relocated workspace");
+  const doubled = shell("python3 mutate.py /ws//src/./lib.mutations", detection(assertionClause));
+  assert.equal(grade(rust, linked, [recorded, ...doubled])[replay], "PASS", "equivalent path separators");
+  assert.equal(grade(rust, linked, [recorded, ...diverted])[replay], "FAIL", "relocation preserves the original operand");
 });
 
 test("a direct mutate.py replay counts only after the last edit of the files the mutation run reads", () => {

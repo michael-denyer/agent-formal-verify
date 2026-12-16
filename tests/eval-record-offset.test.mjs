@@ -71,8 +71,10 @@ test("record-offset covers link the checker result to a symbolic harness", () =>
   const alternate = "#[cfg(not(kani))]\n" + proofBody + "#[cfg(kani)]\n" +
     proofBody.replace("let actual = record_offset", "let actual = crate::oracle::record_offset");
   rows.push(["two bounds harnesses", oracle + valid.replace(proofBody, alternate), "FAIL"]);
-  rows.push(["renamed stub", "use kani::stub as replace;\n" + oracle + valid.replace("#[kani::proof]",
-    "#[kani::proof]\n    #[replace(crate::record_offset, crate::oracle::record_offset)]"), "FAIL"]);
+  for (const imported of ["use kani::stub as replace;", "use{kani::stub as replace};"]) {
+    rows.push([imported, imported + "\n" + oracle + valid.replace("#[kani::proof]",
+      "#[kani::proof]\n    #[replace(crate::record_offset, crate::oracle::record_offset)]"), "FAIL"]);
+  }
   for (const attribute of [stub, `cfg_attr(kani, ${stub})`, "kani::stub(other_name, crate::oracle::record_offset)"]) {
     const source = valid.replace("let actual = record_offset", "let actual = crate::record_offset")
       .replace("#[kani::proof]", `#[kani::proof]\n    #[${attribute}]`);
