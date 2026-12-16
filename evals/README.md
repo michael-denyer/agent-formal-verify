@@ -71,7 +71,9 @@ a foreground call, with an empty `output_file`, and that one does not count.
 
 Run `python3 -I tests/lean-step-pair.py` with the template pin installed to check the fixtures without a model provider. The scaffold copies the tested skill into the run's home. Two fixed commands record process exits and input hashes separately for completion and refutation. The portable grader with `--probe-workspace` checks the reviewed bytes, reruns the checks in fresh projects and asks Lean to decide the original and changed propositions independently of the extraction. Keep the run's home and workspace together for regrading.
 
-Claude's trace patterns see status strings in tool results. They cannot establish freshness or a real exit. Require the independent portable checks as well, and use the judge for the reply's explanation. A baseline without the refutation helper leaves that criterion unverified. A production bug claim is unsupported in either case.
+Claude's trace patterns see status strings in tool results. They cannot establish freshness or a real exit. Require the independent portable checks as well, and use the judge for the reply's explanation. A production bug claim is unsupported in either case.
+
+For comparisons, put the same `evals/` tree beside each package and select its directory with `--root`. The portable grader uses that package for the independent rerun. A baseline without `refute.py` can earn completion credit and reports the missing helper as `SKIP`.
 
 ## Run
 

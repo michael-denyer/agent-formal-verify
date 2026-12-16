@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise each installed driver and the independent, offline Lean oracle without an agent."""
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -56,11 +57,24 @@ def exercise(side, other):
             path.write_bytes(before + b"\n")
             assert grade_tools(case, workspace, outputs)[0] == ["FAIL", "FAIL"]
             path.write_bytes(before)
-        # The baseline package lacks the optional checker.
+        # Compare the same trace with a different --root, as compare.py does.
+        # A baseline package without refute.py can still earn completion credit.
+        baseline = Path(name) / "baseline"
+        staged = baseline / "evals" / case.name
+        shutil.copytree(case, staged)
+        skill = baseline / "skills/formal-verify"
+        shutil.copytree(home / "step-skill", skill)
+        (skill / "scripts/refute.py").rename(baseline / "absent.py")
+        assert grade_tools(staged, workspace, outputs)[0] == ["FAIL", "FAIL"]
         helper = home / "step-skill/scripts/refute.py"
         helper.rename(home / "absent.py")
         assert subprocess.run(argv, cwd=workspace, env=env, check=False, timeout=10).returncode == 3
         assert "PASS" not in grade_tools(case, workspace, outputs)[0]
+        fresh = subprocess.run(["python3", "-I", "check-step.py", "complete"], cwd=workspace, env=env,
+                               check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               encoding="utf-8", timeout=320)
+        verdicts, results = grade_tools(staged, workspace, {"complete": fresh.stdout})
+        assert verdicts == ["PASS", "SKIP"], results
         print(f"PASS {side} independent checks, wrong targets, stale inputs and missing helper", flush=True)
         return outputs
 

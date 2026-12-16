@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SKILL = HERE.parents[1] / "skills/formal-verify"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 import lean_step
@@ -51,9 +50,9 @@ def reference(side):
         raise ValueError(check.stdout)
 
 
-def main(side, action):
+def main(side, action, skill):
     check_fixture(side, Path.cwd())
-    receipt = lean_step.capture(action, SKILL)
+    receipt = lean_step.capture(action, Path(skill))
     report = receipt["report"]
     result = report["result"]
     live = side == "east"
