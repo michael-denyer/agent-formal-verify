@@ -114,6 +114,8 @@ The cases disallow the `Agent` tool, so the agent follows the skill's single-thr
 
 ## Run on OpenCode and Pi
 
+Install npm alongside Python. The runner and any independent verification checks each stage a fresh copy of the package selected by `--root`. Both use the file list from an offline `npm pack --dry-run --ignore-scripts` so they honour package exclusions even when two revisions share a linked `evals/` directory.
+
 `claude plugin eval` grades Claude Code only. To check that a change to the skills keeps an agent's behaviour on OpenCode or Pi, run the same cases through `evals/lib/run.py`. It stages the run the way the scaffold does, launches the agent with no stdin and the case's timeout, then grades the event stream with the case's `checks.json`. Set up the tools first, as above. Each run costs model usage. From the repository root, with a model that each harness has credentials for:
 
 ```shell
