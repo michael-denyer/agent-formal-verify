@@ -409,7 +409,7 @@ def mutates(run, call, model, workspace):
         return False
     requested, arguments = parsed
     target = Path(model).with_suffix(".mutations")
-    operand = transcript.relative(requested, *run.roots, normalize=False)
+    operand = transcript.relative(requested, *run.roots, preserve_parents=True)
     if arguments or posixpath.normpath(operand) != str(target):
         return False
     # Only inspect a supplied workspace. An archived run's cwd can now hold an unrelated project.

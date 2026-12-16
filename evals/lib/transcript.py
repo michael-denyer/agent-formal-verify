@@ -13,6 +13,7 @@ import os
 import posixpath
 import re
 from dataclasses import dataclass, replace
+from pathlib import PurePosixPath
 
 import shell
 
@@ -81,7 +82,7 @@ def events(lines):
             yield event
 
 
-def relative(path, *workspaces, normalize=True):
+def relative(path, *workspaces, preserve_parents=False):
     """Return path relative to the first workspace that holds it, else path without a leading ./.
 
     A relative path starts from the first workspace, as the harness's tools take it from their working directory.
@@ -92,14 +93,13 @@ def relative(path, *workspaces, normalize=True):
     if path and first and not path.startswith("/"):
         path = posixpath.join(os.path.abspath(first), path)
     if path.startswith("/"):
-        if normalize:
-            path = posixpath.normpath(path)
+        path = str(PurePosixPath(path)) if preserve_parents else posixpath.normpath(path)
         for workspace in workspaces:
             if not workspace:
                 continue
             for root in _spellings(workspace):
                 if path.startswith(root + "/"):
-                    return path[len(root) + 1:].lstrip("/")
+                    return path[len(root) + 1:]
     while path.startswith("./"):
         path = path[2:]
     return path
