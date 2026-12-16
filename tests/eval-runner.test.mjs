@@ -44,7 +44,7 @@ function fakeRoot() {
       { name: "judged", kind: "judge", criteria: "x", focus: "reply" },
     ]));
   }
-  writeFileSync(join(dir, "repo/package.json"), JSON.stringify({ name: "fake", files: ["opencode.mjs", "skills/", "!skills/**/.lake/", "README.md"] }));
+  writeFileSync(join(dir, "repo/package.json"), JSON.stringify({ name: "fake", version: "1.0.0", files: ["opencode.mjs", "skills/", "!skills/**/.lake/", "README.md"] }));
   writeFileSync(join(dir, "repo/opencode.mjs"), "export default {};\n");
   writeFileSync(join(dir, "repo/README.md"), "readme\n");
   for (const skill of ["setup", "formal-verify"]) mkdirSync(join(dir, "repo/skills", skill, ".lake"), { recursive: true });

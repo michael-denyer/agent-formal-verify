@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
 import grade
 import probes
+from eval_package import copy_package
 
 SELF = str(Path(__file__).resolve())
 FILES = ("candidate.json", "driver.py", "helper.py", "build.txt")
@@ -57,7 +58,8 @@ class Grader(unittest.TestCase):
         self.package = Path(self.temp.name).resolve() / "package"
         self.work = self.package / "evals" / "fixture"
         self.work.mkdir(parents=True)
-        (self.package / "package.json").write_text('{"files": ["skills/", "!skills/excluded.py"]}')
+        self.manifest = {"name": "test-plugin", "version": "1.0.0", "files": ["skills/", "!skills/excluded.py"]}
+        (self.package / "package.json").write_text(json.dumps(self.manifest))
         for name, contents in zip(FILES, ("0", "65508", "32740", "1")):
             (self.work / name).write_text(contents)
         for name in ("comparison", "refutation"):
@@ -93,6 +95,20 @@ class Grader(unittest.TestCase):
 
     def invoke(self, argv):
         return subprocess.run(argv, cwd=self.work, capture_output=True, text=True, check=False, timeout=5)
+
+    def test_package_uses_npm_exclusions_even_for_zero_directory_matches(self):
+        source = self.package / "skills/scripts"
+        source.mkdir(parents=True)
+        (source / "refute.py").write_text("excluded")
+        (source / "kept.py").write_text("kept")
+        for i, exclusion in enumerate(("!skills/scripts/**/refute.py", "!skills/scripts/{refute,other}.py", "!skills/")):
+            with self.subTest(exclusion=exclusion):
+                self.manifest["files"] = ["skills/", exclusion]
+                (self.package / "package.json").write_text(json.dumps(self.manifest))
+                staged = self.package.parent / f"plugin-{i}"
+                copy_package(self.package, staged)
+                self.assertFalse((staged / "skills/scripts/refute.py").exists())
+                self.assertEqual((staged / "skills/scripts/kept.py").is_file(), exclusion != "!skills/")
 
     def test_linked_cases_use_the_selected_package_and_its_exclusions(self):
         # The evaluation cases may be shared by two different package roots.
