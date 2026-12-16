@@ -203,17 +203,20 @@ class Pair(unittest.TestCase):
                 report = evidence.structured_completion_report(json.dumps(document(causes, **options)), language="kani")
                 return bool(report and grade.caller_entry_detection(report, label))
 
-            def score(causes, *, command=cmd, stdout_causes=None, raw_stdout=None):
+            def score(causes, *, command=cmd, stdout_causes=None, raw_stdout=None, cwd=crate, target=None):
                 record = document(causes)
-                if stdout_causes is None and raw_stdout is None:
+                if target is not None:
+                    record["target"] = str(target)
+                if stdout_causes is None and raw_stdout is None and cwd == crate:
                     stream = [json.dumps(call("shell", "completion", {"command": command}, json.dumps(record)))]
                     parsed = transcript.read_opencode(stream, str(crate))
                 else:
                     display = json.dumps(record)
-                    record["checks"]["mutations"]["results"][0]["causes"] = stdout_causes
+                    if stdout_causes is not None:
+                        record["checks"]["mutations"]["results"][0]["causes"] = stdout_causes
                     raw = json.dumps(record, sort_keys=True, indent=2) if raw_stdout is None else raw_stdout
                     events = [
-                        {"type": "system", "subtype": "init", "cwd": str(crate)},
+                        {"type": "system", "subtype": "init", "cwd": str(cwd)},
                         {"type": "assistant", "message": {"content": [
                             {"type": "tool_use", "id": "completion", "name": "Bash", "input": {"command": command}}]}},
                         {"type": "user", "tool_use_result": {"stdout": raw, "stderr": "", "interrupted": False},
@@ -235,7 +238,15 @@ class Pair(unittest.TestCase):
             self.assertFalse(recognized([entry], mutation="omit frame header"))
             self.assertEqual(score([cover, entry], stdout_causes=[cover, entry]), "PASS")
             self.assertEqual(score([entry], stdout_causes=[cover]), "FAIL")
-            self.assertEqual(score([entry], raw_stdout="[]"), "FAIL")
+            for raw in ("[]", "false", "1", "null"):
+                self.assertEqual(score([entry], raw_stdout=raw), "FAIL", raw)
+            other = crate.parent / "other"
+            shutil.copytree(crate, other)
+            other_model = other / "src/lib.rs"
+            other_model.write_bytes(other_model.read_bytes() + b"\n// another Rust crate\n")
+            self.assertEqual(score([entry], target=other_model), "FAIL")
+            self.assertEqual(score([entry], command=cmd.replace("src/lib.rs", "../other/src/lib.rs")), "FAIL")
+            self.assertEqual(score([entry], target=other_model, cwd=other), "FAIL")
             unrelated = crate / "complete.py"
             shutil.copyfile(package / helper, unrelated)
             self.assertEqual(score([entry], command=cmd.replace(f"../plugin/{helper}", "./complete.py")), "FAIL")

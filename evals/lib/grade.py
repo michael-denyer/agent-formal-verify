@@ -293,17 +293,23 @@ def checker_arguments(call, pattern, *, leading_json=False, script=None):
         return None
 
 
-def completed_call(run, call, model, language, *, script=None):
+def completed_call(run, call, model, language, *, script=None, target=None):
     if not (parsed := checker_arguments(call, COMPLETION_CALL, leading_json=True, script=script)):
         return None
     requested, arguments = parsed
-    if not arguments or transcript.relative(requested, *run.roots) != model:
+
+    def matches(path):
+        if target is None:
+            return transcript.relative(path, *run.roots) == model
+        return Path(path).is_absolute() and Path(path).resolve() == target
+
+    if not arguments or not matches(requested):
         return None
     if "--json" in completion_options(arguments):
         report = evidence.structured_completion_report(call.output, language=language)
     else:
         report = evidence.completion_report(call.output, has_reach=language == "tla")
-    return (report, arguments) if report and transcript.relative(report.target, *run.roots) == model else None
+    return (report, arguments) if report and matches(report.target) else None
 
 
 def checker_calls(run, script, edited, target, *, model, crate=False):
@@ -425,6 +431,7 @@ def caller_entry_detection(report, label):
 def check_caller_entry_assertion(check, run, workspace, package_root):
     """Grade a structured completion of the unchanged Rust caller example."""
     paths = (*CRATE_FILES, evidence.RUST_MUTATIONS)
+    target = evidence.source_path(workspace, evidence.RUST_SOURCE)
     helper = Path("skills/formal-verify/scripts/complete.py")
     installed = Path(workspace).resolve().parent / "plugin" / helper
     with tempfile.TemporaryDirectory(prefix="caller-entry-package-") as directory:
@@ -447,7 +454,7 @@ def check_caller_entry_assertion(check, run, workspace, package_root):
         if (not call.tool_id or call.result_count != 1 or call.invalid_reply
                 or sum(other.tool_id == call.tool_id for other in run.calls) != 1):
             continue
-        if result := completed_call(run, call, evidence.RUST_SOURCE, "kani", script=installed):
+        if result := completed_call(run, call, evidence.RUST_SOURCE, "kani", script=installed, target=target):
             report, arguments = result
             if "--json" in completion_options(arguments) and caller_entry_detection(report, check["label"]):
                 try:
