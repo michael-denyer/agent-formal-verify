@@ -166,7 +166,7 @@ def compare(args, report):
     data = read_object(path.read_bytes(), 'cases')
     validate(data)
     drivers = {side: bind(Path(getattr(args, side)), bindings) for side in ('code', 'model')}
-    if drivers['code'] == drivers['model']:
+    if drivers['code'].samefile(drivers['model']):
         raise ValueError('distinct drivers required')
     inventories = {side: inventory(data['sources'][side], Path(args.cases).absolute().parent, drivers[side], bindings) for side in drivers}
     report.update(case_file=str(path), case_sha256=initial, widths=data['widths'],

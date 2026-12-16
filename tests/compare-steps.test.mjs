@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, statSync, utimesSync, readFileSync, mkdirSync, symlinkSync, renameSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, statSync, utimesSync, readFileSync, mkdirSync, symlinkSync, renameSync, existsSync, linkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync, spawn } from 'node:child_process';
@@ -232,4 +232,37 @@ test('child-specific PATH and working directories cannot change executable class
     const r = f.run([], { ...process.env, PATH: join(f.root, 'native') + ':' + process.env.PATH });
     assert.equal(r.code, 4); assert.match(r.report.reason, /cwd or environment is unsupported/);
   }
+});
+test('the same driver cannot supply both sides through a hardlink or symlink', t => {
+  const f = fixture(t);
+  assert.equal(f.run().code, 0);
+  writeFileSync(join(f.root, 'model.py'), driver.replace('VALUE', '2'));
+  assert.equal(f.run().code, 1);
+  linkSync(join(f.root, 'code.py'), join(f.root, 'hard.py'));
+  symlinkSync(join(f.root, 'code.py'), join(f.root, 'alias.py'));
+  for (const name of ['code.py', 'hard.py', 'alias.py']) {
+    f.data.sources.model.files = [name];
+    const r = f.run(['--model', join(f.root, name)]);
+    assert.equal(r.code, 2); assert.equal(r.report.status, 'inconclusive');
+    assert.match(r.report.reason, /distinct drivers required/);
+    assert.equal(r.report.first_difference, undefined);
+  }
+});
+test('case-insensitive driver aliases are not independent evidence', t => {
+  const f = fixture(t);
+  const alias = join(f.root, 'Code.py');
+  if (!existsSync(alias)) { t.skip('filesystem distinguishes filename case'); return; }
+  assert.equal(statSync(alias).ino, statSync(join(f.root, 'code.py')).ino);
+  f.data.sources.model.files = ['Code.py'];
+  const r = f.run(['--model', alias]);
+  assert.equal(r.code, 2); assert.equal(r.report.status, 'inconclusive');
+  assert.match(r.report.reason, /distinct drivers required/);
+});
+test('an unavailable filesystem identity check cannot produce a verdict', t => {
+  const f = fixture(t); f.save();
+  const program = `import pathlib, runpy, sys\nfrom unittest.mock import patch\nsys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent))\nsys.argv = sys.argv[1:]\nmodule = runpy.run_path(sys.argv[0])\nwith patch.object(pathlib.Path, 'samefile', side_effect=PermissionError('identity unavailable')):\n    sys.exit(module['main']())\n`;
+  const p = spawnSync('python3', ['-B', '-c', program, ...f.args()], { encoding: 'utf8' });
+  assert.equal(p.status, 4, p.stderr);
+  const report = JSON.parse(p.stdout);
+  assert.equal(report.status, 'inconclusive'); assert.match(report.reason, /identity unavailable/);
 });
