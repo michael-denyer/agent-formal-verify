@@ -454,6 +454,10 @@ def check_verification_result(check, run, workspace):
         return FAIL, "verification call is unmatched, duplicate or stale"
     try:
         output = evidence.strict_object(call.output)
+        if call.reported_stdout is not None:
+            reported = evidence.strict_object(call.reported_stdout)
+            if json.dumps(reported, sort_keys=True) != json.dumps(output, sort_keys=True):
+                return FAIL, "verification reply content and reported stdout disagree"
         if call.command.strip() == command:
             signature = probe.signature(output, call.exit_code, root)
         elif call.ok and call.exit_code in (None, 0):
