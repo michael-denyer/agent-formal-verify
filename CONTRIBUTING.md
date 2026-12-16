@@ -71,7 +71,7 @@ The hold reports the candidate digest. After independent review, add one `.githu
 | `checks`, `review` | `passed` for the deterministic checks and regression comparison, and `approved` for the review |
 | `cases` | Object mapping each paired case name to its three scored outcomes. At least two per case must be `correct`. A `partial` result requires complete mandatory checks and no incorrect claim. A skipped check, unsupported claim or unresolved regression blocks promotion. |
 
-Commit the record, then run the check again. A changed base or candidate needs fresh verification. Check the base is still current before merging. A previously accepted record stays unchanged for unrelated work.
+Commit the record, then run the check again. A changed base or candidate needs fresh verification. Check the base is still current before merging. A previous approval stays valid for unrelated changes. The check uses the full history of `main` to compare the feature files and paired cases with the tree that introduced the approval. If one changes, repeat the review and replace the record for the new candidate.
 
 ### Claude directory validation
 

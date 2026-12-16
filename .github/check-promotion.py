@@ -22,12 +22,12 @@ FEATURES = {
         ("examples/receive-window-contract/observed-probe.py",
          "examples/receive-window-contract/observed-cases.json",
          "examples/kani-caller/src/lib.rs"),
-        ("observed-probe.py", "observed-cases.json", "kani-caller/"),
+        ("observed-probe.py", "observed-cases.json", "kani-caller"),
         ("window-base-north", "window-base-south"),
     ),
     "comparison": (
         ("scripts/compare-steps.py",),
-        ("compare-steps.py", "comparison_driver", "queue-comparison/"),
+        ("compare-steps.py", "comparison_driver", "queue-comparison"),
         ("queue-window-cedar", "queue-window-elm"),
     ),
 }
@@ -66,7 +66,17 @@ def unique(fields):
     return dict(fields)
 
 
-def approve(path, base, candidate, required, pair, files, tracked):
+def tree_at(commit):
+    rows = git("ls-tree", "-rz", commit).split(b"\0")
+    return {row.split(b"\t", 1)[1].decode(): row + b"\0" for row in rows if row}
+
+
+def digest(tree, record):
+    return hashlib.sha256(b"".join(row for file, row in tree.items() if file != record)).hexdigest()
+
+
+def approve(path, base, candidate, feature, files, tracked):
+    required, markers, pair = feature
     record = json.loads(Path(path).read_bytes(), object_pairs_hook=unique)
     if set(record) != {"base", "candidate", "added", "checks", "review", "evidence", "cases"}:
         raise SystemExit(f"{path}: incomplete or unexpected promotion fields")
@@ -81,9 +91,19 @@ def approve(path, base, candidate, required, pair, files, tracked):
                 or any(run not in ("correct", "partial") for run in runs)):
             raise SystemExit(f"{path}: insufficient evidence for {case}")
 
-    # An unchanged record on main is a past promotion. Bind a new decision
-    # to the exact proposed merge, excluding only the record itself.
+    # A changed helper might already be on the base. Compare with the tree
+    # where the record landed on main, not just with the latest PR diff.
     if not git("diff", "--name-only", base, "HEAD", "--", path):
+        if git("rev-parse", "--is-shallow-repository").strip() == b"true":
+            raise SystemExit("need complete history to verify a previous promotion")
+        approved = git("log", "--first-parent", "-1", "--format=%H", base, "--", path).decode().strip()
+        if not approved or digest(tree_at(approved), path) != record["candidate"]:
+            raise SystemExit(f"{path}: stale recorded candidate")
+        changes = git("diff", "--no-renames", "--name-only", "-z", approved, "HEAD", "--", "skills/", "evals/")
+        for file in changes.decode().split("\0"):
+            if (file in record["added"] or any(marker in file for marker in markers)
+                    or any(file.startswith(f"evals/{case}/") for case in pair)):
+                raise SystemExit(f"{path}: stale approval for {file} (base {base}, candidate {candidate})")
         return
     if record["base"] != base or record["candidate"] != candidate:
         raise SystemExit(f"{path}: stale promotion for base {base}, candidate {candidate}")
@@ -104,14 +124,14 @@ def check(base):
         raise SystemExit("provide the full base commit")
     git("merge-base", "--is-ancestor", base, "HEAD")
     git("diff", "--quiet", "HEAD")
-    tree = git("ls-tree", "-rz", "HEAD").split(b"\0")
-    tracked = {row.split(b"\t", 1)[1].decode(): row + b"\0" for row in tree if row}
+    tracked = tree_at("HEAD")
     files = inventory(tracked)
-    for name, (required, markers, pair) in FEATURES.items():
+    for name, feature in FEATURES.items():
+        _, markers, pair = feature
         path = f".github/promotions/{name}.json"
-        candidate = hashlib.sha256(b"".join(row for file, row in tracked.items() if file != path)).hexdigest()
+        candidate = digest(tracked, path)
         if path in tracked:
-            approve(path, base, candidate, required, pair, files, tracked)
+            approve(path, base, candidate, feature, files, tracked)
             continue
         for file, data in sorted(files.items()):
             if any(marker in file or marker.encode() in data for marker in markers):

@@ -80,8 +80,8 @@ test("compare each inventory with the tracked release, including files only one 
 
 test("a guide alone can still route users to a deferred command", () => {
   const repo = release();
-  for (const command of ["compare-steps.py", "observed-probe.py", "refute.py"]) {
-    repo.write(skill + "SKILL.md", "Use scripts/" + command);
+  for (const command of ["compare-steps.py", "observed-probe.py", "refute.py", "examples/kani-caller", "examples/queue-comparison"]) {
+    repo.write(skill + "SKILL.md", "Use " + command);
     repo.commit();
     const result = repo.check();
     assert.equal(result.status, 1, result.stderr);
@@ -138,10 +138,27 @@ test("the decision must cover the tested base, new files and both scored cases",
   assert.match(repo.check().stderr, /lean-step-east/);
 });
 
+test("a past approval covers the original helper, even if its replacement already reached main", () => {
+  const repo = candidate();
+  const approved = repo.issue();
+  repo.write("README.md", "unrelated work\n");
+  const advanced = repo.commit();
+  assert.equal(repo.check(approved).status, 0);
+  repo.write(lean, "# deferred replacement\n");
+  const contaminated = repo.commit();
+  assert.match(repo.check(advanced).stderr, /stale.*refute\.py/);
+  repo.version("0.4.35");
+  repo.commit();
+  assert.match(repo.check(contaminated).stderr, /stale.*refute\.py/);
+  repo.write(lean, "# command\n");
+  repo.commit();
+  assert.equal(repo.check(contaminated).status, 0);
+});
+
 test("the required installation job checks the proposed merge against the PR base", () => {
   const job = loadWorkflow("ci.yml").jobs["skills-only"];
   const step = jobStep("ci.yml", "skills-only", "Check release eligibility");
-  assert.equal(job.steps[0].with["fetch-depth"], 2);
+  assert.equal(job.steps[0].with["fetch-depth"], 0);
   assert.ok(job.steps.some((item) => item.run === "diff -qr skills .agents/skills"));
   assert.equal(job.steps.at(-1).name, step.name);
   assert.equal(step.if, "github.event_name == 'pull_request' && github.base_ref == 'main'");

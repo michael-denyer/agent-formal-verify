@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2 # include the base parent of the proposed merge
+          fetch-depth: 0 # compare installed features with their last approved trees on main
       - run: npm ci --ignore-scripts
         working-directory: tests/skills-cli
       - run: tests/skills-cli/node_modules/.bin/skills add ./skills --skill '*' --agent codex --yes --copy
