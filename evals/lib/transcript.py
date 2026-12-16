@@ -211,13 +211,14 @@ def read_claude(lines, workspace=None):
                 if call is not None:
                     if call["kind"] == "shell" and isinstance(report, dict) and report.get("backgroundTaskId"):
                         background.add(block.get("tool_use_id"))
+                    if ("is_error" in block and type(block["is_error"]) is not bool
+                            or call["kind"] == "shell" and (block.get("tool_use_id") in background
+                                                            or not _foreground_exit_zero(report))):
+                        call["invalid_reply"] = True
                     call["output"] = _text_of(block.get("content"))
                     if block.get("tool_use_id") not in background or block.get("is_error"):
                         call.update(ok=not block.get("is_error"), answered=position)
                         call["result_count"] = call.get("result_count", 0) + 1
-                        if ("is_error" in block and type(block["is_error"]) is not bool
-                                or call["kind"] == "shell" and not _foreground_exit_zero(report)):
-                            call["invalid_reply"] = True
                     if call["issued"] in exited:
                         exited[call["issued"]] = call["ok"] and _foreground_exit_zero(report)
                     owner = finished.get(call["path"]) if call["kind"] == "read" and call["ok"] else None
