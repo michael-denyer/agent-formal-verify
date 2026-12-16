@@ -43,6 +43,7 @@ grep -q '^LEDGER recorded .*/Model/BoundedQueue.lean: 2 exact, 1 over, 0 under, 
 grep -q '^LEDGER divergent BoundedQueue.claim queue.c:16-21: the guard and the increment follow the code while `next` is below 65535\. ' "$work/vectors.out"
 grep -q 'VECTORS 9 hand-picked, 1000 generated$' "$work/vectors.out"
 bash "$ROOT/tests/queue-projection.sh" "$work/lean"
+python3 -B "$ROOT/tests/comparison-boundaries.py"
 # The generated vectors print from the built model, apart from the check. A pinned first line and a line at the
 # top of u16 show that the draws are seeded and reach the full width.
 printf 'import Model.BoundedQueue\ndef main : IO Unit := BoundedQueue.printVectors BoundedQueue.generated\n' > "$work/PrintVectors.lean"

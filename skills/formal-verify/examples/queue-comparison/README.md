@@ -59,3 +59,40 @@ native tools must not deliberately detach work to evade their process session.
 An abruptly exited or signalled driver may take the configured timeout to
 report inconclusive evidence. Its session leader remains unreaped until
 cleanup, preserving the identity used to terminate surviving children.
+
+## Boundary settings and target-owned drivers
+
+The Rust driver accepts `settings.code.overflow_checks` as either `true` or
+`false` and passes that setting explicitly to both compilations. It catches a
+Rust unwind at the individual operation and records `panic` with the original
+state. This observation is different from a driver crash, which leaves the
+comparison inconclusive. The adapter assumes an unwinding panic runtime; it
+cannot observe the state of an aborted process.
+
+For window 2, a claim from `(65534,65534)` panics with overflow checks enabled
+and refuses with checks disabled, while Lean accepts `(65535,65534)`. This state
+is reachable after 65,534 claim/consume pairs from zero. Widening only the Rust
+guard operands to `u32` makes this case agree in both profiles. At `(65535,65535)`
+that widened control exposes increment overflow: Rust panics or wraps to
+`(0,65535)`, while Lean reaches `(65536,65535)`. Keep output width at least 17
+bits. Truncating the Lean result would hide the discrepancy. These two-way
+observations cover inputs outside the small harness bounds. The template's
+hypothetical C implementation describes a separate mapping.
+
+Other targets supply their own Python adapters implementing `run(data, side)`.
+Declare the adapter, every intermediate Python import, production source, model
+source and toolchain configuration in the corresponding inventory. Translate
+only inputs and observations in the adapter; invoke the actual target function
+and model. For counters modelled by natural numbers, document wrapping or other
+width approximations explicitly. Keep a corrected observation model separate
+from the original proof model, because changing the arithmetic may invalidate
+its theorems. A disagreement does not establish which side is wrong.
+
+The repository's `tests/comparison-boundaries.py` demonstrates this interface
+with independent Python and Lean in-flight counters. Seven hand-picked inputs
+agree; 499 of 1,000 fixed-seed inputs agree with natural subtraction. The first
+discrepancy is `(15,43)`, Python 65,508 and Lean 0. A separate wrapping Lean variant
+agrees on all 1,000. Direct and indirect imports with deliberately stale Python
+bytecode must still observe changed source: modulus 32,768 produces 32,740 at
+`(15,43)`, differing from the corrected Lean model's 65,508. Missing observations
+leave this requested comparison unresolved regardless of other passing checks.
