@@ -151,10 +151,10 @@ def writes_target(redirect, word):
 def direct_writes(command, cwd):
     """Return the writes that may establish an edit: those of one foreground simple command.
 
-    The command may end in ; or a line break and carry heredocs. A redirection's target counts, except <>, which opens
-    the file without truncating it. Any other operator, a compound command, a function definition, a wrapper or a
-    leading assignment counts for nothing here, though read_shell still reads its possible writes. The grader credits
-    only a target it can place.
+    The command may end in ; or a line break and carry heredocs. The target of a redirection that writes_target accepts
+    counts, except <>, which opens the file without truncating it. An unterminated quote, any other operator, a
+    compound command, a function definition, a coprocess, a wrapper or a leading assignment counts for nothing here,
+    though read_shell still reads its possible writes. The grader credits only a target it can place.
     """
     words, found, heredocs, redirect, position = [], [], [], None, 0
     while position < len(command):
@@ -181,7 +181,7 @@ def direct_writes(command, cwd):
             if text not in (";", "\n") or command[position:].strip():
                 return ()
             break
-    if command_words(words) != words or (words and unquoted(words[0]) in COMPOUND_OPENERS | {"[[", "function"}):
+    if command_words(words) != words or (words and unquoted(words[0]) in COMPOUND_OPENERS | {"[[", "function", "coproc"}):
         return ()
     _, direct = command_writes(words, cwd)
     return tuple(dict.fromkeys([*found, *direct]))

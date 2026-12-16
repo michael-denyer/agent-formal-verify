@@ -121,6 +121,7 @@ test("possible shell writes can invalidate a baseline but cannot establish an ed
     shell("save() { printf x > src/lib.rs; }"),
     shell("function save { printf x > src/lib.rs }"),
     shell("function save > src/lib.rs"),
+    shell("coproc printf x > src/lib.rs"),
     shell("false && printf x > src/lib.rs", "", true),
     shell("true || printf x > src/lib.rs"),
     shell("if false; then printf x > src/lib.rs; fi"),

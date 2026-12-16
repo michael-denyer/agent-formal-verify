@@ -32,7 +32,7 @@ class RustFunction(NamedTuple):
 
 
 def unsuffixed(name):
-    """Return a function name without the [N] that rust_functions adds to the Nth definition of a repeated name."""
+    """Return a function name without the [N] that rust_functions adds to the second and later definitions of a name."""
     return re.sub(r"\[\d+\]$", "", name)
 
 
