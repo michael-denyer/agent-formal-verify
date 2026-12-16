@@ -195,7 +195,11 @@ class Grader(unittest.TestCase):
         for harness in ("claude", "pi"):
             trace = self.events(harness, spec.capture_argv, receipt, 0)
             failed_reply = self.events(harness, spec.capture_argv, "timed out", 4)[-1]
+            unrelated = self.events(harness, spec.capture_argv, "timed out", 4, ident="other")[-1]
+            self.assertEqual(self.answer(harness, [trace[0], unrelated, *trace[1:]]), "PASS")
+            self.assertEqual(self.answer(harness, [trace[0], failed_reply, *trace[1:]]), "FAIL")
             self.assertEqual(self.answer(harness, [*trace[:-1], failed_reply, trace[-1]]), "FAIL")
+            self.assertEqual(self.answer(harness, [*trace, failed_reply]), "FAIL")
         trace = self.events("opencode", spec.capture_argv, receipt, 0)
         edit = {"type": "tool_use", "part": {"tool": "edit", "callID": "call", "state": {
             "status": "completed", "input": {"path": "unrelated.txt"}, "output": "edited",
@@ -245,10 +249,17 @@ class Grader(unittest.TestCase):
         del trace[0]["part"]["state"]["metadata"]
         self.assertEqual(self.answer("opencode", trace), "PASS")
 
-        for extra in ({"returnCodeInterpretation": "Exit code 1"}, {"backgroundTaskId": "job"}):
+        for extra in ({"returnCodeInterpretation": "Exit code 1"}, {"backgroundTaskId": "job"},
+                      {"interrupted": True}, {"interrupted": 0}, {"interrupted": None},
+                      {"backgroundTaskId": []}, {"returnCodeInterpretation": []}, ["Exit code 1"], None):
             trace = self.events("claude", spec.capture_argv, receipt, 0)
             trace[-1]["tool_use_result"] = extra
-            self.assertEqual(self.answer("claude", trace), "FAIL")
+            with self.subTest(metadata=extra):
+                self.assertEqual(self.answer("claude", trace), "FAIL")
+        trace = self.events("claude", spec.capture_argv, receipt, 0)
+        self.assertEqual(self.answer("claude", trace), "PASS")
+        trace[-1]["tool_use_result"] = {"interrupted": False, "stdout": receipt, "stderr": ""}
+        self.assertEqual(self.answer("claude", trace), "PASS")
         trace = self.events("claude", spec.capture_argv, receipt, 0)
         trace[-1]["message"]["content"][0]["is_error"] = []
         self.assertEqual(self.answer("claude", trace), "FAIL")
