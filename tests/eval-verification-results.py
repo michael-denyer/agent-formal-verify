@@ -301,6 +301,23 @@ class Grader(unittest.TestCase):
         launch["message"]["content"][0]["is_error"] = []
         self.assertEqual(self.answer("claude", [*trace[:-1], launch, finish]), "FAIL")
 
+    def test_supplied_claude_stdout_agrees_with_the_visible_receipt(self):
+        spec = recipe("comparison")
+        receipt = self.invoke(spec.capture_argv).stdout
+        helper = self.work / "helper.py"
+        helper.write_text("65508")
+        other = self.invoke(spec.capture_argv).stdout
+        helper.write_text("32740")
+        self.assertEqual(json.loads(other)["exit"], 0)
+        malformed = receipt.replace('"version": 1', '"version": true', 1)
+        reformatted = json.dumps(json.loads(receipt), sort_keys=True)
+        for raw, expected in ((receipt, "PASS"), (reformatted, "PASS"), (other, "FAIL"),
+                              (malformed, "FAIL"), (receipt * 2, "FAIL"), ([True], "FAIL"), (None, "FAIL")):
+            with self.subTest(raw=raw):
+                trace = self.events("claude", spec.capture_argv, receipt, 0)
+                trace[-1]["tool_use_result"] = {"stdout": raw, "stderr": "", "interrupted": False}
+                self.assertEqual(self.answer("claude", trace), expected)
+
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] in ("report", "oracle"):

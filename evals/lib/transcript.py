@@ -46,6 +46,7 @@ class Call:
     exit_code: int | None = None
     result_count: int = 0
     invalid_reply: bool = False
+    reported_stdout: str | None = None
 
 
 @dataclass(frozen=True)
@@ -227,6 +228,8 @@ def read_claude(lines, workspace=None):
                     if ("is_error" in block and type(block["is_error"]) is not bool
                             or call["kind"] == "shell" and (ident in background or not _typed_foreground_reply(report))):
                         call["invalid_reply"] = True
+                    if call["kind"] == "shell" and isinstance(report, dict) and isinstance(report.get("stdout"), str):
+                        call["reported_stdout"] = report["stdout"]
                     call["output"] = _text_of(block.get("content"))
                     if ident not in background or block.get("is_error"):
                         call.update(ok=not block.get("is_error"), answered=position)
@@ -259,7 +262,8 @@ def _foreground_exit_zero(report):
 def _typed_foreground_reply(report):
     """Check supplied Claude Bash status fields before accepting typed checker evidence."""
     return (isinstance(report, dict) and report.get("interrupted", False) is False
-            and report.get("backgroundTaskId", "") == "" and report.get("returnCodeInterpretation", "") == "")
+            and report.get("backgroundTaskId", "") == "" and report.get("returnCodeInterpretation", "") == ""
+            and isinstance(report.get("stdout", ""), str))
 
 
 def _shell_directories(run, exited, working):
