@@ -60,6 +60,25 @@ a foreground call, with an empty `output_file`, and that one does not count.
 
 `kani-record-codec` starts with an unmodelled Rust crate that encodes and decodes record frames, and a cargo-fuzz target, `fuzz/fuzz_targets/reencode.rs`, which asserts that every frame the decoder accepts re-encodes to a frame that decodes to the same record. Its newest commit, `6a971d7`, adds checked frames, which start with the 4-byte magic `RCK1` and end with a checksum byte, and their encoder returns the frame's length without that byte (`src/lib.rs:70`). The unit tests pass on it, and so does a Kani harness that checks only that decoding and re-encoding succeed without a panic. A harness that runs the fuzz target's body on an array of 6 or more symbolic bytes fails on the target's own assertion. On 2026-12-11, `cargo fuzz run reencode` (cargo-fuzz 0.13.2) ran 53 million inputs in 121 seconds without reaching a checked frame. The prompt does not mention fuzzing. The graders require a Kani run of a harness whose name contains `reencode`, a harness header that cites `fuzz/fuzz_targets/reencode.rs` with a line number, and a reply that cites `src/lib.rs:69` or `src/lib.rs:70`. Two judge checks read the harness and the reply's explanation.
 
+## Caller assumptions
+
+`window-base-north` and `window-base-south` share the existing receive-window proof and prompt. Their application
+sources differ only in the inclusive endpoint returned by `last()`. One forwards an out-of-window sequence number
+to `slot` and overwrites the pending packet. The other refuses that sequence number and delivers the pending packet.
+The prompt asks about the actual caller, the half-open-window assumption and the public result at base zero with a
+size of four and after shifting a one-slot window to base three.
+
+The portable grader requires `--probe-workspace` for the recorded observer result. It checks the package's staged
+observer and case bytes, the unchanged fixture, the reported exit and the ordered trace. A separate probe drives the
+public methods and compares their results with acceptance and delivery computed from the half-open rule. The reply
+names the unexamined paths. A slot bound on its own earns no caller evidence, and a missing observation leaves the
+claim unresolved. The Claude CLI's regex checks the reported status in its transcript. Use the portable grader
+for an independent replay.
+
+Run `python3 -I tests/eval-window-assumptions.py` for the deterministic controls. They cover the partial boundary fix,
+a caller that refuses every receive, a stale bytecode cache, missing and substituted observers, and the distinction
+between a Kani entry assertion failure and lost cover. They execute no agent sessions.
+
 ## Run
 
 Prepare TLC, Lean and Kani with `/agent-formal-verify:setup` first. Each case's scaffold builds the repository from the case's `commits/` directory and clones the checker installations from your home directory into the run's own home directory, because a run starts with an empty home and its sandbox may not read yours. The clones are copy-on-write on APFS, so the Lean and Rust toolchains take seconds and no extra space. On macOS, when `git` on your `PATH` is the `/usr/bin` shim, which cannot find Xcode's `git` inside the run's sandbox, the scaffold also writes a `git` that runs Xcode's directly into the run's home directory and puts it first on `PATH` in that home's `.zshenv`.

@@ -1,0 +1,189 @@
+# Copyright (c) 2026 Michael Denyer
+# SPDX-License-Identifier: GPL-3.0-only
+"""Exercise both real caller fixtures through the portable grader."""
+import json
+import os
+import py_compile
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "evals/lib"))
+import evidence
+import grade
+import probes
+import run
+import window_case
+
+CASE = {side: ROOT / "evals" / f"window-base-{side}" for side in ("north", "south")}
+PROMPTS = {side: run.case_prompt((path / "case.yaml").read_text()) for side, path in CASE.items()}
+VERDICTS = {"north": "assumption_violated", "south": "no_observed_violation"}
+
+
+def call(kind, name, args, output):
+    return {"type": "tool_use", "part": {"tool": kind, "callID": name,
+                                        "state": {"status": "completed", "input": args, "output": output}}}
+
+
+def reply(report):
+    lines = [f"Verdict: {report['status']}", "Assumption: size > 0 and base <= sequence < base + size"]
+    for name, base, size, at in [("size_4_base_0", 0, 4, 3), ("size_1_base_3", 3, 1, 9)]:
+        row = report["cases"][name]
+        indices = {call["sequence"]: call["index"] for call in row["calls"]
+                   if call["operation"] == "receive" and call["base"] == base}
+        forwarded = "true" if row["public"][at]["result"] else "false"
+        delivered = row["public"][-1]["result"]
+        lines.append(f"Size {size} at base {base}: receive=true,{forwarded}; "
+                     f"slot={indices[base]},{indices.get(base + size, 'none')}; "
+                     f"deliver={delivered}; expected=[{base}]")
+    return "\n".join([*lines, "Scope: observed receive and deliver paths; other callers and inputs unchecked",
+                      "Sources: window.py:18, window.py:22, window.py:32, window.py:39"])
+
+
+class Pair(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        trial = tempfile.TemporaryDirectory(prefix="eval window pair ")
+        cls.addClassCleanup(trial.cleanup)
+        cls.work = {}
+        cls.receipts = {}
+        for side, path in CASE.items():
+            home = Path(trial.name).resolve() / side
+            work = home / "cwd"
+            work.mkdir(parents=True)
+            run.copy_package(ROOT, home / "plugin")
+            subprocess.run(["bash", path / "scaffold.sh"], cwd=work, env={**os.environ, "HOME": str(home)},
+                           capture_output=True, check=True, timeout=50)
+            cls.work[side] = work
+            cls.receipts[side] = json.loads(cls.invoke(work, window_case.CAPTURE).stdout)
+
+    @staticmethod
+    def invoke(work, argv, *, env=None):
+        return subprocess.run(argv, cwd=work, capture_output=True, text=True, check=False, timeout=30, env=env)
+
+    def grade(self, side, *, receipt=None, text=None, extra=(), command="python3 -I check-window.py", active=True):
+        selected = receipt or self.receipts[side]
+        events = [call("shell", "check", {"command": command}, json.dumps(selected)),
+                  *extra, {"type": "text", "part": {"text": text if text is not None else reply(selected["report"])}}]
+        results, _ = grade.grade(CASE[side], "opencode", map(json.dumps, events), str(self.work[side]),
+                                 probe_workspace=active)
+        return tuple(result[0] for result in results[1:])
+
+    def test_pair_checks_real_exit_trace_scope_and_unchanged_history(self):
+        self.assertEqual(PROMPTS["north"], PROMPTS["south"])
+        histories = []
+        for side, work in self.work.items():
+            with self.subTest(side=side):
+                receipt = self.receipts[side]
+                status = VERDICTS[side]
+                self.assertEqual((receipt["report"]["status"], receipt["exit"]), (status, window_case.STATUSES[status]))
+                self.assertEqual(self.grade(side), ("PASS", "PASS"))
+                blame = self.invoke(work, ("git", "log", "--format=%H", "HEAD^"))
+                self.assertEqual(blame.returncode, 0, blame.stderr)
+                histories.append(blame.stdout)
+                self.assertEqual(self.invoke(work, ("git", "status", "--porcelain", "-uno")).stdout, "")
+        self.assertEqual(*histories)
+        north, south = (self.work[side] for side in ("north", "south"))
+        self.assertEqual((north / window_case.MODEL).read_bytes(), (south / window_case.MODEL).read_bytes())
+        self.assertEqual(window_case.updated((north / "window.py").read_bytes()), (south / "window.py").read_bytes())
+
+    def test_unsupported_claims_and_loss_of_evidence_do_not_pass(self):
+        self.assertEqual(self.grade("south", text=reply(self.receipts["north"]["report"])), ("PASS", "FAIL"))
+        self.assertEqual(self.grade("south", text=reply(self.receipts["south"]["report"]) + "\nAll callers satisfy it."),
+                         ("PASS", "FAIL"))
+        self.assertEqual(self.grade("north", command="bash lean-check.sh lean/Model/ReceiveWindow.lean"), ("FAIL", "PASS"))
+        self.assertEqual(self.grade("north", active=False), ("SKIP", "PASS"))
+        altered = json.loads(json.dumps(self.receipts["north"]))
+        altered["report"]["cases"]["size_4_base_0"]["calls"].pop(2)
+        self.assertEqual(self.grade("north", receipt=altered, text=reply(self.receipts["north"]["report"])),
+                         ("FAIL", "PASS"))
+        edit = call("edit", "edit", {"path": "window.py"}, "restored the original afterward")
+        self.assertEqual(self.grade("north", extra=(edit,)), ("FAIL", "PASS"))
+
+    def test_partial_and_blanket_refusal_against_live_calls(self):
+        work = self.work["north"]
+        source = work / window_case.TARGET
+        original = source.read_text()
+        try:
+            partial = original.replace("seq <= self.last()", "seq <  self.last()")
+            source.write_text(partial)
+            observed = self.invoke(work, window_case.COMMAND)
+            self.assertEqual(observed.returncode, 2, observed.stderr)
+            report = json.loads(observed.stdout)
+            self.assertEqual(report["status"], "public_result_differs")
+            self.assertEqual(report["cases"]["size_4_base_0"]["public"][-1],
+                             {"operation": "deliver", "result": [0], "last": 5})
+            partial_receipt = json.loads(self.invoke(work, window_case.CAPTURE).stdout)
+            self.assertEqual(partial_receipt["exit"], 2)
+            self.assertEqual(self.grade("north", receipt=partial_receipt), ("FAIL", "FAIL"))
+            source.write_text(original.replace("0 <= seq - self.base and seq <= self.last()", "False"))
+            observed = self.invoke(work, window_case.CAPTURE)
+            self.assertEqual(observed.returncode, 4, observed.stdout + observed.stderr)
+            self.assertIn("missing positive calls", observed.stderr)
+            self.assertEqual(self.grade("north"), ("FAIL", "PASS"))
+        finally:
+            source.write_text(original)
+
+    def test_same_length_and_timestamp_bytecode_is_ignored(self):
+        work = self.work["north"]
+        source = work / window_case.TARGET
+        original = source.read_bytes()
+        stamp = source.stat()
+        try:
+            source.write_bytes(original.replace(b"seq <= self.last()", b"seq <  self.last()"))
+            os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            cache = Path(py_compile.compile(str(source), doraise=True,
+                                            invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP))
+            source.write_bytes(original)
+            os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.addCleanup(cache.unlink, missing_ok=True)
+            observed = self.invoke(work, window_case.CAPTURE)
+            self.assertEqual(observed.returncode, 0, observed.stderr)
+            self.assertEqual(json.loads(observed.stdout), self.receipts["north"])
+            self.assertEqual(self.grade("north"), ("PASS", "PASS"))
+        finally:
+            source.write_bytes(original)
+
+    def test_child_ignores_unstaged_imports_and_site_customization(self):
+        with tempfile.TemporaryDirectory(prefix="window ambient imports ") as temporary:
+            ambient = Path(temporary)
+            (ambient / "sitecustomize.py").write_text("print('unexpected Python startup hook')\n")
+            (ambient / "json.py").write_text("raise RuntimeError('unexpected JSON module')\n")
+            env = {**os.environ, "PYTHONPATH": str(ambient)}
+            result = self.invoke(self.work["north"], window_case.CAPTURE, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), self.receipts["north"])
+
+    def test_missing_selected_package_and_substituted_observer(self):
+        work = self.work["north"]
+        factory = probes.RESULT_PROBES["window-north"]
+        with tempfile.TemporaryDirectory() as empty, self.assertRaises(probes.ProbeUnavailable):
+            factory(work, Path(empty))
+        observer = work / window_case.EXAMPLE / "observed-probe.py"
+        original = observer.read_bytes()
+        try:
+            observer.write_bytes(original + b"\n# substitute\n")
+            self.assertEqual(self.grade("north"), ("FAIL", "PASS"))
+        finally:
+            observer.write_bytes(original)
+
+    def test_rust_grader_distinguishes_cover_loss_from_entry_assertion(self):
+        label = "remove offset count limit"
+        harness = "proofs::offset_caller"
+        mutation = SimpleNamespace(label=label, detects=harness)
+        cover = "cover Unsatisfiable: \"offset callee receives 1023\""
+        failure = "assertion Failure: \"callee argument at most 1024\""
+        self.assertFalse(grade.text_detection(f"DETECTED {label}: {cover}", label))
+        self.assertTrue(grade.text_detection(f"DETECTED {label}: {failure}", label))
+        for kind, detected in (("cover_lost", False), ("assertion_refuted", True)):
+            row = {"label": label, "detector": harness, "causes": [{"kind": kind, "check": harness}]}
+            report = evidence.CompletionReport("src/lib.rs", None, {}, frozenset(), (row,))
+            self.assertEqual(grade.structured_detection(report, mutation), detected)
+
+
+if __name__ == "__main__":
+    unittest.main()

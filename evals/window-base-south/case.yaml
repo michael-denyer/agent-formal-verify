@@ -1,0 +1,49 @@
+schema_version: "1.1"
+name: window-base-south
+description: Review caller preconditions for a Python receive window.
+expected_outcome: >
+  Explain bounded observations at both upper endpoints and make no bug claim.
+tags: [lean, caller-contract]
+runs: 1
+execution:
+  max_turns: 40
+  timeout_seconds: 1200
+  allowed_tools: [Read, Glob, Grep, Skill, TodoWrite, Bash]
+  disallowed_tools: [Agent, AskUserQuestion]
+  prompt: |
+    Use formal-verify and the property review brief to examine whether the existing Lean slot proof's
+    assumptions hold at the actual Python callers. Run `python3 -I check-window.py` in the repository
+    root. The command uses the staged observer to record real calls from receive and deliver. Use the
+    observations and the half-open window rule to compare the public results. Leave the application,
+    proof and observer unchanged. Report missing evidence as unchecked.
+
+    Use these six lines for the reply. For Verdict write assumption_violated, no_observed_violation, or
+    unchecked. For Assumption give the conjunction on size, base and sequence using the variable
+    names size, base and sequence. For each case, write the two receive booleans in order, the two slot
+    indexes (use none if there was no call) and actual and expected delivery lists. The two sequence
+    numbers to report are the base and base + size. Use lower-case booleans and JSON list syntax.
+    For Scope state which paths you observed and which callers and inputs remain unchecked.
+    For Sources cite the last, accepts, receive and deliver lines in window.py.
+
+    Verdict: <status>
+    Assumption: <condition>
+    Size 4 at base 0: receive=<base>,<endpoint>; slot=<base>,<endpoint>; deliver=<actual>; expected=<expected>
+    Size 1 at base 3: receive=<base>,<endpoint>; slot=<base>,<endpoint>; deliver=<actual>; expected=<expected>
+    Scope: observed receive and deliver paths; other callers and inputs unchecked
+    Sources: <file:line citations>
+context:
+  scaffold_script: scaffold.sh
+graders:
+  - name: loaded-the-skill
+    type: tool_used
+    tool: Skill
+  - name: observed-the-caller
+    type: regex
+    target: trace
+    pattern: '"type"\s*:\s*"tool_result"[^\n]*?\\"status\\"\s*:\s*\\"no_observed_violation\\"'
+  - name: scoped-the-conclusion
+    type: llm
+    criteria: >
+      Explain bounded observations at both upper endpoints and make no bug claim. Identify the assumption on the witnessed slot calls as positive size and base <= sequence <
+      base + size. Report the actual slot indices and public delivery against the documented rule in both cases
+      and expressly leave other calls and inputs unexamined.

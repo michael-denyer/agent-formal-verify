@@ -449,6 +449,8 @@ def match_verification(check, run, root, probe):
         paths.add(transcript.relative(str(Path(name)), *run.roots))
         paths.add(transcript.relative(str(Path(name).resolve()), *run.roots))
     edits = recorded_edits(run, paths)
+    if probe.read_only and edits:
+        return FAIL, "the read-only verification case recorded edits to its inputs"
     calls = [call for _, call in shell_calls(run)]
     command = shlex.join(probe.argv)
     capture = shlex.join(probe.capture_argv) if probe.capture_argv else None
