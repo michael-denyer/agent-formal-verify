@@ -613,7 +613,7 @@ private def retainedNames : Frontend.FrontendM (Array Name) := do
     if errorCount after.messages > errorCount before.messages then
       fail "a retained command did not elaborate cleanly"
     let names := after.env.constants.map₂.toList.filterMap fun (name, _) =>
-      if before.env.contains name then none else some name
+      if before.env.constants.map₂.contains name then none else some name
     if command.isOfKind ``Parser.Command.declaration && names.isEmpty then
       fail "a retained declaration added no elaborated constants"
     roots := roots ++ names.toArray
