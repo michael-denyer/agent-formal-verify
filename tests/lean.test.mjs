@@ -609,7 +609,8 @@ test("a model without a ledger passes the Lean checker, which says so, and fails
   assert.equal(checker.kernel_replay, undefined);
   const text = complete(`${witness("checked", "Model.step")}\n${step}\n${audited}`);
   includes(text.stdout, `FAIL ${project} (${project}/Model.lean only): the model's header records no Approximations section\n` +
-    "CHECKER INCOMPLETE");
+    "Add one headed ## Approximations, with an entry for each construct the model transcribes written as " +
+    "- <class> `<declaration>` <path>:<line>: <reason>; the Lean brief explains it.\nCHECKER INCOMPLETE");
 });
 
 test("the Lean checker fails a ledger entry that is malformed or names no single declaration, except when freezing", () => {
@@ -627,7 +628,7 @@ test("the Lean checker fails a ledger entry that is malformed or names no single
   assert.equal(result.status, 1, result.stdout);
   const at = (line, problem) => `LEDGER invalid ${project}/Model.lean:${line}: ${problem}`;
   includes(result.stdout, [
-    `FAIL ${project}: 1 approximation ledgers are malformed or name a declaration the model lacks`,
+    `FAIL ${project}: 1 approximation ledger is malformed or names a declaration the model lacks`,
     at(7, "unknown class unsure; use exact, over, under or divergent"),
     at(8, "write the entry as - <class> `<declaration>` <path>:<line>: <reason>"),
     at(9, "give the entry a reason after the location"),
@@ -659,6 +660,41 @@ test("the ledger is the Approximations section of the first /-! comment, which m
   const twice = read(ledgerModel("- exact `step` model.c:3: once.", "## Approximations", "- exact `step` model.c:3: twice."));
   assert.equal(twice.status, 1, twice.stdout);
   includes(twice.stdout, "/Model.lean:7: a second Approximations section; keep one\n");
+});
+
+test("the ledger reads entries under a lower heading and lines indented under an entry, and reports near misses", () => {
+  const audit = statementAudit(step, statement("Model.State", "inductive"));
+  const read = (...entries) => leanFixture("lake-search.log", { audit, model: ledgerModel(...entries) }).result;
+  // A lower heading groups entries, so a stale entry under it still fails.
+  const grouped = read("- exact `step` model.c:3: ok.", "### Arithmetic", "- divergent `renamed` model.c:9: stale.");
+  assert.equal(grouped.status, 1, grouped.stdout);
+  includes(grouped.stdout, "/Model.lean:8: `renamed` names no declaration of the model\n");
+  // A line indented under an entry continues it even when it starts with #, and a fence hides a heading.
+  const continued = read("- over `State` model.c:1: a `Nat` for the", "  # of pending items.", "",
+    "```text", "# not a heading", "```", "- exact `step` model.c:3: after the fence.");
+  assert.equal(continued.status, 1, continued.stdout);
+  includes(continued.stdout, "/Model.lean:9: text after the first entry must be an entry or indented under one\n");
+  const fenced = read("```text", "# not a heading", "```", "- over `State` model.c:1: a `Nat` for the",
+    "  # of pending items.", "- exact `step` model.c:3: after the fence.");
+  assert.equal(fenced.status, 0, fenced.stdout);
+  includes(fenced.stdout, ["LEDGER over Model.State model.c:1: a `Nat` for the # of pending items.",
+    "LEDGER exact Model.step model.c:3: after the fence."].join("\n"));
+  // A fence left open inside an entry ends with the entry.
+  const open = read("- exact `step` model.c:3: see", "  ```", "  # code", "- divergent `renamed` model.c:9: stale.");
+  assert.equal(open.status, 1, open.stdout);
+  includes(open.stdout, "/Model.lean:9: `renamed` names no declaration of the model\n");
+  // The section ends at a heading of its own level or higher.
+  const ended = read("- exact `step` model.c:3: ok.", "## Notes", "- exact `gone` model.c:9: not an entry.");
+  assert.equal(ended.status, 0, ended.stdout);
+  excludes(ended.stdout, "gone");
+  const near = leanFixture("lake-search.log",
+    { audit, model: "/-!\n## **approximations**\n- exact `step` model.c:3: ok.\n-/\n" }).result;
+  assert.equal(near.status, 1, near.stdout);
+  includes(near.stdout, "/Model.lean:2: write this heading as ## Approximations\n");
+  const huge = read(`- exact \`step\` model.c:${"9".repeat(5000)}: too long.`);
+  assert.equal(huge.status, 1, huge.stdout);
+  includes(huge.stdout, "is not a line or a range of lines\n");
+  excludes(huge.stdout + huge.stderr, "Traceback");
 });
 
 test("missing Lean project files stay model failures", () => {

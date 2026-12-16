@@ -6,7 +6,7 @@ Mutation checks measure whether a model's existing properties detect a planted c
 
 **Approximations section**
 
-The section of a Lean model's header comment that classes each construct the model transcribes as `exact`, `over`, `under` or `divergent` against the code it cites. The class says whether a proof or a counter-example about that construct carries over to the code.
+The section of a Lean model's header comment that classes each construct the model transcribes as `exact`, `over`, `under` or `divergent` against the code it cites. The class says which proofs, witnesses and counter-examples about that construct carry over to the code.
 
 **Matrix execution plan**
 

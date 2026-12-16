@@ -786,12 +786,15 @@ def check_ledgers(run, build, required):
         ledgers.append(report)
     run.evidence["ledgers"] = ledgers
     if invalid := sum(ledger["status"] == "invalid" for ledger in ledgers):
+        counted = ("1 approximation ledger is malformed or names" if invalid == 1
+                   else f"{invalid} approximation ledgers are malformed or name")
         raise StageFailure("an approximation ledger is malformed or names a declaration the model lacks",
-                           [(f"FAIL {run.scope}: {invalid} approximation ledgers are malformed or name a declaration "
-                             "the model lacks"), *shown])
+                           [f"FAIL {run.scope}: {counted} a declaration the model lacks", *shown])
     if required and any(ledger["status"] == "absent" for ledger in ledgers):
         problem = f"the model's header records no {lean_ledger.SECTION} section"
-        raise StageFailure(problem, [*shown, f"FAIL {run.scope}: {problem}"])
+        advice = (f"Add one headed ## {lean_ledger.SECTION}, with an entry for each construct the model transcribes "
+                  f"written as {lean_ledger.FORM}; the Lean brief explains it.")
+        raise StageFailure(problem, [*shown, f"FAIL {run.scope}: {problem}", advice])
     for line in shown:
         run.out(line)
 

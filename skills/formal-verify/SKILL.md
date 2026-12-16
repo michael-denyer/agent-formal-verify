@@ -113,7 +113,7 @@ Add CI only when the user asked for it or the repository already runs models in 
 
 Each fact about a model has one home:
 
-- The model's header comment names the source files and line ranges it follows, the functions and shared variables it covers, the commit they were read at as `Source read at <commit>`, and its assumptions, with a Lean model's Approximations section. Refresh them when the code moves.
+- The model's header comment names the source files and line ranges it follows, the functions and shared variables it covers, the commit they were read at as `Source read at <commit>`, and its assumptions, and for a Lean model its Approximations section. Refresh them when the code moves.
 - The mutations file lists the bugs the model detects.
 - The project's testing documentation, when it has any, has one row per model: what it checks, in the words the Reply section asks for, and its boundary configuration. Update the row when the model changes.
 - A pull request description tells its bug's story once and links to the model.

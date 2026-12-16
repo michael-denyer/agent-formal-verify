@@ -30,30 +30,30 @@ printf 'import Model.<Name>\ndef main : IO Unit := <Name>.printVectors <Name>.ge
 elan run "$(cat <absolute-project-path>/lean-toolchain)" lake --dir <absolute-project-path> env lean --run <runner-dir>/PrintVectors.lean > <file>
 ```
 
-Write a test in the target repository's own framework that calls the production function on the inputs of both sets and compares its output. A mismatch is a bug in the production code or the transcription; establish which before reporting. State how many vectors of each set agree and the integer widths in both implementations. If the production comparison was not run, say so beside the proof verdict.
+Write a test in the target repository's own framework that calls the production function on the inputs of both sets and compares its output. A mismatch on an input that a `divergent` entry names is that entry's limit; count those apart. Any other mismatch is a bug in the production code or the transcription; establish which before reporting. State how many vectors of each set agree and the integer widths in both implementations. If the production comparison was not run, say so beside the proof verdict.
 
 When a theorem needs a proof beyond bounded search and the host offers Lean language-server tools for goals and diagnostics, use them to shorten the loop. This plugin neither requires nor configures such a server.
 
 ## Approximations
 
-The header's Approximations section says how closely each part of the model follows the code, so that a reader knows which results carry over to the code. Write one entry for each construct the model transcribes: the state type, each function, each guard or arithmetic step whose width, rounding or overflow differs from the code's, each error path the model leaves out, and each theorem hypothesis that stands for a fact about the code. Properties, searches, vectors and witnesses need no entry. Start the section with the heading `## Approximations` and write each entry as one list item:
+The header's Approximations section says how closely each part of the model follows the code. Write one entry for each construct the model transcribes: the state type, each function, each guard or arithmetic step whose width, rounding or overflow differs from the code's, each left-out error path, and each theorem hypothesis that stands for a fact about the code. Properties, searches, vectors and witnesses need none. Under the heading `## Approximations`, write each entry as one list item:
 
 ```text
 - <class> `<declaration>` <path>:<line>: <reason>
 ```
 
-The declaration is the Lean name the entry is about, qualified as far as needed to name one declaration of the model. The path and a line, or a range such as `queue.c:16-21`, give the code it follows. The reason says how the model follows that code and, for any class but `exact`, which inputs or behaviours differ. Continue a long reason on lines indented under the entry. Choose the class against the inputs the code's callers can pass:
+The declaration is the Lean name, qualified as far as needed to name one declaration of the model. The location is a line or a range such as `queue.c:16-21`. The reason says how the model follows that code and, for any class but `exact`, names the inputs that differ; continue it on indented lines. Choose the class against the inputs the code's callers can pass:
 
 | Class | The model | A proof covers | A counter-example needs |
 | --- | --- | --- | --- |
-| `exact` | gives the code's result, each refusal included, on every such input | the code on those inputs | the reproduction any counter-example needs |
-| `over` | allows every result the code gives and more, such as a `Nat` field for a 16-bit counter or a parameter for a value the code computes | the code on those inputs | a reproduction before it is reported, because the code may not produce it |
-| `under` | keeps only some of the code's inputs or paths, such as when it leaves out an error path or a hypothesis excludes inputs callers pass | only the inputs and paths the model keeps | a reproduction, and evidence that callers can pass its input |
-| `divergent` | gives a different result on some inputs, such as an increment that goes past a width where the code's wraps | nothing about the code on those inputs | a check against the code when its input is one of those |
+| `exact` | gives the code's result, refusals included | the code | a reproduction as usual |
+| `over` | allows every result the code gives and more, such as a `Nat` for a 16-bit counter or a parameter for a computed value | the code, for a statement about every result | a reproduction before it is reported |
+| `under` | keeps only some inputs or paths, such as without an error path or with a hypothesis that excludes inputs callers pass | only what the model keeps | a reproduction as usual |
+| `divergent` | gives a different result on the named inputs, such as an increment that passes a width where the code's wraps | nothing on those inputs | a check against the code on those inputs |
 
-Name those inputs in the reason. A class other than `exact` is a limit of the model to report, not a mistake to hide. Do not change a class to fit a proof you could not finish. The differential vectors test `exact` entries on their inputs: a disagreement shows an entry that is not exact or a bug in the code, and you establish which before reporting.
+A theorem carries over only where every entry it depends on allows it. A `.witness` or a reachability `#guard` shows that its values occur in the code only when the entries it passes through are `exact` or `under`. A hypothesis that states a guarantee of the callers is `exact`. A class other than `exact` is a limit to report, not a mistake to hide: do not change one to fit a proof you could not finish. The differential vectors test `exact` entries: a disagreement shows an entry that is not exact or a bug in the code.
 
-The Lean checker prints a `LEDGER` line for each entry, with the declaration fully qualified. It fails an entry it cannot read, one with an unknown class, and one that names no declaration of the model or several. A model without the section passes the checker with a `LEDGER absent` line, but the completion check requires the section. The checker checks the form of each entry and the declaration it names, not that the class is right.
+The Lean checker prints and checks the section as the [Lean helpers](lean-helpers.md) describe. It checks each entry's form and declaration, not its class. Completion requires the section, also in a model from an earlier run.
 
 ## Keep the model small
 

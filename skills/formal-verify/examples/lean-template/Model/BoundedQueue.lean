@@ -9,8 +9,9 @@ This model checks the counters of a bounded queue with ordered output.
    follows, the functions it covers, the commit they were read at as
    `Source read at <commit>`, and each assumption it makes.
 2. Transcribe the state and steps from the code with the same arithmetic.
-3. Replace the entries under Approximations with one for each construct you
-   transcribe: how closely it follows the code, and the source line.
+3. Replace the Approximations section's note and entries with an entry for
+   each construct you transcribe: how closely it follows the code, and the
+   source line.
 4. State the invariant as a `Prop` with a `Decidable` instance.
 5. Run `#eval badPairs` to find states where a step violates the invariant
    within the chosen bound, and keep the `#guard` that fails the build on one.
@@ -41,7 +42,9 @@ declaration of this model.
   code while `next` is below 65535. There the code's increment wraps to 0
   and the model's goes on to 65536, so no proof or counter-example covers
   a claim at 65535.
-- divergent `consume` queue.c:24-29: the same wrap of `consumed` at 65535.
+- exact `consume` queue.c:24-29: the guard keeps `consumed` below `next`,
+  so on every state the code's counters can hold the increment stays below
+  65536 and nothing wraps.
 -/
 
 namespace BoundedQueue

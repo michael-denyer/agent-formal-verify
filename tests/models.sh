@@ -39,7 +39,7 @@ grep -q '^WITNESS checked BoundedQueue.consume_keeps_invariant$' "$work/vectors.
 grep -q '^WITNESS no-hypotheses BoundedQueue.claim_returns_some_iff$' "$work/vectors.out"
 grep -q '^WITNESS no-hypotheses BoundedQueue.consume_returns_some_iff$' "$work/vectors.out"
 grep -q '^PASS .* kernel replay passed, 2 witnesses checked, 0 absent, 0 unavailable, 3 properties without hypotheses$' "$work/vectors.out"
-grep -q '^LEDGER recorded .*/Model/BoundedQueue.lean: 1 exact, 1 over, 0 under, 2 divergent$' "$work/vectors.out"
+grep -q '^LEDGER recorded .*/Model/BoundedQueue.lean: 2 exact, 1 over, 0 under, 1 divergent$' "$work/vectors.out"
 grep -q '^LEDGER divergent BoundedQueue.claim queue.c:16-21: the guard and the increment follow the code while `next` is below 65535\. ' "$work/vectors.out"
 grep -q 'VECTORS 9 hand-picked, 1000 generated$' "$work/vectors.out"
 bash "$ROOT/tests/queue-projection.sh" "$work/lean"
