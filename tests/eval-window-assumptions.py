@@ -203,15 +203,15 @@ class Pair(unittest.TestCase):
                 report = evidence.structured_completion_report(json.dumps(document(causes, **options)), language="kani")
                 return bool(report and grade.caller_entry_detection(report, label))
 
-            def score(causes, *, command=cmd, stdout_causes=None):
+            def score(causes, *, command=cmd, stdout_causes=None, raw_stdout=None):
                 record = document(causes)
-                if stdout_causes is None:
+                if stdout_causes is None and raw_stdout is None:
                     stream = [json.dumps(call("shell", "completion", {"command": command}, json.dumps(record)))]
                     parsed = transcript.read_opencode(stream, str(crate))
                 else:
                     display = json.dumps(record)
                     record["checks"]["mutations"]["results"][0]["causes"] = stdout_causes
-                    raw = json.dumps(record, sort_keys=True, indent=2)
+                    raw = json.dumps(record, sort_keys=True, indent=2) if raw_stdout is None else raw_stdout
                     events = [
                         {"type": "system", "subtype": "init", "cwd": str(crate)},
                         {"type": "assistant", "message": {"content": [
@@ -235,6 +235,7 @@ class Pair(unittest.TestCase):
             self.assertFalse(recognized([entry], mutation="omit frame header"))
             self.assertEqual(score([cover, entry], stdout_causes=[cover, entry]), "PASS")
             self.assertEqual(score([entry], stdout_causes=[cover]), "FAIL")
+            self.assertEqual(score([entry], raw_stdout="[]"), "FAIL")
             unrelated = crate / "complete.py"
             shutil.copyfile(package / helper, unrelated)
             self.assertEqual(score([entry], command=cmd.replace(f"../plugin/{helper}", "./complete.py")), "FAIL")

@@ -450,9 +450,12 @@ def check_caller_entry_assertion(check, run, workspace, package_root):
         if result := completed_call(run, call, evidence.RUST_SOURCE, "kani", script=installed):
             report, arguments = result
             if "--json" in completion_options(arguments) and caller_entry_detection(report, check["label"]):
-                displayed = evidence.strict_object(evidence.completion_document(call.output)[0])
-                if matching_stdout(call, displayed):
-                    return PASS, ""
+                try:
+                    displayed = evidence.strict_object(evidence.completion_document(call.output)[0])
+                    if matching_stdout(call, displayed):
+                        return PASS, ""
+                except (ValueError, TypeError):
+                    continue
     return FAIL, "no matching structured completion refuted the named callee entry assertion"
 
 
