@@ -4,6 +4,7 @@
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -31,3 +32,12 @@ def copy_package(root, plugin):
         target = plugin / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / name, target)
+
+
+if __name__ == "__main__":
+    # Standalone scaffolds get a case directory and an empty workspace.
+    # Take the lexical parent before following a shared evaluation tree.
+    # The portable runner has already staged its own selected package.
+    plugin = Path("../plugin")
+    if not plugin.is_dir():
+        copy_package(Path(sys.argv[1]).absolute().parents[1], plugin)
