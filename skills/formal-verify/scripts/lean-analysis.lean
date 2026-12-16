@@ -504,6 +504,8 @@ private structure Span where
 -- Project a restricted source using Lean's parser without running any commands.
 private def keepCommand (command : Syntax) : IO Bool := do
   let kind := command.getKind
+  if (command.find? (·.isOfKind ``Parser.Term.attributes)).isSome then
+    fail "declaration attributes are outside the refutation fragment"
   if [``Parser.Command.moduleDoc, ``Parser.Command.eval, ``Parser.Command.guardCmd,
       ``Parser.Command.example].contains kind then return false
   if [``Parser.Command.namespace, ``Parser.Command.end].contains kind then return true
@@ -578,6 +580,40 @@ private def candidateParts (property : ConstantInfo) (values : Array Json) : Met
       throwError "proof-dependent binders or conclusion are unsupported"
     return instantiated.push (mkNot conclusion)
 
+private partial def expressionKey (term : Expr) : String :=
+  reprStr (nameless (term.replace fun e => match e with
+    | .mdata _ inner => some inner
+    | _ => none))
+
+private unsafe def closedDefinitions (path : String) : IO Unit := do
+  let input := Parser.mkInputContext (← IO.FS.readFile path) path
+  let (header, parserState, messages) ← Parser.parseHeader input
+  let (env, messages) ← processHeader header {} messages input
+  let state ← IO.processCommands input parserState (Command.mkState env messages {})
+  let env := state.commandState.env
+  let mut pending : Array Name := #[]
+  for (name, info) in env.constants.toList do
+    if (env.getModuleIdxFor? name).isSome then continue
+    if let .defnInfo defn := info then
+      pending := pending ++ defn.value.getUsedConstants ++ defn.type.getUsedConstants
+  let mut seen : Array Name := #[]
+  let mut index := 0
+  while index < pending.size do
+    let name := pending[index]!
+    index := index + 1
+    if seen.contains name || (env.getModuleIdxFor? name).isSome then continue
+    seen := seen.push name
+    let some info := env.find? name | continue
+    pending := pending ++ info.type.getUsedConstants
+    match info with
+    | .thmInfo thm =>
+      if (sourceRanges? env env.mainModule name).isSome then
+        fail s!"retained definition depends on a dropped local theorem {name}"
+      pending := pending ++ thm.value.getUsedConstants
+    | .defnInfo defn => pending := pending ++ defn.value.getUsedConstants
+    | _ => pure ()
+  IO.println "closed"
+
 private def display (term : Expr) : MetaM String := do
   let format ← withOptions (·.setBool `pp.fullNames true) (ppExpr term)
   return format.pretty 1000
@@ -607,6 +643,14 @@ private unsafe def parts (moduleName propertyName input : String) : IO Unit := d
       return #[← display part, ← display (mkNot part)]
     return (toJson parts).compress
 
+private unsafe def keys (moduleName propertyName input : String) : IO Unit := do
+  let values : Array Json ← IO.ofExcept (Json.parse input >>= fromJson?)
+  withTheorem moduleName propertyName fun property => do
+    let parts ← candidateParts property values
+    let goal := parts.pop.foldr mkAnd parts.back!
+    return (toJson (#[expressionKey (mkNot goal), expressionKey goal] ++
+      parts.map (fun part => expressionKey (mkNot part)))).compress
+
 end Refutation
 
 unsafe def main (args : List String) : IO UInt32 := do
@@ -616,6 +660,11 @@ unsafe def main (args : List String) : IO UInt32 := do
   | ["audit", sourceList, moduleList] => runAudit false sourceList moduleList
   | ["audit", "--freeze", sourceList, moduleList] => runAudit true sourceList moduleList
   | ["analyze", path] => analyze path
+  | ["refute-closed", path] => Refutation.closedDefinitions path; return 0
+  | ["refute-keys", moduleName, property, candidate] => Refutation.keys moduleName property candidate; return 0
+  | ["refute-key", moduleName, certificate] =>
+    Refutation.withTheorem moduleName certificate (fun property => pure (Refutation.expressionKey property.type))
+    return 0
   | ["refute-retain", path] => Refutation.retain path; return 0
   | ["refute-derive", moduleName, property, candidate] => Refutation.derive moduleName property candidate; return 0
   | ["refute-parts", moduleName, property, candidate] => Refutation.parts moduleName property candidate; return 0

@@ -113,3 +113,10 @@ test("the overall deadline bounds tool discovery and emits one inconclusive JSON
   assert.equal(JSON.parse(result.stdout).status, "inconclusive");
   assert.match(JSON.parse(result.stdout).reason, /did not complete within 0.2s/);
 });
+
+test("text rejection exposes the checked unsatisfied component", () => {
+  const output = pythonCheck(`refute.emit({'status':'candidate_rejected', 'target':'Model/Step.lean',
+ 'theorem':'Step.property', 'mutation':'edit', 'inputs':[0], 'scope':'one tuple',
+ 'evidence': {'unsatisfied': {'kind':'hypothesis', 'index':0, 'proposition':'0 < 0'}}}, False)`);
+  assert.match(output, /UNSATISFIED .*"kind": "hypothesis".*"proposition": "0 < 0"/);
+});

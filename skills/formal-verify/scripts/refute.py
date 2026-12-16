@@ -147,12 +147,17 @@ def check_projection(pin, original, mutant, edit):
     return b"\n\n".join(before), b"\n\n".join(after)
 
 
-def certificate(template, project, file, source, proposition, *, tactic="decide"):
+def certificate(template, project, file, source, proposition, *, tactic="decide", expected_key=None):
     theorem = f"\n\ntheorem feasibility_certificate : {proposition} := by {tactic}\n"
     model = copy_project(template, project, file, source + theorem.encode("utf-8"))
     checked(project, model)
     observed = analysis_tool(lean.pin(project), "type", "Model." + model.stem, "feasibility_certificate",
                             library=project / ".lake/build/lib/lean")
+    if expected_key is not None:
+        actual_key = analysis_tool(lean.pin(project), "key", "Model." + model.stem, "feasibility_certificate",
+                                   library=project / ".lake/build/lib/lean")
+        if actual_key != expected_key:
+            raise Rejected("certificate elaborated expression differs from the selected candidate proposition")
     if observed != proposition:
         raise Rejected("the replayed certificate has a different proposition")
     return {"proposition": proposition, "audit": "pass", "kernel_replay": "pass",
@@ -257,6 +262,7 @@ def check_candidate(mutation_path, candidate_path, work):
     if version.returncode:
         raise runner.Unavailable("the pinned Lean compiler cannot report its version")
 
+    json.loads(original.with_suffix(".statements").read_bytes(), object_pairs_hook=unique_object)
     # Parse before building: no imports or executable commands can affect selection.
     projection(pin, original)
     checked(baseline, original)
@@ -265,6 +271,8 @@ def check_candidate(mutation_path, candidate_path, work):
     mutant.write_text(edit.apply(), encoding="utf-8")
     statement = require_attribution(original, mutant, edit, candidate["theorem"], baseline, pin)
     original_source, mutant_source = check_projection(pin, original, mutant, edit)
+    analysis_tool(pin, "closed", original)
+    analysis_tool(pin, "closed", mutant)
     arguments = ("Model." + model.stem, candidate["theorem"], json.dumps(candidate["inputs"]))
     library = baseline / ".lake/build/lib/lean"
     opposite, proposed = json.loads(analysis_tool(pin, "derive", *arguments, library=library))
@@ -273,17 +281,20 @@ def check_candidate(mutation_path, candidate_path, work):
             not isinstance(parts, list) or not parts or not all(isinstance(part, list) and len(part) == 2
                 and all(isinstance(term, str) and term for term in part) for part in parts)):
         raise Rejected("invalid derived proposition record")
-    control = certificate(baseline, work / "control", model.name, original_source, opposite)
+    keys = json.loads(analysis_tool(pin, "keys", *arguments, library=library))
+    if not isinstance(keys, list) or len(keys) != 2 + len(parts) or not all(isinstance(key, str) for key in keys):
+        raise Rejected("invalid candidate expression identities")
+    control = certificate(baseline, work / "control", model.name, original_source, opposite, expected_key=keys[0])
     try:
-        mutant_certificate = certificate(baseline, work / "positive", model.name, mutant_source, proposed)
+        mutant_certificate = certificate(baseline, work / "positive", model.name, mutant_source, proposed, expected_key=keys[1])
         status, code, unsatisfied = "counterexample_checked", 0, None
     except CertificateFailure:
         # Failure supplies no evidence. A separate proof must establish the opposite.
-        mutant_certificate = certificate(baseline, work / "negative", model.name, mutant_source, opposite)
+        mutant_certificate = certificate(baseline, work / "negative", model.name, mutant_source, opposite, expected_key=keys[0])
         status, code, unsatisfied = "candidate_rejected", 1, None
         for index, (part, negated) in enumerate(parts):
             try:
-                explanation = certificate(baseline, work / f"part-{index}", model.name, mutant_source, negated)
+                explanation = certificate(baseline, work / f"part-{index}", model.name, mutant_source, negated, expected_key=keys[2 + index])
             except CertificateFailure:
                 continue
             unsatisfied = {"kind": "hypothesis" if index < len(parts) - 1 else "negated_conclusion",
@@ -337,6 +348,8 @@ def emit(report, structured):
             print(f"THEOREM {report['theorem']}\nMUTATION {report['mutation']}")
             print("INPUTS " + json.dumps(report["inputs"]))
             print("REPLAY original opposite=pass; mutant=pass")
+            if report["evidence"]["unsatisfied"] is not None:
+                print("UNSATISFIED " + json.dumps(report["evidence"]["unsatisfied"], ensure_ascii=False))
             print("SCOPE " + report["scope"])
         if "reason" in report:
             print(report["reason"], file=sys.stderr)
@@ -349,7 +362,15 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--timeout", type=float, default=180, help="total deadline in seconds (default: 180)")
     args = parser.parse_args()
-    mutation_path, candidate_path = args.mutations.resolve(), args.candidate.resolve()
+    launch = [path if path.is_absolute() else Path.cwd() / path for path in (args.mutations, args.candidate)]
+    mutation_path, candidate_path = (path.resolve() for path in launch)
+    lexical = [*launch, mutation_path, candidate_path]
+    for selected in (launch[0], mutation_path):
+        lexical.extend((selected.with_suffix(".lean"), selected.with_suffix(".statements")))
+        project = mutate.project_root(selected, "lean-toolchain")
+        if project is not None:
+            lexical.extend(project / name for name in (*PROJECT_FILES, "lakefile.lean"))
+    resolved = {str(path): str(path.resolve()) for path in lexical}
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         emit({"kind": "lean_refutation", "version": 1, "status": "invalid_input",
               "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),
@@ -359,6 +380,7 @@ def main():
         # Bound the entire worker, including tool discovery, Lake, audit and kernel replay.
         # The owning process removes every fresh build directory even after a timeout.
         env = {key: value for key, value in os.environ.items() if not key.startswith(("LEAN_", "LAKE_"))}
+        env["TMPDIR"] = temporary
         env["LEAN_ANALYSIS_CACHE"] = str(Path(temporary) / "analysis")
         command = [sys.executable, "-E", "-S", "-B", str(Path(__file__).resolve()),
                    "--worker", str(mutation_path), str(candidate_path), temporary]
@@ -379,6 +401,14 @@ def main():
             report = {"kind": "lean_refutation", "version": 1, "status": "inconclusive",
                       "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),
                       "reason": f"check did not complete within {args.timeout:g}s: {error}"}
+    if (resolved[str(launch[0])] != str(mutation_path) or resolved[str(launch[1])] != str(candidate_path) or
+            {str(path): str(path.resolve()) for path in lexical} != resolved):
+        code = 4
+        report = {"kind": "lean_refutation", "version": 1, "status": "inconclusive",
+                  "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),
+                  "reason": "lexical launch paths changed their resolved targets during checking"}
+    elif "evidence" in report:
+        report["paths"] = resolved
     emit(report, args.json)
     return code
 
