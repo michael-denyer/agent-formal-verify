@@ -3,26 +3,31 @@
 """Stage the same package for the agent and the independent evaluator."""
 import json
 import shutil
-from fnmatch import fnmatch
+import subprocess
+import tempfile
 from pathlib import Path
 
 
 def copy_package(root, plugin):
-    """Copy what the npm package ships: the entries of package.json files, less its exclusions."""
-    package = json.loads((root / "package.json").read_text(encoding="utf8"))
-    files = package.get("files", [])
-    entries = [name for name in files if not name.startswith("!")]
-    excluded = [name[1:].rstrip("/") for name in files if name.startswith("!")]
-
-    def ignore(directory, names):
-        base = Path(directory).relative_to(root)
-        return [n for n in names if any(fnmatch((base / n).as_posix(), pattern) for pattern in excluded)]
-
+    """Let npm apply its own file selection rules without running package scripts."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="eval-pack-") as cache:
+            result = subprocess.run(
+                ["npm", "pack", "--dry-run", "--ignore-scripts", "--offline", "--json", "--cache", cache],
+                cwd=root, capture_output=True, text=True, timeout=60, check=False,
+            )
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"npm pack timed out for {root}") from error
+    if result.returncode:
+        raise ValueError(f"npm pack failed for {root}: {result.stderr.strip()}")
+    # npm 12 keys its results by package name. Previous versions emit an array.
+    listing = json.loads(result.stdout)
+    package, = listing.values() if isinstance(listing, dict) else listing
     plugin.mkdir(parents=True)
-    shutil.copy2(root / "package.json", plugin / "package.json")
-    for name in entries:
-        source = root / name.rstrip("/")
-        if source.is_dir():
-            shutil.copytree(source, plugin / source.name, ignore=ignore)
-        elif source.is_file():
-            shutil.copy2(source, plugin / source.name)
+    for entry in package["files"]:
+        name = Path(entry["path"])
+        if name.is_absolute() or ".." in name.parts:
+            raise ValueError(f"invalid package path: {name}")
+        target = plugin / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / name, target)
