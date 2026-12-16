@@ -9,7 +9,7 @@ installed. Each driver builds from declared sources in a separate temporary dire
 The 31 legal states comprise 13 for window 1 and 18 for window 2, with next at
 most 6. Each supplies a claim and consume: 62 operations, not histories. The
 original repository test comparing 31 states remains independent. This command
-does not establish TLA+ agreement, concurrency correctness or all-width equivalence.
+alone does not establish TLA+ agreement, concurrency correctness or all-width equivalence.
 
 The version-1 case object requires `widths` (`input` and `output`, unsigned bits),
 `constants` (integers or integer arrays), `sources`, `settings`, and nonempty
@@ -59,3 +59,48 @@ native tools must not deliberately detach work to evade their process session.
 An abruptly exited or signalled driver may take the configured timeout to
 report inconclusive evidence. Its session leader remains unreaped until
 cleanup, preserving the identity used to terminate surviving children.
+
+## Optional TLA+ comparison
+
+Add `--tla examples/queue-comparison/QueueProjection.tla` to the same command.
+Set `TLC_ENGINE=tlc` or `TLC_ENGINE=everystate` and prepare the selected engine
+first. `TLC_TIMEOUT=30s` bounds each TLA+ run; `--timeout` continues to bound
+each production or Lean driver. The bundled adapter imports the existing
+`examples/tla-template/BoundedQueue.tla`. For a target-owned adapter, copy
+`QueueProjection.tla` and `BoundedQueue.tla` together and supply the copied
+entry path. Imported sibling modules retain their names and relationships;
+the report records their resolved paths and digests. `QueueVectors.tla` is
+reserved for the generated observations and must not already exist there.
+
+Only complete two-way agreement enters this check. The exact domain remains
+13 states for window 1 and 18 for window 2, each with a claim and a consume.
+The adapter traverses 26 and 36 **operation rows**, in order, with a cursor.
+It constructs each input independently, then holds at the final row. This is
+a traversal of test inputs, not an execution history of the queue. Both a
+finished invariant search and a witness visiting every row through the last
+one are required for agreement. The separate 31-state repository control
+continues to run.
+
+Each input has one worker, seven items, an open queue, no parked threads or
+injected failures, and all pending slots ready. The actual imported `Claim`
+and `TakeNext` actions must enable a successor with the expected counters and
+phase, and must enable no disagreeing successor. Accepted claims enter
+`publish`; accepted consumes enter `idle`; refusals enter the corresponding
+`wait` phase. A matching successor cannot hide an additional wrong successor.
+This projection discards other state changes, concurrency, wakeups, progress,
+closure, failures and machine-width overflow. Run the ordinary queue matrix
+for its separate concurrency and progress checks.
+
+With `--tla`, `two_way` retains the confirmed production/Lean verdict and its
+difference summary; `tla` records the third check separately, including window
+counts, final input IDs, trace lengths, tool version and an attributed first
+difference when available. Top-level `status` and exit code answer the full
+requested comparison. The original top-level `differences` and
+`first_difference` fields still describe the production/Lean pair. A TLA+
+discrepancy names its input under `tla.first_difference` and may originate in
+the projection itself. Missing prerequisites return 3; parse failures,
+timeouts, incomplete traversal and unsupported domains return 4 with
+`status: inconclusive`, while preserving `two_way`. If the pair already
+differs, the third check is `not_run` and the pair's exit 1 is preserved.
+No projected result changes the ordinary completion schema or substitutes
+for the individual models' proof obligations.
