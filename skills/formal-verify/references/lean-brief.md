@@ -30,7 +30,7 @@ printf 'import Model.<Name>\ndef main : IO Unit := <Name>.printVectors <Name>.ge
 elan run "$(cat <absolute-project-path>/lean-toolchain)" lake --dir <absolute-project-path> env lean --run <runner-dir>/PrintVectors.lean > <file>
 ```
 
-Write a test in the target repository's own framework that calls the production function on the inputs of both sets and compares its output. A mismatch on an input that a `divergent` entry names is that entry's limit; count those apart. Any other mismatch is a bug in the production code or the transcription; establish which before reporting. State how many vectors of each set agree and the integer widths in both implementations. If the production comparison was not run, say so beside the proof verdict.
+Write a test in the target repository's own framework that calls the production function on the inputs of both sets and compares its output. A mismatch on an input that a `divergent` entry names or an `under` entry leaves out is that entry's limit; count those apart. Any other mismatch is a bug in the production code or the transcription; establish which before reporting. State how many vectors of each set agree and the integer widths in both implementations. If the production comparison was not run, say so beside the proof verdict.
 
 When a theorem needs a proof beyond bounded search and the host offers Lean language-server tools for goals and diagnostics, use them to shorten the loop. This plugin neither requires nor configures such a server.
 
@@ -42,18 +42,18 @@ The header's Approximations section says how closely each part of the model foll
 - <class> `<declaration>` <path>:<line>: <reason>
 ```
 
-The declaration is the Lean name, qualified as far as needed to name one declaration of the model. The location is a line or a range such as `queue.c:16-21`. The reason says how the model follows that code and, for any class but `exact`, names the inputs that differ; continue it on indented lines. Choose the class against the inputs the code's callers can pass:
+The declaration is the Lean name, qualified as far as needed to name one declaration of the model; for a hypothesis or a left-out path, the theorem or function that has it. The location is a line or a range such as `queue.c:16-21`. The reason says how the model follows that code and, for any class but `exact`, names the inputs that differ; continue it on indented lines. Choose the class against the inputs the code's callers can pass:
 
 | Class | The model | A proof covers | A counter-example needs |
 | --- | --- | --- | --- |
 | `exact` | gives the code's result, refusals included | the code | a reproduction as usual |
-| `over` | allows every result the code gives and more, such as a `Nat` for a 16-bit counter or a parameter for a computed value | the code, for a statement about every result | a reproduction before it is reported |
-| `under` | keeps only some inputs or paths, such as without an error path or with a hypothesis that excludes inputs callers pass | only what the model keeps | a reproduction as usual |
-| `divergent` | gives a different result on the named inputs, such as an increment that passes a width where the code's wraps | nothing on those inputs | a check against the code on those inputs |
+| `over` | allows every result the code gives and more, such as a `Nat` for a 16-bit counter or a parameter for a computed value | the code, for a statement about every result, not that a step succeeds | a reproduction before it is reported |
+| `under` | keeps only some inputs or paths, such as with a hypothesis or type that excludes inputs callers pass | only what the model keeps | a reproduction as usual |
+| `divergent` | gives a different result on the named inputs, such as an increment that passes a width where the code's wraps, or a success where the code fails a check | nothing on those inputs | a check against the code on those inputs |
 
-A theorem carries over only where every entry it depends on allows it. A `.witness` or a reachability `#guard` shows that its values occur in the code only when the entries it passes through are `exact` or `under`. A hypothesis that states a guarantee of the callers is `exact`. A class other than `exact` is a limit to report, not a mistake to hide: do not change one to fit a proof you could not finish. The differential vectors test `exact` entries: a disagreement shows an entry that is not exact or a bug in the code.
+A theorem carries over only where every entry it depends on allows it, so a `divergent` entry stops one about traces through its inputs. A `.witness` or a reachability `#guard` shows its values occur in the code only when the code can hold them and no step meets a `divergent` entry's inputs. A hypothesis that states what callers really guarantee is `exact`. A class other than `exact` is a limit to report, not a mistake to hide: do not change one to fit a proof you could not finish.
 
-The Lean checker prints and checks the section as the [Lean helpers](lean-helpers.md) describe. It checks each entry's form and declaration, not its class. Completion requires the section, also in a model from an earlier run.
+The Lean checker prints and checks the section as the [Lean helpers](lean-helpers.md) describe. It checks each entry's form and declaration, not its class or that every construct has one. Completion requires the section, also in a model from an earlier run.
 
 ## Keep the model small
 

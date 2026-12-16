@@ -41,7 +41,9 @@ declaration of this model.
 - divergent `claim` queue.c:16-21: the guard and the increment follow the
   code while `next` is below 65535. There the code's increment wraps to 0
   and the model's goes on to 65536, so no proof or counter-example covers
-  a claim at 65535.
+  a trace through a claim at 65535, and the invariant theorems say nothing
+  about the code after one. Counters of the code's width, `UInt16`, would
+  show the wrap instead.
 - exact `consume` queue.c:24-29: the guard keeps `consumed` below `next`,
   so on every state the code's counters can hold the increment stays below
   65536 and nothing wraps.

@@ -635,7 +635,7 @@ test("the Lean checker fails a ledger entry that is malformed or names no single
     at(10, "`gone` names no declaration of the model"),
     at(11, "`State` names 2 declarations, Model.Old.State, Model.State; qualify it"),
     at(11, "model.c:7-6 is not a line or a range of lines"),
-    at(12, "text after the first entry must be an entry or indented under one"),
+    at(12, "text after an entry must be an entry or indented under one"),
   ].join("\n") + "\n");
   excludes(result.stdout, "PASS ");
   const frozen = check(["--freeze", "Model.lean"]);
@@ -673,12 +673,26 @@ test("the ledger reads entries under a lower heading and lines indented under an
   const continued = read("- over `State` model.c:1: a `Nat` for the", "  # of pending items.", "",
     "```text", "# not a heading", "```", "- exact `step` model.c:3: after the fence.");
   assert.equal(continued.status, 1, continued.stdout);
-  includes(continued.stdout, "/Model.lean:9: text after the first entry must be an entry or indented under one\n");
-  const fenced = read("```text", "# not a heading", "```", "- over `State` model.c:1: a `Nat` for the",
-    "  # of pending items.", "- exact `step` model.c:3: after the fence.");
-  assert.equal(fenced.status, 0, fenced.stdout);
-  includes(fenced.stdout, ["LEDGER over Model.State model.c:1: a `Nat` for the # of pending items.",
-    "LEDGER exact Model.step model.c:3: after the fence."].join("\n"));
+  includes(continued.stdout, "/Model.lean:9: keep code fences out of the section, except indented under an entry\n");
+  // An indented bullet continues the reason unless it reads as an entry, which counts.
+  const nested = read("- over `State` model.c:1: a `Nat` for the", "  # of pending items, so", "  + 1 may pass 255.",
+    "  - exact `step` model.c:3: nested.");
+  assert.equal(nested.status, 0, nested.stdout);
+  includes(nested.stdout, ["LEDGER over Model.State model.c:1: a `Nat` for the # of pending items, so + 1 may pass 255.",
+    "LEDGER exact Model.step model.c:3: nested."].join("\n"));
+  // An entry in a numbered list, or a location with a column, is reported.
+  const numbered = read("- exact `step` model.c:3: ok.", "1. over `State` model.c:1: numbered.", "- exact `step` model.c:3:4: col.");
+  assert.equal(numbered.status, 1, numbered.stdout);
+  includes(numbered.stdout, "/Model.lean:7: write each entry as - <class> `<declaration>` <path>:<line>: <reason>, " +
+    "outside any numbered list or quote\n");
+  includes(numbered.stdout, "/Model.lean:8: model.c:3:4: give a line or a range of lines, without a column\n");
+  // A fenced example elsewhere in the header, or a /-! inside an earlier comment, is not the ledger.
+  const example = leanFixture("lake-search.log", { audit, model: ["/- An old note:", "  /-!", "  ## Approximations",
+    "  - exact `gone` model.c:1: stale.", "  -/", "-/", "/-!", "```text", "## Approximations", "- exact `gone` model.c:1: x.",
+    "```", "## Approximations", "- exact `step` model.c:3: real.", "-/", ""].join("\n") }).result;
+  assert.equal(example.status, 0, example.stdout);
+  includes(example.stdout, "LEDGER exact Model.step model.c:3: real.\n");
+  excludes(example.stdout, "gone");
   // A fence left open inside an entry ends with the entry.
   const open = read("- exact `step` model.c:3: see", "  ```", "  # code", "- divergent `renamed` model.c:9: stale.");
   assert.equal(open.status, 1, open.stdout);

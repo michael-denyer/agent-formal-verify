@@ -4,13 +4,16 @@
 
 The header is the first comment that opens with /-! at the start of a line. Its ledger is the part of it under the
 Markdown heading Approximations, up to the next heading of the same or a higher level or the end of the comment.
-Each entry is one list item:
+Each entry is one bullet item:
 
     - <class> `<declaration>` <path>:<line>[-<line>]: <reason>
 
-The class is exact, over, under or divergent. A line indented under an entry continues its reason, even one that
-starts with #. Text may come before the first entry and after a lower heading that groups entries; after an entry,
-each line is an entry, a continuation of one, a lower heading or blank.
+The class is exact, over, under or divergent. A line indented to an entry's text continues its reason, even one that
+starts with #, a bullet or a code fence; an indented bullet that reads as an entry, a word and then a backticked name,
+is one. Prose may come before the first entry and after a lower heading that groups entries. Anything else is a
+problem rather than skipped: text after an entry that is not indented under it, a code fence outside an entry, an
+entry in a numbered list or a quote, and another heading meant as the section's, so that no entry a reader of the
+Markdown sees is left out unreported. Headings in a code fence elsewhere in the header do not count.
 """
 from __future__ import annotations
 
@@ -25,7 +28,13 @@ HEADING = re.compile(r" {0,3}(?P<level>#{1,6})(?:[ \t]+(?P<title>.*?))??(?:[ \t]
 ENTRY = re.compile(r"(?P<kind>\S+)[ \t]+`(?P<declaration>[^`]+)`[ \t]+"
                    r"(?P<location>(?P<path>\S+?):(?P<start>[0-9]+)(?:-(?P<end>[0-9]+))?):(?:[ \t]+(?P<reason>.*))?")
 ITEM = re.compile(r"[-*+](?:[ \t]+|$)")
-FENCE = re.compile(r"(`{3,}|~{3,})")
+# Lines that Markdown reads as a numbered item or a block quote, and the start of a code fence.
+NESTED = re.compile(r"(?:[0-9]{1,9}[.)](?:[ \t]|$)|>)")
+FENCE = re.compile(r"(?:`{3,}|~{3,})")
+SETEXT = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
+# An item's text reads as an entry when, after any further markers, a word comes before a backticked name.
+MARKERS = re.compile(r"(?:(?:[-*+>]|[0-9]{1,9}[.)])[ \t]*)+")
+ENTRYISH = re.compile(r"\S+[ \t]+`")
 # The largest line number an entry may give; Python refuses to convert integers of thousands of digits.
 DIGITS = 9
 
@@ -54,13 +63,38 @@ class Ledger:
         return ", ".join(f"{sum(entry.kind == kind for entry in self.entries)} {kind}" for kind in CLASSES)
 
 
+def entryish(text):
+    """Whether an item's text reads as an entry rather than prose."""
+    return ENTRYISH.match(text[len(m[0]):] if (m := MARKERS.match(text)) else text) is not None
+
+
+def opening(text):
+    """Return the offset just after the first /-! that starts a line outside any other comment, or None."""
+    depth, position, line_start = 0, 0, True
+    while position < len(text):
+        if text.startswith("\n", position):
+            line_start, position = True, position + 1
+        elif not depth and line_start and text.startswith("/-!", position):
+            return position + 3
+        elif not depth and text.startswith("--", position):
+            position = text.find("\n", position)
+            position = len(text) if position < 0 else position
+        elif text.startswith("/-", position):
+            depth, position, line_start = depth + 1, position + 2, False
+        elif depth and text.startswith("-/", position):
+            depth, position = depth - 1, position + 2
+        else:
+            line_start = line_start and text[position] in " \t"
+            position += 1
+    return None
+
+
 def header(text):
     """Return the header comment's lines after /-! as (line number, text) pairs, or None when there is none."""
-    lines = text.split("\n")
-    first = next((index for index, line in enumerate(lines) if line.lstrip().startswith("/-!")), None)
-    if first is None:
+    start = opening(text)
+    if start is None:
         return None
-    start = sum(len(line) + 1 for line in lines[:first]) + lines[first].index("/-!") + 3
+    first = text.count("\n", 0, start)
     # Lean's block comments nest.
     depth, position = 1, start
     while position < len(text):
@@ -84,10 +118,34 @@ def heading(line):
     return (len(match["level"]), match["title"] or "") if match else None
 
 
-def near_miss(line):
-    """A heading meant as the section, such as one in another case, with emphasis or with a colon."""
+def titled(lines, index):
+    """Whether the line at index is a heading meant as the section: exact, or in another case, with emphasis, with a
+    colon or underlined. Returns "exact", "near" or None."""
+    line = lines[index][1]
     found = heading(line)
-    return found is not None and re.sub(r"[*_`:]", "", found[1]).strip().casefold() == SECTION.casefold()
+    underlined = (found is None and index + 1 < len(lines) and line.strip() and not ITEM.match(line.strip())
+                  and SETEXT.fullmatch(lines[index + 1][1]))
+    if found is None and not underlined:
+        return None
+    title = found[1] if found is not None else line.strip()
+    if found is not None and title == SECTION:
+        return "exact"
+    return "near" if re.sub(r"[*_`:]", "", title).strip().casefold() == SECTION.casefold() else None
+
+
+def fences(lines):
+    """The indexes of lines in a code fence, its own lines included."""
+    fenced, fence = set(), None
+    for index, (_, line) in enumerate(lines):
+        stripped, indent = line.strip(), len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip(" "))
+        if fence is not None:
+            fenced.add(index)
+            if indent <= 3 and stripped.startswith(fence) and not stripped.strip(fence[0]):
+                fence = None
+        elif indent <= 3 and (opened := FENCE.match(stripped)) is not None:
+            fenced.add(index)
+            fence = opened[0]
+    return fenced
 
 
 def read(text):
@@ -95,58 +153,53 @@ def read(text):
     lines = header(text)
     if lines is None:
         return Ledger("absent")
-    first = next((index for index, (_, line) in enumerate(lines) if (heading(line) or (0, ""))[1] == SECTION), None)
+    fenced = fences(lines)
+    names = [(index, titled(lines, index)) for index in range(len(lines)) if index not in fenced]
+    first = next((index for index, kind in names if kind == "exact"), None)
     if first is None:
-        near = next((number for number, line in lines if near_miss(line)), None)
+        near = next((lines[index][0] for index, kind in names if kind == "near"), None)
         if near is None:
             return Ledger("absent")
         return Ledger("invalid", problems=((near, f"write this heading as ## {SECTION}"),), line=near)
     level, problems = heading(lines[first][1])[0], []
-    items, current, end, fence = [], None, len(lines), None
+    second = f"a second {SECTION} section; keep one"
+    problems += [(lines[index][0], second) for index, kind in names if kind and index < first]
+    items, current, end = [], None, len(lines)
     for index in range(first + 1, len(lines)):
         number, line = lines[index]
         stripped = line.strip()
         if not stripped:
             continue
-        indent = len(line) - len(line.lstrip(" \t"))
-        under = current is not None and indent > current[1]
-        if fence is not None and fence[1] is not None and not under:
-            # A fence inside an entry ends with the entry, as in Markdown.
-            fence = None
-        if fence is not None:
-            # Fenced text is neither an entry nor a heading; it belongs to the entry it is indented under.
-            if under:
-                current[2].append(stripped)
-            if stripped.startswith(fence[0]) and not stripped.strip(fence[0][0]):
-                fence = None
-            continue
-        opened = FENCE.match(stripped)
-        if opened is not None:
-            fence = (opened[1], current if under else None)
-            if under:
-                current[2].append(stripped)
-            elif current is not None:
-                problems.append((number, "text after the first entry must be an entry or indented under one"))
-            continue
-        found = None if under else heading(line)
-        if ITEM.match(stripped):
-            current = (number, indent, [ITEM.sub("", stripped, count=1)])
+        # Markdown counts a tab as up to four columns.
+        indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip(" "))
+        under = current is not None and indent >= current[1]
+        marker, nested = ITEM.match(stripped), NESTED.match(stripped)
+        if marker is not None and (not under or entryish(stripped[marker.end():])):
+            # The entry's text starts after the marker; a line indented that far continues it.
+            text = stripped[marker.end():]
+            current = (number, indent + (len(marker[0].expandtabs(4)) if text else 2), [text])
             items.append(current)
-        elif found is not None and found[0] <= level:
+            continue
+        if nested is not None and entryish(stripped):
+            problems.append((number, f"write each entry as {FORM}, outside any numbered list or quote"))
+            continue
+        if under:
+            current[2].append(stripped)
+            continue
+        found = heading(line)
+        if found is not None and found[0] <= level:
             end = index
             break
-        elif found is not None:
-            if found[1] == SECTION:
-                problems.append((number, f"a second {SECTION} section; keep one"))
+        if found is not None or titled(lines, index):
+            if titled(lines, index):
+                problems.append((number, second))
             current = None
-        elif current is None:
             continue
-        elif indent > current[1]:
-            current[2].append(stripped)
-        else:
-            problems.append((number, "text after the first entry must be an entry or indented under one"))
-    problems += [(number, f"a second {SECTION} section; keep one")
-                 for number, line in lines[end:] if (heading(line) or (0, ""))[1] == SECTION]
+        if FENCE.match(stripped) and indent <= 3:
+            problems.append((number, "keep code fences out of the section, except indented under an entry"))
+        elif current is not None:
+            problems.append((number, "text after an entry must be an entry or indented under one"))
+    problems += [(lines[index][0], second) for index, kind in names if kind and index >= end]
     entries = []
     for number, _, parts in items:
         entry = entry_of(number, " ".join(parts), problems)
@@ -155,7 +208,7 @@ def read(text):
     if not items:
         problems.append((lines[first][0], f"the {SECTION} section has no entries; write each as {FORM}"))
     status = "invalid" if problems else "recorded"
-    return Ledger(status, tuple(entries), tuple(sorted(problems)), lines[first][0])
+    return Ledger(status, tuple(entries), tuple(sorted(set(problems))), lines[first][0])
 
 
 def entry_of(number, text, problems):
@@ -170,6 +223,8 @@ def entry_of(number, text, problems):
     start, end = (int(match["start"]), int(match["end"] or match["start"])) if digits <= DIGITS else (0, 0)
     if start < 1 or end < start:
         problems.append((number, f"{match['location']} is not a line or a range of lines"))
+    elif re.search(r":[0-9]+$", match["path"]):
+        problems.append((number, f"{match['location']}: give a line or a range of lines, without a column"))
     if not reason:
         problems.append((number, "give the entry a reason after the location"))
     return Entry(number, kind, match["declaration"].strip(), match["location"], reason)
