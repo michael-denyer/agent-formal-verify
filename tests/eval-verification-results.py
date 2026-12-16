@@ -79,7 +79,7 @@ class Grader(unittest.TestCase):
                 {"type": "message_end", "message": {"role": "assistant", "content": [
                     {"type": "toolCall", "id": ident, "name": "bash", "arguments": {"command": cmd}}]}},
                 {"type": "message_end", "message": {"role": "toolResult", "toolCallId": ident,
-                                                        "content": output, "isError": bool(status)}}]
+                                                        "toolName": "bash", "content": output, "isError": bool(status)}}]
 
     def answer(self, harness, events, *, probe="comparison", expected="different", active=True):
         (self.work / "checks.json").write_text(json.dumps([
@@ -195,7 +195,8 @@ class Grader(unittest.TestCase):
         for ident in ("edit", "restore"):
             trace.extend([{"type": "message_end", "message": {"role": "assistant", "content": [
                 {"type": "toolCall", "id": ident, "name": "write", "arguments": {"path": SELF}}]}},
-                {"type": "message_end", "message": {"role": "toolResult", "toolCallId": ident, "content": "wrote"}}])
+                {"type": "message_end", "message": {"role": "toolResult", "toolCallId": ident,
+                                                     "toolName": "write", "content": "wrote"}}])
         self.assertEqual(self.answer("pi", trace), "FAIL")
 
     def test_missing_oracle_executable_is_unavailable(self):
@@ -203,6 +204,29 @@ class Grader(unittest.TestCase):
         result = self.invoke(spec.argv)
         probes.RESULT_PROBES["comparison"] = lambda _: replace(spec, oracle_argv=(str(self.work / "absent"),))
         self.assertEqual(self.answer("opencode", self.events("opencode", spec.argv, result.stdout, 1)), "SKIP")
+
+    def test_contradictory_or_malformed_host_result_is_rejected(self):
+        spec = recipe("comparison")
+        receipt = self.invoke(spec.capture_argv).stdout
+        self.assertEqual(self.answer("opencode", self.events("opencode", spec.capture_argv, receipt, None)), "FAIL")
+        trace = self.events("opencode", spec.capture_argv, receipt, None)
+        trace[0]["part"]["state"]["metadata"] = {"metadata": None}
+        self.assertEqual(self.answer("opencode", trace), "FAIL")
+        del trace[0]["part"]["state"]["metadata"]
+        self.assertEqual(self.answer("opencode", trace), "PASS")
+
+        for extra in ({"returnCodeInterpretation": "Exit code 1"}, {"backgroundTaskId": "job"}):
+            trace = self.events("claude", spec.capture_argv, receipt, 0)
+            trace[-1]["tool_use_result"] = extra
+            self.assertEqual(self.answer("claude", trace), "FAIL")
+        trace = self.events("claude", spec.capture_argv, receipt, 0)
+        trace[-1]["message"]["content"][0]["is_error"] = []
+        self.assertEqual(self.answer("claude", trace), "FAIL")
+
+        for extra in ({"toolName": "read"}, {"toolName": "write"}, {"isError": []}):
+            trace = self.events("pi", spec.capture_argv, receipt, 0)
+            trace[-1]["message"].update(extra)
+            self.assertEqual(self.answer("pi", trace), "FAIL")
 
 
 if __name__ == "__main__":
