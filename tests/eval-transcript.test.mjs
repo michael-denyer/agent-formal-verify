@@ -5,7 +5,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, removeFixtures, root } from "./helpers.mjs";
-import { lib, python, gradeChecks } from "./eval-grades.mjs";
+import { lib, python, gradeChecks, recordCheck } from "./eval-grades.mjs";
 
 afterEach(removeFixtures);
 
@@ -358,7 +358,6 @@ test("an OpenCode patch is an edit of each file it names", () => {
   assert.equal(v["checked-after"], "PASS", v.stdout);
 });
 
-const recordCheck = [{ name: "b", kind: "before_edit", call: "baseline.py record", output: "^RECORDED (?P<file>\\S+) [0-9a-f]{64}$", output_file: "src/lib.rs", paths: ["src/lib.rs"] }];
 const recordedLib = `RECORDED /tmp/ws/src/lib.rs ${"a".repeat(64)}`;
 
 test("OpenCode calls are ordered by their start and end times, not by when their parts arrive", () => {

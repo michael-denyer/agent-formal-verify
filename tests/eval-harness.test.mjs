@@ -6,11 +6,9 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, removeFixtures } from "./helpers.mjs";
 import { step, claudeStream, shell, edit } from "./eval-events.mjs";
-import { lib, python, gradeChecks, gradeStreams } from "./eval-grades.mjs";
+import { lib, python, gradeChecks, gradeStreams, recordCheck } from "./eval-grades.mjs";
 
 afterEach(removeFixtures);
-
-const recordCheck = [{ name: "b", kind: "before_edit", call: "baseline.py record", output: "^RECORDED (?P<file>\\S+) [0-9a-f]{64}$", output_file: "src/lib.rs", paths: ["src/lib.rs"] }];
 
 test("a before_edit check needs a file group in its output pattern", () => {
   const dir = fixture();

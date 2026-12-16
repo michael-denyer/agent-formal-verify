@@ -8,6 +8,7 @@ import { root } from "./helpers.mjs";
 
 export const lib = join(root, "evals/lib");
 export const python = (args, options = {}) => spawnSync("python3", ["-I", ...args], { encoding: "utf8", ...options });
+export const recordCheck = [{ name: "b", kind: "before_edit", call: "baseline.py record", output: "^RECORDED (?P<file>\\S+) [0-9a-f]{64}$", output_file: "src/lib.rs", paths: ["src/lib.rs"] }];
 
 function writeCase(dir, checks) {
   const caseDir = join(dir, "case");
