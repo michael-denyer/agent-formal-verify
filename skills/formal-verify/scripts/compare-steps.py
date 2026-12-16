@@ -241,8 +241,6 @@ def compare(args, report):
             report['status'] = 'inconclusive'
             report['tla'] = {'status': 'inconclusive'}
             try:
-                import comparison_tla
-
                 if tla_error is not None:
                     status, report['tla']['reason'] = tla_error
                 else:
@@ -254,8 +252,6 @@ def compare(args, report):
                     except ValueError as error:
                         report['tla'] = {'status': 'inconclusive', 'reason': str(error)}
                         status = 4
-            except (ImportError, FileNotFoundError) as error:
-                report['tla']['reason'], status = str(error), 3
             finally:
                 try:
                     revalidate()

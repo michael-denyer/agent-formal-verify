@@ -153,6 +153,22 @@ with tempfile.TemporaryDirectory(prefix='queue tla ') as temp:
     (work / 'Rules.tla').write_text('---- MODULE Rules ----\nIncrement == 0\n====\n')
     check('changed transitive sibling', 1, 'w1-0-0-claim')
 
+    ambient = work / 'ambient library'
+    ambient.mkdir()
+    (ambient / 'Rules.tla').write_text('---- MODULE Rules ----\nIncrement == 1\n====\n')
+    (work / 'Rules.tla').unlink()
+    before = Path.cwd()
+    try:
+        os.chdir(ambient)
+        check('the host working directory cannot supply a missing transitive import', 4)
+    finally:
+        os.chdir(before)
+    if checker is tlc_engines.Tlc:
+        for option in ('JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS'):
+            with patch.dict(os.environ, {option: f'-DTLA-Library="{ambient}"'}):
+                result = check('ambient library option ' + option, 4)
+                assert not any(Path(name).name == 'Rules.tla' for name in result['inputs']), result
+
     # Keep the native engine's version checks and real watched-process timeout,
     # but substitute a sleeping executable for searches. A huge finite domain
     # can consume gigabytes before the deadline; timeout coverage needs no states.

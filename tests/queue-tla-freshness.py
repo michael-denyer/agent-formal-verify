@@ -149,10 +149,11 @@ class FreshnessTests(unittest.TestCase):
             directory = skill / 'examples/queue-comparison'
             directory.mkdir(parents=True)
             helper = directory / 'projection.py'
-            helper.write_text('value = 1\n')
+            source = (scripts.parent / 'examples/queue-comparison/projection.py').read_text()
+            helper.write_text(source + '\nvalue = 1\n')
             stat = helper.stat()
             cache = Path(py_compile.compile(str(helper), doraise=True))
-            helper.write_text('value = 0\n')
+            helper.write_text(source + '\nvalue = 0\n')
             os.utime(helper, ns=(stat.st_atime_ns, stat.st_mtime_ns))
             self.assertEqual(helper.stat().st_size, stat.st_size)
             before = cache.read_bytes()
@@ -228,6 +229,49 @@ class FreshnessTests(unittest.TestCase):
         report = json.loads(result.stdout)
         self.assertEqual(report['status'], 'inconclusive')
         self.assertIn('nonempty entry', report['reason'])
+
+    def test_optional_checker_failures_keep_json_and_the_two_way_verdict(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            skill = root / 'skill'
+            installed = skill / 'scripts'
+            shutil.copytree(scripts, installed, ignore=shutil.ignore_patterns('__pycache__'))
+            queue = skill / 'examples/queue-comparison'
+            queue.mkdir(parents=True)
+            for name in ('projection.py', 'QueueProjection.tla'):
+                shutil.copyfile(scripts.parent / 'examples/queue-comparison' / name, queue / name)
+            cases = root / 'cases.json'
+            driver = '''def run(data, side):
+    return {'settings': data['settings'], 'tools': {'test': '1'},
+            'results': [{'input': case, 'outcome': 'accepted', 'value': None, 'post': [1, 0]} for case in data['cases']]}
+'''
+            for name in ('code.py', 'model.py'):
+                (root / name).write_text(driver)
+            cases.write_text(json.dumps({
+                'version': 1, 'widths': {'input': 16, 'output': 64}, 'constants': {},
+                'settings': {'code': {}, 'model': {}},
+                'sources': {side: {'root': str(root), 'files': [side + '.py']} for side in ('code', 'model')},
+                'cases': [{'id': 'one', 'operation': 'claim', 'pre': [0, 0], 'arguments': [1]}],
+            }))
+            for path, source, reason in (
+                (installed / 'comparison_tla.py', 'def broken(', 'comparison_tla.py'),
+                (queue / 'projection.py', '# truncated', 'projection helper is incomplete'),
+            ):
+                with self.subTest(path=path):
+                    original = path.read_bytes()
+                    try:
+                        path.write_text(source)
+                        result = subprocess.run([sys.executable, '-B', installed / 'compare-steps.py', cases,
+                                                 '--code', root / 'code.py', '--model', root / 'model.py',
+                                                 '--tla', queue / 'QueueProjection.tla', '--json'],
+                                                capture_output=True, text=True, timeout=30, check=False)
+                        self.assertEqual(result.returncode, 4, result.stderr + result.stdout)
+                        report = json.loads(result.stdout)
+                        self.assertEqual(report['status'], 'inconclusive', report)
+                        self.assertEqual(report['two_way']['status'], 'agree', report)
+                        self.assertIn(reason, report['tla']['reason'])
+                    finally:
+                        path.write_bytes(original)
 
 
 if __name__ == '__main__':

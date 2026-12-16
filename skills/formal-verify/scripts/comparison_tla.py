@@ -26,6 +26,8 @@ def queue_projection():
     module.__file__ = str(path)
     module.source_sha256 = hashlib.sha256(source).hexdigest()
     exec(compile(source, str(path), 'exec'), module.__dict__)  # noqa: S102 - execute only the installed helper from its captured source bytes
+    if any(not callable(getattr(module, name, None)) for name in ('imports', 'prepare', 'vectors', 'trace_rows')):
+        raise ValueError('installed projection helper is incomplete')
     return module
 
 
@@ -202,7 +204,7 @@ def compare(raw_module, data, rows, report, *, initial=None):
                 task = replace(result.task, run=replace(result.task.run, label=f'isolate={cursor}'))
                 isolated = adapter.decode('utf-8').replace('Rows == Vectors(Window)',
                                                          f'Rows == <<Vectors(Window)[{cursor}]>>')
-                checked = run_task(selected_engine(), task, work, source=isolated, traces=True,
+                checked = run_task(selected_engine(isolated=True), task, work, source=isolated, traces=True,
                                    expected_modules=expected_modules)
                 if (checked.outcome is not Outcome.FAIL or checked.exit_code != 12 or not checked.trace_finished
                         or checked.violation is None or checked.violation.kind != 'Invariant'

@@ -223,7 +223,7 @@ def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None,
         return 2
     if planned is not None:
         planned(plan)
-    checker = engine()
+    checker = engine(isolated=True) if expected_modules is not None else engine()
     evidence["engine"] = checker.label
     report_path = validate_report_path(os.environ.get("TLC_HTML_REPORT", ""))
 

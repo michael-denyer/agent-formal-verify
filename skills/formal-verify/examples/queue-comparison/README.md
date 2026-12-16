@@ -137,5 +137,9 @@ both the supplied and installed copies does not establish a new trusted mapping.
 All local Python imports in the comparison process use a fresh bytecode prefix,
 with bytecode writes disabled. The staged modules, generated vectors and matrix
 must retain their expected bytes and directory membership through the engine runs.
-The checker also verifies the private modules and configuration consumed by each
-engine task, including generated reach modules and isolated-row replays.
+The checker also verifies the private modules and configuration consumed by the
+invariant, reach and isolated-row replay tasks. Native searches run from their
+private task directories with Java launcher and library environment overrides
+removed. Install model dependencies beside the entry module to include them in
+the inventory. The selected native executable and its standard library remain
+trusted.
