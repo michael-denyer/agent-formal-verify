@@ -34,11 +34,14 @@ reports and their stages are unchanged.
 
 Python runs with interpreter isolation, no site hooks and no ambient import
 roots. Only declared source files are copied; no bytecode is copied or written,
-including for indirect imports. Imported source names are recorded and bound
+including for indirect imports. A fresh interpreter bytecode prefix also
+prevents file loaders from reading caches outside the staged sources. Imported source names are recorded and bound
 through the report's original resolved paths and SHA-256 digests. Both original
 and staged bytes must remain unchanged. Case, driver and source-root aliases must
 continue resolving to their original locations. Explicit Python file loaders
-are also checked against the declared staging inventory. The standard library, drivers and native
+are also checked against the declared staging inventory, including relative
+filenames. Subprocesses that supply a custom environment or working directory
+are unsupported, so executable classification and execution share one context. The standard library, drivers and native
 tools remain trusted. Drivers must declare all source and build inputs and
 faithfully report settings, versions and observations. They are adapters, not
 hostile programs in a sandbox. Custom loaders and native wrappers must not hide
@@ -52,3 +55,7 @@ stopped and checked for remaining live processes. This includes successful and
 failed drivers with background children whose output streams were redirected.
 Unavailable process inspection leaves the comparison inconclusive. Drivers and
 native tools must not deliberately detach work to evade their process session.
+
+An abruptly exited or signalled driver may take the configured timeout to
+report inconclusive evidence. Its session leader remains unreaped until
+cleanup, preserving the identity used to terminate surviving children.

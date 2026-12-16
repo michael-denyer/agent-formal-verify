@@ -48,6 +48,8 @@ def main():
 
     def audit(event, args):
         if event == 'subprocess.Popen':
+            if args[2] is not None or args[3] is not None:
+                raise RuntimeError('custom subprocess cwd or environment is unsupported')
             executable_path = pathlib.Path(shutil.which(args[0]) or args[0]).resolve(strict=True)
             executable = executable_path.name.lower()
             with executable_path.open('rb') as stream:
@@ -56,7 +58,7 @@ def main():
                 raise RuntimeError('Python children and shell wrappers have no established provenance')
         if event == 'exec':
             filename = pathlib.Path(args[0].co_filename)
-            if filename.is_absolute():
+            if not (str(filename).startswith('<') and str(filename).endswith('>')):
                 origin = filename.resolve()
                 if origin in allowed:
                     if str(origin.relative_to(root)) != request['driver']:

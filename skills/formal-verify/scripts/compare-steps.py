@@ -138,8 +138,8 @@ def run_driver(command, request, work, timeout):
         def collect(process):
             deadline = time.monotonic() + timeout
             while not result.exists():
-                if process.poll() is not None:
-                    raise RuntimeError('driver exited without a completion record')
+                # Never poll or reap here: even a crashed leader must reserve its
+                # session ID until stop() has terminated its surviving children.
                 if time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(command, timeout)
                 time.sleep(0.01)
@@ -188,7 +188,8 @@ def compare(args, report):
             report['drivers'][side] = {'path': str(driver_path), 'inputs': entries}
             try:
                 process = run_driver(
-                    [sys.executable, '-I', '-S', '-B', str(Path(__file__).with_name('comparison_driver.py'))],
+                    [sys.executable, '-I', '-S', '-B', '-X', f'pycache_prefix={work / "bytecode"}',
+                     str(Path(__file__).with_name('comparison_driver.py'))],
                     request, work, args.timeout)
             except subprocess.TimeoutExpired as error:
                 raise RuntimeError(f'{side} driver timed out') from error

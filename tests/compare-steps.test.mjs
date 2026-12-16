@@ -184,3 +184,52 @@ test('retargeting a release alias invalidates case, driver and root bindings', a
   symlinkSync(replacement, join(f.root, 'next'), 'dir'); renameSync(join(f.root, 'next'), alias);
   const r = await result; assert.equal(r.code, 4); assert.match(r.report.reason, /lexical input path changed/);
 });
+test('relative file loaders cannot read cached or undeclared project code', t => {
+  const f = fixture(t);
+  const target = join(f.root, 'target.py');
+  writeFileSync(target, 'VALUE = 1\n');
+  assert.equal(spawnSync('python3', ['-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
+  const old = statSync(target);
+  writeFileSync(target, 'VALUE = 2\n'); utimesSync(target, old.atime, old.mtime);
+  assert.equal(spawnSync('python3', ['-B', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
+  const load = `import importlib.machinery, importlib.util, os, sys\nassert sys.pycache_prefix\nloader = importlib.machinery.SourceFileLoader('target', os.path.relpath(${JSON.stringify(target)}))\nspec = importlib.util.spec_from_loader('target', loader)\nmodule = importlib.util.module_from_spec(spec)\nloader.exec_module(module)\n`;
+  writeFileSync(join(f.root, 'code.py'), load + driver.replace('VALUE', 'module.VALUE'));
+  for (const files of [['code.py', 'target.py'], ['code.py']]) {
+    f.data.sources.code.files = files;
+    const r = f.run(); assert.equal(r.code, 4); assert.match(r.report.reason, /outside declared staging/);
+  }
+  f.data.sources.code.files.push('target.py');
+  writeFileSync(join(f.root, 'code.py'), load.replace(JSON.stringify(target), "__file__.replace('code.py', 'target.py')") + driver.replace('VALUE', 'module.VALUE'));
+  const r = f.run(); assert.equal(r.code, 1); assert.equal(r.report.first_difference.code.value, 2);
+});
+test('a killed driver retains its session until surviving children are stopped', async t => {
+  const f = fixture(t);
+  for (const signal of ['SIGTERM', 'SIGKILL', 'exit']) {
+    const ids = join(f.root, 'ids');
+    rmSync(ids, { force: true });
+    writeFileSync(join(f.root, 'code.py'), `import os, subprocess, time\nfrom pathlib import Path\nchild = subprocess.Popen(['/bin/sleep', '30'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\nPath(${JSON.stringify(ids)}).write_text(f'{os.getpid()} {child.pid}')\n${signal === 'exit' ? 'os._exit(7)' : 'time.sleep(30)'}\n${driver.replace('VALUE', '1')}`);
+    f.save();
+    const result = new Promise((res, rej) => {
+      const p = spawn('python3', [...f.args(), '--timeout', '0.6']); let out = '';
+      p.stdout.on('data', b => { out += b; }); p.on('error', rej);
+      p.on('close', code => res({ code, report: JSON.parse(out) }));
+    });
+    for (let i = 0; (!existsSync(ids) || !readFileSync(ids, 'utf8').trim()) && i < 300; i++) await new Promise(res => setTimeout(res, 10));
+    const [leader, child] = readFileSync(ids, 'utf8').split(' ').map(Number);
+    if (signal !== 'exit') process.kill(leader, signal);
+    const r = await result; assert.equal(r.code, 4); assert.equal(r.report.status, 'inconclusive');
+    const status = spawnSync('ps', ['-p', String(child), '-o', 'stat='], { encoding: 'utf8' });
+    assert.ok(status.status === 1 || status.stdout.trim().startsWith('Z'), status.stdout);
+  }
+});
+test('child-specific PATH and working directories cannot change executable classification', t => {
+  const f = fixture(t);
+  mkdirSync(join(f.root, 'native'));
+  symlinkSync('/usr/bin/true', join(f.root, 'native', 'step'));
+  writeFileSync(join(f.root, 'step'), '#!/usr/bin/env python3\nprint(1)\n', { mode: 0o755 });
+  for (const options of ["env={'PATH': " + JSON.stringify(f.root) + "}", 'cwd=' + JSON.stringify(f.root)]) {
+    writeFileSync(join(f.root, 'code.py'), `import subprocess\n${driver.replace('VALUE', `int(subprocess.check_output(['step'], ${options}))`)}`);
+    const r = f.run([], { ...process.env, PATH: join(f.root, 'native') + ':' + process.env.PATH });
+    assert.equal(r.code, 4); assert.match(r.report.reason, /cwd or environment is unsupported/);
+  }
+});
