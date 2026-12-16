@@ -40,6 +40,41 @@ def draw(i):
     return (1 << length) - 1 if a // 17 % 8 == 0 else split_mix(i + 1) % (1 << length)
 
 
+def queue_invariant(case):
+    """Validate the mathematical queue invariant before asking either driver."""
+    next_, consumed = case['pre']
+    window, = case['arguments']
+    assert all(type(n) is int and 0 <= n <= 65535 for n in (next_, consumed, window)), case
+    assert consumed <= next_ <= consumed + window, case
+
+
+def panic_locations(rust, work, widened):
+    """Observe actual Rust panic sites independently of the public transport."""
+    lines = rust.read_text().splitlines()
+    guard, = [i for i, line in enumerate(lines, 1) if 'if ' in line and 'state.consumed' in line and 'window' in line]
+    increment, = [i for i, line in enumerate(lines, 1) if 'Some(State { next:' in line]
+    subprocess.run(['rustc', '--edition=2021', '--crate-type=lib', '--crate-name=bounded_queue',
+                    '-C', 'overflow-checks=yes', str(rust), '-o', str(work / 'libpanic_queue.rlib')], check=True)
+    probe = work / 'panic_location.rs'
+    probe.write_text('''use bounded_queue::{claim, State};
+fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        let location = info.location().expect("panic source location");
+        println!("PANIC {}:{}", location.file(), location.line());
+    }));
+    let n: u16 = std::env::args().nth(1).unwrap().parse().unwrap();
+    let result = std::panic::catch_unwind(|| claim(2, State { next: n, consumed: n }));
+    if result.is_ok() { println!("RETURNED"); }
+}''')
+    subprocess.run(['rustc', '--edition=2021', str(probe), '--extern',
+                    f'bounded_queue={work / "libpanic_queue.rlib"}', '-o', str(work / 'panic_location')], check=True)
+    for n in (65534, 65535):
+        output = subprocess.check_output([str(work / 'panic_location'), str(n)], text=True).strip()
+        expected = ('RETURNED' if n == 65534 else f'PANIC {rust}:{increment}') if widened else f'PANIC {rust}:{guard}'
+        assert output == expected, (n, widened, expected, output)
+    print(f"PASS {'widened increment' if widened else 'narrow guard'} panic attribution")
+
+
 def queue(skill, work):
     # The target sources are writable; only the installed transport is read-only.
     examples = work / 'queue target'
@@ -49,18 +84,27 @@ def queue(skill, work):
     examples.chmod(0o755)
     example = examples / 'queue-comparison'
     data = json.loads(subprocess.check_output([sys.executable, str(example / 'cases.py')]))
-    data['cases'] = [{'id': f'claim-{n}', 'operation': 'claim', 'pre': [n, n], 'arguments': [2]}
-                     for n in (65533, 65534)]
+    window = 2
+    max_u16 = (1 << 16) - 1
+    # Choose equal counters so consumed + window falls below, on and above the limit.
+    counters = range(max_u16 - window - 1, max_u16 - window + 2)
+    data['cases'] = [{'id': f'claim-{n}', 'operation': 'claim', 'pre': [n, n], 'arguments': [window]}
+                     for n in counters]
+    for case in data['cases']:
+        queue_invariant(case)
+    assert {case['pre'][1] + window for case in data['cases']} == {65534, 65535, 65536}
     rust = examples / 'kani-template/src/lib.rs'
     original = rust.read_text()
     for widened in (False, True):
         rust.write_text(original.replace('state.next < state.consumed + window',
                                         '(state.next as u32) < state.consumed as u32 + window as u32')
                         if widened else original)
+        panic_locations(rust, work, widened)
         for checked in (True, False):
             data['settings']['code']['overflow_checks'] = checked
             report = compare(skill, work / 'queue.json', data, example / 'rust_driver.py',
                              example / 'lean_driver.py', 0 if widened else 1)
+            assert report['count'] == 3, report
             if not widened:
                 first = report['first_difference']
                 assert report['differences'] == 1 and first['id'] == 'claim-65534', report
@@ -73,6 +117,8 @@ def queue(skill, work):
             selected = data['cases']
             data['cases'] = [{'id': 'increment-65535', 'operation': 'claim',
                               'pre': [65535, 65535], 'arguments': [2]}]
+            queue_invariant(data['cases'][0])
+            assert data['cases'][0]['pre'][0] + 1 == 65536
             report = compare(skill, work / 'queue.json', data, example / 'rust_driver.py',
                              example / 'lean_driver.py', 1)
             first = report['first_difference']

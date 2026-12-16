@@ -69,7 +69,8 @@ state. This observation is different from a driver crash, which leaves the
 comparison inconclusive. The adapter assumes an unwinding panic runtime; it
 cannot observe the state of an aborted process.
 
-For window 2, a claim from `(65534,65534)` panics with overflow checks enabled
+For window 2, the guard cases use sums of 65,534, 65,535 and 65,536. A claim
+from `(65534,65534)` panics with overflow checks enabled
 and refuses with checks disabled, while Lean accepts `(65535,65534)`. This state
 is reachable after 65,534 claim/consume pairs from zero. Widening only the Rust
 guard operands to `u32` makes this case agree in both profiles. At `(65535,65535)`
