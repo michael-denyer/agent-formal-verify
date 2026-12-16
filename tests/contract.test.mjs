@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { freshProbe, observedWindow, variants } from "./window-fixture.mjs";
+
 const root = fileURLToPath(new URL("..", import.meta.url));
 const skill = join(root, "skills", "formal-verify");
 const script = join(skill, "scripts", "contract.py");
@@ -107,4 +109,83 @@ test("missing, malformed and inconclusive checks have distinct results", (t) => 
   outcome(check(cwd, digest, binaryOutput), 2, /^INVALID probe output/);
   outcome(check(cwd, digest, `${binaryOutput}; raise SystemExit(1)`), 3, /^INCONCLUSIVE probe exited 1/);
   outcome(check(cwd, digest, "print('{\"sample\": 1}')"), 1, /^CONTRADICTION 1\/1 cases differed/);
+});
+
+test("combined caller observations distinguish independent fixes and refuse-all", (t) => {
+  for (const variant of Object.keys(variants)) {
+    const cwd = fixture(t);
+    observedWindow(cwd, variant);
+    const digest = record(cwd);
+    outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), variant === "full" ? 0 : 1, variant === "full" ? /^PASS/ : /^CONTRADICTION/);
+    const inputs = Object.fromEntries(Object.entries(JSON.parse(readFileSync(join(cwd, "cases.json")))).map(([name, c]) => [name, c.input]));
+    const observed = spawnSync(freshProbe(cwd)[0], freshProbe(cwd).slice(1), { cwd, input: JSON.stringify(inputs), encoding: "utf8" });
+    assert.equal(observed.status, 0, observed.stderr);
+    const result = JSON.parse(observed.stdout).size_4_base_0;
+    const receive = result.calls.filter(c => c.operation === "receive");
+    assert.deepEqual(receive.map(c => c.sequence), { original: [0, 3, 4], partial: [0, 3], full: [0, 3], both: [0], refuse: [] }[variant]);
+    assert.deepEqual(result.public.at(-1).result, variant === "original" || variant === "refuse" ? [] : [0]);
+    assert.equal(result.public.at(-1).last, { original: 4, partial: 5, full: 4, both: 4, refuse: 4 }[variant]);
+    assert.equal(result.observed_coverage.receive.window_inputs, variant === "refuse" ? null : variant !== "original");
+  }
+});
+
+test("combined evidence rejects missing, duplicate, incomplete and changed observations", (t) => {
+  const cwd = fixture(t);
+  observedWindow(cwd, "full");
+  const digest = record(cwd);
+  const probe = readFileSync(join(cwd, "probe.py"), "utf8");
+  for (const edit of [
+    probe.replace('"calls": calls', '"calls": []'),
+    probe.replace('"calls": calls', '"calls": calls + calls[:1]'),
+    probe.replace('case["operations"]:', 'case["operations"][:-1]:'),
+  ]) {
+    writeFileSync(join(cwd, "probe.py"), edit);
+    outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), 1, /^CONTRADICTION/);
+  }
+  outcome(check(cwd, digest, "print('{}')"), 4, /^MISSING/);
+  writeFileSync(join(cwd, "cases.json"), readFileSync(join(cwd, "cases.json"), "utf8") + "\n");
+  outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), 2, /^INVALID contract file changed/);
+});
+
+test("combined probe reloads an indirect import after a same-size same-time edit", (t) => {
+  const cwd = fixture(t);
+  observedWindow(cwd, "original");
+  const digest = record(cwd);
+  const source = join(cwd, "implementation.py");
+  writeFileSync(join(cwd, "window.py"), "from implementation import ReceiveWindow\n");
+  const stamp = new Date("2026-01-01T00:00:00Z");
+  const write = (text) => { writeFileSync(source, text); utimesSync(source, stamp, stamp); };
+  write(variants.original);
+  assert.equal(spawnSync("python3", ["-E", "-c", "import window"], { cwd }).status, 0);
+  assert.equal(variants.original.length, variants.partial.length);
+  write(variants.partial);
+  const stale = outcome(run(cwd, "check", "cases.json", digest, "--", "python3", "-E", "-B", "probe.py"), 1, /^CONTRADICTION/);
+  const fresh = outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), 1, /^CONTRADICTION/);
+  assert.notEqual(stale, fresh);
+  assert.match(stale, /"window_inputs": false/);
+  assert.doesNotMatch(fresh, /"window_inputs": false/);
+});
+
+test("combined probe timeout is inconclusive", (t) => {
+  const cwd = fixture(t);
+  observedWindow(cwd, "full");
+  const code = `import sys; sys.path.insert(0, ${JSON.stringify(join(skill, "scripts"))}); import contract; contract.PROBE_TIMEOUT = 0.05; sys.exit(contract.check_record('cases.json', '${record(cwd)}', [sys.executable, '-c', 'import time; time.sleep(5)']))`;
+  const result = spawnSync("python3", ["-B", "-c", code], { cwd, encoding: "utf8" });
+  outcome(result, 3, /^INCONCLUSIVE probe timed out/);
+});
+
+test("a passing indirect cache cannot conceal a source regression in a fresh run", (t) => {
+  const cwd = fixture(t);
+  observedWindow(cwd, "full");
+  const digest = record(cwd);
+  writeFileSync(join(cwd, "window.py"), "from implementation import ReceiveWindow\n");
+  const stamp = new Date("2026-01-01T00:00:00Z");
+  const width = Math.max(variants.full.length, variants.partial.length);
+  const source = join(cwd, "implementation.py");
+  const write = text => { writeFileSync(source, text.padEnd(width, " ")); utimesSync(source, stamp, stamp); };
+  write(variants.full);
+  assert.equal(spawnSync("python3", ["-E", "-c", "import window"], { cwd }).status, 0);
+  write(variants.partial);
+  outcome(run(cwd, "check", "cases.json", digest, "--", "python3", "-E", "-B", "probe.py"), 0, /^PASS/);
+  outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), 1, /^CONTRADICTION/);
 });
