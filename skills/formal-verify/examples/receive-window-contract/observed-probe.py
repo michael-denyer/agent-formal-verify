@@ -5,6 +5,7 @@
 
 import json
 import sys
+from copy import deepcopy
 
 from window import ReceiveWindow
 
@@ -46,7 +47,7 @@ def observe(case):
                 operation = "receive"
                 window.receive(seq, seq)
                 operation = "deliver"
-                delivered.extend(window.deliver())
+                delivered.extend(deepcopy(window.deliver()))
             operation = "accepts"
             accepts = [window.accepts(seq) for seq in case["sequences"]]
             operation = "last"
@@ -61,7 +62,9 @@ def observe(case):
             if operation == "receive":
                 result = window.receive(step[1], step[1])
             elif operation == "deliver":
-                result = window.deliver()
+                # Retain the value at return, before getters or later calls can
+                # mutate a shared list (including nested JSON values).
+                result = deepcopy(window.deliver())
             else:
                 raise ValueError(f"unknown operation {operation!r}")
             operation = "last"

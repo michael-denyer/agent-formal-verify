@@ -376,3 +376,67 @@ else:
   const result = spawnSync(command[0], [...command.slice(1, -1), "-c", code], { cwd, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
 });
+
+test("delivery evidence retains the value at return before getters and later operations", (t) => {
+  const mutable = variants.full.replace("                return out", `                self.batch = out
+                self.batch.extend(item[1] for item in self.slots if item is not None)
+                return self.batch`).replace("        return self.base + self.size - 1", `        if hasattr(self, "batch"):
+            self.batch[:] = [seq for seq in self.batch if seq < self.base]
+        return self.base + self.size - 1`);
+  const reused = variants.full.replace("                return out", "                self.batch = out\n                return self.batch")
+    .replace("        if not self.accepts(seq):", "        if hasattr(self, 'batch'):\n            self.batch.clear()\n        if not self.accepts(seq):");
+  for (const [source, status] of [[variants.full, 0], [mutable, 1], [reused, 0]]) {
+    const cwd = fixture(t);
+    observedWindow(cwd, "full");
+    const digest = record(cwd);
+    writeFileSync(join(cwd, "window.py"), source);
+    outcome(run(cwd, "check", "cases.json", digest, "--", ...freshProbe(cwd)), status, status ? /^CONTRADICTION/ : /^PASS 7\/7/);
+    const code = `import json, runpy, sys, window
+observe = runpy.run_path('probe.py')['observe']
+deliver_code = window.ReceiveWindow.deliver.__code__
+actual = []
+def trace(frame, event, result):
+    if frame.f_code is deliver_code and event == 'return':
+        actual.append(json.loads(json.dumps(result)))
+for case in json.load(open('cases.json')).values():
+    actual.clear()
+    sys.setprofile(trace)
+    observed = observe(case['input'])
+    sys.setprofile(None)
+    if 'operations' in case['input']:
+        reported = [row['result'] for row in observed['public'] if row['operation'] == 'deliver']
+        assert json.dumps(actual) == json.dumps(reported)
+    else:
+        flattened = [item for batch in actual for item in batch]
+        assert json.dumps(flattened) == json.dumps(observed['delivered'])
+`;
+    const command = freshProbe(cwd);
+    const result = spawnSync(command[0], [...command.slice(1, -1), "-c", code], { cwd, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+  }
+});
+
+test("delivery snapshots retain nested JSON values and scalar types", (t) => {
+  const cwd = fixture(t);
+  observedWindow(cwd, "full");
+  const code = `import json, runpy, window
+observe = runpy.run_path('probe.py')['observe']
+batch = [True, 1, 1.0, None, ['old'], {'value': 2}]
+expected = json.dumps(batch)
+def deliver(self):
+    return batch
+def last(self):
+    batch[4].clear()
+    batch[5]['value'] = False
+    batch.clear()
+    return 3
+window.ReceiveWindow.deliver = deliver
+window.ReceiveWindow.last = last
+observed = observe({'size': 4, 'operations': [['deliver']]})
+assert json.dumps(observed['public'][0]['result']) == expected
+assert batch == []
+`;
+  const command = freshProbe(cwd);
+  const result = spawnSync(command[0], [...command.slice(1, -1), "-c", code], { cwd, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+});
