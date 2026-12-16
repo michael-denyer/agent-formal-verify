@@ -12,6 +12,7 @@ import json
 import os
 import posixpath
 import re
+from collections import Counter
 from dataclasses import dataclass, replace
 
 import shell
@@ -133,11 +134,12 @@ def _text_of(content):
     return ""
 
 
-def _run(roots, entries, texts, usage):
+def _run(roots, entries, texts, usage, *, replies=None):
     """Freeze the call dicts, relativising paths against each root. The first root is the run's workspace."""
     roots = tuple(root for root in roots if root)
     start_dir = os.path.abspath(roots[-1]) if roots else None
     calls = tuple(Call(**{**entry, "path": relative(entry["path"], *roots),
+                          "result_count": entry.get("result_count", 0) if replies is None else replies[entry["tool_id"]],
                           "cwd": posixpath.join(start_dir or "", entry["cwd"]) if entry.get("cwd") else start_dir})
                   for entry in entries)
     texts = [text for text in texts if text]
@@ -153,6 +155,15 @@ def tool_id(value):
     return value if isinstance(value, str) and value else None
 
 
+def _reply(pending, replies, value):
+    # Count replies even when the request has not appeared. A later well-formed pair with the same ID is ambiguous.
+    ident = tool_id(value)
+    if ident is None:
+        return None
+    replies[ident] += 1
+    return pending.get(ident)
+
+
 CLAUDE_EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 
@@ -165,6 +176,7 @@ def read_claude(lines, workspace=None):
     output.
     """
     pending, entries, texts, message_ids = {}, [], [], []
+    replies = Counter()
     results, fallback = [], {}
     finished = {}  # output file of a background run that has ended -> its shell call
     exited = {}  # issue position of a main-session shell call -> whether it ran in the foreground and exited 0
@@ -176,11 +188,10 @@ def read_claude(lines, workspace=None):
             stream_cwd = stream_cwd or event.get("cwd")
             directories = event.get("additional_directories")
             working += [d for d in directories if isinstance(d, str)] if isinstance(directories, list) else []
-        elif kind == "system" and event.get("subtype") == "task_notification":
-            call = pending.get(event.get("tool_use_id"))
-            if call is not None and call["kind"] == "shell" and event.get("output_file"):
+        elif kind == "system" and event.get("subtype") == "task_notification" and event.get("output_file"):
+            call = _reply(pending, replies, event.get("tool_use_id"))
+            if call is not None and call["kind"] == "shell":
                 call.update(ok=event.get("status") == "completed", answered=position)
-                call["result_count"] = call.get("result_count", 0) + 1
                 finished[event["output_file"]] = call
         elif kind == "result" and isinstance(event.get("usage"), dict):
             results.append(event["usage"])
@@ -195,30 +206,30 @@ def read_claude(lines, workspace=None):
                     texts.append(block.get("text", ""))
                 elif block.get("type") == "tool_use":
                     message_id = message.get("id") if isinstance(message.get("id"), str) else None
+                    ident = tool_id(block.get("id"))
                     entries.append({**_claude_call(block), "issued": position, "message_id": message_id or None,
-                                    "tool_id": tool_id(block.get("id"))})
-                    pending[block.get("id")] = entries[-1]
+                                    "tool_id": ident})
+                    pending[ident] = entries[-1]
                     if entries[-1]["kind"] == "shell":
                         if (block.get("input") or {}).get("run_in_background"):
-                            background.add(block.get("id"))
+                            background.add(ident)
                         elif event.get("parent_tool_use_id") is None:
                             exited[position] = False
         elif kind == "user":
             content = (event.get("message") or {}).get("content")
-            report = event.get("tool_use_result")
+            report = event.get("tool_use_result", {})
             for block in content if isinstance(content, list) else []:
-                call = pending.get(block.get("tool_use_id")) if block.get("type") == "tool_result" else None
+                ident = tool_id(block.get("tool_use_id"))
+                call = _reply(pending, replies, ident) if block.get("type") == "tool_result" else None
                 if call is not None:
                     if call["kind"] == "shell" and isinstance(report, dict) and report.get("backgroundTaskId"):
-                        background.add(block.get("tool_use_id"))
+                        background.add(ident)
                     if ("is_error" in block and type(block["is_error"]) is not bool
-                            or call["kind"] == "shell" and (block.get("tool_use_id") in background
-                                                            or not _foreground_exit_zero(report))):
+                            or call["kind"] == "shell" and (ident in background or not _typed_foreground_reply(report))):
                         call["invalid_reply"] = True
                     call["output"] = _text_of(block.get("content"))
-                    if block.get("tool_use_id") not in background or block.get("is_error"):
+                    if ident not in background or block.get("is_error"):
                         call.update(ok=not block.get("is_error"), answered=position)
-                        call["result_count"] = call.get("result_count", 0) + 1
                     if call["issued"] in exited:
                         exited[call["issued"]] = call["ok"] and _foreground_exit_zero(report)
                     owner = finished.get(call["path"]) if call["kind"] == "read" and call["ok"] else None
@@ -231,7 +242,7 @@ def read_claude(lines, workspace=None):
     tokens_in = sum(u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0) for u in usages)
     tokens_out = sum(u.get("output_tokens", 0) for u in usages)
     usage = Usage(len(message_ids), tokens_in, tokens_out)
-    run = _run((workspace, stream_cwd), entries, texts, usage)
+    run = _run((workspace, stream_cwd), entries, texts, usage, replies=replies)
     return replace(run, calls=tuple(_shell_directories(run, exited, working)))
 
 
@@ -243,6 +254,12 @@ def _foreground_exit_zero(report):
     """
     report = report if isinstance(report, dict) else {}
     return not (report.get("backgroundTaskId") or report.get("returnCodeInterpretation"))
+
+
+def _typed_foreground_reply(report):
+    """Check supplied Claude Bash status fields before accepting typed checker evidence."""
+    return (isinstance(report, dict) and report.get("interrupted", False) is False
+            and report.get("backgroundTaskId", "") == "" and report.get("returnCodeInterpretation", "") == "")
 
 
 def _shell_directories(run, exited, working):
@@ -361,6 +378,7 @@ PI_EDITS = {"edit", "write"}
 def read_pi(lines, workspace=None):
     """Read `pi -p --mode json`, using only message_end events."""
     pending, entries, texts = {}, [], []
+    replies = Counter()
     requests = tokens_in = tokens_out = 0
     stream_cwd = None
     for position, event in enumerate(events(lines)):
@@ -378,16 +396,18 @@ def read_pi(lines, workspace=None):
                 if part.get("type") == "text":
                     texts.append(part.get("text", ""))
                 elif part.get("type") == "toolCall":
-                    entries.append({**_pi_call(part), "issued": position, "tool_id": tool_id(part.get("id"))})
-                    pending[part.get("id")] = entries[-1]
-        elif message.get("role") == "toolResult" and message.get("toolCallId") in pending:
-            call = pending[message["toolCallId"]]
-            call.update(output=_text_of(message.get("content")), ok=not message.get("isError"), answered=position,
-                        result_count=call.get("result_count", 0) + 1)
+                    ident = tool_id(part.get("id"))
+                    entries.append({**_pi_call(part), "issued": position, "tool_id": ident})
+                    pending[ident] = entries[-1]
+        elif message.get("role") == "toolResult":
+            call = _reply(pending, replies, message.get("toolCallId"))
+            if call is None:
+                continue
+            call.update(output=_text_of(message.get("content")), ok=not message.get("isError"), answered=position)
             if (message.get("toolName") != call["name"]
                     or "isError" in message and type(message["isError"]) is not bool):
                 call["invalid_reply"] = True
-    return _run((workspace, stream_cwd), entries, texts, Usage(requests, tokens_in, tokens_out))
+    return _run((workspace, stream_cwd), entries, texts, Usage(requests, tokens_in, tokens_out), replies=replies)
 
 
 def _pi_call(part):
