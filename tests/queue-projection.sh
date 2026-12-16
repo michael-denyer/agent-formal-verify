@@ -66,3 +66,6 @@ check_mutant() {
 }
 check_mutant 's/next + 1/next/'
 check_mutant 's/ELSE IF slot\[consumed\] = "ready"/ELSE IF slot[consumed] = "ready" \/\\ consumed + 1 < next/'
+
+# Exercise the installed two-way transport independently of the state projection.
+python3 -B "$ROOT/tests/queue-comparison.py"

@@ -1,0 +1,58 @@
+# Copyright (c) 2026 Michael Denyer
+# SPDX-License-Identifier: GPL-3.0-only
+"""Exercise the shipped comparison from a copied skill, including real defects."""
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory(prefix='queue comparison ') as tmp:
+    skill = Path(tmp) / 'installed skill'
+    shutil.copytree(root / 'skills/formal-verify', skill, ignore=shutil.ignore_patterns('__pycache__', '.lake'))
+    example = skill / 'examples/queue-comparison'
+    cases = Path(tmp) / 'cases.json'
+    cases.write_bytes(subprocess.check_output([sys.executable, str(example / 'cases.py')]))
+    data = json.loads(cases.read_bytes())
+    assert len(data['cases']) == 62
+    assert sum(case['arguments'] == [1] for case in data['cases']) == 26
+    command = [sys.executable, str(skill / 'scripts/compare-steps.py'), str(cases),
+               '--code', str(example / 'rust_driver.py'), '--model', str(example / 'lean_driver.py'), '--json']
+
+    def check(status, first=None):
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        report = json.loads(result.stdout)
+        assert result.returncode == status, report
+        if first:
+            assert report['first_difference']['id'] == first, report
+        print(f"{report['status']} {first or report['count']}")
+
+    check(0)
+    rust = skill / 'examples/kani-template/src/lib.rs'
+    original = rust.read_text()
+    rust.write_text(original.replace('state.next < state.consumed + window', 'state.next <= state.consumed + window'))
+    assert rust.read_text() != original
+    check(1, 'w1-1-0-claim')
+    rust.write_text(original)
+    lean = skill / 'examples/lean-template/Model/BoundedQueue.lean'
+    original = lean.read_text()
+    # Deliberately broken definitions have no proof obligations in this control.
+    # This is an observation comparison, never a claim of valid proofs.
+    definitions = original.split('/-- Find counter-examples')[0] + '\nend BoundedQueue\n'
+    lean.write_text(definitions.replace('next := s.next + 1', 'next := s.next'))
+    check(1, 'w1-0-0-claim')
+    lean.write_text(original)
+    driver = example / 'lean_driver.py'
+    original = driver.read_text()
+    driver.write_text(original.replace("'outcome': tag", "'outcome': 'unchanged' if tag == 'refused' else tag"))
+    check(1, 'w1-0-0-consume')
+    driver.write_text(original)
+    for path in skill.rglob('*'):
+        path.chmod(0o555 if path.is_dir() else 0o444)
+    try:
+        check(0)
+    finally:
+        for path in skill.rglob('*'):
+            path.chmod(0o755 if path.is_dir() else 0o644)
