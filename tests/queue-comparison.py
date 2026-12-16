@@ -53,6 +53,26 @@ with tempfile.TemporaryDirectory(prefix='queue comparison ') as tmp:
     assert differing['two_way']['status'] == 'agree', differing
     assert differing['tla']['first_difference']['id'] == 'w1-0-0-claim', differing
     tla.write_text(original_tla)
+    # Mutate the requested third-stage source deterministically inside the real
+    # production driver, before Rust runs. Both break and repair must be stale.
+    production_driver = example / 'rust_driver.py'
+    original_driver = production_driver.read_text()
+    bad_tla = original_tla.replace("next' = next + 1", "next' = next")
+    for before, after in ((original_tla, bad_tla), (bad_tla, original_tla)):
+        tla.write_text(before)
+        production_driver.write_text(original_driver.replace(
+            'def run(data, side):', f'def run(data, side):\n    Path({str(tla)!r}).write_text({after!r})'))
+        drift = check(4)
+        assert drift['two_way']['status'] == 'agree' and drift['tla']['status'] == 'inconclusive', drift
+        assert 'initial snapshot' in drift['reason'] and 'runs' not in drift['tla'], drift
+    tla.write_text(original_tla)
+    added = tla.with_name('Added.tla')
+    production_driver.write_text(original_driver.replace(
+        'def run(data, side):', f'def run(data, side):\n    Path({str(added)!r}).write_text("new module")'))
+    drift = check(4)
+    assert drift['two_way']['status'] == 'agree' and 'initial snapshot' in drift['reason'], drift
+    added.unlink()
+    production_driver.write_text(original_driver)
     for value in (1, 1.0):
         data['settings']['code']['overflow_checks'] = value
         cases.write_text(json.dumps(data))

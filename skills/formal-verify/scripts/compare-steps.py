@@ -9,9 +9,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+sys.pycache_prefix = str(Path(tempfile.gettempdir()) / ('comparison-imports-' + uuid.uuid4().hex))
 import processes
 import storage
 from contract import read_object, render
@@ -172,6 +174,16 @@ def compare(args, report):
     inventories = {side: inventory(data['sources'][side], Path(args.cases).absolute().parent, drivers[side], bindings) for side in drivers}
     report.update(case_file=str(path), case_sha256=initial, widths=data['widths'],
                   constants=data['constants'], settings=data['settings'], count=len(data['cases']), drivers={})
+    tla_snapshot, tla_error = None, None
+    if args.tla is not None:
+        try:
+            import comparison_tla
+
+            tla_snapshot = comparison_tla.snapshot_inputs(args.tla)
+        except (ImportError, FileNotFoundError) as error:
+            tla_error = (3, str(error))
+        except (OSError, ValueError, TypeError, SyntaxError) as error:
+            tla_error = (4, str(error))
     all_rows = {}
     for side, driver_path in drivers.items():
         entries, driver = inventories[side]
@@ -229,11 +241,17 @@ def compare(args, report):
             report['status'] = 'inconclusive'
             report['tla'] = {'status': 'inconclusive'}
             try:
-                import comparison_tla
-
-                status = comparison_tla.compare(args.tla, data, all_rows['code'], report['tla'])
-            except (ImportError, FileNotFoundError) as error:
-                report['tla']['reason'], status = str(error), 3
+                if tla_error is not None:
+                    status, report['tla']['reason'] = tla_error
+                else:
+                    try:
+                        comparison_tla.check_snapshot(tla_snapshot)
+                        status = comparison_tla.compare(args.tla, data, all_rows['code'], report['tla'],
+                                                        initial=tla_snapshot)
+                        comparison_tla.check_snapshot(tla_snapshot)
+                    except ValueError as error:
+                        report['tla'] = {'status': 'inconclusive', 'reason': str(error)}
+                        status = 4
             finally:
                 try:
                     revalidate()

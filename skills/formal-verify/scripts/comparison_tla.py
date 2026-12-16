@@ -16,19 +16,65 @@ from tlc_engines import engine as selected_engine
 from tlc_results import ActionResult, Outcome, RunResult
 from tlc_tasks import run_task
 
+ADAPTER_SHA256 = 'c039e0f4e843c67a8200bf694bdeb6e45245c812d7a8084ba38d22ace513692b'
+
 
 def queue_projection():
-    path = Path(__file__).resolve().parents[1] / 'examples/queue-comparison/projection.py'
+    path = Path(__file__).absolute().parents[1] / 'examples/queue-comparison/projection.py'
     source = path.read_bytes()
     module = types.ModuleType('queue_projection')
     module.__file__ = str(path)
     module.source_sha256 = hashlib.sha256(source).hexdigest()
     exec(compile(source, str(path), 'exec'), module.__dict__)  # noqa: S102 - execute only the installed helper from its captured source bytes
+    if any(not callable(getattr(module, name, None)) for name in ('imports', 'prepare', 'vectors', 'trace_rows')):
+        raise ValueError('installed projection helper is incomplete')
     return module
 
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def input_state(files, directories):
+    """Include directory membership, lexical bindings and bytes, including dangling links."""
+    state = {'directories': {}, 'files': {}}
+    paths = set(files)
+    for directory in directories:
+        root = Path(directory)
+        state['directories'][directory] = str(root.resolve(strict=True))
+        paths.update(str(path) for path in root.iterdir() if path.suffix.lower() == '.tla')
+    for name in sorted(paths):
+        path = Path(name)
+        state['files'][name] = {'resolved': str(path.resolve()),
+                                'sha256': sha(path) if path.is_file() else None}
+    return state
+
+
+def snapshot_inputs(raw_module):
+    """Bind the requested third-stage sources before either observation driver starts."""
+    projection = queue_projection()
+    module = Path(raw_module).absolute()
+    if not module.is_file():
+        raise FileNotFoundError(f'TLA entry is missing: {module}')
+    helper = Path(projection.__file__)
+    files = [str(module), str(helper), str(helper.with_name('QueueProjection.tla'))]
+    directories = [str(path.absolute()) for path in projection.imports(module)]
+    state = input_state(files, directories)
+    if state['files'][str(helper.with_name('QueueProjection.tla'))]['sha256'] != ADAPTER_SHA256:
+        raise ValueError('installed QueueProjection.tla differs from the trusted adapter')
+    if state['files'][str(helper)]['sha256'] != projection.source_sha256:
+        raise ValueError('projection source changed while capturing inputs')
+    if any(state['files'][name]['sha256'] is None for name in files):
+        raise FileNotFoundError('a required projection input is missing')
+    return {'files': files, 'directories': directories, 'state': state}
+
+
+def check_snapshot(snapshot):
+    try:
+        if input_state(snapshot['files'], snapshot['directories']) != snapshot['state']:
+            raise ValueError('requested TLA inputs changed after the initial snapshot')
+    except OSError as error:
+        raise ValueError(f'requested TLA input is no longer available: {error}') from error
 
 
 def assess(results, module, groups, projection):
@@ -77,11 +123,14 @@ def assess(results, module, groups, projection):
     return differences, evidence
 
 
-def compare(raw_module, data, rows, report):
+def compare(raw_module, data, rows, report, *, initial=None):
     report.clear()
     report.update(status='inconclusive', scope='62 isolated queue operations; one worker, seven items, '
                   'open and unparked, all pending slots ready; counters and operation phase only')
     try:
+        initial = snapshot_inputs(raw_module) if initial is None else initial
+        check_snapshot(initial)
+        report['initial_inputs'] = initial['state']
         projection = queue_projection()
         groups = projection.prepare(data, rows)
         canonical = Path(projection.__file__).with_name('QueueProjection.tla')
@@ -121,15 +170,29 @@ def compare(raw_module, data, rows, report):
                 if sha(work / name) != snapshot[str(path)]['sha256']:
                     raise ValueError('TLA input changed while staging')
             vectors = work / 'QueueVectors.tla'
-            vectors.write_text(projection.vectors(groups), encoding='utf-8')
-            report['vectors_sha256'] = sha(vectors)
+            vector_text = projection.vectors(groups)
+            vectors.write_text(vector_text, encoding='utf-8')
+            report['vectors_sha256'] = hashlib.sha256(vector_text.encode()).hexdigest()
             matrix = work / 'QueueProjection.matrix'
-            matrix.write_text('spec QueueProjection.tla\ncheck INVARIANT ProjectionOK\n'
+            matrix_text = ('spec QueueProjection.tla\ncheck INVARIANT ProjectionOK\n'
                               + ''.join(f'reach LastRow | window={w}\n' for w in groups)
-                              + ''.join(f'run window={w} | Window={w}\n' for w in groups), encoding='utf-8')
+                              + ''.join(f'run window={w} | Window={w}\n' for w in groups))
+            matrix.write_text(matrix_text, encoding='utf-8')
+            staged = {'directories': {str(work): str(work.resolve())}, 'files': {
+                str(work / name): {'resolved': str((work / name).resolve()),
+                                  'sha256': snapshot[str(path)]['sha256']}
+                for name, path in modules.items()}}
+            staged['files'][str(vectors)] = {'resolved': str(vectors.resolve()),
+                                             'sha256': report['vectors_sha256']}
+            staged['files'][str(matrix)] = {'resolved': str(matrix.resolve()), 'sha256': hashlib.sha256(matrix_text.encode()).hexdigest()}
+            expected_modules = {Path(path).name: entry['sha256'] for path, entry in staged['files'].items()
+                                if Path(path).suffix == '.tla'}
             results, engine = [], {}
             with contextlib.redirect_stdout(sys.stderr):
-                status = tlc.check_matrix(matrix, observed=results.append, evidence=engine, traces=True)
+                status = tlc.check_matrix(matrix, observed=results.append, evidence=engine, traces=True,
+                                          expected_modules=expected_modules)
+            if input_state([str(matrix)], [str(work)]) != staged:
+                raise ValueError('staged TLA inputs changed during comparison')
             report['engine'] = engine.get('engine')
             differences, runs = assess(results, work / module.name, groups, projection)
             # A prefix of a failed trace is not proof that its last printed row
@@ -141,7 +204,8 @@ def compare(raw_module, data, rows, report):
                 task = replace(result.task, run=replace(result.task.run, label=f'isolate={cursor}'))
                 isolated = adapter.decode('utf-8').replace('Rows == Vectors(Window)',
                                                          f'Rows == <<Vectors(Window)[{cursor}]>>')
-                checked = run_task(selected_engine(), task, work, source=isolated, traces=True)
+                checked = run_task(selected_engine(isolated=True), task, work, source=isolated, traces=True,
+                                   expected_modules=expected_modules)
                 if (checked.outcome is not Outcome.FAIL or checked.exit_code != 12 or not checked.trace_finished
                         or checked.violation is None or checked.violation.kind != 'Invariant'
                         or checked.violation.name != 'ProjectionOK' or not checked.violation.initial):
@@ -154,6 +218,9 @@ def compare(raw_module, data, rows, report):
             for path, entry in snapshot.items():
                 if str(Path(path).resolve()) != entry['resolved'] or sha(Path(path)) != entry['sha256']:
                     raise ValueError('TLA input changed during comparison')
+            check_snapshot(initial)
+            if input_state([str(matrix)], [str(work)]) != staged:
+                raise ValueError('staged TLA inputs changed during comparison')
             for run in runs:
                 run['run']['spec'] = str(module.resolve())
                 run['run']['module_path'] = str(module)
