@@ -4,12 +4,12 @@ Run `bash ../../scripts/kani-check.sh .` and
 `python3 ../../scripts/mutate.py src/lib.mutations` from this directory.
 
 The two caller harnesses run the actual public functions with unrestricted
-symbolic 16-bit inputs. They substitute `records_bytes` with
-`proofs::checked_records_bytes`, which asserts that its actual first argument
-is at most 1,024 and returns the widened product. `frame_size` forwards `count`;
-`record_offset` forwards `index`. Each harness must reach the substitute and
-its boundary and refusal covers. A failed assertion provides a violating
-argument; a lost cover only shows missing reachability.
+symbolic 16-bit inputs. Both substitutes assert that the actual first argument
+is at most 1,024 and return the widened product. `frame_size` forwards `count`
+and `record_offset` forwards `index`. Each substitute checks that its chosen
+boundary argument arrives, and the callers separately cover refusing invalid
+inputs. Only the named `callee argument at most 1024` assertion demonstrates a
+violating argument. A lost cover shows a missing witness.
 
 The two separate result harnesses use the real callee and check exact optional
 results, including refusal and maximum-width boundary covers. Relaxing the

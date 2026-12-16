@@ -29,34 +29,45 @@ pub fn record_offset(index: u16, count: u16, width: u16) -> Option<u32> {
 mod proofs {
     use super::*;
 
-    // Only the caller harnesses replace records_bytes with this entry check.
-    // Its first argument is count for frame_size and index for record_offset.
+    // The two replacements use this same assertion and product. Their boundary
+    // covers run inside the replacement so a caller that computes the result
+    // without forwarding the boundary input cannot satisfy the cover.
     fn checked_records_bytes(count: u16, width: u16) -> u32 {
         kani::cover!(true, "callee entry reached");
         assert!(count <= 1024, "callee argument at most 1024");
         u32::from(count) * u32::from(width)
     }
 
+    fn checked_frame_records_bytes(count: u16, width: u16) -> u32 {
+        kani::cover!(count == 1024 && width == u16::MAX, "frame callee receives 1024");
+        checked_records_bytes(count, width)
+    }
+
+    fn checked_offset_records_bytes(index: u16, width: u16) -> u32 {
+        kani::cover!(index == 1023 && width == u16::MAX, "offset callee receives 1023");
+        checked_records_bytes(index, width)
+    }
+
     #[kani::proof]
     #[kani::unwind(1)]
-    #[kani::stub(records_bytes, checked_records_bytes)]
+    #[kani::stub(records_bytes, checked_frame_records_bytes)]
     fn frame_caller() {
         let count: u16 = kani::any();
         let width: u16 = kani::any();
         let result = frame_size(count, width);
-        kani::cover!(count == 1024 && width == u16::MAX && result.is_some(), "frame forwards 1024");
+        kani::cover!(count == 1024 && width == u16::MAX && result.is_some(), "frame returns largest result");
         kani::cover!(count == 1025 && result.is_none(), "frame refuses 1025");
     }
 
     #[kani::proof]
     #[kani::unwind(1)]
-    #[kani::stub(records_bytes, checked_records_bytes)]
+    #[kani::stub(records_bytes, checked_offset_records_bytes)]
     fn offset_caller() {
         let index: u16 = kani::any();
         let count: u16 = kani::any();
         let width: u16 = kani::any();
         let result = record_offset(index, count, width);
-        kani::cover!(index == 1023 && count == 1024 && width == u16::MAX && result.is_some(), "offset forwards 1023");
+        kani::cover!(index == 1023 && count == 1024 && width == u16::MAX && result.is_some(), "offset returns last record");
         kani::cover!(index == 1025 && count == 1026 && result.is_none(), "offset refuses excessive count");
         kani::cover!(index == count && count == 1024 && result.is_none(), "offset refuses equal index");
     }

@@ -939,7 +939,7 @@ test("a never-returning helper narrowed beside a harness is changed", () => {
 
 for (const [label, from, to] of [
   ["assumption", "let count: u16 = kani::any();", "let count: u16 = kani::any(); kani::assume(count < 1024);"],
-  ["replacement", "#[kani::stub(records_bytes, checked_records_bytes)]", "#[kani::stub(records_bytes, records_bytes)]"],
+  ["replacement", "#[kani::stub(records_bytes, checked_frame_records_bytes)]", "#[kani::stub(records_bytes, records_bytes)]"],
   ["entry assertion", 'count <= 1024, "callee argument', 'count <= 2048, "callee argument'],
 ]) {
   test(`the installed caller baseline notices a changed ${label}`, () => {
