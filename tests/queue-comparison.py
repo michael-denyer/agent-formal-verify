@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise the shipped comparison from a copied skill, including real defects."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -21,15 +22,37 @@ with tempfile.TemporaryDirectory(prefix='queue comparison ') as tmp:
     command = [sys.executable, str(skill / 'scripts/compare-steps.py'), str(cases),
                '--code', str(example / 'rust_driver.py'), '--model', str(example / 'lean_driver.py'), '--json']
 
-    def check(status, first=None):
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
+    def check(status, first=None, engine=None):
+        environment = os.environ if engine is None else {**os.environ, 'TLC_ENGINE': engine}
+        result = subprocess.run(command, capture_output=True, text=True, check=False, env=environment)
         report = json.loads(result.stdout)
         assert result.returncode == status, report
+        if '--tla' in command and status == 0:
+            assert report['two_way']['status'] == report['tla']['status'] == 'agree', report
+            assert report['tla']['count'] == 62, report
         if first:
             assert report['first_difference']['id'] == first, report
         print(f"{report['status']} {first or report['count']}")
+        return report
 
     check(0)
+    command += ['--tla', str(example / 'QueueProjection.tla')]
+    check(0)
+    unavailable = check(3, engine='missing')
+    assert unavailable['two_way']['status'] == 'agree' and unavailable['status'] == 'inconclusive', unavailable
+    adapter = example / 'QueueProjection.tla'
+    original_adapter = adapter.read_text()
+    adapter.write_text(original_adapter.replace('ProjectionOK ==', 'ProjectionOK == ???'))
+    incomplete = check(4)
+    assert incomplete['two_way']['status'] == 'agree' and incomplete['status'] == 'inconclusive', incomplete
+    adapter.write_text(original_adapter)
+    tla = skill / 'examples/tla-template/BoundedQueue.tla'
+    original_tla = tla.read_text()
+    tla.write_text(original_tla.replace("next' = next + 1", "next' = next"))
+    differing = check(1)
+    assert differing['two_way']['status'] == 'agree', differing
+    assert differing['tla']['first_difference']['id'] == 'w1-0-0-claim', differing
+    tla.write_text(original_tla)
     for value in (1, 1.0):
         data['settings']['code']['overflow_checks'] = value
         cases.write_text(json.dumps(data))

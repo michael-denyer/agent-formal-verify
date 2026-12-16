@@ -1,0 +1,107 @@
+# Copyright (c) 2026 Michael Denyer
+# SPDX-License-Identifier: GPL-3.0-only
+"""Run fixed queue observations and discriminating faults on the selected TLA engine."""
+import copy
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/formal-verify/scripts'))
+import comparison_tla
+
+root = Path(__file__).resolve().parents[1]
+
+rows = json.loads((root / 'tests/fixtures/queue-comparison/rows.json').read_text())
+data = {'cases': [row['input'] for row in rows]}
+example = root / 'skills/formal-verify/examples'
+with tempfile.TemporaryDirectory(prefix='queue tla ') as temp:
+    work = Path(temp)
+    module = work / 'QueueProjection.tla'
+    model = work / 'BoundedQueue.tla'
+    adapter = (example / 'queue-comparison/QueueProjection.tla').read_text()
+    original = (example / 'tla-template/BoundedQueue.tla').read_text()
+    module.write_text(adapter)
+    model.write_text(original)
+    (work / '.#Unrelated.tla').symlink_to('missing')
+
+    def check(name, expected, first=None, inputs=None):
+        selected = rows if inputs is None else inputs
+        report = {}
+        status = comparison_tla.compare(str(module), {'cases': [row['input'] for row in selected]}, selected, report)
+        assert status == expected, (name, status, report)
+        if expected == 0:
+            assert report['count'] == 62, report
+            assert [(run['operations'], run['transitions'], run['last_id']) for run in report['runs']] == [
+                (26, 25, 'w1-6-6-consume'), (36, 35, 'w2-6-6-consume')], report
+        if first:
+            assert report['first_difference']['id'] == first, report
+        if expected in (3, 4):
+            assert report['status'] == 'inconclusive', report
+        print(f'{name}: {status} {report["status"]} {first or report.get("reason", "")}', flush=True)
+        return report
+
+    check('healthy', 0)
+    mutations = [
+        ('claim counter', "next' = next + 1", "next' = next", 'w1-0-0-claim'),
+        ('last ready slot', 'ELSE IF slot[consumed] = "ready"',
+         'ELSE IF slot[consumed] = "ready" /\\ consumed + 1 < next', 'w1-1-0-consume'),
+        ('blocked worker phase', '[w] = "wait"', '[w] = "claim"', 'w1-1-0-claim'),
+        ('successful consumer phase', "cpc' = \"idle\"", "cpc' = \"wait\"", 'w1-1-0-consume'),
+        ('nondeterministic successor', 'wpc\' = [wpc EXCEPT ![w] = "publish"]',
+         'wpc\' \\in {[wpc EXCEPT ![w] = "publish"], [wpc EXCEPT ![w] = "claim"]}', 'w1-0-0-claim'),
+    ]
+    for name, old, new, first in mutations:
+        assert old in original
+        model.write_text(original.replace(old, new))
+        check(name, 1, first)
+    model.write_text(original)
+    for name, changed in [
+        ('skipped row', adapter.replace('cursor + 1', 'cursor + 2')),
+        ('wrong cursor', adapter.replace("cursor' = cursor + 1", "cursor' = cursor")),
+        ('no initial states', adapter.replace('cursor = 1', 'cursor \\in {}')),
+        ('parse failure', adapter.replace('ProjectionOK ==', 'ProjectionOK == ???')),
+    ]:
+        module.write_text(changed)
+        check(name, 4)
+    module.write_text(adapter)
+    altered = copy.deepcopy(rows)
+    altered[3]['outcome'] = 'refused'
+    check('wrong expected outcome with unchanged counters', 1, 'w1-1-0-consume', altered)
+    for name, incomplete in [('missing case', rows[:-1]), ('extra case', rows + rows[:1]),
+                             ('reordered cases', [rows[1], rows[0], *rows[2:]])]:
+        check(name, 4, inputs=incomplete)
+
+    # Resolve imports from the entry module's own directory, even when the entry is a link.
+    source = work / 'source'
+    source.mkdir()
+    shutil.copyfile(module, source / module.name)
+    module.unlink()
+    module.symlink_to(source / module.name)
+    (source / 'BoundedQueue.tla').write_text(original.replace("next' = next + 1", "next' = next"))
+    check('entry link keeps sibling model', 0)
+    model.write_text(original.replace('EXTENDS Naturals, Sequences', 'EXTENDS Naturals, Sequences, Rules')
+                     .replace("next' = next + 1", "next' = next + Increment"))
+    (work / 'Rules.tla').write_text('---- MODULE Rules ----\nIncrement == 1\n====\n')
+    check('transitive sibling import', 0)
+    (work / 'Rules.tla').write_text('---- MODULE Rules ----\nIncrement == 0\n====\n')
+    check('changed transitive sibling', 1, 'w1-0-0-claim')
+
+    # Real timeout rather than a nonzero return masquerading as an invariant violation.
+    module.unlink()
+    module.write_text(adapter.replace('VARIABLES cursor,', 'VARIABLES delay, cursor,')
+                      .replace('vars == <<cursor,', 'vars == <<delay, cursor,')
+                      .replace('cursor = 1', 'cursor = 1 /\\ delay \\in 1..1000000000')
+                      .replace("cursor' = cursor + 1", "cursor' = cursor + 1 /\\ UNCHANGED delay"))
+    model.write_text(original)
+    previous = os.environ.get('TLC_TIMEOUT')
+    os.environ.update(TLC_TIMEOUT='1s')
+    try:
+        check('timeout', 4)
+    finally:
+        if previous is None:
+            os.environ.pop('TLC_TIMEOUT', None)
+        else:
+            os.environ.update(TLC_TIMEOUT=previous)

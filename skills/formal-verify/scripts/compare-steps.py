@@ -215,6 +215,19 @@ def compare(args, report):
                    if render(code) != render(model)]
     report.update(status='different' if differences else 'agree', differences=len(differences),
                   first_difference=differences[0] if differences else None)
+    if args.tla:
+        report['two_way'] = {name: report[name] for name in ('status', 'differences', 'first_difference')}
+        report['tla'] = {'status': 'not_run', 'reason': 'requires complete two-way agreement'}
+        if not differences:
+            import comparison_tla
+
+            status = comparison_tla.compare(args.tla, data, all_rows['code'], report['tla'])
+            report['status'] = report['tla']['status']
+            if status in (3, 4):
+                report['reason'] = report['tla']['reason']
+            elif status == 1:
+                report['reason'] = 'TLA projection differs at ' + report['tla']['first_difference']['id']
+            return status
     return int(bool(differences))
 
 
@@ -224,6 +237,7 @@ def main():
     parser.add_argument('--code', required=True)
     parser.add_argument('--model', required=True)
     parser.add_argument('--json', action='store_true')
+    parser.add_argument('--tla', help='also check the bounded queue QueueProjection.tla')
     parser.add_argument('--timeout', type=float, default=30)
     args = parser.parse_args()
     report = {'kind': 'step-comparison', 'version': 1, 'status': 'inconclusive',
