@@ -936,3 +936,22 @@ test("a never-returning helper narrowed beside a harness is changed", () => {
   assertChanged(recordedThenEdited(setup, "rust", rust('panic!("stop")', "loop {}")),
     "rust", "changed module proofs", "fn stop() -> ! { loop {} }");
 });
+
+for (const [label, from, to] of [
+  ["assumption", "let count: u16 = kani::any();", "let count: u16 = kani::any(); kani::assume(count < 1024);"],
+  ["replacement", "#[kani::stub(records_bytes, checked_records_bytes)]", "#[kani::stub(records_bytes, records_bytes)]"],
+  ["entry assertion", 'count <= 1024, "callee argument', 'count <= 2048, "callee argument'],
+]) {
+  test(`the installed caller baseline notices a changed ${label}`, () => {
+    const source = readFileSync(new URL("../skills/formal-verify/examples/kani-caller/src/lib.rs", import.meta.url), "utf8");
+    const dir = crate({ "Cargo.toml": cargoToml, "src/lib.rs": source });
+    const target = join(dir, "src/lib.rs");
+    const record = join(dir, "record.json");
+    compiles(dir, "src/lib.rs", ["proofs::frame_caller", "proofs::offset_caller", "proofs::frame_result", "proofs::offset_result"]);
+    assert.equal(baseline(dir, "record", record, target).status, 0);
+    edit(target, from, to);
+    const result = baseline(dir, "compare", record);
+    assert.match(result.stdout, /CHANGED/);
+    assert.doesNotMatch(result.stdout, /SUMMARY 1 unchanged, 0 changed/);
+  });
+}
