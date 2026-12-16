@@ -24,6 +24,29 @@ def invoke(project, code, reason, *extra, env=None):
     return report
 
 
+def projection_context(work, *, reverse):
+    project = work / ('projection-reversed' if reverse else 'projection')
+    shutil.copytree(SKILL / 'examples/lean-template', project, ignore=shutil.ignore_patterns('.lake'))
+    model = project / 'Model/Step.lean'
+    source = (Path(__file__).parent / 'adversarial/Projection.lean').read_text()
+    if reverse:
+        source = source.replace('exact 1\n  | exact 0', 'exact 0\n  | exact 1')
+    model.write_text(source)
+    (project / 'Model/Step.mutations').write_text('mutation no increment\n- n + 1\n+ n\n')
+    (project / 'candidate.json').write_text(json.dumps({'version': 1, 'mutation': 'no increment',
+                                                       'theorem': 'Diff.property', 'inputs': [1]}))
+    # Keep the enabling theorem when independently checking the mutated behavior.
+    prior = source.split('theorem property')[0].replace('n + 1 +', 'n +')
+    actual = '¬ 1 < step 1' if reverse else '1 < step 1'
+    (project / 'Oracle.lean').write_text(prior + f'theorem oracle : {actual} := by decide\nend Diff\n')
+    subprocess.run(['lean', 'Oracle.lean'], cwd=project, check=True, timeout=60)
+    freeze = subprocess.run([sys.executable, '-B', SKILL / 'scripts/lean.py', 'check', project, '--freeze', model],
+                            capture_output=True, text=True, check=False, timeout=60)
+    assert freeze.returncode == 0, freeze.stdout + freeze.stderr
+    result = invoke(project, 4, 'retained elaborated declarations differ')
+    assert result['status'] == 'inconclusive' and not result.get('certificates'), result
+
+
 with tempfile.TemporaryDirectory(prefix='refute-review-') as temporary:
     work = Path(temporary).resolve()
     for name, reason in [('Implicit', 'certificate elaborated expression differs'),
@@ -39,6 +62,8 @@ with tempfile.TemporaryDirectory(prefix='refute-review-') as temporary:
                                 capture_output=True, text=True, check=False)
         assert freeze.returncode == 0, freeze.stdout + freeze.stderr
         invoke(project, 4, reason)
+    projection_context(work, reverse=False)
+    projection_context(work, reverse=True)
     # Reuse the real queue through an alias so the recorded resolved project remains valid after retargeting.
     one = work / 'one'
     shutil.copytree(SKILL / 'examples/lean-template', one, ignore=shutil.ignore_patterns('.lake'))

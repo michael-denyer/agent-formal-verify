@@ -585,34 +585,88 @@ private partial def expressionKey (term : Expr) : String :=
     | .mdata _ inner => some inner
     | _ => none))
 
-private unsafe def closedDefinitions (path : String) : IO Unit := do
-  let input := Parser.mkInputContext (← IO.FS.readFile path) path
-  let (header, parserState, messages) ← Parser.parseHeader input
-  let (env, messages) ← processHeader header {} messages input
-  let state ← IO.processCommands input parserState (Command.mkState env messages {})
-  let env := state.commandState.env
-  let mut pending : Array Name := #[]
-  for (name, info) in env.constants.toList do
-    if (env.getModuleIdxFor? name).isSome then continue
-    if let .defnInfo defn := info then
-      pending := pending ++ defn.value.getUsedConstants ++ defn.type.getUsedConstants
-  let mut seen : Array Name := #[]
+-- Compare the elaborated objects, not their retained source or final dependency names.
+private def declarationBody (info : ConstantInfo) : String × Array Expr × Array Name :=
+  match info with
+  | .defnInfo v => (reprStr ("definition", v.safety), #[v.value], v.all.toArray)
+  | .thmInfo v => ("theorem", #[v.value], #[])
+  | .opaqueInfo v => ("opaque " ++ toString v.isUnsafe, #[v.value], #[])
+  | .ctorInfo v => (reprStr ("constructor", v.induct, v.cidx, v.numParams, v.numFields, v.isUnsafe), #[], #[v.induct])
+  | .inductInfo v => (reprStr ("inductive", v.numParams, v.numIndices, v.numNested, v.isRec, v.isUnsafe, v.isReflexive), #[],
+      (v.all ++ v.ctors).toArray)
+  | .recInfo v => (reprStr ("recursor", v.numParams, v.numIndices, v.numMotives, v.numMinors, v.k, v.isUnsafe,
+      v.rules.map fun rule => (rule.ctor, rule.nfields)), (v.rules.map (·.rhs)).toArray, v.all.toArray)
+  | .axiomInfo v => ("axiom " ++ toString v.isUnsafe, #[], #[])
+  | .quotInfo _ => ("quotient", #[], #[])
+
+private def errorCount (messages : MessageLog) : Nat :=
+  (messages.toList.filter (·.severity == .error)).length
+
+private def retainedNames : Frontend.FrontendM (Array Name) := do
+  let mut roots := #[]
+  repeat
+    let before ← Frontend.getCommandState
+    if ← Frontend.processCommand then break
+    let command := (← get).commands.back!
+    if !(← keepCommand command) then continue
+    let after ← Frontend.getCommandState
+    if errorCount after.messages > errorCount before.messages then
+      fail "a retained command did not elaborate cleanly"
+    let names := after.env.constants.map₂.toList.filterMap fun (name, _) =>
+      if before.env.contains name then none else some name
+    if command.isOfKind ``Parser.Command.declaration && names.isEmpty then
+      fail "a retained declaration added no elaborated constants"
+    roots := roots ++ names.toArray
+  return roots
+
+private def environmentRecord (env : Environment) (roots : Array Name)
+    (inModel : Name → Bool) : IO Json := do
+  let mut pending := roots
+  let mut seen : NameSet := {}
+  let mut records : Array Json := #[]
   let mut index := 0
   while index < pending.size do
     let name := pending[index]!
     index := index + 1
-    if seen.contains name || (env.getModuleIdxFor? name).isSome then continue
-    seen := seen.push name
-    let some info := env.find? name | continue
-    pending := pending ++ info.type.getUsedConstants
-    match info with
-    | .thmInfo thm =>
-      if (sourceRanges? env env.mainModule name).isSome then
-        fail s!"retained definition depends on a dropped local theorem {name}"
-      pending := pending ++ thm.value.getUsedConstants
-    | .defnInfo defn => pending := pending ++ defn.value.getUsedConstants
-    | _ => pure ()
-  IO.println "closed"
+    if seen.contains name || !inModel name then continue
+    seen := seen.insert name
+    let some info := env.find? name | fail s!"missing retained dependency {name}"
+    let (kind, bodies, dependencies) := declarationBody info
+    let terms := #[info.type] ++ bodies
+    if terms.any (fun term => term.hasSorry || term.hasMVar || term.hasFVar) then
+      fail s!"retained declaration {name} contains an unresolved term"
+    records := records.push (Json.mkObj [("name", toJson (reprStr name)), ("kind", toJson kind),
+      ("levels", toJson (info.levelParams.map reprStr)), ("terms", toJson (terms.map expressionKey))])
+    pending := pending ++ dependencies
+    for term in terms do pending := pending ++ term.getUsedConstants
+  return Json.mkObj [("roots", toJson (roots.map reprStr)), ("declarations", toJson records)]
+
+private unsafe def sourceEnvironment (path moduleName : String) (requireClean : Bool) : IO Unit := do
+  let input := Parser.mkInputContext (← IO.FS.readFile path) (moduleName.replace "." "/" ++ ".lean")
+  let (header, parserState, messages) ← Parser.parseHeader input
+  let opts := ({} : Options).setBool `Elab.async true
+  let (env, messages) ← processHeader header opts messages input
+  let (roots, state) ← (retainedNames { inputCtx := input }).run {
+    commandState := Command.mkState (env.setMainModule moduleName.toName) messages opts
+    parserState
+    cmdPos := parserState.pos
+  }
+  if requireClean && state.commandState.messages.hasErrors then
+    fail "the original model did not elaborate cleanly"
+  let env := state.commandState.env
+  let record ← environmentRecord env roots (fun name => !env.isImportedConst name)
+  IO.println record.compress
+
+private unsafe def compiledEnvironment (moduleName expected : String) : IO Unit := do
+  let input ← IO.ofExcept (Json.parse (← IO.FS.readFile expected))
+  let names : Array String ← IO.ofExcept (input.getObjVal? "roots" >>= fromJson?)
+  let env ← importModules #[{ module := moduleName.toName }] {} (loadExts := true)
+  let some index := env.getModuleIdx? moduleName.toName | fail "expected compiled module is missing"
+  let inModel := fun name => env.getModuleIdxFor? name == some index
+  let roots := env.constants.toList.filterMap fun (name, _) =>
+    if inModel name && names.contains (reprStr name) then some name else none
+  let record ← environmentRecord env roots.toArray inModel
+  IO.println record.compress
 
 private def display (term : Expr) : MetaM String := do
   let format ← withOptions (·.setBool `pp.fullNames true) (ppExpr term)
@@ -660,7 +714,10 @@ unsafe def main (args : List String) : IO UInt32 := do
   | ["audit", sourceList, moduleList] => runAudit false sourceList moduleList
   | ["audit", "--freeze", sourceList, moduleList] => runAudit true sourceList moduleList
   | ["analyze", path] => analyze path
-  | ["refute-closed", path] => Refutation.closedDefinitions path; return 0
+  | ["refute-environment", path, moduleName, mode] =>
+    Refutation.sourceEnvironment path moduleName (mode == "original"); return 0
+  | ["refute-compiled-environment", moduleName, expected] =>
+    Refutation.compiledEnvironment moduleName expected; return 0
   | ["refute-keys", moduleName, property, candidate] => Refutation.keys moduleName property candidate; return 0
   | ["refute-key", moduleName, certificate] =>
     Refutation.withTheorem moduleName certificate (fun property => pure (Refutation.expressionKey property.type))
