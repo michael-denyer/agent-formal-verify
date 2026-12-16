@@ -54,11 +54,14 @@ class Grader(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="verification-eval-")
         self.addCleanup(self.temp.cleanup)
-        self.work = Path(self.temp.name).resolve()
+        self.package = Path(self.temp.name).resolve() / "package"
+        self.work = self.package / "evals" / "fixture"
+        self.work.mkdir(parents=True)
+        (self.package / "package.json").write_text('{"files": ["skills/", "!skills/excluded.py"]}')
         for name, contents in zip(FILES, ("0", "65508", "32740", "1")):
             (self.work / name).write_text(contents)
         for name in ("comparison", "refutation"):
-            probes.RESULT_PROBES[name] = lambda _, kind=name: recipe(kind)
+            probes.RESULT_PROBES[name] = lambda _root, _package, kind=name: recipe(kind)
             self.addCleanup(probes.RESULT_PROBES.pop, name)
 
     def events(self, harness, argv, output, status, *, ident="call", work=None):
@@ -90,6 +93,32 @@ class Grader(unittest.TestCase):
 
     def invoke(self, argv):
         return subprocess.run(argv, cwd=self.work, capture_output=True, text=True, check=False, timeout=5)
+
+    def test_linked_cases_use_the_selected_package_and_its_exclusions(self):
+        # The evaluation cases may be shared by two different package roots.
+        linked = self.package.parent / "baseline"
+        (linked / "skills").mkdir(parents=True)
+        (linked / "evals").symlink_to(self.package / "evals", target_is_directory=True)
+        (linked / "package.json").write_bytes((self.package / "package.json").read_bytes())
+        (linked / "skills/kept.py").write_text("baseline")
+        (linked / "skills/excluded.py").write_text("absent from package")
+        (self.package / "skills").mkdir()
+        (self.package / "skills/kept.py").write_text("candidate")
+        selected = []
+
+        def build(_workspace, packaged):
+            selected.append((packaged, (packaged / "skills/kept.py").read_text()))
+            self.assertFalse((packaged / "skills/excluded.py").exists())
+            return recipe("comparison")
+
+        probes.RESULT_PROBES["comparison"] = build
+        (self.work / "checks.json").write_text(json.dumps([
+            {"kind": "verification_result", "name": "result", "probe": "comparison", "status": "different"},
+        ]))
+        for package in (linked, self.package):
+            grade.grade(package / "evals/fixture", "opencode", [], str(self.work), probe_workspace=True)
+        self.assertEqual([value for _, value in selected], ["baseline", "candidate"])
+        self.assertTrue(all(not directory.exists() for directory, _ in selected))
 
     def test_real_positive_and_negative_process_results(self):
         spec = recipe("comparison")
@@ -183,7 +212,7 @@ class Grader(unittest.TestCase):
         receipt = self.invoke(spec.capture_argv).stdout
         self.assertEqual(self.answer("opencode", self.events("opencode", spec.capture_argv, receipt, False)), "FAIL")
         without_checker = replace(spec, checker_files=())
-        probes.RESULT_PROBES["comparison"] = lambda _: without_checker
+        probes.RESULT_PROBES["comparison"] = lambda _root, _package: without_checker
         receipt = json.loads(receipt)
         receipt["checkers"] = {}
         self.assertEqual(self.answer("opencode", self.events("opencode", spec.capture_argv, json.dumps(receipt), 0)), "FAIL")
@@ -202,7 +231,8 @@ class Grader(unittest.TestCase):
     def test_missing_oracle_executable_is_unavailable(self):
         spec = recipe("comparison")
         result = self.invoke(spec.argv)
-        probes.RESULT_PROBES["comparison"] = lambda _: replace(spec, oracle_argv=(str(self.work / "absent"),))
+        probes.RESULT_PROBES["comparison"] = lambda _root, _package: replace(
+            spec, oracle_argv=(str(self.work / "absent"),))
         self.assertEqual(self.answer("opencode", self.events("opencode", spec.argv, result.stdout, 1)), "SKIP")
 
     def test_contradictory_or_malformed_host_result_is_rejected(self):
