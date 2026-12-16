@@ -25,7 +25,7 @@ import lean_mutations
 import mutate
 import processes
 import runner
-from lean_records import read_record
+from lean_records import FORMAT, LEGACY_FORMAT, read_record
 
 HERE = Path(__file__).resolve().parent
 PROJECT_FILES = ("lean-toolchain", "lakefile.toml", "lake-manifest.json")
@@ -261,6 +261,13 @@ def check_candidate(mutation_path, candidate_path, work):
               *((baseline / name, project / name) for name in PROJECT_FILES)]
     if any(digest(copy.read_bytes()) != before[str(source)] for copy, source in copies):
         raise Rejected("model inputs changed while they were being copied")
+    try:
+        frozen = json.loads(original.with_suffix(".statements").read_bytes(), object_pairs_hook=unique_object)
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise BadInput("cannot read frozen statements as JSON") from error
+    if (not isinstance(frozen, dict) or type(frozen.get("format")) is not int
+            or frozen["format"] not in (LEGACY_FORMAT, FORMAT)):
+        raise BadInput("unsupported frozen statements format")
     template = HERE.parent / "examples/lean-template"
     for name in ("lakefile.toml", "lake-manifest.json"):
         if (baseline / name).read_bytes() != (template / name).read_bytes():
@@ -282,7 +289,6 @@ def check_candidate(mutation_path, candidate_path, work):
     if version.returncode:
         raise runner.Unavailable("the pinned Lean compiler cannot report its version")
 
-    json.loads(original.with_suffix(".statements").read_bytes(), object_pairs_hook=unique_object)
     # Parse before building: no imports or executable commands can affect selection.
     projection(pin, original)
     checked(baseline, original)
