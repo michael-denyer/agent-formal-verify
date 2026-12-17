@@ -14,7 +14,7 @@ A pre-edit snapshot created by `baseline.py record` outside the repository. It f
 
 **Caller contract**
 
-Concrete input-output examples grounded in real callers, tests or documented behavior, verified against the implementation by `contract.py` with a reviewed probe and recorded digest.
+Concrete input-output examples grounded in real callers, tests or documented behavior. The `contract.py` helper checks them against the implementation using a reviewed probe and recorded digest.
 
 **Counter-example**
 
@@ -34,7 +34,7 @@ A property that must remain true in every reachable state.
 
 **Kernel replay**
 
-A second verification pass run by Lean's `leanchecker` binary over every declaration in the built modules, catching any declaration added without passing through normal type checking.
+A second verification pass run by Lean's `leanchecker` binary over every declaration in the built modules. It catches any declaration added without passing through normal type checking.
 
 **Liveness property**
 
@@ -58,7 +58,7 @@ The maximum number of loop iterations Kani explores in a Rust proof. Kani fails 
 
 **Witness**
 
-A Lean proof showing that concrete values satisfy all hypotheses of a theorem at once, confirming the theorem is not true merely because its preconditions are impossible.
+A Lean proof showing that concrete values satisfy all hypotheses of a theorem at once. It confirms the theorem is not true only because its preconditions are impossible.
 
 ## Plugin-specific terms
 

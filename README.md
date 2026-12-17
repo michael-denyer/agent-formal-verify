@@ -13,7 +13,7 @@ You do not need to know formal verification tools to use it. The agent reads you
 
 ## What it does
 
-![What agent-formal-verify does: find hidden bugs, prove critical rules, test fixes safely and add lasting checks, returning exact file and line locations, a reproducible bug test, repeatable recheck commands and listed assumptions.](assets/formal-verify-what-it-does.png)
+![What agent-formal-verify does: find hidden bugs, prove critical rules, test fixes safely and add lasting checks. Outputs include exact file and line locations, a reproducible bug test, repeatable recheck commands and listed assumptions.](assets/formal-verify-what-it-does.png)
 
 - **Find bugs that unit tests miss.** The agent checks for deadlocks, lost wakeups, shutdown races, double-frees, off-by-one errors, integer overflows, panics and broken parsers or state machines. In Rust crates, it can also turn existing fuzz and property tests into exhaustive bounded checks that reach branches behind magic headers or checksums.
 - **Prove that critical rules hold.** The agent checks every thread ordering at small sizes, checks every input up to a size limit on compiled Rust code or proves an arithmetic or state rule for every valid input. It plants deliberate bugs and replays past bug fixes from Git history to confirm each check catches mistakes.
@@ -38,7 +38,7 @@ Code that combines concurrency with non-trivial arithmetic can use TLA+ for the 
 1. **Pick what to check.** If the repository already has models or Rust proofs, the agent reads the Git commits since the last check and records what those checks guarantee before editing anything. For new areas, it scans your codebase for hand-written protocols, risky arithmetic and bounded Rust functions.
 2. **Check the code and test the checks.** The agent writes or updates the checks and reruns every checker itself. It plants deliberate bugs to confirm each property catches mistakes and compares the result against recorded guarantees. You can also opt in to a separate reviewer agent that reads the code without the modelling report and looks for bugs that still pass.
 3. **Follow failures back to the code.** For any failure, the agent reports the exact `file:line` sequence, checks whether shipped settings can reach the bug and tries to reproduce it. It checks proposed fixes on a temporary copy and leaves production code untouched unless you ask for fixes.
-4. **Report in plain terms and leave rerun commands.** The agent writes every report for a developer who knows the codebase and has never used TLA+, Lean or Kani. It leads with what goes wrong in the code, states what a pass proves, lists all sizes, assumptions and unchecked areas and ends with commands to rerun the checks.
+4. **Report in plain terms and leave rerun commands.** The agent writes every report for a developer who knows the codebase and has never used TLA+, Lean or Kani. It leads with what goes wrong in the code and states what a pass proves. It lists all sizes, assumptions and unchecked areas, and ends with commands to rerun the checks.
 
 ### What it does not do
 

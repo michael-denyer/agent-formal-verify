@@ -56,13 +56,13 @@ Installing the plugin adds read-only skills and helper scripts. Run `setup` once
 
 The [setup skill](../skills/setup/SKILL.md) prepares a working JDK, Python 3.9 or later, elan, Lean, Rust, Kani and the pinned TLC JAR. It reuses existing prerequisites and installs missing ones through your package manager or the upstream documented installer, within your installation constraints. It prepares all three verification tools once and needs no target repository.
 
-[Tool setup](../skills/formal-verify/references/setup.md) documents everything after that initial run:
+[Tool setup](../skills/formal-verify/references/setup.md) covers setup after that initial run:
 
-- How verification prepares a repository's changed Lean pin without rerunning full setup.
-- Configuring the optional native `everystate` TLA+ engine with `TLC_ENGINE=everystate` and `EVERYSTATE`.
-- Temporary storage checks via `TMPDIR` and `FORMAL_MIN_FREE_GIB`, plus process cleanup rules.
-- Version pins, cache paths, the `TLC_TIMEOUT`, `KANI_HARNESS_TIMEOUT` and `LEAN_MUTATION_TIMEOUT` variables, and optional `TLC_HTML_REPORT` output.
-- Running the pinned helper scripts in CI by checking out `michael-denyer/agent-formal-verify` at a pinned commit.
+- Verification installs a repository's changed Lean pin without rerunning full setup.
+- Setting `TLC_ENGINE=everystate` and `EVERYSTATE` selects the optional native TLA+ engine.
+- Storage checks inspect `TMPDIR` free space against `FORMAL_MIN_FREE_GIB`, and runners clean up child processes on exit.
+- It lists the exact version pins, cache paths, optional `TLC_HTML_REPORT` output and timeout settings `TLC_TIMEOUT`, `KANI_HARNESS_TIMEOUT` and `LEAN_MUTATION_TIMEOUT`.
+- CI jobs check out `michael-denyer/agent-formal-verify` at a pinned commit to run the helper scripts.
 
 ## Plugin updates
 
@@ -129,7 +129,7 @@ The plugin configures no MCP servers or hooks, requires no credentials and colle
 
 Verification runs locally on your machine. The coding agent sends selected source excerpts, models and results to its configured model provider.
 
-During tool preparation, `setup.sh` verifies the SHA-256 checksum of a TLC JAR you obtain from the pinned TLA+ release without downloading it itself, uses `elan` to install a missing pinned Lean toolchain and verifies a pinned Kani installation prepared through Cargo. Verification runners never download tools; missing tools exit 3 with instructions. See [tool setup](../skills/formal-verify/references/setup.md).
+During tool preparation, `setup.sh` verifies the SHA-256 checksum of a TLC JAR you obtain from the pinned TLA+ release without downloading it. It uses `elan` to install a missing pinned Lean toolchain and verifies a pinned Kani installation prepared through Cargo. Verification runners never download tools; missing tools exit 3 with instructions. See [tool setup](../skills/formal-verify/references/setup.md).
 
 ## First run
 
@@ -137,4 +137,4 @@ The [bounded queue walkthrough](../skills/formal-verify/references/first-run.md)
 
 ## Scope and evidence
 
-Detailed explanations of what each checker proves, how models are synced against Git history, how baselines, mutations, Lean audits, caller contracts and independent reviews work, and what counter-example verdicts and fix-equivalence checks establish now live in [How it works](how-it-works.md). For the exact wording required in agent replies and pull requests, see [evidence meanings](../skills/formal-verify/references/evidence.md).
+See [How it works](how-it-works.md) for what each checker proves and how the agent syncs models against Git history. That guide also covers baselines, mutations, Lean audits, caller contracts, independent reviews, counter-example verdicts and fix-equivalence checks. For the exact wording required in agent replies and pull requests, see [evidence meanings](../skills/formal-verify/references/evidence.md).
