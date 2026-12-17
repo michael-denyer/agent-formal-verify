@@ -19,6 +19,7 @@ import processes
 import runner
 import storage
 from surface import STRING
+from tla_snapshot import copy_modules
 from tla_source import IDENTIFIER, read_module
 
 # One step of TLC's coverage statistics. The whole of step tells it apart from every other: its name, the place TLC
@@ -38,9 +39,6 @@ SEARCH_STATS = re.compile(rf"^{STATE_COUNT} states generated, ({STATE_COUNT}) di
                           rf"({STATE_COUNT}) states left on queue\.\r?$", re.MULTILINE)
 # The start of an unnamed INSTANCE statement, or of a definition such as I(y) == INSTANCE M.
 STATEMENT_HEAD = re.compile(r"INSTANCE\b|[A-Za-z0-9_]+\s*(?:\([^)]*\))?\s*==")
-# The modules whose definitions a module can use, as a list of names after either keyword, read once comments are gone.
-IMPORTS = re.compile(r"\b(?:EXTENDS|INSTANCE)\s+(\w+(?:\s*,\s*\w+)*)")
-COMMENTS = re.compile(r"\\\*[^\n]*|\(\*.*?\*\)", re.DOTALL)
 EXISTS = re.compile(r"\\(?:E|exists)(?![A-Za-z0-9_])")
 CLOSERS = {"(": ")", "[": "]", "{": "}", "<<": ">>"}
 # One edge of a dot dump with action labels, whose label is the action's name and any arguments.
@@ -190,15 +188,20 @@ def _bounds(source, line, column):
     return None
 
 
-def _reached(directory, module, imports):
-    """Return module and each module it reaches through the keywords that imports matches, directly or through another."""
+def _reached(directory, module):
+    """Follow EXTENDS and INSTANCE edges once per module in this snapshot."""
     reached = [module]
     for name in reached:
         source = directory / f"{name}.tla"
-        if source.is_file():
-            for found in re.findall(r"\w+", ",".join(imports.findall(COMMENTS.sub(" ", runner.read_raw(source))))):
-                if found not in reached:
-                    reached.append(found)
+        if not source.is_file():
+            continue
+        try:
+            parsed = read_module(runner.read_raw(source))
+        except ValueError:
+            continue
+        for found in (*parsed.extends, *parsed.instances):
+            if found not in reached:
+                reached.append(found)
     return reached
 
 
@@ -208,7 +211,7 @@ def _written_in(directory, module, line, column):
     The step stands in module or in one that module extends or instances. Spec may only name a formula of another of
     them, so each is searched for a quantifier. Finding one in any counts, which can note a step but never pass it.
     """
-    reached = _reached(directory, module, IMPORTS)
+    reached = _reached(directory, module)
     quantifiers = [name for name in reached if _quantified(directory / f"{name}.tla", line, column)]
     holders = quantifiers or [name for name in reached if (directory / f"{name}.tla").is_file()
                               and re.search(r"^[ \t]*Spec\s*==", runner.read_raw(directory / f"{name}.tla"), re.MULTILINE)]
@@ -270,7 +273,7 @@ class _Engine:
         source, _, column = step.place.rpartition(" ")
         if source != module or not column.isdigit():
             return None
-        holders = [name for name in _reached(directory, module, IMPORTS) if _quantified(directory / f"{name}.tla", step.line, int(column))]
+        holders = [name for name in _reached(directory, module) if _quantified(directory / f"{name}.tla", step.line, int(column))]
         if holders != [module] or (bounds := _bounds(directory / f"{module}.tla", step.line, int(column))) is None:
             return None
         token = f"Bound{uuid.uuid4().hex}"
@@ -535,15 +538,7 @@ def run_directory(spec, work, prefix, source=None):
     when given, and remove it afterwards."""
     directory = Path(tempfile.mkdtemp(prefix=prefix, dir=work))
     try:
-        for module in spec.parent.glob("*.tla"):
-            # A dangling link, such as an editor's lock file .#Spec.tla, is no module; TLC reports an import of it as missing.
-            if not module.is_file():
-                continue
-            dest = directory / module.name
-            if source is not None and module.name == spec.name:
-                dest.write_text(source, encoding="utf-8")
-            else:
-                dest.write_bytes(module.read_bytes())
+        copy_modules(spec, directory, source)
         yield directory
     finally:
         shutil.rmtree(directory, ignore_errors=True)

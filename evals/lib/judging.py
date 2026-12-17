@@ -6,7 +6,12 @@ from __future__ import annotations
 import re
 import shlex
 import subprocess
+import sys
 from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts"))
+import processes
 
 PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
 JUDGE_TIMEOUT_SECONDS = 900
@@ -114,8 +119,8 @@ def evaluate(judge, check, subject):
         missing = "gave no checklist with a final VERDICT PASS or VERDICT FAIL line"
     for label, command in attempts:
         try:
-            done = subprocess.run(command, check=False, input=prompt, capture_output=True, encoding="utf8",
-                                  errors="replace", timeout=JUDGE_TIMEOUT_SECONDS)
+            done = processes.run_captured(command, input=prompt.encode("utf8"), encoding="utf8",
+                                          errors="replace", timeout=JUDGE_TIMEOUT_SECONDS)
         except OSError as error:
             return SKIP, f"{label} did not run: {error}"
         except subprocess.TimeoutExpired:

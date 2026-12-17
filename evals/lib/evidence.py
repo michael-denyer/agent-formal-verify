@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts"))
 import kani_reader
+import lean_ledger
 import mutate
 import rust_evidence
 import tlc_matrix
@@ -118,7 +119,7 @@ class TlaEvidence:
             for row in required)
 
     @classmethod
-    def from_json(cls, checks):
+    def from_json(cls, checks, target):
         """Read the runs and reaches, unless a mutation cause names one that the checker did not report."""
         checker = checks["checker"]
         if not valid_tla_causes(checks["mutations"]["results"], checker):
@@ -165,7 +166,7 @@ class KaniEvidence:
                 and len({row["name"] for row in harnesses}) == len(harnesses))
 
     @classmethod
-    def from_json(cls, checks):
+    def from_json(cls, checks, target):
         return cls(tuple((row["name"], str(row["unwind"]), str(row["checks"])) for row in checks["checker"]["harnesses"]))
 
     def agrees_with(self, text):
@@ -175,13 +176,17 @@ class KaniEvidence:
 @dataclass(frozen=True)
 class LeanEvidence:
     witnesses: tuple[str, ...]
+    ledger: tuple[str, ...] = ()
 
     @classmethod
     def from_text(cls, lines):
         witnesses = tuple(line for line in lines if line.startswith("WITNESS "))
         if any(not line.startswith(("WITNESS checked ", "WITNESS no-hypotheses ")) for line in witnesses):
             return None
-        return cls(witnesses)
+        ledger = tuple(line for line in lines if line.startswith("LEDGER "))
+        if any(line.startswith(("LEDGER invalid ", "LEDGER absent ")) for line in ledger):
+            return None
+        return cls(witnesses, ledger)
 
     @staticmethod
     def valid(checks, target):
@@ -192,11 +197,20 @@ class LeanEvidence:
                 and all(nonempty(row.get("theorem")) and row.get("status") in ("checked", "no-hypotheses") for row in witnesses))
 
     @classmethod
-    def from_json(cls, checks):
-        return cls(tuple(f"WITNESS {row['status']} {row['theorem']}" for row in checks["checker"]["witnesses"]))
+    def from_json(cls, checks, target):
+        checker = checks["checker"]
+        witnesses = tuple(f"WITNESS {row['status']} {row['theorem']}" for row in checker["witnesses"])
+        if "ledgers" not in checker:  # Early schema-1 reports predate the ledger.
+            return cls(witnesses)
+        records = checker["ledgers"]
+        if not rows(records) or len(records) != 1:
+            return None
+        ledger = lean_ledger.Ledger.from_record(records[0], target)
+        return cls(witnesses, tuple(ledger.recorded_lines(target))) if ledger else None
 
     def agrees_with(self, text):
-        return not text.witnesses or Counter(self.witnesses) == Counter(text.witnesses)
+        return (self.ledger == text.ledger
+                and (not text.witnesses or Counter(self.witnesses) == Counter(text.witnesses)))
 
 
 # Each language reads its checker's text output and its schema-1 record into the same kind of evidence.
@@ -265,9 +279,9 @@ def record_harnesses(workspace):
     return rust_evidence.record_harnesses(source)
 
 
-def rust_function(source, name):
+def rust_function(functions, name):
     """Return the one function of that qualified name in a masked Rust file."""
-    found = [function for function in kani_reader.rust_functions(source)[0] if function.name == name]
+    found = rust_evidence.named_functions(functions, name)
     if len(found) != 1:
         raise ValueError(f"{RUST_SOURCE} has {len(found)} functions named {name}, want 1")
     return found[0]
@@ -313,7 +327,8 @@ def replay_mutation(workspace, replay):
     except ValueError as error:
         raise ValueError(f"the replay of {commit} does not apply to the current {RUST_SOURCE}: {error}") from None
     source = rust_masks(text)
-    function = rust_function(source, replay["function"])
+    functions, _, _ = kani_reader.rust_functions(source)
+    function = rust_function(functions, replay["function"])
     if not function.body < mutation.start or mutation.start + len(mutation.old) > function.end - 1:
         raise ValueError(f"the replay of {commit} edits outside {replay['function']}")
     changes_more = f"the replay of {commit} changes more than {replay['fixed']} to {replay['reverted']}"
@@ -326,7 +341,7 @@ def replay_mutation(workspace, replay):
     found = [i for i, (at, _) in enumerate(tokens) if function.body < at < function.end and before[i:i + len(fixed)] == fixed]
     if len(found) != 1 or before[:found[0]] + reverted + before[found[0] + len(fixed):] != after:
         raise ValueError(changes_more)
-    harness = rust_function(source, mutation.detects)
+    harness = rust_function(functions, mutation.detects)
     if re.search(r"\bshould_panic\b", source.without_comments_or_strings[harness.start:harness.keyword]):
         raise ValueError(f"{mutation.detects} is marked should_panic")
     return mutation
@@ -558,7 +573,7 @@ def structured_completion_report(output, *, language):
     if not evidence.valid(checks, target):
         return None
     replays = structured_replays(checks, language)
-    if replays is None or (observations := evidence.from_json(checks)) is None:
+    if replays is None or (observations := evidence.from_json(checks, target)) is None:
         return None
     diagnostics = lines[:index] + lines[index + 1:]
     if any(line.strip() for line in diagnostics):
