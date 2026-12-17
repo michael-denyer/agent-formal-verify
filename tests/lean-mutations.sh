@@ -601,4 +601,5 @@ rejected bash "$scripts/lean-check.sh" "$work" Model/Selected.lean > "$work/resu
 cat "$work/result"
 grep -Fqx "AXIOMS 'usesAxiom' depends on axioms: #[Axioms._unused]" "$work/result"
 
+bash "$ROOT/tests/lean-refutation.sh" "$@"
 echo 'ok: declaration audit, qualified coverage and proof-sensitivity reporting checked with real Lean'
