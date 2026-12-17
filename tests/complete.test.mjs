@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { excludes, fakeEverystate, fixture, gitEnv, includes, removeFixtures, run, scripts, tlcSuccess } from "./helpers.mjs";
 
+import { freshProbe, observedWindow, variants } from "./window-fixture.mjs";
+
 afterEach(removeFixtures);
 
 const spec = (name) => `---- MODULE ${name} ----\nStep == x = 1\nSpec == Step\nGood == x <= 1\nFull == x > 0\n====\n`;
@@ -352,4 +354,21 @@ test("completion reruns a caller contract with the reviewed argument vector", ()
   status(complete([...contract, "--", "python3", "-c", probe]), 1, "INVALID contract cases", "CONTRACT INCOMPLETE");
   rmSync(cases);
   status(complete([...contract, "--", "python3", "-c", probe]), 1, "MISSING contract file", "CONTRACT INCOMPLETE");
+});
+
+
+test("completion preserves its schema with the combined caller contract", () => {
+  for (const variant of Object.keys(variants)) {
+    const { dir, complete } = queue();
+    observedWindow(dir, variant);
+    const recorded = run(dir, "contract.py", ["record", join(dir, "cases.json")]);
+    assert.equal(recorded.status, 0, recorded.stderr);
+    const digest = recorded.stdout.trim().split(" ")[1];
+    const args = ["--json", "--new", "--no-fixes", "--reach", "Full", "--contract", "cases.json", digest];
+    const payload = report(complete([...args, "--", ...freshProbe(dir)]), variant === "full" ? 0 : 1);
+    assert.equal(payload.checks.contract.outcome, variant === "full" ? "matched" : "contradiction");
+    assert.equal(payload.status, variant === "full" ? "complete" : "incomplete");
+    const missing = report(complete([...args, "--", "python3", "-c", "print('{}')"]), 1);
+    assert.equal(missing.checks.contract.outcome, "missing");
+  }
 });
