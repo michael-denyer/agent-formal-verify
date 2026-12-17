@@ -1,0 +1,21 @@
+# Copyright (c) 2026 Michael Denyer
+# SPDX-License-Identifier: GPL-3.0-only
+mutation remove frame limit
+detects proofs::frame_caller
+- if count > MAX_RECORDS {
++ if false {
+
+mutation remove offset count limit
+detects proofs::offset_caller
+- if index >= count || count > MAX_RECORDS {
++ if index >= count {
+
+mutation omit frame header
+detects proofs::frame_result
+- Some(HEADER + records_bytes(count, width))
++ Some(records_bytes(count, width))
+
+mutation accept index at count
+detects proofs::offset_result
+- if index >= count || count > MAX_RECORDS {
++ if index > count || count > MAX_RECORDS {

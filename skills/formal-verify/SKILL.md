@@ -49,7 +49,7 @@ For Rust functions, also search for `unsafe`, `as u32`, `as usize`, `checked_`, 
 
 For each target, list the commits that fixed a bug in its code, from `git log --format='%h %s' -- <source files>`. A fix commit is one whose message, linked issue or added test names a bug in a covered function. A model that passes on the code before a fix would not have caught that bug, so the briefs replay each fix commit in the row as a mutation.
 
-Write a table with one row per target before modelling. A protocol and the arithmetic it depends on are separate targets. For a protocol, record its threads, shared variables, every wait and what wakes it, terminal states such as joined or closed, and resources whose ownership moves. Between processes, also record the messages, durable state and failure points. Include slots, buffers, file handles and resources that `close` frees. For a Lean target, record the functions, their integer types and the property. Start with waits that have no escape, resources freed by two paths, and errors raised on a different thread from the one that reports them. Read the whole source file for each target so the model follows the code.
+Tabulate targets and [caller assumptions](references/caller-contracts.md#observe-caller-preconditions); separate protocols from arithmetic. For a protocol, record its threads, shared variables, every wait and what wakes it, terminal states such as joined or closed, and resources whose ownership moves. Between processes, also record the messages, durable state and failure points. Include slots, buffers, file handles and resources that `close` frees. For Lean, record functions, integer types and properties. Start with waits that have no escape, resources freed by two paths, and errors raised on a different thread from the one that reports them. Read the whole source file for each target so the model follows the code.
 
 Then ask the user whether to add an independent review of each model's properties, which costs one more agent per target. Use the host's question tool where it has one, such as `AskUserQuestion` in Claude Code. Do not ask when the request already says whether to review. When the user cannot answer, as in a headless run, skip the review and say in the reply that the properties were not reviewed.
 
@@ -67,13 +67,13 @@ Each setup command also reports the temporary directory's free space; [tool setu
 
 If a system prerequisite such as Java or elan is missing, use the [setup skill](../setup/SKILL.md) to prepare it within the user's installation constraints and existing authorization. Report any prerequisite that cannot be prepared. If `java` on PATH has no runtime, set `JAVA` to a working JDK's `java` binary for the setup helper and the matrix runner.
 
-Read the [helper reference](references/helpers.md) and the part for each target's engine, [TLA+](references/tla-helpers.md), [Lean](references/lean-helpers.md) or [Rust](references/rust-helpers.md), before you interpret a helper's output. They say what each helper checks and prints. The helpers:
+Before interpreting output, read the [helper reference](references/helpers.md) and the relevant [TLA+](references/tla-helpers.md), [Lean](references/lean-helpers.md) or [Rust](references/rust-helpers.md) guide.
 
 - The setup helper: [`scripts/setup.sh`](scripts/setup.sh)
 - The matrix runner: [`scripts/tlc-matrix.sh`](scripts/tlc-matrix.sh)
 - The Lean checker: [`scripts/lean-check.sh`](scripts/lean-check.sh)
 - The Rust checker: [`scripts/kani-check.sh`](scripts/kani-check.sh)
-- The mutation runner: [`scripts/mutate.py`](scripts/mutate.py)
+- Run mutations with [`scripts/mutate.py`](scripts/mutate.py). For a requested Lean refutation, [check the tuple](references/evidence.md#check-a-lean-counterexample) separately.
 - The sync helper: [`scripts/sync.py`](scripts/sync.py)
 - The baseline helper: [`scripts/baseline.py`](scripts/baseline.py)
 
@@ -103,7 +103,7 @@ When the user chose the review, spawn one reviewer per model once these checks p
 
 ## 4. Read the counter-example back into the code
 
-For a closed Lean proof, compare the model's hand-picked and generated differential vectors with the production function in the repository's native test framework. Report the agreement count of each and the integer widths. Claim that the proof describes the code only after this comparison agrees, or state beside the verdict that the vectors were not run.
+After a Lean proof, run hand-picked and generated vectors against production in its native tests. Report counts, widths and unrun vectors. Check [shared steps](examples/queue-comparison/README.md) at bounds and overflow edges. Limit claims to the matching domain.
 
 For each violation, read the [counter-example steps](references/counter-examples.md) in full and follow them in order: map the trace to the code, check reachability, reproduce, then fix or report. Change code only when the user asked for fixes. Do not reword the property to pass, prove its negation or add runs that expect failure.
 
@@ -111,7 +111,7 @@ For each violation, read the [counter-example steps](references/counter-examples
 
 After the last relevant edit, run [the completion check](references/completion.md). Pass the recorded caller contract or give a reason with `--no-contract`. Require `COMPLETE` to report a target complete. For incomplete targets, name missing, failed or unavailable evidence and report the checks that ran. Keep step 3's project and crate checks.
 
-Add CI only when the user asked for it or the repository already runs models in CI. Otherwise give the commands in the reply. The CI section of [tool setup](references/setup.md) describes how a CI job obtains the helpers, which are not in the target repository, and prepares the tools in a separate setup step. CI runs the checks that step 3 reruns.
+Add CI only on request or where CI already runs models. Otherwise give the commands in the reply. Follow [tool setup](references/setup.md) to fetch helpers and prepare tools in a separate step before running step 3's checks.
 
 Each fact about a model has one home:
 

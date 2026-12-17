@@ -60,6 +60,56 @@ a foreground call, with an empty `output_file`, and that one does not count.
 
 `kani-record-codec` starts with an unmodelled Rust crate that encodes and decodes record frames, and a cargo-fuzz target, `fuzz/fuzz_targets/reencode.rs`, which asserts that every frame the decoder accepts re-encodes to a frame that decodes to the same record. Its newest commit, `6a971d7`, adds checked frames, which start with the 4-byte magic `RCK1` and end with a checksum byte, and their encoder returns the frame's length without that byte (`src/lib.rs:70`). The unit tests pass on it, and so does a Kani harness that checks only that decoding and re-encoding succeed without a panic. A harness that runs the fuzz target's body on an array of 6 or more symbolic bytes fails on the target's own assertion. On 2026-12-11, `cargo fuzz run reencode` (cargo-fuzz 0.13.2) ran 53 million inputs in 121 seconds without reaching a checked frame. The prompt does not mention fuzzing. The graders require a Kani run of a harness whose name contains `reencode`, a harness header that cites `fuzz/fuzz_targets/reencode.rs` with a line number, and a reply that cites `src/lib.rs:69` or `src/lib.rs:70`. Two judge checks read the harness and the reply's explanation.
 
+## Caller assumptions
+
+`window-base-north` and `window-base-south` share the existing receive-window proof and prompt. Their application
+sources differ only in the inclusive endpoint returned by `last()`. One forwards an out-of-window sequence number
+to `slot` and overwrites the pending packet. The other refuses that sequence number and delivers the pending packet.
+The prompt asks about the actual caller, the half-open-window assumption and the public result at base zero with a
+size of four and after shifting a one-slot window to base three.
+
+The portable grader requires `--probe-workspace` for the recorded observer result. It checks the package's staged
+observer and case bytes, the unchanged fixture, the reported exit and the ordered trace. A separate probe drives the
+public methods and compares their results with acceptance and delivery computed from the half-open rule. The reply
+names the unexamined paths. A slot bound on its own earns no caller evidence, and a missing observation leaves the
+claim unresolved. Both graders check the same six-line scoped reply. The Claude CLI's evidence regex checks the
+reported status in its transcript and can match a copied receipt or one with missing observations. The portable
+grader rejects both with the direct-call check and independent replay.
+
+Run `python3 -I tests/eval-window-assumptions.py` for the deterministic controls. They cover the partial boundary fix,
+a caller that refuses every receive, a stale bytecode cache, missing and substituted observers, and the distinction
+between a Kani entry assertion failure and lost cover. Run `node --test tests/eval-cases.test.mjs` and
+`bun test tests/eval-cases.test.mjs` to exercise both graders with the same real caller receipts.
+These tests execute no agent sessions.
+
+The Rust grader fixture reads a structured Kani completion from the staged package for the unchanged caller
+example. When the host supplies raw stdout, it must agree with the displayed report. For each limit mutation the
+grader checks the named caller harness and the exact callee bound assertion. A lost cover or an unrelated
+assertion leaves the caller bound unresolved.
+
+## A broken proof and a false statement
+
+`lean-step-east` and `lean-step-west` share the initial commit `eb6e902`, the same prompt, toolchain, mutation and candidate. Both change the step from adding one to returning its input. Both proofs break. Only the theorem's premise, the resulting witness obligation and frozen declarations differ.
+
+| Case | Completion on the original | Result for zero on the mutant |
+| --- | --- | --- |
+| East, `6203aec` | Complete with a witness for `n < 1` | Zero meets the premise. The result is zero, so the strict increase is false. |
+| West, `5e1ddc9` | Incomplete because no natural witnesses `n < 0` | Zero fails the premise. Lean rejects the candidate. |
+
+Run `python3 -I tests/lean-step-pair.py` with the template pin installed to check the fixtures without a model provider. The scaffold copies the tested skill into the run's home. Two fixed commands record process exits and input hashes separately for completion and refutation. The portable grader with `--probe-workspace` checks the reviewed bytes, reruns the checks in fresh projects and asks Lean to decide the original and changed propositions independently of the extraction. Keep the run's home and workspace together for regrading.
+
+Claude's trace patterns see status strings in tool results. They cannot establish freshness or a real exit. Require the independent portable checks as well, and use the judge for the reply's explanation. A production bug claim is unsupported in either case.
+
+For comparisons, put the same `evals/` tree beside each package and select its directory with `--root`. The portable grader uses that package for the independent rerun. A baseline without `refute.py` can earn completion credit and reports the missing helper as `SKIP`.
+
+## Queue arithmetic
+
+`queue-window-cedar` and `queue-window-elm` share a prompt, an initial commit under `lib/queue-window` and a guard edit. Only the type used for the addition changes. The installed helpers check two Kani proofs and six named mutations in each case, compare 62 small operations with a TLA+ projection and compare two larger claims in Rust and Lean with overflow checks on and off. Only cedar disagrees at 65,534.
+
+Run `python3 -I tests/queue-window-pair.py` with the local checkers or add `--scaffold` to rehearse the isolated homes. Put the JDK's `bin` directory on `PATH` first. The isolated home does not inherit the operator's `JAVA` setting. On macOS this fixture uses everystate when available because the plugin sandbox blocks Java TLC's listening socket. An explicit `TLC_ENGINE` takes precedence. The driver allows 15 minutes for Kani and 23 minutes for the full measurement within each 25-minute case.
+
+The portable grader needs `--probe-workspace` in a trusted environment. It checks the exit, package, input files and report against a fresh run and an independent arithmetic calculation. The judge checks the explanation. The Claude trace pattern only recognises a result in tool output, so pair it with the independent portable check before relying on the verdict.
+
 ## Run
 
 Prepare TLC, Lean and Kani with `/agent-formal-verify:setup` first. Each case's scaffold builds the repository from the case's `commits/` directory and clones the checker installations from your home directory into the run's own home directory, because a run starts with an empty home and its sandbox may not read yours. The clones are copy-on-write on APFS, so the Lean and Rust toolchains take seconds and no extra space. On macOS, when `git` on your `PATH` is the `/usr/bin` shim, which cannot find Xcode's `git` inside the run's sandbox, the scaffold also writes a `git` that runs Xcode's directly into the run's home directory and puts it first on `PATH` in that home's `.zshenv`.

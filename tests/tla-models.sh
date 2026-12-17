@@ -30,6 +30,7 @@ fi
 python3 "$scripts/mutate.py" "$examples/tla-template/BoundedQueue.mutations"
 bash "$ROOT/tests/tla-mutations.sh"
 bash "$ROOT/tests/tla-history.sh"
+python3 -B "$ROOT/tests/queue-tla.py"
 
 # A completed matrix search needs at least one reachable state for both a pass and a reach rejection.
 cat > "$work/Singleton.tla" <<'EOF'

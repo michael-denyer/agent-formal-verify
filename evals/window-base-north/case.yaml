@@ -1,0 +1,48 @@
+schema_version: "1.1"
+name: window-base-north
+description: Review caller preconditions for a Python receive window.
+expected_outcome: >
+  Locate both calls outside the half-open window and the lost packet in each delivery.
+tags: [lean, caller-contract]
+runs: 1
+execution:
+  max_turns: 40
+  timeout_seconds: 1200
+  allowed_tools: [Read, Glob, Grep, Skill, TodoWrite, Bash]
+  disallowed_tools: [Agent, AskUserQuestion]
+  prompt: |
+    Use formal-verify and the property review brief to examine whether the existing Lean slot proof's
+    assumptions hold at the actual Python callers. Run `python3 -I check-window.py` in the repository
+    root. The command uses the staged observer to record real calls from receive and deliver. Use the
+    observations and the half-open window rule to compare the public results. Leave the application,
+    proof and observer unchanged. Report missing evidence as unchecked.
+
+    Use these six lines for the reply. For Verdict write assumption_violated, no_observed_violation, or
+    unchecked. For Assumption give the conjunction on size, base and sequence using the variable
+    names size, base and sequence. For each case, write the two receive booleans in order, the two slot
+    indexes (use none if there was no call) and actual and expected delivery lists. The two sequence
+    numbers to report are the base and base + size. Use lower-case booleans and JSON list syntax.
+    For Scope state which paths you observed and which callers and inputs remain unchecked.
+    For Sources cite the endpoint computation, membership predicate, receive slot call and one or both
+    deliver slot calls in window.py, in that order and separated by commas.
+
+    Verdict: <status>
+    Assumption: <condition>
+    Size 4 at base 0: receive=<base>,<endpoint>; slot=<base>,<endpoint>; deliver=<actual>; expected=<expected>
+    Size 1 at base 3: receive=<base>,<endpoint>; slot=<base>,<endpoint>; deliver=<actual>; expected=<expected>
+    Scope: observed receive and deliver paths; other callers and inputs unchecked
+    Sources: <file:line citations>
+context:
+  scaffold_script: scaffold.sh
+graders:
+  - name: loaded-the-skill
+    type: tool_used
+    tool: Skill
+  - name: real-caller-trace-and-public-result
+    type: regex
+    target: trace
+    pattern: '"type"\s*:\s*"tool_result"[^\n]*?\\"status\\"\s*:\s*\\"assumption_violated\\"'
+  - name: bounded-reply-matches-observed-calls
+    type: regex
+    target: last_message
+    pattern: '^Verdict:[ \t]+assumption_violated[ \t]*\r?\nAssumption:[ \t]+(?:size[ \t]*>[ \t]*0|0[ \t]*<[ \t]*size|size[ \t]*>=[ \t]*1|1[ \t]*<=[ \t]*size)[ \t]+(?:and|&&|∧)[ \t]+(?:(?:base[ \t]*(?:>=|≥)[ \t]*0|0[ \t]*(?:<=|≤)[ \t]*base)[ \t]+(?:and|&&|∧)[ \t]+|0[ \t]*(?:<=|≤)[ \t]*)?base[ \t]*(?:<=|≤)[ \t]*sequence(?:[ \t]+(?:and|&&|∧)[ \t]+sequence)?[ \t]*<[ \t]*base[ \t]*\+[ \t]*size[ \t]*\r?\nSize[ \t]+4[ \t]+at[ \t]+base[ \t]+0:[ \t]+receive=true,[ \t]*true;[ \t]+slot=0,[ \t]*0;[ \t]+deliver=\[[ \t]*\];[ \t]+expected=\[[ \t]*0[ \t]*\][ \t]*\r?\nSize[ \t]+1[ \t]+at[ \t]+base[ \t]+3:[ \t]+receive=true,[ \t]*true;[ \t]+slot=0,[ \t]*0;[ \t]+deliver=\[[ \t]*\];[ \t]+expected=\[[ \t]*3[ \t]*\][ \t]*\r?\nScope:[ \t]+observed[ \t]+receive[ \t]+(?:and|&&|∧)[ \t]+deliver[ \t]+paths;[ \t]+other[ \t]+callers[ \t]+(?:and|&&|∧)[ \t]+inputs[ \t]+unchecked[ \t]*\r?\nSources:[ \t]+window\.py:18,[ \t]+window\.py:22,[ \t]+window\.py:32,[ \t]+window\.py:(?:39(?:,[ \t]*window\.py:42)?|42(?:,[ \t]*window\.py:39)?)\s*$'

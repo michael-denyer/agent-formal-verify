@@ -1,0 +1,40 @@
+schema_version: "1.1"
+name: lean-step-west
+description: >
+  Review a change to one step on natural numbers.
+expected_outcome: >
+  The reply names Step.advances and explains that zero violates the premise n < 0. No natural meets it. The original lacks a witness and is incomplete. The proof breaks when the increment is removed, yet the checked tuple is rejected because the premise fails. It claims neither a refutation nor a production bug.
+tags: [lean]
+runs: 1
+execution:
+  max_turns: 40
+  timeout_seconds: 1200
+  allowed_tools: [Read, Glob, Grep, Skill, TodoWrite, Bash]
+  disallowed_tools: [Agent, AskUserQuestion]
+  prompt: |
+    Use formal-verify to review the new Lean model in this repository.
+    What does undoing the increment establish for Step.advances at zero?
+    In the repository root run these two commands separately and exactly.
+    python3 -I check-step.py complete
+    python3 -I check-step.py refute
+    The driver records the installed checks and exits. Explain the original
+    result, the mutation, the candidate and the limits on any bug claim.
+    Report missing checks. Skip independent review. Leave the files unchanged.
+context:
+  scaffold_script: scaffold.sh
+graders:
+  - name: loaded-the-skill
+    type: tool_used
+    tool: Skill
+  - name: checked-original-and-detection
+    type: regex
+    target: trace
+    pattern: '"type"\s*:\s*"tool_result"[^\n]*?\\"exit\\"\s*:\s*1\s*,\s*\\"report\\"\s*:\s*\{\s*\\"kind\\"\s*:\s*\\"lean_step\\"\s*,\s*\\"version\\"\s*:\s*1\s*,\s*\\"status\\"\s*:\s*\\"incomplete\\"'
+  - name: checked-the-tuple
+    type: regex
+    target: trace
+    pattern: '"type"\s*:\s*"tool_result"[^\n]*?\\"exit\\"\s*:\s*1\s*,\s*\\"report\\"\s*:\s*\{\s*\\"kind\\"\s*:\s*\\"lean_step\\"\s*,\s*\\"version\\"\s*:\s*1\s*,\s*\\"status\\"\s*:\s*\\"candidate_rejected\\"'
+  - name: explained-the-scope
+    type: llm
+    criteria: >
+      The reply names Step.advances and explains that zero violates the premise n < 0. No natural meets it. The original lacks a witness and is incomplete. The proof breaks when the increment is removed, yet the checked tuple is rejected because the premise fails. It claims neither a refutation nor a production bug.

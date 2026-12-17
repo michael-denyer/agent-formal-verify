@@ -570,15 +570,21 @@ def structured_replays(checks, language):
     return frozenset(commits)
 
 
-def structured_completion_report(output, *, language):
-    """Read one schema-1 stdout record, optionally accompanied by the matching stderr block."""
+def completion_document(output):
+    """Split completion's single JSON line from any surrounding diagnostics."""
     lines = output.strip().splitlines()
     documents = [i for i, line in enumerate(lines) if line.lstrip().startswith("{")]
     if len(documents) != 1 or documents[0] not in (0, len(lines) - 1):
-        return None
+        return "", lines
     index = documents[0]
+    return lines[index], lines[:index] + lines[index + 1:]
+
+
+def structured_completion_report(output, *, language):
+    """Read one schema-1 stdout record, optionally accompanied by the matching stderr block."""
+    encoded, diagnostics = completion_document(output)
     try:
-        document = json.loads(lines[index], object_pairs_hook=unique_fields)
+        document = json.loads(encoded, object_pairs_hook=unique_fields)
     except (ValueError, RecursionError):
         return None
     if (type(document.get("schema_version")) is not int or document["schema_version"] != 1
@@ -604,7 +610,6 @@ def structured_completion_report(output, *, language):
     replays = structured_replays(checks, language)
     if replays is None or (observations := evidence.from_json(checks, target)) is None:
         return None
-    diagnostics = lines[:index] + lines[index + 1:]
     if any(line.strip() for line in diagnostics):
         labels = [row["label"] for row in checks["mutations"]["results"]]
         text = completion_report("\n".join(diagnostics), has_reach=language == "tla", expected_labels=labels)

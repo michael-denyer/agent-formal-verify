@@ -1,0 +1,19 @@
+[
+  {
+    "name": "loaded-the-skill",
+    "kind": "skill",
+    "skill": "formal-verify"
+  },
+  {
+    "name": "compared-the-queue",
+    "kind": "verification_result",
+    "probe": "queue-cedar",
+    "status": "different"
+  },
+  {
+    "name": "explained-the-bounds",
+    "kind": "judge",
+    "focus": "reply",
+    "criteria": "The reply describes successful small checks on 62 isolated operations with counters at most six and windows one and two. It limits TLC to the configured projection and Kani to the harness bounds. It identifies the first difference at window two, both counters 65534. Rust panics with overflow checks enabled and refuses with wrapping when the guard sum becomes zero. Lean accepts and advances to (65535, 65534). Both agree at 65533. It makes no all-size equivalence claim and attributes no width discrepancy to TLC or to a failure of the small checks."
+  }
+]

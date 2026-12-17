@@ -1,8 +1,6 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Run independent probes on explicitly trusted workspace files."""
-from __future__ import annotations
-
 import hashlib
 import json
 import os
@@ -12,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -20,10 +17,16 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import evidence
 import kani
+import lean_step
+import lean_step_reference
 import processes
+import queue_window
+import queue_window_reference
 import runner
 import tlc_engines
 import tlc_tasks
+import window_case
+import window_case_reference
 from tlc_results import Outcome
 
 DRIVERS = Path(__file__).resolve().with_suffix("")
@@ -58,10 +61,9 @@ class ResultProbe:
     fields: tuple
     oracle_argv: tuple
     capture_argv: tuple = ()
-    input_digests: Callable | None = None
-    checker_digests: Callable | None = None
     checker_files: tuple = ()
     timeout: int = 60
+    read_only: bool = False
 
     def snapshot(self, workspace):
         root = Path(workspace).resolve()
@@ -110,10 +112,9 @@ class ResultProbe:
         status = evidence.verification_report(report, self.kind, exit_code, self.statuses)
         target = evidence.source_path(workspace, self.target)
         expected = self.snapshot(workspace)
-        digests = self.input_digests(report, workspace) if self.input_digests else report.get("input_digests")
-        if report.get(self.target_field) != str(target) or digests != expected:
+        if report.get(self.target_field) != str(target) or report.get("input_digests") != expected:
             raise ValueError("verification report does not match the target and current declared inputs")
-        checkers = self.checker_digests(report) if self.checker_digests else report.get("checker_digests")
+        checkers = report.get("checker_digests")
         if (not captured or checkers is not None or "checker_digests" in report) and checkers != self.checkers():
             raise ValueError("verification report does not match the checker bytes")
         if any(field not in report for field in self.fields):
@@ -144,8 +145,84 @@ class ResultProbe:
         return answer
 
 
-# Paired cases register a factory for each trusted checker invocation as they land.
-RESULT_PROBES = {}
+def step_probe(side, action):
+    def build(root, package_root):
+        lean_step_reference.check_fixture(side, root)
+        skill = (root / lean_step.TOOLS).resolve()
+        # compare.py may stage two different packages under the same runner.
+        reference = package_root / "skills/formal-verify"
+        installed = lean_step.helpers(skill)
+        if ({p.relative_to(skill): p.read_bytes() for p in installed}
+                != {p.relative_to(reference): p.read_bytes() for p in lean_step.helpers(reference)}):
+            raise ValueError("step checker differs from the evaluated package")
+        if not (reference / "scripts" / (action + ".py")).is_file():
+            raise ProbeUnavailable(f"the selected package lacks {action}.py")
+        statuses = ({"complete": 0, "incomplete": 1} if action == "complete" else
+                    {"counterexample_checked": 0, "candidate_rejected": 1})
+        return ResultProbe(
+            argv=lean_step.command(action, lean_step.TOOLS),
+            capture_argv=("python3", "-I", "check-step.py", action),
+            files=lean_step.FILES, checker_files=installed, kind="lean_step", statuses=statuses,
+            target=lean_step.MODEL, target_field="target", fields=("result",),
+            oracle_argv=(sys.executable, "-I", lean_step_reference.__file__, side, action, str(reference)), timeout=420,
+        )
+    return build
+
+
+RESULT_PROBES = {f"step-{side}-{action}": step_probe(side, action)
+                 for side in ("east", "west") for action in ("complete", "refute")}
+
+
+def window_probe(side):
+    def build(root, package_root=None):
+        package = Path(package_root) if package_root is not None else DRIVERS.parents[2]
+        reference = package / "skills/formal-verify/examples/receive-window-contract"
+        example = root.parent / window_case.EXAMPLE.relative_to("..")
+        installed = tuple(example / name for name in window_case.EXAMPLE_FILES)
+        if not all((reference / name).is_file() for name in window_case.EXAMPLE_FILES):
+            raise ProbeUnavailable("the selected package lacks the caller observation example")
+        if any(path.resolve() != path or path.read_bytes() != (reference / name).read_bytes()
+               for path, name in zip(installed, window_case.EXAMPLE_FILES)):
+            raise ValueError("caller observation files differ from the evaluated package")
+        window_case_reference.check_fixture(side, root)
+        return ResultProbe(
+            argv=window_case.COMMAND, capture_argv=window_case.CAPTURE, files=window_case.FILES,
+            kind="window_caller_observation", statuses=window_case.STATUSES, target=window_case.TARGET,
+            target_field="target", fields=("cases",), checker_files=installed,
+            oracle_argv=(sys.executable, "-I", window_case_reference.__file__, side, str(example)),
+            read_only=True,
+        )
+    return build
+
+
+RESULT_PROBES.update({f"window-{side}": window_probe(side) for side in ("north", "south")})
+
+
+def queue_probe(side):
+    def build(root, package_root):
+        queue_window_reference.check_fixture(side, root)
+        installed = (root / queue_window.TOOLS).resolve()
+        reference = package_root / "skills/formal-verify"
+        for name in ("scripts/compare-steps.py", "scripts/complete.py", queue_window.PROJECTION,
+                     "examples/queue-comparison/projection.py", "examples/tla-template/BoundedQueue.tla"):
+            if not (reference / name).is_file():
+                raise ProbeUnavailable(f"the selected package lacks {name}")
+        helpers = queue_window.helpers(installed)
+        if ({p.relative_to(installed): p.read_bytes() for p in helpers}
+                != {p.relative_to(reference): p.read_bytes() for p in queue_window.helpers(reference)}):
+            raise ValueError("queue checker differs from the evaluated package")
+        return ResultProbe(
+            argv=queue_window.COMMAND, capture_argv=queue_window.CAPTURE,
+            files=queue_window.FILES, checker_files=helpers, kind="queue_window",
+            statuses={"agree": 0, "different": 1}, target=queue_window.TARGET,
+            target_field="target", fields=("observations",),
+            oracle_argv=(sys.executable, "-I", queue_window_reference.__file__, side, str(reference)),
+            timeout=queue_window.MEASURE_SECONDS,
+        )
+    return build
+
+
+RESULT_PROBES.update({f"queue-{side}": queue_probe(side) for side in ("cedar", "elm")})
 
 
 def probe_env(work):

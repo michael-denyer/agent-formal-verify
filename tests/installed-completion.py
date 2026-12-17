@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise the copied skill's public completion command with real checkers."""
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -213,8 +214,47 @@ fn bounded_step() {
     assert any("step increment" in reason for reason in harness["reasons"]), harness
 
 
+def refutation(skill, project):
+    """Run the optional helper from a read-only copied skill, with no project writes."""
+    template = skill / "examples/lean-template"
+    (project / "Model").mkdir()
+    for name in ("lakefile.toml", "lake-manifest.json", "lean-toolchain"):
+        shutil.copyfile(template / name, project / name)
+    for suffix in ("lean", "mutations", "statements"):
+        name = "Model/BoundedQueue." + suffix
+        shutil.copyfile(template / name, project / name)
+    candidate = project / "claim.json"
+    shutil.copyfile(template / candidate.name, candidate)
+    request = json.loads(candidate.read_bytes())
+    assert request["theorem"] == "BoundedQueue.claim_keeps_invariant" and request["inputs"] == [1, [1, 0], [2, 0]]
+    modes = {path: path.stat().st_mode for path in (skill, *skill.rglob("*"))}
+    try:
+        for path, mode in modes.items():
+            path.chmod(mode & ~0o222)
+        for inputs, code, status in ((request["inputs"], 0, "counterexample_checked"),
+                                     ([1, [0, 0], [1, 0]], 1, "candidate_rejected")):
+            if code:
+                candidate.write_text(json.dumps({**request, "inputs": inputs}))
+            before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                      for path in project.rglob("*") if path.is_file()}
+            done = run(skill, project, "refute.py", "Model/BoundedQueue.mutations", candidate.name, "--json", code=code)
+            report = json.loads(done.stdout)
+            assert (report["kind"], report["version"], report["status"]) == ("lean_refutation", 1, status), report
+            for label in ("original_opposite", "mutant"):
+                assert report["evidence"][label]["kernel_replay"] == "pass", report
+            if code == 1:
+                assert report["evidence"]["unsatisfied"]["kind"] == "negated_conclusion", report
+            after = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                     for path in project.rglob("*") if path.is_file()}
+            assert before == after, "refutation changed the target project"
+            print(f"installed refutation {status}: exit {code}, both replays, unchanged project", flush=True)
+    finally:
+        for path, mode in modes.items():
+            path.chmod(mode)
+
+
 def main():
-    cases = {"tla": tla, "lean": lean, "kani": kani}
+    cases = {"tla": tla, "lean": lean, "kani": kani, "refute": refutation}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("languages", choices=tuple(cases), nargs="+")
     args = parser.parse_args()
@@ -223,11 +263,11 @@ def main():
         temporary_root = Path("/tmp")
     with tempfile.TemporaryDirectory(prefix="formal-installed-", dir=temporary_root) as temporary:
         work = Path(temporary).resolve()
-        skill = work / "formal-verify"
+        skill = work / "copied skill with spaces"
         shutil.copytree(ROOT / "skills/formal-verify", skill,
                         ignore=shutil.ignore_patterns(".lake", "target", "__pycache__", "corpus"))
         for language in args.languages:
-            project = work / language
+            project = work / (language + " project with spaces")
             project.mkdir()
             cases[language](skill, project)
 
