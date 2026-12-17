@@ -896,6 +896,8 @@ test("a Kani form or import outside the recorded modules that the record cannot 
     ["#[cfg(kani)]", "use ::kani::{any, assume as given};\n#[cfg(kani)]", "use ::kani::{any, assume"],
     ["#[cfg(kani)]", "extern crate kani as k;\n#[cfg(kani)]", "extern crate kani as"],
     ["#[cfg(kani)]", "use {kani as k};\n#[cfg(kani)]", "use {kani as"],
+    ["#[cfg(kani)]", "use{kani::stub as replace};\n#[cfg(kani)]", "use{kani::stub"],
+    ["#[cfg(kani)]", "use::kani::stub as replace;\n#[cfg(kani)]", "use::kani::stub"],
     ["#[cfg(kani)]", "#[cfg_attr(all(kani, test), kani::stub(consume, claim))]\nfn outside() {}\n#[cfg(kani)]", "kani::stub"],
     ["#[cfg(kani)]", "#[cfg_attr(all(kani, test), kani::unwind(1))]\nfn outside() {}\n#[cfg(kani)]", "kani::unwind"],
     ["#[cfg(kani)]", "use kani::should_panic;\n#[cfg(kani)]", "use kani::should_panic"],

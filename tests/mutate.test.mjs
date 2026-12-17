@@ -33,6 +33,10 @@ import sys
 sys.path.insert(0, sys.argv[1])
 from mutate import LANGUAGES, make_mutation
 lean = LANGUAGES[".lean"]
+for name in ("«part--one»", "«part/-two»", '«part"three»'):
+    text = f"def {name} : Nat := 1423 -- := 1423"
+    change = make_mutation("escaped", [("-", ":= 1423"), ("+", ":= 1422")], "Model.lean", text, lean)
+    assert change.apply() == f"def {name} : Nat := 1422 -- := 1423"
 model = """/-!
 ## Approximations
 

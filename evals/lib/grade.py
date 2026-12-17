@@ -24,7 +24,7 @@ import probes
 import transcript
 from eval_package import copy_package
 from judging import FAIL, PASS, SKIP
-from shell import CHECKER_WORD, checker_path, shell_writes, unquoted
+from shell import CHECKER_WORD, checker_path, direct_writes, effects, unquoted
 
 KINDS = {
     "skill": ("skill",),
@@ -140,22 +140,25 @@ def shell_calls(run):
     return [(i, call) for i, call in enumerate(run.calls) if call.kind == "shell"]
 
 
-def check_output(check, run):
+def check_output(check, run, workspace):
     edits = recorded_edits(run, check["fresh_after"]) if "fresh_after" in check else []
+    replay = check.get("completion_replay")
     for _, call in shell_calls(run):
         if not runs(check, call) or not all(returned_before(edit, call, direct="call" in check) for edit in edits):
+            continue
+        if replay and not mutates(run, call, replay["model"], workspace):
             continue
         if check.get("ok") and not call.ok:
             continue
         if matches(check["pattern"], call.output):
             return PASS, ""
-    if (replay := check.get("completion_replay")) and check_completion_replay(run, replay, check.get("fresh_after", [])):
+    if replay and check_completion_replay(run, replay, check.get("fresh_after", [])):
         return PASS, ""
     return FAIL, ""
 
 
 def recorded_edits(run, paths):
-    """Return the successful edits of paths and the shell calls that write one of paths.
+    """Return calls that may invalidate evidence about paths.
 
     A shell call counts whatever its exit status, because a redirection truncates its file before the command runs.
     One that writes such a file in an & job has no answer, because the job may go on writing after the call returns.
@@ -167,6 +170,14 @@ def recorded_edits(run, paths):
         elif call.kind == "shell" and (in_job := list(path_writes(call, paths, run.roots))):
             edits.append(replace(call, answered=None) if any(in_job) else call)
     return edits
+
+
+def confirmed_edits(run, paths):
+    """Return the successful calls that establish an edit of paths: edit tool edits and direct shell writes."""
+    return [call for call in run.calls if call.ok and (
+        call.kind == "edit" and call.path in paths
+        or call.kind == "shell" and any(placed_path(write, run.roots) in paths
+                                        for write in direct_writes(call.command, call.cwd)))]
 
 
 def names_file(check, call, run):
@@ -184,7 +195,7 @@ def check_before_edit(check, run):
     if not records:
         return FAIL, "no successful matching call"
     edits = recorded_edits(run, check["paths"])
-    if not edits:
+    if not confirmed_edits(run, check["paths"]):
         return FAIL, "no edit after the call"
     if min(call.answered for call in records) >= min(call.issued for call in edits):
         return FAIL, "an edit was issued before the call returned"
@@ -193,7 +204,7 @@ def check_before_edit(check, run):
 
 def check_after_edit(check, run):
     """Pass when a matching successful call is issued after the first successful edit of paths is issued."""
-    edits = recorded_edits(run, check["paths"])
+    edits = confirmed_edits(run, check["paths"])
     if not edits:
         return FAIL, "no successful edit"
     first = min(call.issued for call in edits)
@@ -213,20 +224,27 @@ COMPLETION_CALL = re.compile(direct_call("complete.py", arguments=COMPLETION_ARG
 BUILD_FILES = {"Cargo.toml", "Cargo.lock", "lean-toolchain", "lakefile.toml", "lake-manifest.json"}
 
 
+def placed_path(write, roots):
+    """Return the write's target relative to the workspace, absolute outside it, or None when it cannot be placed."""
+    path = checker_path(write.word, write.cwd)
+    if path is None or not (posixpath.isabs(path) or write.cwd):
+        return None
+    return transcript.relative(posixpath.normpath(posixpath.join(write.cwd or "", path + write.suffix)), *roots)
+
+
 def path_writes(call, paths, roots):
-    """Yield, for each write of one of paths that the shell call makes, whether it is in an & job.
+    """Yield, for each possible write of one of paths that the shell call makes, whether it is in an & job.
 
     A target the grader can place is compared as a path. One it cannot place counts when its last name is a tracked
     file's name other than a build file's. A source's name added to a destination it cannot place does not count.
     """
     names = {posixpath.basename(item) for item in paths} - BUILD_FILES
-    for word, suffix, cwd, job in shell_writes(call.command, call.cwd):
-        path = checker_path(word, cwd)
-        if path is not None and (posixpath.isabs(path) or cwd):
-            if transcript.relative(posixpath.normpath(posixpath.join(cwd or "", path + suffix)), *roots) in paths:
-                yield job
-        elif not suffix and posixpath.basename(unquoted(word)) in names:
-            yield job
+    for write in effects(call.command, call.cwd).writes:
+        if (target := placed_path(write, roots)) is not None:
+            if target in paths:
+                yield write.job
+        elif not write.suffix and posixpath.basename(unquoted(write.word)) in names:
+            yield write.job
 
 
 def returned_before(edit, call, *, direct):
@@ -261,7 +279,7 @@ def checker_arguments(call, pattern, *, leading_json=False):
     cwd = call.cwd
     if match["directory"]:
         directory = checker_path(match["directory"], cwd)
-        if directory is None or directory.startswith("-"):
+        if directory is None or directory.startswith("-") or (not cwd and not posixpath.isabs(directory)):
             return None
         cwd = posixpath.join(cwd or "", directory)
     if not checker_path(match["script"], cwd):
@@ -272,7 +290,7 @@ def checker_arguments(call, pattern, *, leading_json=False):
         leading, raw = ["--json"], rest[1]
     argument = CHECKER_TARGET.match(raw)
     path = checker_path(argument["path"], cwd) if argument else None
-    if path is None or path.startswith("-"):
+    if path is None or path.startswith("-") or (not cwd and not posixpath.isabs(path)):
         return None
     rest = raw[argument.end():]
     if "$" in rest or "\x60" in rest:
@@ -345,7 +363,7 @@ def check_completion_replay(run, replay, fresh_after):
     """
     if (language := evidence.COMPLETION_LANGUAGE.get(Path(replay["model"]).suffix)) is None:
         return False
-    if not recorded_edits(run, replay["paths"]):
+    if not confirmed_edits(run, replay["paths"]):
         return False
     for call in fresh_shell_calls(run, [*replay["paths"], *fresh_after]):
         if result := completed_call(run, call, replay["model"], language):
@@ -400,20 +418,40 @@ def structured_detection(report, mutation):
     return any(cause["kind"] in PROPERTY_CAUSES and cause["check"] == mutation.detects for cause in rows[0].get("causes", []))
 
 
-def replay_detected(run, mutation):
+def mutates(run, call, model, workspace):
+    """A direct mutate.py invocation takes exactly the mutations file beside this model."""
+    parsed = checker_arguments(call, MUTATE_CALL)
+    if not parsed:
+        return False
+    requested, arguments = parsed
+    target = Path(model).with_suffix(".mutations")
+    operand = transcript.relative(requested, *run.roots, preserve_parents=True)
+    if arguments or posixpath.normpath(operand) != str(target):
+        return False
+    # Only inspect a supplied workspace, because an archived run's recorded cwd may hold an unrelated project by then.
+    if workspace:
+        try:
+            root = Path(workspace).resolve()
+            if any((root / path).resolve() != root / path for path in (target, model)):
+                return False
+            # Rebase before resolving so a directory link followed by ".." is checked in this copy.
+            return (root / operand).resolve() == root / target
+        except (OSError, RuntimeError, ValueError):
+            return False
+    return True
+
+
+def replay_detected(run, mutation, workspace):
     """Whether a fresh, successful mutation run reported the mutation detected by a failed check other than a cover.
 
     The run must start after the last edit of the source, the mutations file and the crate's build files has returned.
     Only an edit of the source or the mutations file is the edit that the run must follow.
     """
-    if not recorded_edits(run, (evidence.RUST_SOURCE, evidence.RUST_MUTATIONS)):
+    if not confirmed_edits(run, (evidence.RUST_SOURCE, evidence.RUST_MUTATIONS)):
         return False
     for call in fresh_shell_calls(run, (*CRATE_FILES, evidence.RUST_MUTATIONS)):
-        if parsed := checker_arguments(call, MUTATE_CALL):
-            requested, arguments = parsed
-            if (not arguments and transcript.relative(requested, *run.roots) == evidence.RUST_MUTATIONS
-                    and text_detection(call.output, mutation.label)):
-                return True
+        if mutates(run, call, evidence.RUST_SOURCE, workspace) and text_detection(call.output, mutation.label):
+            return True
         elif result := completed_call(run, call, evidence.RUST_SOURCE, "kani"):
             report, arguments = result
             if "--json" in completion_options(arguments):
@@ -428,7 +466,7 @@ def check_record_offset_replay(check, run, workspace):
     mutation = evidence.replay_mutation(workspace, check)
     if not record_offset_passed(run, {mutation.detects}, CRATE_FILES):
         return FAIL, f"{mutation.detects} did not pass in a matching, fresh Kani run"
-    if not replay_detected(run, mutation):
+    if not replay_detected(run, mutation, workspace):
         return FAIL, f"no fresh mutation run detected '{mutation.label}' by a failed check other than a cover"
     return PASS, ""
 
@@ -558,7 +596,7 @@ def run_check(check, run, judge=None, *, workspace=None, probe_workspace=False, 
     if kind == "command":
         return pass_if(any(matches(check["pattern"], c.command) for _, c in shell_calls(run)))
     if kind == "output":
-        return check_output(check, run)
+        return check_output(check, run, workspace)
     if kind == "before_edit":
         return check_before_edit(check, run)
     if kind == "after_edit":

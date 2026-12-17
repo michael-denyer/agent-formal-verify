@@ -3,7 +3,6 @@
 """Validate a mailbox capture and run its target-owned mapping."""
 import argparse
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -127,14 +126,18 @@ def main():
         print(f"Operation {number} (id {operation_id}): {call}", flush=True)
 
     try:
+        # Use the same module selection as the installed trace checker, including in a copied example.
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(args.checker.resolve().parent))
+        from tla_snapshot import copy_modules
+
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
-            for module in args.adapter.parent.glob("*.tla"):
-                shutil.copyfile(module, work / module.name)
+            copy_modules(args.adapter, work)
             (work / "MailboxObservations.tla").write_text(observation_module(events), encoding="ascii")
             command = [sys.executable, args.checker, work / args.adapter.name, str(len(events)), f"Items={args.items}"]
             return subprocess.run(command, check=False).returncode
-    except OSError as error:
+    except (ImportError, OSError) as error:
         print(f"INCONCLUSIVE {error}")
         return 4
 
