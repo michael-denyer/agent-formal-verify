@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -460,7 +460,14 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--timeout", type=float, default=180, help="total deadline in seconds (default: 180)")
+    parser.add_argument("--shared-checker-group", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    group = args.shared_checker_group
+    with processes.keep_checker_group(group) if group is not None else nullcontext():
+        return run_candidate(args)
+
+
+def run_candidate(args):
     launch = [path if path.is_absolute() else Path.cwd() / path for path in (args.mutations, args.candidate)]
     mutation_path, candidate_path = (path.resolve() for path in launch)
     lexical = [*launch, mutation_path, candidate_path]
@@ -483,6 +490,8 @@ def main():
         env["LEAN_ANALYSIS_CACHE"] = str(Path(temporary) / "analysis")
         command = [sys.executable, "-E", "-S", "-B", str(Path(__file__).resolve()),
                    "--worker", str(mutation_path), str(candidate_path), temporary]
+        if (group := processes.checker_group()) is not None:
+            command.append(str(group))
         try:
             done = processes.run_captured(command, timeout=args.timeout, env=env, encoding="utf-8")
             if done.stderr:
@@ -514,9 +523,10 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--worker"]:
-        with processes.signal_cleanup():
+        group = int(sys.argv[5]) if len(sys.argv) == 6 else None
+        with processes.signal_cleanup(), (processes.keep_checker_group(group) if group is not None else nullcontext()):
             with redirect_stdout(sys.stderr):
-                exit_code, result = outcome(*(Path(arg) for arg in sys.argv[2:]))
+                exit_code, result = outcome(*(Path(arg) for arg in sys.argv[2:5]))
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
             sys.exit(exit_code)
     runner.run(main)

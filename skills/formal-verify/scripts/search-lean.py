@@ -242,6 +242,8 @@ def replay_hit(work, prepared, document, first, deadline):
         raise refute.Rejected("deadline before independent counterexample replay")
     command = [sys.executable, "-E", "-S", "-B", str(refute.HERE / "refute.py"),
                str(prepared.mutation_path), str(candidate_path), "--json", "--timeout", str(remaining)]
+    if (group := processes.checker_group()) is not None:
+        command.extend(("--shared-checker-group", str(group)))
     # refute.py has its own child worker and clean build directory. It receives
     # the remaining time from the search, never a fresh deadline.
     result = processes.run_captured(command, timeout=remaining, encoding="utf-8")
@@ -480,7 +482,7 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--worker"]:
-        with processes.signal_cleanup(), redirect_stdout(sys.stderr):
+        with processes.signal_cleanup(), processes.keep_checker_group(), redirect_stdout(sys.stderr):
             report = worker(*(Path(value) for value in sys.argv[2:5]), int(sys.argv[5]), float(sys.argv[6]))
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
         sys.exit(STATUSES[report["status"]])

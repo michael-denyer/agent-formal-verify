@@ -12,6 +12,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 
 _capture_deadline = ContextVar("capture_deadline", default=None)
+_checker_group = ContextVar("checker_group", default=None)
 
 # While guarded starts a process, the signals that signal_cleanup catches wait here until the process can be stopped.
 _deferred = None
@@ -272,6 +273,26 @@ def _exists(pid):
     return True
 
 
+@contextmanager
+def keep_checker_group(leader=None):
+    """Keep nested checkers in the search worker's dedicated process group."""
+    if leader is None:
+        leader = os.getpid()
+    if os.getsid(0) != leader or os.getpgrp() != leader:
+        yield
+        return
+    token = _checker_group.set(leader)
+    try:
+        yield
+    finally:
+        _checker_group.reset(token)
+
+
+def checker_group():
+    """Return the process group this check's supervisor owns."""
+    return _checker_group.get()
+
+
 def guarded(command, body, *, own_session=False, **kwargs):
     """Start a command with Popen, return body(process), and stop the process if anything, a signal included, ends body early.
 
@@ -280,6 +301,8 @@ def guarded(command, body, *, own_session=False, **kwargs):
     try that stops the process, which a context manager's __enter__ could not guarantee.
     """
     global _deferred
+    group = checker_group()
+    own_session = own_session and group is None
     _deferred = deferred = []
     try:
         process = (_SessionProcess(command, start_new_session=True, **kwargs) if own_session
@@ -294,7 +317,11 @@ def guarded(command, body, *, own_session=False, **kwargs):
         if deferred:
             raise SignalTerminated(deferred[0])
         return body(process)
-    except BaseException:
+    except BaseException as error:
+        if group is not None and isinstance(error, subprocess.TimeoutExpired):
+            # The supervisor owns this group and removes the workspace. A
+            # single signal also reaches nested checkers when ps is denied.
+            os.killpg(group, signal.SIGKILL)
         if own_session:
             process.stop()
         else:

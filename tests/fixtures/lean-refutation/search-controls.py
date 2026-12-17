@@ -3,11 +3,14 @@
 """Exercise the search protocol against frozen data and the real pinned Lean."""
 
 import json
+import os
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -72,6 +75,38 @@ def portable():
         proof.write_bytes(b"changed certificate bytes")
         report = {"evidence": [proof.name], "evidence_sha256": {proof.name: reviewed}}
         rejected(refute.Rejected, lambda: API["evidence_files"](work, report), "staged evidence changed")
+    test_group_cleanup()
+
+
+def test_group_cleanup():
+    with tempfile.TemporaryDirectory() as temporary:
+        marker = Path(temporary) / "pid"
+        child = "import os, sys, time; from pathlib import Path; Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(30)"
+        worker = """
+import sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import processes
+with processes.keep_checker_group(), patch.object(processes, "_listing", return_value=None):
+    processes.run_captured([sys.executable, "-c", sys.argv[2], sys.argv[3]], timeout=1.5)
+"""
+        done = API["processes"].run_captured(
+            [sys.executable, "-B", "-c", worker, str(SCRIPTS), child, str(marker)],
+            timeout=10, encoding="utf-8",
+        )
+        assert done.returncode == -signal.SIGKILL, (done.returncode, done.stdout, done.stderr)
+        pid = int(marker.read_text())
+        for _ in range(20):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            status = Path(f"/proc/{pid}/stat")
+            with suppress(FileNotFoundError):
+                if status.read_text().split(") ", 1)[-1].startswith("Z "):
+                    return
+            time.sleep(0.05)
+        raise AssertionError("nested timed checker was still running")
 
 
 def run_cli(mutations, request, output, code, status, *args):
