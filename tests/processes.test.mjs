@@ -9,6 +9,9 @@ import { assertProcessStopped, command, fakeTlc, fixture, includes, isStopped, l
 
 afterEach(removeFixtures);
 
+// Only a hung run reaches this bound, so it leaves a loaded machine time to start Python and the processes under test.
+const HANG_GUARD = 60000;
+
 test("progress follows Python's redirected stderr", () => {
   const script = [
     "import contextlib, io, processes",
@@ -163,8 +166,9 @@ test("SIGTERM that arrives while the runner starts TLC still stops TLC and the p
   const pidFile = join(dir, "child.pid");
   const grandchildPidFile = join(dir, "grandchild.pid");
   const readyFile = join(dir, "ready");
+  // The grandchild outlives HANG_GUARD, so a run that ends before the guard ended because the stop acted on SIGTERM.
   const java = fakeTlc(dir, [
-    'sleep 30 &',
+    'sleep 120 &',
     'echo "$!" > "$TASK_GRANDCHILD_PID_FILE"',
     'echo "$$" > "$TASK_PID_FILE"',
     'echo ready > "$TASK_READY_FILE"',
@@ -179,8 +183,9 @@ test("SIGTERM that arrives while the runner starts TLC still stops TLC and the p
     "    real_init(self, args, *rest, **kwargs)",
     // The readiness check runs tlc2.TLC -help first; the hook waits for the model run.
     "    if 'tlc2.TLC' in args and '-help' not in args:",
-    // Bounded, since the handler holds back a signal while Popen runs, the timeout's SIGTERM included.
-    "        deadline = time.monotonic() + 5",
+    // Bounded, since the handler holds back a signal while Popen runs, the timeout's SIGTERM included. The bound gives a
+    // slow fake TLC time to start and still names the cause before HANG_GUARD kills the run.
+    "        deadline = time.monotonic() + 30",
     "        while not os.path.exists(os.environ.get('TASK_READY_FILE')):",
     "            if time.monotonic() > deadline:",
     "                raise RuntimeError('the fake TLC never became ready')",
@@ -194,7 +199,7 @@ test("SIGTERM that arrives while the runner starts TLC still stops TLC and the p
   ].join("\n");
   const result = spawnSync("python3", ["-B", "-c", script], {
     encoding: "utf8",
-    timeout: 10000,
+    timeout: HANG_GUARD,
     killSignal: "SIGKILL",
     env: {
       ...process.env,
@@ -384,7 +389,7 @@ test("stopping a checker that exits just after the runner checks it sends no sig
   assert.equal(result.stdout.trim(), "0 []");
 });
 
-function stopChecker(dir, checker, settings = [], timeout = 10000) {
+function stopChecker(dir, checker, settings = [], timeout = HANG_GUARD) {
   const script = [
     "import os, subprocess, sys, time",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
@@ -397,7 +402,10 @@ function stopChecker(dir, checker, settings = [], timeout = 10000) {
     "open(sys.argv[1] + '.checker', 'w').write(str(checker.pid))",
     "while not (os.path.exists(sys.argv[1]) and open(sys.argv[1]).read().endswith('\\n')):",
     "    time.sleep(0.02)",
+    // The stop's own time, apart from Python's start, which a loaded machine can slow by seconds.
+    "started = time.monotonic()",
     "processes.stop_process(checker)",
+    "open(sys.argv[1] + '.stop', 'w').write(str(round((time.monotonic() - started) * 1000)))",
     "print(checker.returncode)",
   ].join("\n");
   const pidFile = join(dir, "sleep.pid");
@@ -418,21 +426,24 @@ function stopChecker(dir, checker, settings = [], timeout = 10000) {
       // The group is already empty.
     }
   }
-  return { result, pid: Number(readFileSync(pidFile, "utf8")), checker: Number(readFileSync(`${pidFile}.checker`, "utf8")) };
+  const stopMs = existsSync(`${pidFile}.stop`) ? Number(readFileSync(`${pidFile}.stop`, "utf8")) : NaN;
+  return { result, pid: Number(readFileSync(pidFile, "utf8")), checker: Number(readFileSync(`${pidFile}.checker`, "utf8")), stopMs };
 }
 
-test("a stop that outlasts stopChecker's time limit ends at the limit, with the processes it suspended", () => {
+test("a stop killed while it waits on ps, as at stopChecker's time limit, ends there with the processes it suspended", () => {
   const dir = fixture();
   const stuck = join(dir, "stuck");
-  command(dir, "ps", `echo "$$" >> "${stuck}"\nexec sleep 30`);
+  // The stand-in kills the run with SIGKILL, as the limit does, once the stop waits on it. A fixed limit can end the run
+  // before the stop begins on a loaded machine.
+  command(dir, "ps", `echo "$$" >> "${stuck}"\nkill -KILL "$PPID"\nexec sleep 30`);
   const start = Date.now();
-  // With the listings' bound lifted, the stop waits on a ps that does not answer for 30 s, longer than the limit. The
-  // limit leaves a loaded machine time to start Python and the checker before it.
-  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60"], 3000);
+  // With the listings' bound lifted, the stop waits for the stand-in however long it takes to start.
+  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60"]);
   const stuckPids = readFileSync(stuck, "utf8").split("\n").filter(Boolean).map(Number);
   try {
     assert.equal(result.signal, "SIGKILL", JSON.stringify(result));
-    assert.ok(Date.now() - start < 10000, `the run took ${Date.now() - start} ms`);
+    // A 30 s sleep that held one of the run's pipes would keep spawnSync waiting past this bound.
+    assert.ok(Date.now() - start < 20000, `the run took ${Date.now() - start} ms`);
     assertProcessStopped(checker);
     assertProcessStopped(pid);
     for (const ps of stuckPids) assertProcessStopped(ps);
@@ -577,13 +588,12 @@ test("stopping a checker warns when ps cannot list the processes it started", ()
 test("stopping a checker gives up on a ps that does not answer, signals the checker and warns", () => {
   const dir = fixture();
   command(dir, "ps", "exec sleep 30");
-  const start = Date.now();
-  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 0.5"]);
+  const { result, pid, checker, stopMs } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 0.5"]);
   try {
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), "-15");
     includes(result.stderr, "WARN ps cannot list the processes that the checker started; they may still be running");
-    assert.ok(Date.now() - start < 5000, `the stop took ${Date.now() - start} ms`);
+    assert.ok(stopMs < 5000, `the stop took ${stopMs} ms`);
   } finally {
     killAll(pid, checker);
   }
@@ -617,7 +627,7 @@ test("stopping a checker leaves behind a ps that does not die after its timeout,
   command(dir, "ps", `echo "$$" >> "${stuck}"\nexec sleep 30`);
   const start = Date.now();
   // No stand-in can survive SIGKILL, so the runner's kill of ps does nothing, as for a ps in uninterruptible sleep.
-  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', [
+  const { result, pid, checker, stopMs } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', [
     "processes.PS_TIMEOUT = 0.5",
     "real_kill = subprocess.Popen.kill",
     "subprocess.Popen.kill = lambda self: None if self.args[0] == 'ps' else real_kill(self)",
@@ -626,9 +636,12 @@ test("stopping a checker leaves behind a ps that does not die after its timeout,
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), "-15");
     includes(result.stderr, "WARN ps cannot list the processes that the checker started; they may still be running");
-    assert.ok(Date.now() - start < 6000, `the stop took ${Date.now() - start} ms`);
+    assert.ok(stopMs < 6000, `the stop took ${stopMs} ms`);
+    // The ps left behind must not hold one of the run's pipes through its 30 s sleep.
+    assert.ok(Date.now() - start < 20000, `the run took ${Date.now() - start} ms`);
   } finally {
-    killAll(pid, checker, ...readFileSync(stuck, "utf8").split("\n").filter(Boolean).map(Number));
+    // On a loaded machine the stop can give up on the fake ps before it records itself.
+    killAll(pid, checker, ...(existsSync(stuck) ? readFileSync(stuck, "utf8").split("\n").filter(Boolean).map(Number) : []));
   }
 });
 
@@ -644,14 +657,13 @@ test("stopping a checker bounds the time that all its ps listings take together"
     `"${realPs}" "$@"`,
     `case "$*" in *ppid*) sleep 0.3; echo x >> "${listings}"; echo "$((5000000 + $(wc -l < "${listings}"))) $(cat "${join(dir, "sleep.pid.checker")}")" ;; esac`,
   ].join("\n"));
-  const start = Date.now();
-  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 1", "processes.SURVIVOR_PS_TIMEOUT = 1"]);
+  const { result, pid, checker, stopMs } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 1", "processes.SURVIVOR_PS_TIMEOUT = 1"]);
   try {
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), "-15");
     includes(result.stderr, "WARN ps cannot list the processes that the checker started; they may still be running");
     assert.ok(readFileSync(listings, "utf8").split("\n").filter(Boolean).length <= 4);
-    assert.ok(Date.now() - start < 6000, `the stop took ${Date.now() - start} ms`);
+    assert.ok(stopMs < 6000, `the stop took ${stopMs} ms`);
   } finally {
     killAll(pid, checker);
   }
@@ -668,15 +680,15 @@ test("stopping a checker bounds each check for survivors by its own time, apart 
     `echo "$$" > "${stalled}"`,
     "exec sleep 20",
   ].join("\n"));
-  const start = Date.now();
   // A test that lifts the listings' bound, as a loaded machine needs, must not lift the bound on this check too. The
   // check's bound leaves the fake ps time to record itself on a loaded machine.
-  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60", "processes.SURVIVOR_PS_TIMEOUT = 2"]);
+  const { result, pid, checker, stopMs } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60", "processes.SURVIVOR_PS_TIMEOUT = 5"]);
   try {
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), "-15");
     assert.ok(existsSync(stalled), "the stop never checked for survivors");
-    assert.ok(Date.now() - start < 8000, `the stop took ${Date.now() - start} ms`);
+    // Well short of the fake ps's 20 s stall, which an unbounded check would wait out.
+    assert.ok(stopMs < 15000, `the stop took ${stopMs} ms`);
   } finally {
     // The bound can end the fake ps after it creates the file and before it writes its pid.
     killAll(pid, checker, ...(existsSync(stalled) ? readFileSync(stalled, "utf8").split("\n").filter(Boolean).map(Number) : []));
@@ -707,7 +719,7 @@ test("Ctrl-C stops a shell loop that runs the matrix runner", async () => {
       } catch {
         // The loop already ended.
       }
-    }, 10000);
+    }, HANG_GUARD);
     child.on("close", (exitCode, signalName) => {
       clearInterval(timer);
       clearTimeout(guard);
