@@ -70,8 +70,8 @@ class Grader(unittest.TestCase):
         for name, contents in zip(FILES, ("0", "65508", "32740", "1")):
             (self.work / name).write_text(contents)
         for name in ("comparison", "refutation"):
-            probes.RESULT_PROBES[name] = lambda _root, _package, kind=name: recipe(kind)
-            self.addCleanup(probes.RESULT_PROBES.pop, name)
+            grade.RESULT_PROBES[name] = lambda _root, _package, kind=name: recipe(kind)
+            self.addCleanup(grade.RESULT_PROBES.pop, name)
 
     def events(self, harness, argv, output, status, *, ident="call", work=None):
         work = str(work or self.work)
@@ -137,7 +137,7 @@ class Grader(unittest.TestCase):
             self.assertFalse((packaged / "skills/excluded.py").exists())
             return recipe("comparison")
 
-        probes.RESULT_PROBES["comparison"] = build
+        grade.RESULT_PROBES["comparison"] = build
         (self.work / "checks.json").write_text(json.dumps([
             {"kind": "verification_result", "name": "result", "probe": "comparison", "status": "different"},
         ]))
@@ -253,7 +253,7 @@ class Grader(unittest.TestCase):
         receipt = self.invoke(spec.capture_argv).stdout
         self.assertEqual(self.answer("opencode", self.events("opencode", spec.capture_argv, receipt, False)), "FAIL")
         without_checker = replace(spec, checker_files=())
-        probes.RESULT_PROBES["comparison"] = lambda _root, _package: without_checker
+        grade.RESULT_PROBES["comparison"] = lambda _root, _package: without_checker
         receipt = json.loads(receipt)
         receipt["checkers"] = {}
         self.assertEqual(self.answer("opencode", self.events("opencode", spec.capture_argv, json.dumps(receipt), 0)), "FAIL")
@@ -272,7 +272,7 @@ class Grader(unittest.TestCase):
     def test_missing_oracle_executable_is_unavailable(self):
         spec = recipe("comparison")
         result = self.invoke(spec.argv)
-        probes.RESULT_PROBES["comparison"] = lambda _root, _package: replace(
+        grade.RESULT_PROBES["comparison"] = lambda _root, _package: replace(
             spec, oracle_argv=(str(self.work / "absent"),))
         self.assertEqual(self.answer("opencode", self.events("opencode", spec.argv, result.stdout, 1)), "SKIP")
 
