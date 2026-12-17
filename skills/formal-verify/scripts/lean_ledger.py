@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 
+from lean_source import comments
+
 CLASSES = ("exact", "over", "under", "divergent")
 SECTION = "Approximations"
 FORM = "- <class> `<declaration>` <path>:<line>: <reason>"
@@ -62,56 +64,33 @@ class Ledger:
     def counts(self):
         return ", ".join(f"{sum(entry.kind == kind for entry in self.entries)} {kind}" for kind in CLASSES)
 
+    def recorded_lines(self, source):
+        yield f"LEDGER recorded {source}: {self.counts()}"
+        for entry in self.entries:
+            yield f"LEDGER {entry.kind} {entry.declaration} {entry.location}: {entry.reason}"
+
+    @classmethod
+    def from_record(cls, record, source):
+        """Read a single recorded ledger for this source using the same entry grammar as the writer."""
+        if (not isinstance(record, dict) or record.get("source") != source or record.get("status") != "recorded"
+                or record.get("problems") or not isinstance(record.get("entries"), list) or not record["entries"]):
+            return None
+        entries, problems = [], []
+        for row in record["entries"]:
+            keys = ("class", "declaration", "location", "reason")
+            if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip() for k in keys):
+                return None
+            text = "{class} `{declaration}` {location}: {reason}".format_map(row)
+            entry = entry_of(0, text, problems)
+            if problems or entry is None or entry.record() != row:
+                return None
+            entries.append(entry)
+        return cls("recorded", tuple(entries))
+
 
 def entryish(text):
     """Whether an item's text reads as an entry rather than prose."""
     return ENTRYISH.match(text[len(m[0]):] if (m := MARKERS.match(text)) else text) is not None
-
-
-# Lean's character literals; a quote after an identifier character is a prime, as in x'.
-CHARACTER = re.compile(r"'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'")
-RAW_STRING = re.compile(r'r(#*)"')
-
-
-def comments(text):
-    """Return (start, end, closed) for each outermost Lean comment, in order.
-
-    A comment is a line comment from -- to the end of its line or a block comment from /- to its matching -/, which
-    may nest. end is just past the comment, or the end of the text when a block comment is not closed. Comment marks
-    inside string and character literals do not count.
-    """
-    spans, position, length = [], 0, len(text)
-    while position < length:
-        after_name = position > 0 and (text[position - 1].isalnum() or text[position - 1] in "_'!?")
-        if text.startswith("--", position):
-            end = text.find("\n", position)
-            end = length if end < 0 else end
-            spans.append((position, end, True))
-            position = end
-        elif text.startswith("/-", position):
-            depth, scan = 1, position + 2
-            while scan < length and depth:
-                if text.startswith("/-", scan):
-                    depth, scan = depth + 1, scan + 2
-                elif text.startswith("-/", scan):
-                    depth, scan = depth - 1, scan + 2
-                else:
-                    scan += 1
-            spans.append((position, scan, not depth))
-            position = scan
-        elif text[position] == '"':
-            scan = position + 1
-            while scan < length and text[scan] != '"':
-                scan += 2 if text[scan] == "\\" else 1
-            position = scan + 1
-        elif not after_name and (raw := RAW_STRING.match(text, position)) is not None:
-            end = text.find('"' + raw[1], raw.end())
-            position = length if end < 0 else end + 1 + len(raw[1])
-        elif text[position] == "'" and not after_name and (character := CHARACTER.match(text, position)) is not None:
-            position = character.end()
-        else:
-            position += 1
-    return spans
 
 
 def header(text):

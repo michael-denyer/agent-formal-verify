@@ -48,6 +48,7 @@ inconclusive() {
 compile "$fixture/driver.c" "$original/mailbox.c" -o "$work/original"
 "$work/original" > "$work/good.capture"
 cmp "$work/good.capture" "$example/sequential.capture"
+ln -s missing.tla "$example/.#Notes.tla"
 check "$example/sequential.capture" | tee "$work/match.out"
 grep -q '^Operation 4 (id 4): take() returned 2$' "$work/match.out"
 grep -q '^MATCH MailboxHistory operations=4 ' "$work/match.out"
@@ -149,11 +150,10 @@ inconclusive check "$work/good.capture" "$work/broken/MailboxHistory.tla" | tee 
 grep -q '^INCONCLUSIVE MailboxHistory operations=4$' "$work/broken.out"
 grep -q 'MissingMailbox' "$work/broken.out"
 
-# An I/O error after validating the capture is inconclusive on ASCII stdout.
+# A dangling adapter itself is still inconclusive on ASCII stdout.
 mkdir "$work/failed-copy"
-cp "$adapter" "$work/failed-copy/"
 ln -s missing.tla "$work/failed-copy/$accent.tla"
-PYTHONIOENCODING=ascii inconclusive check "$work/good.capture" "$work/failed-copy/MailboxHistory.tla" | tee "$work/failed-copy.out"
+PYTHONIOENCODING=ascii inconclusive check "$work/good.capture" "$work/failed-copy/$accent.tla" | tee "$work/failed-copy.out"
 grep -q '^INCONCLUSIVE .*caf\\xe9\.tla' "$work/failed-copy.out"
 
 unavailable=0

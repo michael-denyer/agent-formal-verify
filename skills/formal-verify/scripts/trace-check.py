@@ -14,7 +14,6 @@ Exits 0 on MATCH, 1 on MISMATCH, 2 on a usage error, 3 when the engine is
 unavailable and 4 on any other INCONCLUSIVE result.
 """
 import argparse
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -23,6 +22,7 @@ sys.dont_write_bytecode = True
 import runner
 import storage
 import tlc_matrix
+from tla_snapshot import copy_modules
 from tlc_engines import engine
 from tlc_results import Outcome
 from tlc_tasks import run_task
@@ -118,8 +118,7 @@ def main():
             snapshot = work / "snapshot"
             snapshot.mkdir()
             # Freeze the adapter, model and observations across the full and prefix runs.
-            for module in adapter.parent.glob("*.tla"):
-                shutil.copyfile(module, snapshot / module.name)
+            copy_modules(adapter, snapshot)
 
             def check(length):
                 run = tlc_matrix.Run(f"operations={length}", (*bindings, ("TraceLength", str(length))))

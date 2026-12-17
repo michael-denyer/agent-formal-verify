@@ -618,6 +618,11 @@ class Build:
     modules: list
     libraries: list
 
+    @functools.cached_property
+    def declarations(self):
+        """Share the decoded audit between frozen statements and the approximation ledger."""
+        return declarations(self.audit)
+
 
 def build_and_audit(run):
     lake, sources = run.lake, run.sources
@@ -700,13 +705,13 @@ def check_proof(run, build):
 
 def compare_records(run, build):
     """Compare the frozen statements, or freeze them; return the lines to print, or raise when they differ."""
-    modules, audit = build.modules, build.audit
+    modules = build.modules
     compared = []
 
     def compare(sink):
         if len(modules) != len(run.sources):
             raise ValueError("Lake did not return one module per source")
-        records, formerly_excluded, constructor_orders = declarations(audit)
+        records, formerly_excluded, constructor_orders = build.declarations
         selected = zip(modules, map(Path, run.sources))
         if run.freeze:
             return freeze_statements(run.toolchain, records, selected, sink)
@@ -761,7 +766,7 @@ def check_ledgers(run, build, required):
 
     A source that declares nothing, such as a root that only imports the models, needs no ledger unless required.
     """
-    records = declarations(build.audit)[0]
+    records = build.declarations[0]
     ledgers, shown = [], []
     for module, source in zip(build.modules, run.sources):
         names = {record["name"] for record in records.get(module, [])}
@@ -776,8 +781,7 @@ def check_ledgers(run, build, required):
         report = {"source": source, "status": ledger.status}
         if ledger.status == "recorded":
             report["entries"] = [entry.record() for entry in ledger.entries]
-            shown.append(f"LEDGER recorded {source}: {ledger.counts()}")
-            shown += [f"LEDGER {entry.kind} {entry.declaration} {entry.location}: {entry.reason}" for entry in ledger.entries]
+            shown.extend(ledger.recorded_lines(source))
         elif ledger.status == "absent":
             shown.append(f"LEDGER absent {source}: the header comment has no {lean_ledger.SECTION} section")
         else:

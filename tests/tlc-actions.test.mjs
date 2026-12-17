@@ -510,7 +510,7 @@ test("a step that everystate places in its listing wrapper is one step of the sp
   includes(result.stdout, undecided("Action (line 7)"));
 
   // A spec may only extend the module that defines Spec, and its steps written in Spec stand there.
-  const extending = model(oneRun, "EXTENDS Lib");
+  const extending = model(oneRun, "---- MODULE One ----\nEXTENDS Lib\n====");
   writeFileSync(join(extending, "Lib.tla"), `Spec == TRUE\n\n\n\n\n\n\\E f \\in F : Corrupt(f)\n`);
   includes(everystate(extending, written([])).stdout, `FAIL One action Action: never fired in any run (line 7 of Lib)${standInHint}`);
 });
@@ -522,7 +522,7 @@ test("a step in everystate's wrapper is looked for in what the spec extends or i
   const layouts = [["EXTENDS Lib", "Spec == TRUE"], ["EXTENDS Lib\nSpec == Safety", "Safety == TRUE"], ["INSTANCE Lib", "Spec == TRUE"],
     ["EXTENDS Naturals, \\* numbers\n  (* the model *) Lib", "Spec == TRUE"]];
   for (const [spec, lib] of layouts) {
-    const dir = model(twoRuns, spec);
+    const dir = model(twoRuns, `---- MODULE One ----\n${spec}\n====`);
     writeFileSync(join(dir, "Lib.tla"), `${lib}\n\n\n\n\n\n\\E f \\in F : Corrupt(f)\n`);
     writeFileSync(join(dir, "Other.tla"), "Spec == TRUE\n");
     const result = everystate(dir, explore);
