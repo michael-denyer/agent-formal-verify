@@ -264,6 +264,27 @@ test("the shell reader names no directory that a real shell may not end or write
     ["if true; then echo x > f1; fi &\necho y > f2", "/W", [["f1", "/W", "&"], ["f2", "/W"]]],
     ["for f in a; do cp x f1 & done; echo y > f2", "/W", [["f1", "/W", "&"], ["f1/x", "/W", "&"], ["f2", "/W"]]],
     ["echo x > f1 & wait", "/W", [["f1", "/W", "&"]]],
+    ["coproc echo x > f1", "/W", [["f1", "/W", "&"]]],
+    ["coproc NAME echo x > f1", "/W", [["f1", "/W", "&"]]],
+    ["coproc tee f1", "/W", [["f1", "/W", "&"]]],
+    ["coproc { echo x > f1; echo y > f2; }; echo z > f3", "/W", [["f1", "/W", "&"], ["f2", "/W", "&"], ["f3", "/W"]]],
+    ["coproc NAME { echo x > f1; echo y > f2; }; echo z > f3", "/W", [["f1", "/W", "&"], ["f2", "/W", "&"], ["f3", "/W"]]],
+    ["coproc ( echo x > f1; echo y > f2 ); echo z > f3", "/W", [["f1", "/W", "&"], ["f2", "/W", "&"], ["f3", "/W"]]],
+    ["coproc echo x > f1 | tee f2; echo y > f3", "/W", [["f1", "/W", "&"], ["f2", "/W", "&"], ["f3", "/W"]]],
+    ["coproc echo x > f1 |\necho y > f2", "/W", [["f1", "/W", "&"], ["f2", "/W", "&"]]],
+    ["coproc echo x > f1 && echo y > f2", "/W", [["f1", "/W", "&"], ["f2", "/W"]]],
+    ["coproc echo x > f1\necho y > f2", "/W", [["f1", "/W", "&"], ["f2", "/W"]]],
+    ["(coproc echo x > f1) && echo y > f2", "/W", [["f1", "/W", "&"], ["f2", "/W"]]],
+    ["if true; then coproc echo x > f1; fi; echo y > f2", "/W", [["f1", "/W", "&"], ["f2", "/W"]]],
+    ["f() { echo x > f1; }; coproc f", "/W", [["f1", "/W"], ["f1", "/W", "&"]]],
+    ["coproc cd src; echo x > f1", "/W", [["f1", "/W"]]],
+    ["coproc { cd src && echo x > f1; } && echo y > f2", "/W", [["f1", "/W/src", "&"], ["f2", "/W"]]],
+    ["coproc { true; cd src; } && echo x > f1", "/W", [["f1", "/W"]]],
+    ["coproc exit 0; echo x > f1", "/W", [["f1", "/W"]]],
+    ["printf coproc > f1", "/W", [["f1", "/W"]]],
+    ["cd coproc && echo x > f1", "/W/coproc", [["f1", "/W/coproc"]]],
+    ["coproc=1 echo x > f1", "/W", [["f1", "/W"]]],
+    ["'coproc' echo x > f1", "/W", [["f1", "/W"]]],
     ["f() { echo x > f1; }; f &", "/W", [["f1", "/W"], ["f1", "/W", "&"]]],
     ["f() { echo x > f1; }; f | cat &", "/W", [["f1", "/W"], ["f1", "/W", "&"]]],
     ["f() { echo x > f1; }; f; echo y > f2 &", "/W", [["f1", "/W"], ["f2", "/W", "&"]]],
@@ -329,6 +350,36 @@ test("the shell reader names no directory that a real shell may not end or write
     "print(json.dumps([[c.command, c.cwd] for c in transcript.read_claude(open(sys.argv[2])).calls]))", lib, file]);
   assert.equal(read.status, 0, read.stderr);
   assert.deepEqual(JSON.parse(read.stdout), [["", "/tmp/ws"]], "a Bash call whose command is null");
+});
+
+test("a coprocess writes what the same pipeline sent to the background with & writes", () => {
+  const script = [
+    "import json, sys",
+    "sys.path.insert(0, sys.argv[1])",
+    "import shell",
+    "def writes(command):",
+    "    return [list(write) for write in shell.effects(command, '/W').writes]",
+    "print(json.dumps([[writes(f'{before}coproc {pipeline}'), writes(f'{before}{pipeline} &')]",
+    "                  for before, pipeline in json.loads(sys.argv[2])]))",
+  ].join("\n");
+  const pipelines = [
+    ["", "echo x > f1"],
+    ["", "tee f1"],
+    ["", "cp a f1"],
+    ["", "sed -i '' s/a/b/ f1"],
+    ["", "{ echo x > f1; cd src && echo y > f2; }"],
+    ["", "(cd src && echo x > f1)"],
+    ["", "echo x > f1 | tee f2"],
+    ["cd src && ", "echo x > f1"],
+    ["f() { echo x > f1; }; ", "f"],
+    ["f() { echo x > f1; }\ncd src && ", "f"],
+  ];
+  const done = python(["-c", script, lib, JSON.stringify(pipelines)]);
+  assert.equal(done.status, 0, done.stderr);
+  JSON.parse(done.stdout).forEach(([coprocess, job], index) => {
+    assert.ok(job.some(([, , , background]) => background), pipelines[index].join(""));
+    assert.deepEqual(coprocess, job, pipelines[index].join(""));
+  });
 });
 
 test("a reply check reads the last message, as the plugin eval's last_message target does", () => {

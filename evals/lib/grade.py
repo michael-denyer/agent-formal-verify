@@ -161,7 +161,8 @@ def recorded_edits(run, paths):
     """Return calls that may invalidate evidence about paths.
 
     A shell call counts whatever its exit status, because a redirection truncates its file before the command runs.
-    One that writes such a file in an & job has no answer, because the job may go on writing after the call returns.
+    One that writes such a file in an & job or a coprocess has no answer, because the job may go on writing after the
+    call returns.
     """
     edits = []
     for call in run.calls:
@@ -233,7 +234,7 @@ def placed_path(write, roots):
 
 
 def path_writes(call, paths, roots):
-    """Yield, for each possible write of one of paths that the shell call makes, whether it is in an & job.
+    """Yield, for each possible write of one of paths that the shell call makes, whether it is in a background job.
 
     A target the grader can place is compared as a path. One it cannot place counts when its last name is a tracked
     file's name other than a build file's. A source's name added to a destination it cannot place does not count.
