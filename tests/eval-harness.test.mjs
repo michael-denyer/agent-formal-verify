@@ -89,6 +89,16 @@ test("a mutation_replay check needs a model the completion checker reads, a full
   assert.match(grade({ ...check, fresh_after: [] }).stderr, /needs a non-empty list of paths in fresh_after/);
 });
 
+test("a check that still carries completion_replay is rejected, not graded without it", () => {
+  const dir = fixture();
+  const check = { name: "x", kind: "output", call: "mutate.py", pattern: "DETECTED", completion_replay: {} };
+  writeFileSync(join(dir, "checks.json"), JSON.stringify([check]));
+  writeFileSync(join(dir, "events.jsonl"), "");
+  const done = python([join(lib, "grade.py"), dir, "claude", join(dir, "events.jsonl")]);
+  assert.equal(done.status, 2, done.stdout);
+  assert.match(done.stderr, /check x: completion_replay was replaced by the mutation_replay kind/);
+});
+
 test("skill, command, output and reply checks pass and fail where they should", () => {
   const dir = fixture();
   const stream = claudeStream([

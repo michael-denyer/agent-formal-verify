@@ -16,7 +16,7 @@ A `complete.py` run that `replayed-the-fix-commit-as-a-detected-mutation` credit
 
 A direct completion run, and a direct Kani, TLC matrix or mutation run that the record-offset and mailbox checks read, now also counts when Claude Code sent it after an edit tool's edit in the same message, as a direct `mutate.py` run for `replayed-the-fix-commit-as-a-detected-mutation` already did. Claude Code starts such a call only once the calls sent before it in that message have returned.
 
-An eval check that a direct `mutate.py` run or a `complete.py` run can meet is now its own `mutation_replay` kind in `checks.json`, with the keys `model`, `commit`, `paths`, `fresh_after` and `pattern`. It replaces an `output` check with `call: mutate.py` and a `completion_replay` object. The grader no longer reads that object, so such an `output` check would credit a matching direct `mutate.py` run of any mutations file and no completion run. The four bundled `replayed-the-fix-commit-as-a-detected-mutation` checks use the new kind and grade as before. A `mutation_replay` model must end in `.tla`, `.lean` or `.rs`.
+An eval check that a direct `mutate.py` run or a `complete.py` run can meet is now its own `mutation_replay` kind in `checks.json`, with the keys `model`, `commit`, `paths`, `fresh_after` and `pattern`. It replaces an `output` check with `call: mutate.py` and a `completion_replay` object, and the grader rejects a check that still carries that object. The four bundled `replayed-the-fix-commit-as-a-detected-mutation` checks use the new kind and grade as before. A `mutation_replay` model must end in `.tla`, `.lean` or `.rs`.
 
 ## 0.4.33 - Empty quantifiers in the everystate action check, and eval grading that follows shell directories and writes
 

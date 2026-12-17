@@ -74,6 +74,8 @@ def load_checks(case_dir):
             raise UsageError(f"{path}: check {check['name']} names an unknown probe")
         if check["kind"] == "record_offset_replay" and not valid_replay(check):
             raise UsageError(f"{path}: check {check['name']} needs a full commit, a function and whitespace-free fixed and reverted text")
+        if "completion_replay" in check:
+            raise UsageError(f"{path}: check {check['name']}: completion_replay was replaced by the mutation_replay kind")
         if check["kind"] == "mutation_replay" and (
                 not isinstance(check["model"], str) or Path(check["model"]).suffix not in evidence.COMPLETION_LANGUAGE
                 or not isinstance(check["commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", check["commit"])
