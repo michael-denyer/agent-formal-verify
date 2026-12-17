@@ -425,14 +425,14 @@ def mutates(run, call, model, workspace):
         return False
     requested, arguments = parsed
     target = Path(model).with_suffix(".mutations")
-    operand = transcript.relative(requested, *run.roots, preserve_parents=True)
+    operand = transcript.relative_keeping_parents(requested, *run.roots)
     if arguments or posixpath.normpath(operand) != str(target):
         return False
     # Only inspect a supplied workspace, because an archived run's recorded cwd may hold an unrelated project by then.
     if workspace:
         try:
             root = Path(workspace).resolve()
-            if any((root / path).resolve() != root / path for path in (target, model)):
+            if not all(evidence.resolves_to_itself(root / path) for path in (target, model)):
                 return False
             # Rebase before resolving so a directory link followed by ".." is checked in this copy.
             return (root / operand).resolve() == root / target

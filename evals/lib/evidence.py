@@ -227,11 +227,15 @@ class CompletionReport:
     mutations: tuple[dict, ...] = ()
 
 
+def resolves_to_itself(file):
+    """Whether no link or .. component redirects file, a path joined onto a resolved workspace root. It need not exist."""
+    return file.resolve() == file
+
+
 def source_path(workspace, relative):
     """Select an ordinary workspace file without following a workspace-supplied link."""
-    root = Path(workspace).resolve()
-    file = root / relative
-    if file.resolve() != file or not file.is_file():
+    file = Path(workspace).resolve() / relative
+    if not resolves_to_itself(file) or not file.is_file():
         raise ValueError(f"{relative} is missing or is not a regular workspace file")
     if file.stat().st_size > SOURCE_LIMIT:
         raise ValueError(f"{relative} exceeds the evaluation size limit")
