@@ -215,6 +215,7 @@ def strict_opencode_status(events):
     stopped = False
     open_tools = set()
     tool_status = {}
+    tool_owners = {}
     for event in events:
         kind = event.get("type")
         if kind == "error":
@@ -230,6 +231,10 @@ def strict_opencode_status(events):
             state = (part.get("state") or {}).get("status")
             if not isinstance(tool_id, str) or not tool_id:
                 return "unscored", "event stream contains tool activity without an identity"
+            if tool_id not in tool_owners and (ident != message_id or stopped):
+                return "unscored", "OpenCode tool call has no matching model step"
+            if tool_owners.setdefault(tool_id, ident) != ident:
+                return "unscored", "OpenCode tool activity changed its message identity"
             if state in ("pending", "running"):
                 open_tools.add(tool_id)
             elif state in ("completed", "error"):
@@ -288,6 +293,8 @@ def classify_stream(harness, events, *, strict=False):
         for ident, phase, failed in pi_tool_activity(event) if strict else ():
             if not isinstance(ident, str) or not ident:
                 return "unscored", "event stream contains tool activity without an identity"
+            if phase == "result" and ident not in unreported_tools:
+                return "unscored", "Pi tool result has no matching unanswered request"
             if phase == "result" and type(failed) is not bool:
                 return "unscored", "Pi tool result is missing a boolean error status"
             if failed is not None and (type(failed) is not bool or tool_status.setdefault(ident, failed) != failed):

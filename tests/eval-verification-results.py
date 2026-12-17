@@ -313,6 +313,47 @@ class Grader(unittest.TestCase):
                                               strict=True)[0], "unscored")
         error = {"type": "message_end", "message": {"role": "assistant", "stopReason": "error"}}
         self.assertEqual(runner.stream_status("pi", map(json.dumps, [error, stop]), strict=True)[0], "failed")
+        result["message"]["isError"] = False
+        self.assertEqual(runner.stream_status("pi", map(json.dumps, [result, stop]), strict=True)[0], "unscored")
+
+    def test_opencode_tool_activity_must_belong_to_its_own_message(self):
+        runner = importlib.import_module("run")
+        first = {"type": "step_start", "part": {"messageID": "first"}}
+        first_stop = {"type": "step_finish", "part": {"messageID": "first", "reason": "stop"}}
+        second = {"type": "step_start", "part": {"messageID": "second"}}
+        second_stop = {"type": "step_finish", "part": {"messageID": "second", "reason": "stop"}}
+        tool = {"type": "tool_use", "part": {"messageID": "second", "callID": "job",
+                                             "state": {"status": "completed"}}}
+        self.assertEqual(runner.stream_status("opencode", map(json.dumps, [first, tool, first_stop]),
+                                              strict=True)[0], "unscored")
+        running = {"type": "tool_use", "part": {"messageID": "first", "callID": "job",
+                                                "state": {"status": "running"}}}
+        calls = {"type": "step_finish", "part": {"messageID": "first", "reason": "tool-calls"}}
+        continued = [first, running, calls, second, tool, second_stop]
+        self.assertEqual(runner.stream_status("opencode", map(json.dumps, continued), strict=True)[0], "unscored")
+        tool["part"]["messageID"] = "first"
+        self.assertEqual(runner.stream_status("opencode", map(json.dumps, continued), strict=True)[0], "completed")
+
+    def test_isolated_comparison_withholds_a_passing_raw_score_when_attribution_fails(self):
+        runner = importlib.import_module("run")
+        compare = importlib.import_module("compare")
+        checks = [{"name": "result", "kind": "verification_result"}, {"name": "scope", "kind": "reply"}]
+        raw = {"checks": [{"name": name, "status": "PASS"} for name in ("result", "scope")]}
+        observations = {"checks": [{"name": "result", "status": "FAIL"}]}
+        result = runner.CaseResult(self.work, "completed", grades=raw, observations=observations)
+        row = compare.result_row("stub", "fixture", 1, checks, result)
+        self.assertEqual(row["raw_score"], {"passed": 2, "failed": 0, "skipped": 0})
+        self.assertEqual(row["status"], "unscored")
+        self.assertIsNone(row["score"])
+        summary = compare.summaries(["stub"], {"fixture": checks}, 1, [row])
+        self.assertEqual(summary[0]["all_pass_runs"], 0)
+        missing = compare.result_row("stub", "fixture", 1, checks, replace(result, observations=None),
+                                     require_observations=True)
+        self.assertEqual(missing["status"], "unscored")
+        self.assertIsNone(missing["score"])
+        observations["checks"][0]["status"] = "PASS"
+        approved = compare.result_row("stub", "fixture", 1, checks, result)
+        self.assertEqual(approved["score"], approved["raw_score"])
 
     def test_isolated_runner_requires_explicit_probe_consent(self):
         runner = importlib.import_module("run")

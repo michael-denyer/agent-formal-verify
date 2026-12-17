@@ -15,7 +15,7 @@ import judging
 import run
 
 
-def result_row(model, name, repeat, checks, result):
+def result_row(model, name, repeat, checks, result, *, require_observations=False):
     directory = result.directory
     events = directory / "events.jsonl"
     stderr = directory / "stderr.txt"
@@ -57,6 +57,13 @@ def result_row(model, name, repeat, checks, result):
     }
     if result.observations is not None:
         row["observations"] = str(directory / "observations.json")
+    if require_observations or result.observations is not None:
+        row["raw_score"] = row["score"]
+        observed = (result.observations or {}).get("checks", [])
+        required = [check["name"] for check in checks if check["kind"] in grade.TRIAL_CHECKS]
+        if status == "completed" and (not required or [check["name"] for check in observed] != required
+                                      or any(check["status"] != grade.PASS for check in observed)):
+            row.update(status="unscored", problem="independent execution attribution did not pass", score=None)
     return row
 
 
@@ -149,7 +156,8 @@ def compare(args, root, models, checks_by_case, judge):
                                       probe_workspace=args.probe_workspace,
                                       local_qwen=args.local_qwen and model == run.LOCAL_QWEN_MODEL,
                                       isolated_tools=args.isolated_tools)
-                row = result_row(model, name, repeat, checks, result)
+                row = result_row(model, name, repeat, checks, result,
+                                 require_observations=args.isolated_tools is not None)
                 rows.append(row)
                 document["summary"] = summaries(models, checks_by_case, args.runs, rows)
                 write_report(path, document)

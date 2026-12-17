@@ -32,6 +32,7 @@ from shell import CHECKER_WORD, checker_path, direct_writes, effects, unquoted
 RESULT_PROBES = {**lean_step_probe.PROBES, **window_case_probe.PROBES, **queue_window_probe.PROBES}
 EXECUTABLE_CHECKS = {"mutation_replay", "mailbox_reach", "record_offset_cover", "record_offset_replay",
                      "caller_entry_assertion", "probe", "verification_result"}
+TRIAL_CHECKS = EXECUTABLE_CHECKS | {"command", "output", "before_edit", "after_edit"}
 CALLER_LIMIT_HARNESSES = {
     "remove frame limit": "proofs::frame_caller",
     "remove offset count limit": "proofs::offset_caller",
@@ -766,15 +767,13 @@ def trial_observations(case_dir, run, workspace, trial, *, completed):
     """Report attribution separately from the unchanged transcript and judge grades."""
     package_root = Path(case_dir).absolute().parent.parent.resolve()
     checks = load_checks(case_dir)
-    execution_checks = {"command", "output", "before_edit", "after_edit", "mutation_replay", "probe",
-                        "mailbox_reach", "record_offset_cover", "record_offset_replay", "caller_entry_assertion"}
     results = []
     for check in checks:
-        if check["kind"] != "verification_result" and check["kind"] not in execution_checks:
+        if check["kind"] not in TRIAL_CHECKS:
             continue
         if not completed:
             status, reason = SKIP, "trial did not finish with a complete provider response"
-        elif check["kind"] in execution_checks:
+        elif check["kind"] != "verification_result":
             status, reason = SKIP, "this criterion has no registered independent command observation"
         else:
             try:
