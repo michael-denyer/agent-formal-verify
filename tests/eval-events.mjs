@@ -16,5 +16,5 @@ export function claudeStream(steps, reply = "done") {
   events.push({ type: "assistant", message: { id: "mz", content: [{ type: "text", text: reply }] } });
   return trace(events);
 }
-export const shell = (command, output = "", error = false) => step("Bash", { command }, output, error);
-export const edit = (path, error = false) => step("Edit", { file_path: `/ws/${path}` }, "", error);
+export const shellStep = (command, output = "", error = false) => step("Bash", { command }, output, error);
+export const editStep = (path, error = false) => step("Edit", { file_path: `/ws/${path}` }, "", error);

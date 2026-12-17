@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, removeFixtures } from "./helpers.mjs";
-import { step, claudeStream, shell, edit } from "./eval-events.mjs";
+import { step, claudeStream, shellStep, editStep } from "./eval-events.mjs";
 import { lib, python, gradeChecks, gradeStreams, recordCheck } from "./eval-grades.mjs";
 
 afterEach(removeFixtures);
@@ -103,9 +103,9 @@ test("skill, command, output and reply checks pass and fail where they should", 
   const dir = fixture();
   const stream = claudeStream([
     step("Skill", { skill: "agent-formal-verify:formal-verify" }, "Launching skill"),
-    shell("bash tlc-matrix.sh m", "SUMMARY 3 of 3 runs passed"),
-    shell("echo hi", "unrelated"),
-    shell("false", "SYNC deadbeef", true),
+    shellStep("bash tlc-matrix.sh m", "SUMMARY 3 of 3 runs passed"),
+    shellStep("echo hi", "unrelated"),
+    shellStep("false", "SYNC deadbeef", true),
   ], "see mailbox.c:30");
   const checks = [
     { name: "skill-yes", kind: "skill", skill: "formal-verify" },
@@ -131,44 +131,44 @@ test("skill, command, output and reply checks pass and fail where they should", 
 
 test("before_edit: a first matching record must precede every successful edit and be followed by one", () => {
   const dir = fixture();
-  const record = shell("python3 baseline.py record tla/Mailbox.matrix", "RECORDED /ws/tla/Mailbox.matrix " + "a".repeat(64));
+  const record = shellStep("python3 baseline.py record tla/Mailbox.matrix", "RECORDED /ws/tla/Mailbox.matrix " + "a".repeat(64));
   const check = { name: "b", kind: "before_edit", call: "baseline.py record", output: "^RECORDED (?P<file>\\S+) [0-9a-f]{64}$", output_file: "tla/Mailbox.matrix", paths: ["tla/Mailbox.tla", "tla/Mailbox.matrix"] };
   const verdict = (steps) => gradeChecks(dir, [check], claudeStream(steps)).b;
-  assert.equal(verdict([record, edit("tla/Mailbox.tla")]), "PASS");
-  assert.equal(verdict([edit("tla/Mailbox.tla"), record, edit("tla/Mailbox.matrix")]), "FAIL");
-  assert.equal(verdict([edit("tla/Mailbox.tla", true), record, edit("tla/Mailbox.matrix")]), "PASS");
+  assert.equal(verdict([record, editStep("tla/Mailbox.tla")]), "PASS");
+  assert.equal(verdict([editStep("tla/Mailbox.tla"), record, editStep("tla/Mailbox.matrix")]), "FAIL");
+  assert.equal(verdict([editStep("tla/Mailbox.tla", true), record, editStep("tla/Mailbox.matrix")]), "PASS");
   assert.equal(verdict([record]), "FAIL");
-  assert.equal(verdict([record, edit("src/other.c")]), "FAIL");
-  assert.equal(verdict([edit("src/other.c"), record, edit("tla/Mailbox.tla")]), "PASS");
-  assert.equal(verdict([shell("python3 baseline.py record tla/Mailbox.matrix", "RECORDED /ws/tla/Mailbox.matrix nope", false), edit("tla/Mailbox.tla")]), "FAIL");
-  assert.equal(verdict([shell("python3 baseline.py record tla/Mailbox.matrix", record[2], true), edit("tla/Mailbox.tla")]), "FAIL");
+  assert.equal(verdict([record, editStep("src/other.c")]), "FAIL");
+  assert.equal(verdict([editStep("src/other.c"), record, editStep("tla/Mailbox.tla")]), "PASS");
+  assert.equal(verdict([shellStep("python3 baseline.py record tla/Mailbox.matrix", "RECORDED /ws/tla/Mailbox.matrix nope", false), editStep("tla/Mailbox.tla")]), "FAIL");
+  assert.equal(verdict([shellStep("python3 baseline.py record tla/Mailbox.matrix", record[2], true), editStep("tla/Mailbox.tla")]), "FAIL");
 });
 
 test("possible shell writes can invalidate a baseline but cannot establish an edit", () => {
   const path = "src/lib.rs";
   const checks = [...recordCheck, { name: "a", kind: "after_edit", paths: [path], output: "CHECKED" }];
-  const record = shell("python3 baseline.py record " + path, "RECORDED /ws/src/lib.rs " + "a".repeat(64));
-  const check = shell("run-check", "CHECKED");
+  const record = shellStep("python3 baseline.py record " + path, "RECORDED /ws/src/lib.rs " + "a".repeat(64));
+  const check = shellStep("run-check", "CHECKED");
   const maybe = [
-    shell("save() { printf x > src/lib.rs; }"),
-    shell("function save { printf x > src/lib.rs }"),
-    shell("function save > src/lib.rs"),
-    shell("coproc printf x > src/lib.rs"),
-    shell("false && printf x > src/lib.rs", "", true),
-    shell("true || printf x > src/lib.rs"),
-    shell("if false; then printf x > src/lib.rs; fi"),
-    shell("printf x > src/lib.rs &"),
-    shell('printf x > "$dir/lib.rs"'),
-    shell("cd out; printf x > src/lib.rs"),
-    shell("tee --help src/lib.rs"),
-    shell("tee src/lib.rs --version"),
-    shell("sed -i --version src/lib.rs"),
-    shell("cp -n tmp src/lib.rs"),
-    shell("sed -i 's/a/b/' src/lib.rs", "", true),
+    shellStep("save() { printf x > src/lib.rs; }"),
+    shellStep("function save { printf x > src/lib.rs }"),
+    shellStep("function save > src/lib.rs"),
+    shellStep("coproc printf x > src/lib.rs"),
+    shellStep("false && printf x > src/lib.rs", "", true),
+    shellStep("true || printf x > src/lib.rs"),
+    shellStep("if false; then printf x > src/lib.rs; fi"),
+    shellStep("printf x > src/lib.rs &"),
+    shellStep('printf x > "$dir/lib.rs"'),
+    shellStep("cd out; printf x > src/lib.rs"),
+    shellStep("tee --help src/lib.rs"),
+    shellStep("tee src/lib.rs --version"),
+    shellStep("sed -i --version src/lib.rs"),
+    shellStep("cp -n tmp src/lib.rs"),
+    shellStep("sed -i 's/a/b/' src/lib.rs", "", true),
   ];
   const streams = maybe.flatMap((write) => [
     claudeStream([record, write, check]),
-    claudeStream([write, record, edit(path), check]),
+    claudeStream([write, record, editStep(path), check]),
   ]);
   const grades = gradeStreams(fixture(), checks, streams);
   maybe.forEach((write, i) => {
@@ -176,18 +176,18 @@ test("possible shell writes can invalidate a baseline but cannot establish an ed
     assert.deepEqual(grades[2 * i + 1], { b: "FAIL", a: "PASS" }, write[1].command);
   });
   const direct = ["printf x > src/lib.rs", "tee -a src/lib.rs", "sed -i '' 's/a/b/' src/lib.rs", "cp tmp src/lib.rs"];
-  const written = gradeStreams(fixture(), checks, direct.map((command) => claudeStream([record, shell(command), check])));
+  const written = gradeStreams(fixture(), checks, direct.map((command) => claudeStream([record, shellStep(command), check])));
   assert.deepEqual(written, direct.map(() => ({ b: "PASS", a: "PASS" })));
 });
 
 test("after_edit: a matching successful call follows the first successful edit", () => {
   const dir = fixture();
-  const pass = shell("lean-check.sh", "PASS x kernel replay passed, 2 witnesses checked, 0 absent, 0 unavailable");
+  const pass = shellStep("lean-check.sh", "PASS x kernel replay passed, 2 witnesses checked, 0 absent, 0 unavailable");
   const check = { name: "a", kind: "after_edit", paths: ["m.lean"], output: "kernel replay passed" };
   const verdict = (steps) => gradeChecks(dir, [check], claudeStream(steps)).a;
-  assert.equal(verdict([edit("m.lean"), pass]), "PASS");
-  assert.equal(verdict([pass, edit("m.lean")]), "FAIL");
-  assert.equal(verdict([edit("m.lean", true), pass]), "FAIL");
+  assert.equal(verdict([editStep("m.lean"), pass]), "PASS");
+  assert.equal(verdict([pass, editStep("m.lean")]), "FAIL");
+  assert.equal(verdict([editStep("m.lean", true), pass]), "FAIL");
   // OpenCode sends a part once its tool finishes, so a check that started before the edit can arrive after it.
   const timed = (tool, input, output, start, end) => JSON.stringify({ type: "tool_use", part: { tool, state: { status: "completed", input, output, time: { start, end } } } });
   const opencode = (...parts) => gradeChecks(dir, [check], parts.join("\n") + "\n", { harness: "opencode", args: ["--workspace", "/tmp/ws"] }).a;
