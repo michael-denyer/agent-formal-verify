@@ -79,21 +79,35 @@ def build_schedule(revisions, inventories, harness_models, tools, cases):
     cases = sorted(cases, key=lambda case: (case.name not in PROVIDER_PREFLIGHT, case.name))
     if not cases or len({case.name for case in cases}) != len(cases):
         raise ValueError("empty schedule or duplicate case")
+    pairs = [(case, harness, repeat) for case in cases for harness in HARNESSES for repeat in range(1, case.repeats + 1)]
+    pairs.sort(key=lambda pair: not (pair[0].name in PROVIDER_PREFLIGHT and pair[2] == 1))
     rows = []
-    for case in cases:
-        for harness in HARNESSES:
-            for repeat in range(1, case.repeats + 1):
-                order = REVISIONS if len(rows) % 4 == 0 else tuple(reversed(REVISIONS))
-                for revision in order:
-                    row = {"harness": harness, "model": harness_models[harness], "case": case.name,
-                           "repeat": repeat, "revision": revision, "commit": revisions[revision],
-                           "package_digest": inventories[harness][revision], "case_digest": case.digest,
-                           "checks_digest": case.checks_digest,
-                           "tools_digest": tools[harness], "judge_criteria": case.judge_criteria,
-                           "timeout_seconds": case.timeout_seconds}
-                    rows.append({"id": digest(row), **row})
-    return {"version": 1, "rows": rows,
+    for case, harness, repeat in pairs:
+        order = REVISIONS if len(rows) % 4 == 0 else tuple(reversed(REVISIONS))
+        for revision in order:
+            row = {"harness": harness, "model": harness_models[harness], "case": case.name,
+                   "repeat": repeat, "revision": revision, "commit": revisions[revision],
+                   "package_digest": inventories[harness][revision], "case_digest": case.digest,
+                   "checks_digest": case.checks_digest,
+                   "tools_digest": tools[harness], "judge_criteria": case.judge_criteria,
+                   "timeout_seconds": case.timeout_seconds}
+            rows.append({"id": digest(row), **row})
+    inputs = {"revisions": revisions, "inventories": inventories, "harness_models": harness_models,
+              "tools": tools, "cases": [asdict(case) for case in cases]}
+    return {"version": 1, "inputs": inputs, "rows": rows,
             "counts": {"agent_sessions": len(rows), "judge_criteria": sum(row["judge_criteria"] for row in rows)}}
+
+
+def validated_manifest(manifest):
+    try:
+        inputs = dict(manifest["inputs"])
+        inputs["cases"] = [Case(**case) for case in inputs["cases"]]
+        expected = build_schedule(**inputs)
+        if canonical(manifest) != canonical(expected):
+            raise ValueError("manifest version, rows, order or counts differ")
+    except (TypeError, KeyError, AttributeError, ValueError) as error:
+        raise ValueError(f"invalid evaluation manifest: {error}") from error
+    return json.loads(canonical(expected))
 
 
 @dataclass(frozen=True)
@@ -154,12 +168,8 @@ class Ledger:
         if not path.name:
             raise ValueError("the evaluation requires a dedicated output root")
         self.root = path.parent.resolve(strict=True) / path.name
-        self.manifest = manifest
-        self.rows = {row["id"]: row for row in manifest["rows"]}
-        if len(self.rows) != len(manifest["rows"]) or any(
-                ident != digest({key: value for key, value in row.items() if key != "id"})
-                for ident, row in self.rows.items()):
-            raise ValueError("manifest has a duplicate or invalid row identity")
+        self.manifest = validated_manifest(manifest)
+        self.rows = {row["id"]: row for row in self.manifest["rows"]}
         self.budget = budget
         self.resume = resume
         self.clock = clock
@@ -184,12 +194,9 @@ class Ledger:
                 raise ValueError("evaluation output root already has a controller") from error
             if self.resume:
                 saved = read_document(self.root / "manifest.json")
-                if self.manifest != saved:
+                if canonical(self.manifest) != canonical(saved):
                     raise ValueError("resumed manifest differs from the original manifest")
-                state = read_document(self.root / "attempts.json")
-                if state["budget"] != asdict(self.budget):
-                    raise ValueError("resumed budget differs from the original authorized budget")
-                self.records, self.started = state["attempts"], state["started_ns"]
+                self.restore(read_document(self.root / "attempts.json"))
             else:
                 save_document(self.root / "manifest.json", self.manifest)
                 self.save()
@@ -203,16 +210,51 @@ class Ledger:
         self.lock = None
 
     def save(self):
-        save_document(self.root / "attempts.json", {"budget": asdict(self.budget), "started_ns": self.started,
-                                                       "attempts": self.records})
+        state = {"budget": asdict(self.budget), "started_ns": self.started, "attempts": self.records}
+        save_document(self.root / "attempts.json", {"state": state, "digest": digest(state)})
+
+    def restore(self, stored):
+        state = stored["state"]
+        if set(stored) != {"state", "digest"} or stored["digest"] != digest(state):
+            raise ValueError("invalid reservation history digest")
+        if (set(state) != {"budget", "started_ns", "attempts"} or not isinstance(state["attempts"], list)
+                or canonical(state["budget"]) != canonical(asdict(self.budget))):
+            raise ValueError("resumed reservation history or authorized budget differs")
+        first = state["attempts"][0]["reserved_at_ns"] if state["attempts"] else None
+        if canonical(state["started_ns"]) != canonical(first):
+            raise ValueError("invalid reservation history start")
+        self.records = []
+        self.started = state["started_ns"]
+        trials = set()
+        for record in state["attempts"]:
+            if set(record) != {"row", "number", "trial", "reason", "charge", "reserved_at_ns",
+                               "outcome", "transcript", "evidence"}:
+                raise ValueError("invalid reservation history fields")
+            charge = Charge(**record["charge"])
+            number = self.check_reservation(record["row"], charge, record["reason"], record["reserved_at_ns"])
+            trial, outcome = record["trial"], record["outcome"]
+            if (type(record["number"]) is not int or record["number"] != number or not hex_digest(trial, 32)
+                    or trial in trials or outcome is not None and outcome not in ATTEMPT_OUTCOMES):
+                raise ValueError("invalid reservation history identity or outcome")
+            if outcome == "completed":
+                if not hex_digest(record["transcript"], 64) or not hex_digest(record["evidence"], 64):
+                    raise ValueError("invalid completed attempt evidence identity")
+            elif outcome is None:
+                if record["transcript"] is not None or record["evidence"] is not None:
+                    raise ValueError("unfinished attempt has a terminal evidence identity")
+            elif (not hex_digest(record["evidence"], 64)
+                  or record["transcript"] is not None and not hex_digest(record["transcript"], 64)):
+                raise ValueError("invalid partial attempt evidence identity")
+            self.records.append(record)
+            trials.add(trial)
 
     def missing(self):
         reserved = {record["row"] for record in self.records}
         return [ident for ident in self.rows if ident not in reserved]
 
-    def reserve(self, row, charge, *, reason=None):
-        if self.lock is None or row not in self.rows:
-            raise ValueError("open the matching evaluation output root before reserving a row")
+    def check_reservation(self, row, charge, reason, now):
+        if row not in self.rows or type(now) is not int or now < 0:
+            raise ValueError("invalid row or reservation time")
         previous = [record for record in self.records if record["row"] == row]
         if previous and (not isinstance(reason, str) or not reason.strip()):
             raise ValueError("retry requires a reason and a new attempt directory")
@@ -222,7 +264,6 @@ class Ledger:
             raise ValueError("reserve the next missing matched row in manifest order")
         if charge.agent_sessions != 1 or charge.seconds < self.rows[row]["timeout_seconds"]:
             raise ValueError("an attempt must reserve one session and at least its scheduled deadline")
-        now = self.clock()
         started = now if self.started is None else self.started
         last_reservation = self.records[-1]["reserved_at_ns"] if self.records else started
         if now < last_reservation or now - started + charge.seconds * 10**9 > self.budget.seconds * 10**9:
@@ -231,14 +272,21 @@ class Ledger:
             used = sum(record["charge"][unit] for record in self.records)
             if used + getattr(charge, unit) > getattr(self.budget, unit):
                 raise ValueError(f"{name} budget would be exceeded")
-        number = len(previous) + 1
+        return len(previous) + 1
+
+    def reserve(self, row, charge, *, reason=None):
+        if self.lock is None:
+            raise ValueError("open the matching evaluation output root before reserving a row")
+        now = self.clock()
+        number = self.check_reservation(row, charge, reason, now)
         directory = self.root / "rows" / row / str(number)
         if directory.exists() or directory.is_symlink():
             raise ValueError("attempt output directory already exists")
         trial = uuid.uuid4().hex
         self.records.append({"row": row, "number": number, "trial": trial, "reason": reason, "charge": asdict(charge),
-                             "reserved_at_ns": now, "outcome": None, "transcript": None})
-        self.started = started
+                             "reserved_at_ns": now, "outcome": None, "transcript": None, "evidence": None})
+        if self.started is None:
+            self.started = now
         self.save()
         directory.mkdir(parents=True, mode=0o700, exist_ok=False)
         return Attempt(row, number, directory, trial)
@@ -253,32 +301,54 @@ class Ledger:
             raise ValueError("evidence must belong to a unique reserved attempt")
         return matches[0]
 
-    def transcript_for(self, attempt):
+    def transcript_for(self, attempt, *, required=True):
         transcript = attempt.directory / "events.jsonl"
-        if transcript.is_symlink() or not transcript.is_file() or not transcript.stat().st_size:
+        if transcript.is_symlink():
+            raise ValueError("the preserved transcript must be a regular file")
+        if transcript.is_file() and transcript.stat().st_size:
+            return bytes_digest(transcript)
+        if required:
             raise ValueError("the attempt needs its preserved transcript")
-        return bytes_digest(transcript)
+        return None
 
-    def complete(self, attempt, outcome):
+    def complete(self, attempt, outcome, *, native=None, portable=None, observations=None):
         if outcome not in ATTEMPT_OUTCOMES:
             raise ValueError("invalid attempt completion")
         record = self.record_for(attempt)
         if record["outcome"] is not None:
             raise ValueError("the reserved attempt already has an outcome")
-        if outcome == "completed":
-            record["transcript"] = self.transcript_for(attempt)
-        record["outcome"] = outcome
+        transcript = self.transcript_for(attempt, required=outcome == "completed")
+        raw = {"row": attempt.row, "number": attempt.number, "trial": attempt.trial, "transcript": transcript,
+               "native_grades": native, "portable_grades": portable, "observations": observations}
+        destination = attempt.directory / "raw-evidence.json"
+        if destination.is_symlink():
+            raise ValueError("raw attempt evidence must be a regular file")
+        if destination.exists():
+            if canonical(read_document(destination)) != canonical(raw):
+                raise ValueError("attempt already recorded different raw evidence")
+        else:
+            save_document(destination, raw)
+        record.update(transcript=transcript, evidence=digest(raw), outcome=outcome)
         self.save()
 
-    def reconcile(self, attempt, checks, native, portable, observations, decisions=()):
+    def reconcile(self, attempt, checks, *, decisions=()):
         record = self.record_for(attempt)
         if record["outcome"] != "completed" or self.transcript_for(attempt) != record["transcript"]:
             raise ValueError("reconciliation requires the original transcript of a completed attempt")
         row = self.rows[attempt.row]
         if digest(checks) != row["checks_digest"]:
             raise ValueError("reconciliation criteria differ from the scheduled case")
-        return reconcile_attempt(row, attempt, checks, native, portable, observations,
-                                 record["transcript"], decisions)
+        path = attempt.directory / "raw-evidence.json"
+        if path.is_symlink():
+            raise ValueError("raw attempt evidence must be a regular file")
+        raw = read_document(path)
+        if digest(raw) != record["evidence"]:
+            raise ValueError("raw attempt evidence differs from the completed attempt")
+        result = reconcile_attempt(row, attempt, checks, raw["native_grades"], raw["portable_grades"],
+                                   raw["observations"], record["transcript"], decisions)
+        destination = attempt.directory / f"reconciled-{digest(result)}.json"
+        save_document(destination, result)
+        return result
 
 
 @dataclass(frozen=True)
@@ -314,7 +384,7 @@ def reconcile_attempt(row, attempt, checks, native, portable, observations, tran
     if independent_grades.keys() - execution or any(status != grade.SKIP and name not in registered
                                                       for name, status in independent_grades.items()):
         raise ValueError("independent observations can only grade registered execution criteria")
-    for grades in (native or {}, portable, independent_grades):
+    for grades in (native or {}, portable or {}, independent_grades):
         if grades.keys() - names or any(verdict not in VERDICTS for verdict in grades.values()):
             raise ValueError("grade contains an unknown criterion or status")
     reviews = {}
@@ -329,7 +399,7 @@ def reconcile_attempt(row, attempt, checks, native, portable, observations, tran
         name = check["name"]
         required = check["kind"] in grade.TRIAL_CHECKS
         original = None if native is None else native.get(name)
-        portable_status = portable.get(name)
+        portable_status = (portable or {}).get(name)
         independent = independent_grades.get(name)
         status = portable_status
         reason = ""

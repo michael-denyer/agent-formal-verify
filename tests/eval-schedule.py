@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
 import matched
@@ -56,16 +57,20 @@ class Schedule(unittest.TestCase):
     def test_controller_must_execute_the_candidate_harness_bytes(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            candidate, active = root / "evals/lib", root / "runner"
-            candidate.mkdir(parents=True)
-            active.mkdir()
+            candidate, active = root / "source", root / "runner"
+            paths = ("evals/lib/run.py", "evals/case/history.txt", "skills/formal-verify/scripts/processes.py")
             for directory in (candidate, active):
-                (directory / "run.py").write_text("pinned code\n")
-            self.assertEqual(rehearse.confirm_controller(candidate.parent, active),
-                             matched.digest(rehearse.inventory(candidate)))
-            (active / "run.py").write_text("different code\n")
-            with self.assertRaisesRegex(ValueError, "controller differs"):
-                rehearse.confirm_controller(candidate.parent, active)
+                for name in paths:
+                    path = directory / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("pinned code\n")
+            expected = rehearse.confirm_controller(candidate / "evals", candidate, active)
+            self.assertRegex(expected, "^[a-f0-9]{64}$")
+            for name in paths:
+                (active / name).write_text("different code\n")
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "controller differs"):
+                    rehearse.confirm_controller(candidate / "evals", candidate, active)
+                (active / name).write_text("pinned code\n")
 
     def test_checked_in_case_inventory_keeps_existing_execution_unknowns_visible(self):
         root = Path(__file__).resolve().parents[1] / "evals"
@@ -79,6 +84,8 @@ class Schedule(unittest.TestCase):
         preflight = schedule(selected)["rows"][:8]
         for case in matched.PROVIDER_PREFLIGHT:
             self.assertEqual({row["harness"] for row in preflight if row["case"] == case}, set(matched.HARNESSES))
+        renewed = [replace(case, repeats=3) if case.name in matched.PROVIDER_PREFLIGHT else case for case in selected]
+        self.assertEqual(schedule(renewed)["rows"][:8], preflight)
         tools = rehearse.required_checkers(root, selected)
         self.assertTrue(all(tools[name] for name in ("tla", "lean", "rust")))
         self.assertIn("leanprover/lean4:v4.35.0", tools["lean_pins"])
@@ -114,7 +121,7 @@ class Schedule(unittest.TestCase):
                     ledger.reserve(manifest["rows"][1]["id"], charge)
                 attempt = ledger.reserve(row["id"], charge)
                 (attempt.directory / "events.jsonl").write_text("preserved evidence\n")
-                ledger.complete(attempt, "failed")
+                ledger.complete(attempt, "failed", native={"checked": "FAIL"})
                 with (self.assertRaisesRegex(ValueError, "already has a controller"),
                       matched.Ledger(root, manifest, budget, resume=True)):
                     self.fail("a second writer opened the same directory")
@@ -129,6 +136,10 @@ class Schedule(unittest.TestCase):
                 ledger.complete(retry, "completed")
                 self.assertNotEqual(retry.directory, attempt.directory)
                 self.assertEqual((attempt.directory / "events.jsonl").read_text(), "preserved evidence\n")
+                self.assertEqual(matched.read_document(attempt.directory / "raw-evidence.json")["native_grades"],
+                                 {"checked": "FAIL"})
+                with self.assertRaisesRegex(ValueError, "completed attempt"):
+                    ledger.reconcile(attempt, CHECKS)
                 self.assertEqual([item["reason"] for item in ledger.records], [None, "provider exited before output"])
             with (self.assertRaisesRegex(ValueError, "manifest"),
                   matched.Ledger(root, schedule(cases()[-2:]), budget, resume=True)):
@@ -183,6 +194,39 @@ class Schedule(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "elapsed time"):
                 ledger.reserve(second["id"], charge)
 
+    def test_manifest_and_resume_reject_corrupt_order_counts_and_charges(self):
+        manifest = schedule(cases()[-1:])
+        budget = matched.Budget(2, 0, 60, 0)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "wave"
+            for changes in ({"version": 2}, {"rows": list(reversed(manifest["rows"]))}, {"counts": {"agent_sessions": 1}}):
+                with self.subTest(changes=changes.keys()), self.assertRaisesRegex(ValueError, "invalid evaluation manifest"):
+                    matched.Ledger(root, {**manifest, **changes}, budget)
+            with matched.Ledger(root, manifest, budget) as ledger:
+                for row in manifest["rows"][:2]:
+                    ledger.reserve(row["id"], matched.Charge(1, 0, 10, 0))
+            path = root / "attempts.json"
+            stored = matched.read_document(path)
+            stored["state"]["attempts"][0]["charge"]["agent_sessions"] = 0
+            matched.save_document(path, stored)
+            with (self.assertRaisesRegex(ValueError, "history digest"),
+                  matched.Ledger(root, manifest, budget, resume=True)):
+                self.fail("altered reservation history was restored")
+            stored["digest"] = matched.digest(stored["state"])
+            matched.save_document(path, stored)
+            with (self.assertRaisesRegex(ValueError, "reserve one session"),
+                  matched.Ledger(root, manifest, budget, resume=True)):
+                self.fail("invalid session charge was restored")
+
+    def test_external_commands_share_one_deadline(self):
+        with (mock.patch.object(rehearse.time, "monotonic", side_effect=(10, 12, 16)),
+              mock.patch.object(rehearse.processes, "run_captured", return_value=mock.Mock(returncode=0)) as launch):
+            for _ in range(2):
+                rehearse.command([sys.executable, "--version"], cwd=Path.cwd(), deadline=15)
+            with self.assertRaises(TimeoutError):
+                rehearse.command([sys.executable, "--version"], cwd=Path.cwd(), deadline=15)
+        self.assertEqual([call.kwargs["timeout"] for call in launch.call_args_list], [5, 3])
+
     def test_grade_correction_requires_exact_trial_criterion_and_evidence(self):
         manifest = schedule(cases()[-1:])
         row = manifest["rows"][0]
@@ -193,44 +237,58 @@ class Schedule(unittest.TestCase):
         charge = matched.Charge(1, 1, 10, 50)
         with tempfile.TemporaryDirectory() as temp, matched.Ledger(Path(temp) / "wave", manifest, budget) as ledger:
             original = ledger.reserve(row["id"], charge)
-            ledger.complete(original, "failed")
-            attempt = ledger.reserve(row["id"], charge, reason="bad exit on first launch")
+            (original.directory / "events.jsonl").write_text("original transcript\n")
+            original_observation = {"row": row["id"], "trial": original.trial,
+                                    "checks": [{"name": "checked", "status": "PASS", "reason": ""}]}
+            ledger.complete(original, "completed", native=portable, portable=portable, observations=original_observation)
+            self.assertTrue(ledger.reconcile(original, CHECKS)["eligible"])
+            attempt = ledger.reserve(row["id"], charge, reason="independent diagnostic repeat")
             transcript = attempt.directory / "events.jsonl"
             transcript.write_text("preserved raw transcript\n")
-            ledger.complete(attempt, "completed")
             observed = {"row": row["id"], "trial": attempt.trial,
                         "checks": [{"name": "checked", "status": "PASS", "reason": ""}]}
+            ledger.complete(attempt, "completed", native=native, portable=portable, observations=observed)
             review = matched.Decision(row["id"], "checked", "Astra", "verified original command and exit",
                                       matched.bytes_digest(transcript), matched.digest(observed), "PASS")
-            result = ledger.reconcile(attempt, CHECKS, native, portable, observed)
+            result = ledger.reconcile(attempt, CHECKS)
             self.assertFalse(result["eligible"])
             for bad in (replace(review, row="unrelated"), replace(review, criterion="explained"),
                         replace(review, transcript=FIXTURE), replace(review, observations=FIXTURE)):
                 with self.subTest(review=bad), self.assertRaisesRegex(ValueError, "decision"):
-                    ledger.reconcile(attempt, CHECKS, native, portable, observed, [bad])
-            result = ledger.reconcile(attempt, CHECKS, native, portable, observed, [review])
+                    ledger.reconcile(attempt, CHECKS, decisions=[bad])
+            result = ledger.reconcile(attempt, CHECKS, decisions=[review])
             self.assertTrue(result["eligible"])
             self.assertEqual(result["native_grades"], native)
             self.assertEqual(result["portable_grades"], portable)
             self.assertEqual(result["observations"], observed)
             self.assertEqual(result["verdicts"]["checked"]["decision"]["reviewer"], "Astra")
-            self.assertFalse(ledger.reconcile(attempt, CHECKS, None, portable, observed)["eligible"])
-            for stale in ({**observed, "row": "another-row"}, {**observed, "trial": original.trial}):
-                with self.assertRaisesRegex(ValueError, "attempt's trial"):
-                    ledger.reconcile(attempt, CHECKS, portable, portable, stale)
-            fabricated = {**observed, "checks": [*observed["checks"], {"name": "explained", "status": "PASS"}]}
-            with self.assertRaisesRegex(ValueError, "registered execution"):
-                ledger.reconcile(attempt, CHECKS, native, portable, fabricated)
             with self.assertRaisesRegex(ValueError, "criteria differ"):
-                ledger.reconcile(attempt, CHECKS[:1], native, portable, observed)
-            for status in ("SKIP", "FAIL"):
-                unavailable = {**observed, "checks": [{"name": "checked", "status": status, "reason": ""}]}
-                result = ledger.reconcile(attempt, CHECKS, portable, portable, unavailable)
-                self.assertFalse(result["eligible"])
-                self.assertNotEqual(result["verdicts"]["checked"]["status"], "PASS")
+                ledger.reconcile(attempt, CHECKS[:1])
+            raw = attempt.directory / "raw-evidence.json"
+            preserved = raw.read_bytes()
+            matched.save_document(raw, {**matched.read_document(raw), "native_grades": portable})
+            with self.assertRaisesRegex(ValueError, "raw attempt evidence differs"):
+                ledger.reconcile(attempt, CHECKS)
+            raw.write_bytes(preserved)
             transcript.write_text("tampered\n")
             with self.assertRaisesRegex(ValueError, "original transcript"):
-                ledger.reconcile(attempt, CHECKS, portable, portable, observed)
+                ledger.reconcile(attempt, CHECKS)
+
+    def test_unknown_or_stale_observations_cannot_supply_a_mandatory_result(self):
+        row = schedule(cases()[-1:])["rows"][0]
+        attempt = matched.Attempt(row["id"], 2, Path("not-used"), "8" * 32)
+        grades = {"checked": "PASS", "explained": "PASS"}
+        observed = {"row": row["id"], "trial": attempt.trial, "checks": [{"name": "checked", "status": "PASS"}]}
+        for stale in ({**observed, "row": "another-row"}, {**observed, "trial": "7" * 32}):
+            with self.assertRaisesRegex(ValueError, "attempt's trial"):
+                matched.reconcile_attempt(row, attempt, CHECKS, grades, grades, stale, FIXTURE, ())
+        fabricated = {**observed, "checks": [*observed["checks"], {"name": "explained", "status": "PASS"}]}
+        with self.assertRaisesRegex(ValueError, "registered execution"):
+            matched.reconcile_attempt(row, attempt, CHECKS, grades, grades, fabricated, FIXTURE, ())
+        for status in ("SKIP", "FAIL"):
+            unavailable = {**observed, "checks": [{"name": "checked", "status": status, "reason": ""}]}
+            result = matched.reconcile_attempt(row, attempt, CHECKS, grades, grades, unavailable, FIXTURE, ())
+            self.assertFalse(result["eligible"])
 
 
 if __name__ == "__main__":
