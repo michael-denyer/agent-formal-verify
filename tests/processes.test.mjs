@@ -183,8 +183,9 @@ test("SIGTERM that arrives while the runner starts TLC still stops TLC and the p
     "    real_init(self, args, *rest, **kwargs)",
     // The readiness check runs tlc2.TLC -help first; the hook waits for the model run.
     "    if 'tlc2.TLC' in args and '-help' not in args:",
-    // Bounded, since the handler holds back a signal while Popen runs, the timeout's SIGTERM included.
-    "        deadline = time.monotonic() + 5",
+    // Bounded, since the handler holds back a signal while Popen runs, the timeout's SIGTERM included. The bound gives a
+    // slow fake TLC time to start and still names the cause before HANG_GUARD kills the run.
+    "        deadline = time.monotonic() + 30",
     "        while not os.path.exists(os.environ.get('TASK_READY_FILE')):",
     "            if time.monotonic() > deadline:",
     "                raise RuntimeError('the fake TLC never became ready')",
