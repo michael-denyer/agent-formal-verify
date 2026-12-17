@@ -23,6 +23,8 @@ import processes
 import runner
 import tlc_engines
 import tlc_tasks
+import window_case
+import window_case_reference
 from tlc_results import Outcome
 
 DRIVERS = Path(__file__).resolve().with_suffix("")
@@ -59,6 +61,7 @@ class ResultProbe:
     capture_argv: tuple = ()
     checker_files: tuple = ()
     timeout: int = 60
+    read_only: bool = False
 
     def snapshot(self, workspace):
         root = Path(workspace).resolve()
@@ -166,6 +169,31 @@ def step_probe(side, action):
 
 RESULT_PROBES = {f"step-{side}-{action}": step_probe(side, action)
                  for side in ("east", "west") for action in ("complete", "refute")}
+
+
+def window_probe(side):
+    def build(root, package_root=None):
+        package = Path(package_root) if package_root is not None else DRIVERS.parents[2]
+        reference = package / "skills/formal-verify/examples/receive-window-contract"
+        example = root.parent / window_case.EXAMPLE.relative_to("..")
+        installed = tuple(example / name for name in window_case.EXAMPLE_FILES)
+        if not all((reference / name).is_file() for name in window_case.EXAMPLE_FILES):
+            raise ProbeUnavailable("the selected package lacks the caller observation example")
+        if any(path.resolve() != path or path.read_bytes() != (reference / name).read_bytes()
+               for path, name in zip(installed, window_case.EXAMPLE_FILES)):
+            raise ValueError("caller observation files differ from the evaluated package")
+        window_case_reference.check_fixture(side, root)
+        return ResultProbe(
+            argv=window_case.COMMAND, capture_argv=window_case.CAPTURE, files=window_case.FILES,
+            kind="window_caller_observation", statuses=window_case.STATUSES, target=window_case.TARGET,
+            target_field="target", fields=("cases",), checker_files=installed,
+            oracle_argv=(sys.executable, "-I", window_case_reference.__file__, side, str(example)),
+            read_only=True,
+        )
+    return build
+
+
+RESULT_PROBES.update({f"window-{side}": window_probe(side) for side in ("north", "south")})
 
 
 def probe_env(work):

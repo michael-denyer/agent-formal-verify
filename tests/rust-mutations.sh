@@ -418,3 +418,13 @@ grep -Eq '^FAIL proofs::claim_keeps_invariant .*: assertion Failure: "claim enab
 rejected bash "$scripts/kani-check.sh" "$p" fix_scope::claim_changes_only_full_window > "$work/fix-scope.out"
 grep -Eq '^FAIL fix_scope::claim_changes_only_full_window .*: assertion Failure: "fix changes only a full window" at [^;]+$' "$work/fix-scope.out"
 echo 'ok: comparing a fix with the pre-fix function finds a valid input that only an over-broad fix changes'
+
+# Exercise caller substitution and unstubbed result checks, including negative controls.
+python3 -B "$ROOT/tests/kani-callers.py"
+p=$ROOT/skills/formal-verify/examples/kani-caller
+python3 "$scripts/mutate.py" "$p/src/lib.mutations" | tee "$work/caller-mutations"
+grep -q '^DETECTED remove frame limit: .*assertion Failure: "callee argument at most 1024"' "$work/caller-mutations"
+grep -q '^DETECTED remove offset count limit: .*assertion Failure: "callee argument at most 1024"' "$work/caller-mutations"
+grep -q '^DETECTED omit frame header: assertion Failure: "frame exact result and refusal"' "$work/caller-mutations"
+grep -q '^DETECTED accept index at count: assertion Failure: "offset exact result and refusal"' "$work/caller-mutations"
+grep -qx 'SUMMARY 4 of 4 mutations detected' "$work/caller-mutations"
