@@ -30,13 +30,15 @@ def input_identity(probe, workspace):
 class TrialEvidence:
     """One runner-owned journal. Transcript content never becomes a process event."""
 
-    def __init__(self, workspace, directory):
+    def __init__(self, workspace, directory, *, trial_id=None):
         self.workspace = Path(workspace).resolve(strict=True)
         self.directory = Path(directory).resolve(strict=True)
         if (self.directory.is_relative_to(self.workspace)
                 or self.directory.stat().st_mode & 0o077):
             raise ValueError("trial evidence needs a private directory outside the workspace")
-        self.trial_id = uuid.uuid4().hex
+        if trial_id is not None and (not isinstance(trial_id, str) or uuid.UUID(hex=trial_id).hex != trial_id):
+            raise ValueError("invalid reserved trial identity")
+        self.trial_id = uuid.uuid4().hex if trial_id is None else trial_id
         self._lock = Lock()
         self._latest = {}
         self._starts = Counter()

@@ -100,12 +100,12 @@ class CaptureRequest(socketserver.StreamRequestHandler):
 
 
 @contextmanager
-def start_trial(home, tools, recipes, env, deadline, private_roots, *, agent_network=True):
+def start_trial(home, tools, recipes, env, deadline, private_roots, *, agent_network=True, trial_id=None):
     """Start the private recorder before the agent runs and join it before grading."""
     home, tools = (Path(path).resolve(strict=True) for path in (home, tools))
     if not tools.is_dir():
         raise ValueError("isolated tools path must be a directory")
-    trial = TrialEvidence(home / "cwd", home.parent)
+    trial = TrialEvidence(home / "cwd", home.parent, trial_id=trial_id)
     for recipe in recipes:
         recipe.snapshot(trial.workspace)
     paths = {trial.workspace / name for recipe in recipes for name in recipe.files}

@@ -6,8 +6,8 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
+import re
 import shutil
 import stat
 import subprocess
@@ -73,6 +73,58 @@ const skills = [];
 await plugin.setup({skill: {transform: async (load) => load({get: () => null, add: (skill) => skills.push(skill)})}});
 console.log(JSON.stringify(skills.map(({id, path}) => ({id, path}))));
 """
+CHECKER_INVENTORY = """
+import hashlib, json, shutil, subprocess, sys
+from pathlib import Path
+
+config, harness = json.loads(sys.argv[1]), sys.argv[2]
+scripts = Path('../plugin/skills/formal-verify/scripts').resolve(strict=True)
+sys.path.insert(0, str(scripts))
+
+def fingerprint(executable, args=None):
+    chosen = shutil.which(str(executable))
+    if not chosen:
+        raise RuntimeError(f'required evaluation tool is unavailable: {executable}')
+    with Path(chosen).open('rb') as stream:
+        identity = {'sha256': hashlib.file_digest(stream, 'sha256').hexdigest()}
+    if args is not None:
+        result = subprocess.run([chosen, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                check=True, text=True, timeout=15)
+        identity['version'] = result.stdout.splitlines()[0]
+    return identity
+
+tools = {name: fingerprint(name, ['--version']) for name in (harness, 'bash', 'git', 'node', 'npm')}
+tools['python3'] = fingerprint('/usr/bin/python3', ['--version'])
+if config['tla']:
+    from tlc_engines import Tlc
+    checker = Tlc()
+    tools['java'] = fingerprint(checker.java, ['-version'])
+    with Path(checker.jar).open('rb') as jar:
+        tools['tlc'] = {'version': checker.label, 'sha256': hashlib.file_digest(jar, 'sha256').hexdigest()}
+if config['rust']:
+    from kani import Kani
+    kani = Kani()
+    tools['kani'] = fingerprint(kani.driver, ['--version'])
+    tools['cbmc'] = fingerprint(kani.bundle / 'bin/cbmc', ['--version'])
+    tools['kani-compiler'] = fingerprint(kani.bundle / 'bin/kani-compiler')
+    tools['rustc'] = fingerprint(kani.bundle / 'toolchain/bin/rustc', ['--version'])
+    tools['cargo'] = fingerprint(kani.cargo, ['--version'])
+    tools['cc'] = fingerprint('cc', ['--version'])
+if config['lean']:
+    import lean
+    tools['elan'] = fingerprint('elan', ['--version'])
+    pins = set(config['lean_pins'])
+    pins.add((scripts.parent / 'examples/lean-template/lean-toolchain').read_text().strip())
+    for pin in sorted(pins):
+        if not lean.pin_ready(pin):
+            raise RuntimeError(f'required Lean toolchain is unavailable: {pin}')
+        status, prefix, error = lean.toolchain_prefix(pin)
+        if status or not prefix.strip():
+            raise RuntimeError(f'required Lean runtime did not locate {pin}: {error}')
+        prefix = Path(prefix.strip()).resolve(strict=True)
+        tools[pin] = {name: fingerprint(prefix / 'bin' / name, ['--version']) for name in ('lean', 'lake')}
+print(json.dumps(tools))
+"""
 
 
 def command(argv, *, cwd, env=None, timeout=30):
@@ -99,22 +151,27 @@ def archive(repository, revision, destination):
         tar_path.unlink(missing_ok=True)
 
 
-def inventory(directory):
+def inventory(directory, *, python_sources=False):
     entries = []
     for path in sorted(directory.rglob("*")):
+        if python_sources and "__pycache__" in path.relative_to(directory).parts:
+            continue
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             raise ValueError(f"unexpected installed entry {path.relative_to(directory)}")
         if path.is_file():
-            entries.append({"path": path.relative_to(directory).as_posix(), "sha256": bytes_digest(path),
+            entries.append({"path": path.relative_to(directory).as_posix(), "sha256": matched.bytes_digest(path),
                             "executable": bool(path.stat().st_mode & stat.S_IXUSR)})
     if not entries:
         raise ValueError(f"empty file inventory in {directory}")
     return entries
 
 
-def bytes_digest(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+def confirm_controller(shared, active=None):
+    expected = inventory(shared / "lib", python_sources=True)
+    controller = Path(__file__).resolve().parent if active is None else active
+    if inventory(controller, python_sources=True) != expected:
+        raise ValueError("executing controller differs from the candidate evaluation harness")
+    return matched.digest(expected)
 
 
 def select_cases(shared, requested, additions, renewals):
@@ -127,7 +184,7 @@ def select_cases(shared, requested, additions, renewals):
         raise ValueError("each scheduled, new or renewed case must exist in the selected registry")
     if set(additions) & set(renewals):
         raise ValueError("a new case cannot renew an existing approval")
-    common = inventory(shared / "lib")
+    common = inventory(shared / "lib", python_sources=True)
     uncovered = {}
     cases = []
     for name in sorted(selected):
@@ -140,36 +197,26 @@ def select_cases(shared, requested, additions, renewals):
         cases.append(matched.Case(name, matched.digest({"case": inventory(case), "shared": common}),
                                   3 if name in additions or name in renewals else 1,
                                   sum(check["kind"] == "judge" for check in checks),
-                                  run.case_timeout((case / "case.yaml").read_text(encoding="utf8"))))
+                                  run.case_timeout((case / "case.yaml").read_text(encoding="utf8")),
+                                  matched.digest(checks)))
     return cases, uncovered
 
 
-def tool_inventory(root, tools):
-    safe_path = str(tools / "bin") + ":/usr/local/bin:/usr/bin:/bin"
-    env = {"HOME": str(Path.home()), "PATH": safe_path, "LANG": "C.UTF-8", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
-    commands = {"bwrap": ("--version",), "python3": ("--version",), "git": ("--version",),
-                "bash": ("--version",), "node": ("--version",), "npm": ("--version",),
-                "java": ("-version",), "elan": ("toolchain", "list"),
-                "claude": ("--version",), "opencode": ("--version",)}
-    versions = {}
-    for name, flags in commands.items():
-        exe = shutil.which(name, path=safe_path)
-        if not exe:
-            raise ValueError(f"required evaluation tool is unavailable: {name}")
-        tool_env = env if name == "elan" else {**env, "HOME": str(root)}
-        if name == "java":
-            result = subprocess.run([exe, *flags], env=tool_env, capture_output=True, text=True, timeout=15, check=True)
-            output = result.stderr
-        else:
-            output = command([exe, *flags], cwd=root, env=tool_env, timeout=15)
-        if not output.strip():
-            raise ValueError(f"required evaluation tool did not identify itself: {name}")
-        versions[name] = {"version": output.strip(), "sha256": bytes_digest(Path(exe))}
-    scripts = Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts"
-    for name in ("tla", "rust"):
-        actual = command(["bash", str(scripts / "setup.sh"), name], cwd=root, env=env)
-        versions[name] = {"version": actual.splitlines()[0]}
-    return versions
+def required_checkers(shared, cases):
+    tags = set()
+    pins = set()
+    for case in cases:
+        directory = shared / case.name
+        text = (directory / "case.yaml").read_text(encoding="utf8")
+        line = re.search(r"(?m)^tags:\s*\[([^\n]*)\]\s*$", text)
+        if not line:
+            raise ValueError(f"case {case.name} needs declared tool tags")
+        tags.update(tag.strip() for tag in line[1].split(","))
+        pins.update(path.read_text(encoding="utf8").strip() for path in directory.rglob("lean-toolchain"))
+    if any(case.name.startswith("queue-window-") for case in cases):
+        pins.update(path.read_text(encoding="utf8").strip() for path in (shared / "lib/queue-window").rglob("lean-toolchain"))
+    return {"tla": "tla" in tags, "rust": bool({"rust", "kani"} & tags), "lean": "lean" in tags,
+            "lean_pins": sorted(pins)}
 
 
 def stage_package(source, plugin, harness):
@@ -210,7 +257,7 @@ def confirm_package(harness, sandbox, tools, workspace, plugin, env):
     return sorted(SKILLS)
 
 
-def rehearse_runner(source, harness, tools, scratch, private_roots):
+def rehearse_runner(source, harness, tools, scratch, private_roots, checkers):
     case = source / "evals" / PROBE_CASE
     scratch.mkdir(mode=0o700)
     home = scratch / "home"
@@ -232,8 +279,10 @@ def rehearse_runner(source, harness, tools, scratch, private_roots):
     sandbox = isolated_trial.Sandbox(home, tools, private_roots)
     confirmed = confirm_package(harness, sandbox, tools, workspace, plugin, env)
     recipes = run.trial_recipes(case, workspace, plugin)
-    with isolated_trial.start_trial(home, tools, recipes, env, time.monotonic() + 30,
+    with isolated_trial.start_trial(home, tools, recipes, env, time.monotonic() + 50,
                                     (*private_roots, *hidden), agent_network=False) as (trial, wrap, finish):
+        required = ["/usr/bin/python3", "-I", "-c", CHECKER_INVENTORY, json.dumps(checkers), harness]
+        runtime = evidence.strict_object(command(wrap(required), cwd=workspace, env=env))
         mock = ["/usr/bin/python3", "-I", "-c", MOCK_AGENT, harness, *map(str, hidden)]
         events = command(wrap(mock), cwd=workspace, env=env)
         finish()
@@ -245,6 +294,7 @@ def rehearse_runner(source, harness, tools, scratch, private_roots):
         if not observations["checks"] or any(check["status"] != grade.PASS for check in observations["checks"]):
             raise ValueError(f"independent fixture observation failed for {harness}: {observations['checks']}")
     return {"package_inventory": matched.digest(installed), "skills": confirmed, "observations": observations["checks"],
+            "tools": runtime,
             "private_criteria": "readable by controller, denied to mock agent", "agent_network": "disabled"}
 
 
@@ -262,22 +312,26 @@ def dry_run(repository, revisions, tools, out, models, requested, additions, ren
         (root / "baseline/evals").rename(root / "baseline-criteria")
         for name in matched.REVISIONS:
             (root / name / "evals").symlink_to(shared, target_is_directory=True)
+        controller_digest = confirm_controller(shared)
         cases, uncovered = select_cases(shared, requested, additions, renewals)
-        tools_seen = tool_inventory(root, tools)
+        checkers = required_checkers(shared, cases)
         installed = {harness: {} for harness in matched.HARNESSES}
         for harness in matched.HARNESSES:
             for revision in matched.REVISIONS:
                 installed[harness][revision] = rehearse_runner(
-                    root / revision, harness, tools, root / f"{harness}-{revision}", (root, out.resolve()),
+                    root / revision, harness, tools, root / f"{harness}-{revision}", (root, out.resolve()), checkers,
                 )
         inventories = {harness: {revision: info["package_inventory"] for revision, info in packages.items()}
                        for harness, packages in installed.items()}
-        tools_by_harness = {harness: matched.digest({name: info for name, info in tools_seen.items()
-                                                     if name == harness or name not in matched.HARNESSES})
-                            for harness in matched.HARNESSES}
+        tools_by_harness = {}
+        for harness, packages in installed.items():
+            baseline_tools, candidate_tools = (packages[name]["tools"] for name in matched.REVISIONS)
+            if baseline_tools != candidate_tools:
+                raise ValueError(f"checker identities changed across the {harness} pair")
+            tools_by_harness[harness] = matched.digest(candidate_tools)
         manifest = matched.build_schedule(revisions, inventories, models, tools_by_harness, cases)
         matched.save_document(out / "manifest.json", manifest)
-        matched.save_document(out / "preflight.json", {"model_calls": 0, "judge_calls": 0, "tools": tools_seen,
+        matched.save_document(out / "preflight.json", {"model_calls": 0, "judge_calls": 0, "controller": controller_digest,
                                                        "installed": installed, "unattributed_execution": uncovered,
                                                        "independent_coverage_complete": not uncovered,
                                                        "manifest_digest": matched.digest(manifest)})

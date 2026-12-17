@@ -187,7 +187,7 @@ The agent sees its trial home, installed plugin, and the shared system and tool 
 
 ### Matched evaluation rehearsal
 
-On the dedicated Linux evaluation host with Python 3.12 or later, use `rehearse.py` with both full commit IDs, the proposed model IDs, and a fresh output directory. Place the pinned `claude` and `opencode` executables in the tool directory's `bin/` and provision the repository's checker tools first. The model IDs are labels in the dry run. The rehearsal validates each installed package with the selected harness, then captures a real local checker exit through a mock agent in a network-disabled sandbox. It also checks that the controller can read the shared criteria and that neither agent can read them.
+On the dedicated Linux evaluation host with Python 3.12 or later, run `rehearse.py` from the candidate revision with both full commit IDs, the proposed model IDs, and a fresh output directory. Place the pinned `claude` and `opencode` executables in the tool directory's `bin/`. Put the checkers for the selected cases in its read-only `elan/`, `kani/`, `rustup/` or `tlc/` directories. The model IDs are labels in the dry run. The rehearsal validates each installed package, runs the required checker binaries in the trial sandbox and captures a real local checker exit through a mock agent with networking disabled. It also checks that the controller can read the shared criteria and that neither agent can read them.
 
 ```sh
 python3 -I evals/lib/rehearse.py \
@@ -198,7 +198,7 @@ python3 -I evals/lib/rehearse.py \
 
 The candidate supplies the same case files to both revisions. By default the scheduler includes every case and runs one pair per harness. Add `--new-case NAME` for each case under promotion and `--renew-case NAME` for each existing case being requalified. Each of those cases gets three pairs per harness. The order reverses on successive pairs. `manifest.json` records the rows and counts. `preflight.json` records installed inventories, tool identities and criteria that still need independent command observations. An unattributed mandatory criterion blocks promotion. Judge criteria are a count of grading opportunities. Retries and additional judge invocations require their own budget.
 
-For a budgeted controller, reserve a row before launch and give each retry an explicit reason and a fresh attempt directory. On resume, reuse the exact manifest and authorized budget and start with the next missing row. A reservation interrupted before a result remains charged until examined. Retain native transcript grades, portable grades, independent observations and reconciled verdicts. A reviewer correction must identify the exact row and criterion and bind the preserved transcript and observations.
+For a budgeted controller, reserve a row before launch and pass its reserved trial ID when starting the isolated runner. Give each retry an explicit reason and a fresh attempt directory. On resume, reuse the exact manifest and authorized budget and start with the next missing row. An interrupted reservation still counts against the budget. Retain the completed attempt's transcript, native transcript grades, portable grades, independent observations and reconciled verdicts. A reviewer correction must identify a registered execution criterion and bind that attempt's transcript and observations.
 
 ### Repeated comparisons
 

@@ -358,11 +358,11 @@ class Grader(unittest.TestCase):
             plugin.mkdir()
 
         @contextmanager
-        def start_trial(home, _tools, _recipes, _env, _deadline, _private):
+        def start_trial(home, _tools, _recipes, _env, _deadline, _private, *, trial_id=None):
             nonlocal observed
             journal = home.parent / "journal"
             journal.mkdir(mode=0o700)
-            with trial_module.TrialEvidence(home / "cwd", journal) as trial:
+            with trial_module.TrialEvidence(home / "cwd", journal, trial_id=trial_id) as trial:
                 observed = trial.execute(spec, spec.capture_argv)
                 yield trial, lambda command: command, lambda: None
 
@@ -389,8 +389,9 @@ class Grader(unittest.TestCase):
               mock.patch.object(runner.isolated_trial, "start_trial", start_trial),
               mock.patch.object(runner, "launch", launch)):
             result = runner.run_case(self.package, "fixture", "opencode", "offline/stub", out, None, None,
-                                     probe_workspace=True, local_qwen=True, isolated_tools=self.work)
+                                     probe_workspace=True, local_qwen=True, isolated_tools=self.work, trial_id="d" * 32)
         self.assertEqual(result.status, "completed", result.problem)
+        self.assertEqual(result.observations["trial"], "d" * 32)
         self.assertEqual(result.observations["checks"], [{"name": "executed", "status": "PASS", "reason": ""}])
         self.assertEqual(result.grades["checks"][0]["status"], "FAIL")
         events = (result.directory / "events.jsonl").read_text().splitlines()

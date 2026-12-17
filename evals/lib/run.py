@@ -429,10 +429,12 @@ def remove_provider_auth(harness, home):
 
 
 def run_case(root, name, harness, model, out_dir, judge, real, *,
-             probe_workspace=False, local_qwen=False, isolated_tools=None):
+             probe_workspace=False, local_qwen=False, isolated_tools=None, trial_id=None):
     """Run and grade one case, preserving the directory and any partial grades when it fails."""
     if isolated_tools is not None and not probe_workspace:
         raise ValueError("--isolated-tools requires --probe-workspace")
+    if trial_id is not None and isolated_tools is None:
+        raise ValueError("a reserved trial identity requires isolated tools")
     case_dir = root / "evals" / name
     run_dir = Path(tempfile.mkdtemp(prefix=f"{name}-{harness}-", dir=out_dir))
     scaffold_log = run_dir / "scaffold.log"
@@ -467,6 +469,7 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
                 trial, wrap, finish = stack.enter_context(isolated_trial.start_trial(
                     home, isolated_tools, recipes, env, deadline,
                     (root, case_dir, case_dir / "case.yaml", case_dir / "checks.json"),
+                    trial_id=trial_id,
                 ))
                 stack.callback(remove_provider_auth, harness, home)
                 if not local_qwen:

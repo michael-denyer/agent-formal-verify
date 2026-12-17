@@ -16,15 +16,17 @@ BASELINE = "1" * 40
 CANDIDATE = "2" * 40
 FIXTURE = "3" * 64
 TOOLS = "4" * 64
-TRANSCRIPT = "5" * 64
 HARNESS_MODELS = {"claude": "local/native-stub", "opencode": "local/portable-stub"}
 INVENTORIES = {harness: {"baseline": "6" * 64, "candidate": "7" * 64} for harness in HARNESS_MODELS}
+CHECKS = [{"name": "checked", "kind": "verification_result", "probe": "window-north"},
+          {"name": "explained", "kind": "judge"}]
 
 
 def cases():
     legacy = [f"legacy-{index:02}" for index in range(12)]
-    return [matched.Case(name, FIXTURE, 3 if name in legacy[:2] else 1, 1, 10) for name in legacy] + [
-        matched.Case(name, FIXTURE, 3, 1, 10) for name in ("search-birch", "search-pine")
+    check_digest = matched.digest(CHECKS)
+    return [matched.Case(name, FIXTURE, 3 if name in legacy[:2] else 1, 1, 10, check_digest) for name in legacy] + [
+        matched.Case(name, FIXTURE, 3, 1, 10, check_digest) for name in ("search-birch", "search-pine")
     ]
 
 
@@ -51,6 +53,20 @@ class Schedule(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unexpected installed entry"):
                 rehearse.inventory(root)
 
+    def test_controller_must_execute_the_candidate_harness_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            candidate, active = root / "evals/lib", root / "runner"
+            candidate.mkdir(parents=True)
+            active.mkdir()
+            for directory in (candidate, active):
+                (directory / "run.py").write_text("pinned code\n")
+            self.assertEqual(rehearse.confirm_controller(candidate.parent, active),
+                             matched.digest(rehearse.inventory(candidate)))
+            (active / "run.py").write_text("different code\n")
+            with self.assertRaisesRegex(ValueError, "controller differs"):
+                rehearse.confirm_controller(candidate.parent, active)
+
     def test_checked_in_case_inventory_keeps_existing_execution_unknowns_visible(self):
         root = Path(__file__).resolve().parents[1] / "evals"
         selected, uncovered = rehearse.select_cases(root, [], [], ["lean-step-east", "lean-step-west"])
@@ -63,6 +79,9 @@ class Schedule(unittest.TestCase):
         preflight = schedule(selected)["rows"][:8]
         for case in matched.PROVIDER_PREFLIGHT:
             self.assertEqual({row["harness"] for row in preflight if row["case"] == case}, set(matched.HARNESSES))
+        tools = rehearse.required_checkers(root, selected)
+        self.assertTrue(all(tools[name] for name in ("tla", "lean", "rust")))
+        self.assertIn("leanprover/lean4:v4.35.0", tools["lean_pins"])
         with self.assertRaisesRegex(ValueError, "must exist"):
             rehearse.select_cases(root, [], [], ["absent"])
 
@@ -106,6 +125,7 @@ class Schedule(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "retry.*reason"):
                     ledger.reserve(row["id"], charge)
                 retry = ledger.reserve(row["id"], charge, reason="provider exited before output")
+                (retry.directory / "events.jsonl").write_text("later evidence\n")
                 ledger.complete(retry, "completed")
                 self.assertNotEqual(retry.directory, attempt.directory)
                 self.assertEqual((attempt.directory / "events.jsonl").read_text(), "preserved evidence\n")
@@ -151,40 +171,66 @@ class Schedule(unittest.TestCase):
                 self.assertEqual(ledger.records, [])
                 self.assertIn(row, ledger.missing())
 
+    def test_subsecond_overrun_is_denied(self):
+        manifest = schedule(cases()[-1:])
+        times = iter((10_100_000_000, 20_900_000_000))
+        budget = matched.Budget(2, 0, 20, 0)
+        with (tempfile.TemporaryDirectory() as temp,
+              matched.Ledger(Path(temp) / "wave", manifest, budget, clock=lambda: next(times)) as ledger):
+            charge = matched.Charge(1, 0, 10, 0)
+            first, second = manifest["rows"][:2]
+            ledger.reserve(first["id"], charge)
+            with self.assertRaisesRegex(ValueError, "elapsed time"):
+                ledger.reserve(second["id"], charge)
+
     def test_grade_correction_requires_exact_trial_criterion_and_evidence(self):
-        row = schedule()["rows"][0]
+        manifest = schedule(cases()[-1:])
+        row = manifest["rows"][0]
         self.assertEqual(row["harness"], "claude")
-        row_id = row["id"]
-        checks = [{"name": "checked", "kind": "verification_result"}]
-        native = {"checked": "FAIL"}
-        portable = {"checked": "PASS"}
-        observed = {"row": row_id, "trial": "8" * 32,
-                    "checks": [{"name": "checked", "status": "PASS", "reason": ""}]}
-        review = matched.Decision(row_id, "checked", "Astra", "verified original command and exit", TRANSCRIPT,
-                                  matched.digest(observed), "PASS")
-        conflict = matched.reconcile(row, checks, native, portable, observed, TRANSCRIPT)
-        self.assertFalse(conflict["eligible"])
-        for bad in (replace(review, row="unrelated"), replace(review, criterion="other"),
-                    replace(review, transcript=FIXTURE), replace(review, observations=FIXTURE)):
-            with self.subTest(review=bad), self.assertRaisesRegex(ValueError, "decision"):
-                matched.reconcile(row, checks, native, portable, observed, TRANSCRIPT, [bad])
-        result = matched.reconcile(row, checks, native, portable, observed, TRANSCRIPT, [review])
-        self.assertTrue(result["eligible"])
-        self.assertEqual(result["native_grades"], native)
-        self.assertEqual(result["portable_grades"], portable)
-        self.assertEqual(result["observations"], observed)
-        self.assertEqual(result["verdicts"]["checked"]["status"], "PASS")
-        self.assertEqual(result["verdicts"]["checked"]["decision"]["reviewer"], "Astra")
-        result = matched.reconcile(row, checks, None, portable, observed, TRANSCRIPT)
-        self.assertFalse(result["eligible"])
-        with self.assertRaisesRegex(ValueError, "matching schedule row"):
-            matched.reconcile(row, checks, portable, portable, {**observed, "row": "another-row"}, TRANSCRIPT)
-        for status in ("SKIP", "FAIL"):
-            with self.subTest(observations=status):
+        native = {"checked": "FAIL", "explained": "PASS"}
+        portable = {"checked": "PASS", "explained": "PASS"}
+        budget = matched.Budget(3, 3, 100, 500)
+        charge = matched.Charge(1, 1, 10, 50)
+        with tempfile.TemporaryDirectory() as temp, matched.Ledger(Path(temp) / "wave", manifest, budget) as ledger:
+            original = ledger.reserve(row["id"], charge)
+            ledger.complete(original, "failed")
+            attempt = ledger.reserve(row["id"], charge, reason="bad exit on first launch")
+            transcript = attempt.directory / "events.jsonl"
+            transcript.write_text("preserved raw transcript\n")
+            ledger.complete(attempt, "completed")
+            observed = {"row": row["id"], "trial": attempt.trial,
+                        "checks": [{"name": "checked", "status": "PASS", "reason": ""}]}
+            review = matched.Decision(row["id"], "checked", "Astra", "verified original command and exit",
+                                      matched.bytes_digest(transcript), matched.digest(observed), "PASS")
+            result = ledger.reconcile(attempt, CHECKS, native, portable, observed)
+            self.assertFalse(result["eligible"])
+            for bad in (replace(review, row="unrelated"), replace(review, criterion="explained"),
+                        replace(review, transcript=FIXTURE), replace(review, observations=FIXTURE)):
+                with self.subTest(review=bad), self.assertRaisesRegex(ValueError, "decision"):
+                    ledger.reconcile(attempt, CHECKS, native, portable, observed, [bad])
+            result = ledger.reconcile(attempt, CHECKS, native, portable, observed, [review])
+            self.assertTrue(result["eligible"])
+            self.assertEqual(result["native_grades"], native)
+            self.assertEqual(result["portable_grades"], portable)
+            self.assertEqual(result["observations"], observed)
+            self.assertEqual(result["verdicts"]["checked"]["decision"]["reviewer"], "Astra")
+            self.assertFalse(ledger.reconcile(attempt, CHECKS, None, portable, observed)["eligible"])
+            for stale in ({**observed, "row": "another-row"}, {**observed, "trial": original.trial}):
+                with self.assertRaisesRegex(ValueError, "attempt's trial"):
+                    ledger.reconcile(attempt, CHECKS, portable, portable, stale)
+            fabricated = {**observed, "checks": [*observed["checks"], {"name": "explained", "status": "PASS"}]}
+            with self.assertRaisesRegex(ValueError, "registered execution"):
+                ledger.reconcile(attempt, CHECKS, native, portable, fabricated)
+            with self.assertRaisesRegex(ValueError, "criteria differ"):
+                ledger.reconcile(attempt, CHECKS[:1], native, portable, observed)
+            for status in ("SKIP", "FAIL"):
                 unavailable = {**observed, "checks": [{"name": "checked", "status": status, "reason": ""}]}
-                result = matched.reconcile(row, checks, portable, portable, unavailable, TRANSCRIPT)
+                result = ledger.reconcile(attempt, CHECKS, portable, portable, unavailable)
                 self.assertFalse(result["eligible"])
                 self.assertNotEqual(result["verdicts"]["checked"]["status"], "PASS")
+            transcript.write_text("tampered\n")
+            with self.assertRaisesRegex(ValueError, "original transcript"):
+                ledger.reconcile(attempt, CHECKS, portable, portable, observed)
 
 
 if __name__ == "__main__":
