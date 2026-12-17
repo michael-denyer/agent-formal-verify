@@ -284,6 +284,46 @@ test("TLC_ENGINE=everystate runs native CLI with -lncheck final, no Java/JAR, an
   includes(calls[1], "-lncheck final");
 });
 
+// TLC_TIMEOUT's deadline is set before the binary starts, so on a loaded machine one second can pass before the fake
+// writes its pid. Hand each run to the watcher only once the fake has written that run's pid to TASK_PID_FILE, or the
+// run has ended, so the limit stops a binary that ran. The deadline is unchanged. After 30 s the watcher gets it anyway.
+function tlcAfterStart(dir, args, extra) {
+  const program = [
+    "import sys, time",
+    "from pathlib import Path",
+    `sys.path.insert(0, ${JSON.stringify(scripts)})`,
+    "import processes, runner, tlc",
+    "guarded = processes.guarded",
+    `pid_file = Path(${JSON.stringify(extra.TASK_PID_FILE)})`,
+    "def wrote_pid(process):",
+    "    try:",
+    "        return pid_file.read_text().strip() == str(process.pid)",
+    "    except FileNotFoundError:",
+    "        return False",
+    "def guarded_after_start(command, body, **options):",
+    "    def after_start(process):",
+    "        give_up = time.monotonic() + 30",
+    "        while process.poll() is None and time.monotonic() < give_up and not wrote_pid(process):",
+    "            time.sleep(0.01)",
+    "        return body(process)",
+    "    return guarded(command, after_start, **options)",
+    "processes.guarded = guarded_after_start",
+    `sys.argv = ${JSON.stringify(["tlc.py", ...args])}`,
+    "runner.run(tlc.main)",
+  ].join("\n");
+  return spawnSync("python3", ["-B", "-c", program], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: join(dir, "bin") + ":" + process.env.PATH,
+      JAVA: command(dir, "java", "exit 0"),
+      TLC_JAR: "",
+      TASK_TRACE: join(dir, "calls"),
+      ...extra,
+    },
+  });
+}
+
 test("everystate timeouts stop the binary, report everystate in messages, and forward progress with [everystate]", () => {
   const dir = fixture();
   writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\n====\n");
@@ -294,14 +334,14 @@ test("everystate timeouts stop the binary, report everystate in messages, and fo
     'echo "$$" > "$TASK_PID_FILE"',
     'exec sleep 30',
   ].join("\n"));
-  const timedOut = run(dir, "tlc-matrix.sh", [join(dir, "One.matrix")], {
+  const timedOut = tlcAfterStart(dir, [join(dir, "One.matrix")], {
     TLC_ENGINE: "everystate",
     EVERYSTATE: es,
     JAVA: join(dir, "no-such-java"),
     TLC_TIMEOUT: "1s",
     TASK_PID_FILE: pidFile,
   });
-  assert.equal(timedOut.status, 1);
+  assert.equal(timedOut.status, 1, timedOut.stderr);
   includes(untimed(timedOut.stdout), "FAIL One n=1 in <t>s: everystate timed out after 1s; set TLC_TIMEOUT to change the limit");
   includes(timedOut.stdout, "FAIL One reach Full n=1: everystate did not complete the reach check");
   const pid = Number(readFileSync(pidFile, "utf8").trim());

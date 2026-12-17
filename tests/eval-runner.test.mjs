@@ -111,6 +111,37 @@ function runner(dir, args, extra = {}, script = "run.py") {
 }
 const runDir = (done) => done.stdout.match(/^RUN (.+)$/m)[1];
 
+// The case's timeout starts once the agent's process exists, so on a loaded machine one second can pass before the
+// fake agent starts the child it waits on. Start that clock only once the child has ticked and its pid is written, or
+// the agent has exited, so the timeout has a running child to stop. After 30 s the clock starts anyway.
+function runnerAfterChildStarts(dir, args) {
+  const program = [
+    "import subprocess, sys, time",
+    "from pathlib import Path",
+    `sys.path.insert(0, ${JSON.stringify(lib)})`,
+    "import run",
+    "launch, Popen = run.launch, subprocess.Popen",
+    "class Started(Popen):",
+    "    def __init__(self, command, *, cwd, **options):",
+    "        super().__init__(command, cwd=cwd, **options)",
+    "        files = [Path(cwd, 'ticks.txt'), Path(cwd, 'child.pid')]",
+    "        give_up = time.monotonic() + 30",
+    "        while self.poll() is None and time.monotonic() < give_up and not all(f.exists() and f.stat().st_size for f in files):",
+    "            time.sleep(0.01)",
+    "def launch_after_child_starts(*args, **kwargs):",
+    "    subprocess.Popen = Started",
+    "    try:",
+    "        return launch(*args, **kwargs)",
+    "    finally:",
+    "        subprocess.Popen = Popen",
+    "run.launch = launch_after_child_starts",
+    "sys.exit(run.main())",
+  ].join("\n");
+  return python(["-B", "-c", program, "--root", join(dir, "repo"), "--real-home", join(dir, "real"), "--out", join(dir, "out"), ...args], {
+    env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` }, timeout: 60000,
+  });
+}
+
 test("run.py runs a case on OpenCode with a staged home, a plugin copy and no stdin", () => {
   const dir = fakeRoot();
   const done = runner(dir, ["--harness", "opencode", "--model", "prov/m", "--case", "fake"]);
@@ -247,8 +278,8 @@ test("run.py gives the scaffold and the agent none of the caller's other variabl
 
 test("run.py kills an agent that outlives the case's timeout, still grades, and exits 1", () => {
   const dir = fakeRoot();
-  const done = runner(dir, ["--harness", "pi", "--model", "prov/m", "--case", "slow"]);
-  assert.equal(done.status, 1);
+  const done = runnerAfterChildStarts(dir, ["--harness", "pi", "--model", "prov/m", "--case", "slow"]);
+  assert.equal(done.status, 1, done.stderr);
   assert.match(done.stderr, /PROBLEM slow: timed out after 1 seconds/);
   assert.match(done.stdout, /^SUMMARY /m);
   // A killed child can stay a zombie where nothing reaps it, as under a container's PID 1, so watch what it does.
