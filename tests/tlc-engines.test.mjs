@@ -285,8 +285,9 @@ test("TLC_ENGINE=everystate runs native CLI with -lncheck final, no Java/JAR, an
 });
 
 // TLC_TIMEOUT's deadline is set before the binary starts, so on a loaded machine one second can pass before the fake
-// writes its pid. Hand each run to the watcher only once the fake has written that run's pid to TASK_PID_FILE, or the
-// run has ended, so the limit stops a binary that ran. The deadline is unchanged. After 30 s the watcher gets it anyway.
+// writes its pid. Every processes.guarded call, the `everystate --version` probe included, hands its process on only once
+// the fake has written that process's pid to TASK_PID_FILE or the process has ended, so the limit stops a binary that
+// ran. The deadline is unchanged. After 30 s the process is handed on anyway.
 function tlcAfterStart(dir, args, extra) {
   const program = [
     "import sys, time",
