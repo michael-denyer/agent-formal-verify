@@ -98,6 +98,7 @@ def claude_terminal_status(events):
     initialized = False
     session = None
     pending, seen = set(), set()
+    bash, jobs, completed_jobs = {}, {}, {}
     for event in events:
         kind = event.get("type")
         if kind == "error":
@@ -113,9 +114,20 @@ def claude_terminal_status(events):
             if initialized:
                 return "unscored", "Claude Code reported a repeated session start"
             initialized = True
+        if kind == "system" and event.get("subtype") == "task_notification":
+            owner, task = tool_id(event.get("tool_use_id")), tool_id(event.get("task_id"))
+            if owner in bash or task in jobs.values():
+                if (owner not in bash or not task or owner in completed_jobs
+                        or event.get("status") not in ("completed", "failed", "stopped")):
+                    return "unscored", "Claude Code background task notification is unmatched or incomplete"
+                completed_jobs[owner] = task
         if kind in ("assistant", "user"):
             content = (event.get("message") or {}).get("content")
             if isinstance(content, list):
+                report = event.get("tool_use_result")
+                task = report.get("backgroundTaskId") if isinstance(report, dict) else None
+                if task is not None and sum(block.get("type") == "tool_result" for block in content) != 1:
+                    return "unscored", "Claude Code background task launch lacks a unique tool reply"
                 for block in content:
                     block_kind = block.get("type")
                     if kind == "assistant" and block_kind == "tool_use":
@@ -124,11 +136,23 @@ def claude_terminal_status(events):
                             return "unscored", "Claude Code tool request has no unique identity"
                         pending.add(ident)
                         seen.add(ident)
+                        if block.get("name") == "Bash":
+                            explicit = (block.get("input") or {}).get("run_in_background", False)
+                            if type(explicit) is not bool:
+                                return "unscored", "Claude Code background task request is malformed"
+                            bash[ident] = explicit
                     if kind == "user" and block_kind == "tool_result":
                         ident = tool_id(block.get("tool_use_id"))
                         if ident not in pending:
                             return "unscored", "Claude Code tool result lacks an unanswered request"
                         pending.remove(ident)
+                        if task is not None or bash.get(ident):
+                            failed = block.get("is_error", False)
+                            if task is None and failed is True:
+                                continue
+                            if ident not in bash or failed is not False or not tool_id(task) or task in jobs.values():
+                                return "unscored", "Claude Code background task launch lacks a unique identity"
+                            jobs[ident] = task
         if kind != "result":
             continue
         subtype = event.get("subtype")
@@ -143,6 +167,8 @@ def claude_terminal_status(events):
         finished = True
     if not finished:
         return "unscored", "Claude Code did not emit a terminal result"
+    if jobs != completed_jobs:
+        return "unscored", "Claude Code did not emit matching completion for every background task"
     return "completed", None
 
 

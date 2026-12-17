@@ -44,7 +44,7 @@ def schedule(case_inventory=None):
 
 
 def observed_process(attempt, row, *, terminal="success", terminal_session="mock-session", body_session="mock-session",
-                     initialized=True, unfinished=False):
+                     initialized=True, unfinished=False, additional=()):
     workspace = attempt.directory / "workspace"
     workspace.mkdir()
     workspace = workspace.resolve()
@@ -68,6 +68,7 @@ def observed_process(attempt, row, *, terminal="success", terminal_session="mock
         if unfinished:
             events.append({"type": "assistant", "session_id": body_session, "message": {"content": [
                 {"type": "tool_use", "name": "Bash", "input": {"command": "true"}, "id": "unanswered"}]}})
+        events.extend(additional)
         if terminal is not None:
             events.append({"type": "result", "subtype": terminal, "is_error": terminal != "success",
                            "session_id": terminal_session})
@@ -190,6 +191,13 @@ class Schedule(unittest.TestCase):
                 (original.replace("  max_turns: 40", "  max_turns: []", 1), "execution timeout"),
                 (original.replace("    target: trace", "    target: false", 1), "native grader target"),
                 (original.replace("    type: llm", "    type: llm\n    focus: []", 1), "native grader focus"),
+                (original.replace("    type: llm", "    type: llm\n    focus: { source: file, path: null }", 1),
+                 "native grader focus"),
+                (original.replace("    target: trace", "    target: { source: file, path: [invalid] }", 1),
+                 "native grader target"),
+                (original.replace("runs: 1", "runs: []", 1), "runs"),
+                (original.replace("description: >", "description: null", 1), "description"),
+                (original.replace("expected_outcome: >", "expected_outcome: false", 1), "expected_outcome"),
                 (original.replace("  allowed_tools: [Read, Glob, Grep, Skill, TodoWrite, Bash]",
                                   "  allowed_tools: null", 1), "allowed_tools.*inline list"),
                 (original.replace("  allowed_tools: [Read, Glob, Grep, Skill, TodoWrite, Bash]",
@@ -454,6 +462,32 @@ class Schedule(unittest.TestCase):
                     ledger.complete(attempt, "completed", native=grades, portable=grades, observations=observations)
                 ledger.complete(attempt, "unscored", native=grades, portable=grades, observations=observations)
                 self.assertTrue((attempt.directory / "raw-evidence.json").is_file())
+
+    def test_native_background_launch_is_not_completion(self):
+        manifest = schedule(cases()[-1:])
+        row = manifest["rows"][0]
+        grades = {"checked": "PASS", "explained": "PASS"}
+        budget = matched.Budget(4, 0, 100, 0)
+        charge = matched.Charge(1, 0, 10, 0)
+        request = {"type": "assistant", "session_id": "mock-session", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "id": "extra", "input": {"command": "true", "run_in_background": True}}]}}
+        auto = {**request, "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "id": "extra", "input": {"command": "true"}}]}}
+        reply = {"type": "user", "session_id": "mock-session", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "extra", "is_error": False, "content": "Started"}]},
+                 "tool_use_result": {"backgroundTaskId": "bg-extra"}}
+        finished = {"type": "system", "subtype": "task_notification", "session_id": "mock-session",
+                    "tool_use_id": "extra", "task_id": "bg-extra", "status": "completed"}
+        with tempfile.TemporaryDirectory() as temp, matched.Ledger(Path(temp) / "wave", manifest, budget) as ledger:
+            for index, events in enumerate(((request, reply), (auto, reply), (request, reply, {**finished, "task_id": "other"}))):
+                attempt = ledger.reserve(row["id"], charge, reason="incomplete background diagnostic" if index else None)
+                observations = observed_process(attempt, row, additional=events)
+                with self.assertRaisesRegex(ValueError, "background task"):
+                    ledger.complete(attempt, "completed", native=grades, portable=grades, observations=observations)
+            attempt = ledger.reserve(row["id"], charge, reason="matching delayed background completion")
+            observations = observed_process(attempt, row, additional=(auto, reply, finished))
+            ledger.complete(attempt, "completed", native=grades, portable=grades, observations=observations)
+            self.assertTrue(ledger.reconcile(attempt, CHECKS)["eligible"])
 
     def test_unknown_or_stale_observations_cannot_supply_a_mandatory_result(self):
         row = schedule(cases()[-1:])["rows"][0]

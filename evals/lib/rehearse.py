@@ -222,6 +222,16 @@ def yaml_text_value(value):
             and re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|0[xob][0-9a-fA-F]+)", plain) is None)
 
 
+def yaml_text_field(fields, key, lines, indent):
+    value = fields.get(key, "")
+    if value not in (">", "|", ">-", "|-", ">+", "|+"):
+        return yaml_text_value(value)
+    prefix = " " * indent + key + ":"
+    marker = next(i for i, line in enumerate(lines) if line.startswith(prefix))
+    first_text = next((line for line in lines[marker + 1:] if line.strip()), "")
+    return first_text.startswith(" " * (indent + 1))
+
+
 def yaml_inline_list(value, label, pattern):
     sequence = re.fullmatch(r"\[([^\n]*)\](?:\s+#.*)?", value)
     if sequence is None:
@@ -243,7 +253,8 @@ def yaml_scope(value):
     if flow is None:
         return False
     fields = yaml_fields([segment.strip() for segment in flow[1].split(",")], 0)
-    if set(fields) != {"source", "path"} or not re.fullmatch(r"(['\"]?)file\1", fields["source"]):
+    if (set(fields) != {"source", "path"} or not re.fullmatch(r"(['\"]?)file\1", fields["source"])
+            or not yaml_text_value(fields["path"])):
         return False
     target = re.fullmatch(r"(['\"]?)([^'\"]+)\1", fields["path"])
     return target is not None and grade.valid_relative_path(target[2])
@@ -257,6 +268,11 @@ def case_metadata(case, checks):
     top = yaml_fields(lines, 0)
     if top.get("schema_version") not in {'"1.1"', "'1.1'"} or top.get("name", "").strip("'\"") != case.name:
         raise ValueError(f"unsupported schema version or case name for {case.name}")
+    if "runs" in top and not re.fullmatch(r"[1-9][0-9]*(?:\s+#.*)?", top["runs"]):
+        raise ValueError(f"case {case.name} has an invalid runs count")
+    for key in ("description", "expected_outcome"):
+        if key in top and not yaml_text_field(top, key, lines, 0):
+            raise ValueError(f"case {case.name} has an invalid {key}")
     execution = yaml_fields(run.execution_block(data), 2)
     timeout = run.case_timeout(data)
     if (timeout < 1 or execution.get("timeout_seconds") != str(timeout) or not run.case_prompt(data).strip()
@@ -277,14 +293,7 @@ def case_metadata(case, checks):
         names.append(fields.get("name", "").strip("'\""))
         kind = fields.get("type", "").strip("'\"")
         required = {"llm": "criteria", "regex": "pattern", "tool_used": "tool"}.get(kind)
-        value = fields.get(required, "")
-        if value in (">", "|", ">-", "|-", ">+", "|+"):
-            marker = next(i for i, row in enumerate(block) if row.startswith(f"    {required}:"))
-            valid_text = (marker + 1 < len(block) and block[marker + 1].startswith("      ")
-                          and bool(block[marker + 1].strip()))
-        else:
-            valid_text = yaml_text_value(value)
-        if required is None or not valid_text:
+        if required is None or not yaml_text_field(fields, required, block, 4):
             raise ValueError(f"invalid native grader type or required field for {case.name}")
         native_judges += kind == "llm"
         for key in ("target", "focus"):
@@ -292,9 +301,7 @@ def case_metadata(case, checks):
                 raise ValueError(f"invalid native grader {key} in {case.name}")
     if names != [check["name"] for check in checks] or len(names) != len(set(names)):
         raise ValueError(f"native and portable grading criteria differ for {case.name}")
-    tags = yaml_inline_list(top.get("tags", ""), f"{case.name} tags", r"[a-z0-9]+(?:-[a-z0-9]+)*")
-    if not tags:
-        raise ValueError(f"case {case.name} needs declared tool tags")
+    tags = yaml_inline_list(top.get("tags", "[]"), f"{case.name} tags", r"[a-z0-9]+(?:-[a-z0-9]+)*")
     return timeout, tags, native_judges
 
 
