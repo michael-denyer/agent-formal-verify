@@ -261,10 +261,28 @@ class Grader(unittest.TestCase):
         self.assertEqual(runner.stream_status("opencode", [first, text, first], strict=True)[0], "unscored")
         self.assertEqual(runner.stream_status("opencode", [first, text, second, '{"type":"metadata"}'],
                                               strict=True)[0], "completed")
+        first_text = '{"type":"text","part":{"messageID":"first","text":"Earlier answer"}}'
+        for reason in ("content-filter", "error", "length", "tool-calls", "stop"):
+            terminal = json.dumps({"type": "step_finish", "part": {"messageID": "second", "reason": reason}})
+            self.assertEqual(runner.stream_status("opencode", [first_text, first, terminal], strict=True)[0],
+                             "unscored")
         self.assertEqual(runner.stream_status("opencode", [first, "[]"], strict=True)[0], "unscored")
         stop = '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
         update = '{"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta"}}'
         self.assertEqual(runner.stream_status("pi", [stop, update], strict=True)[0], "unscored")
+
+    def test_pi_terminal_stop_follows_consistent_tool_results(self):
+        runner = importlib.import_module("run")
+        request = {"type": "message_end", "message": {"role": "assistant", "stopReason": "toolUse",
+                   "content": [{"type": "toolCall", "id": "job"}]}}
+        result = {"type": "message_end", "message": {"role": "toolResult", "toolCallId": "job", "isError": False}}
+        stop = {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}}
+        recorded_exit = {"type": "tool_execution_end", "toolCallId": "job", "isError": True}
+        for events in ([request, stop, result], [request, recorded_exit, result, stop]):
+            self.assertEqual(runner.stream_status("pi", map(json.dumps, events), strict=True)[0], "unscored")
+        recorded_exit["isError"] = False
+        for events in ([request, result, stop], [request, result, stop, recorded_exit]):
+            self.assertEqual(runner.stream_status("pi", map(json.dumps, events), strict=True)[0], "completed")
 
     def test_isolated_runner_requires_explicit_probe_consent(self):
         runner = importlib.import_module("run")

@@ -210,11 +210,20 @@ def tool_activity(harness, event):
     kind = event.get("type")
     if harness == "opencode" and kind == "tool_use":
         part = event.get("part") or {}
-        state = part.get("state") or {}
-        return part.get("callID"), state.get("status") not in ("completed", "error")
+        state = (part.get("state") or {}).get("status")
+        complete = state in ("completed", "error")
+        return ((part.get("callID"), "end" if complete else "start", state == "error" if complete else None),)
     if harness == "pi" and kind in ("tool_execution_start", "tool_execution_update", "tool_execution_end"):
-        return event.get("toolCallId"), kind != "tool_execution_end"
-    return None
+        complete = kind == "tool_execution_end"
+        return ((event.get("toolCallId"), "end" if complete else "start", event.get("isError")),)
+    if harness == "pi" and kind == "message_end":
+        message = event.get("message") or {}
+        if message.get("role") == "toolResult":
+            return ((message.get("toolCallId"), "result", message.get("isError")),)
+        if message.get("role") == "assistant":
+            return tuple((part.get("id"), "request", None) for part in message.get("content") or ()
+                         if isinstance(part, dict) and part.get("type") == "toolCall")
+    return ()
 
 
 def classify_stream(harness, events, *, strict=False):
@@ -224,15 +233,27 @@ def classify_stream(harness, events, *, strict=False):
     finish_reason = None
     last_message = None
     open_tools = set()
+    unreported_tools = set()
+    reported_tools = set()
+    tool_status = {}
     for event in events:
-        if strict and (activity := tool_activity(harness, event)) is not None:
-            ident, started = activity
+        for ident, phase, failed in tool_activity(harness, event) if strict else ():
             if not isinstance(ident, str) or not ident:
                 return "unscored", "event stream contains tool activity without an identity"
-            if started:
+            if failed is not None and (type(failed) is not bool or tool_status.setdefault(ident, failed) != failed):
+                return "unscored", "event stream contains conflicting tool result statuses"
+            if phase == "request":
+                unreported_tools.add(ident)
+            elif phase == "start":
                 open_tools.add(ident)
             else:
                 open_tools.discard(ident)
+                if phase == "result":
+                    unreported_tools.discard(ident)
+                    reported_tools.add(ident)
+                elif ident in reported_tools:
+                    # Pi may publish a matching execution-end notice after the tool result.
+                    continue
             pending = True
         kind = event.get("type")
         if harness == "opencode":
@@ -249,10 +270,12 @@ def classify_stream(harness, events, *, strict=False):
                     last_message = message
             elif kind == "step_finish":
                 if strict and last_message is not None and message != last_message:
-                    continue
+                    return "unscored", "OpenCode terminal event does not match the latest message"
                 finish_reason = part.get("reason") if isinstance(part, dict) else None
                 finished = True
                 pending = False
+        elif strict and kind == "error":
+            return "failed", "Pi reported an error event"
         elif kind in ("message_start", "message_end") or strict and kind == "message_update":
             message = event.get("message")
             if isinstance(message, dict) and message.get("role") == "assistant":
@@ -260,7 +283,7 @@ def classify_stream(harness, events, *, strict=False):
                 if not pending:
                     finish_reason = message.get("stopReason")
                     finished = True
-    if pending or open_tools:
+    if pending or open_tools or unreported_tools:
         return "unscored", "event stream ended with an unfinished model request"
     if not finished:
         return "unscored", "event stream contains no finished model request"
