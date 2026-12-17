@@ -41,6 +41,11 @@ PREFIXES = {"{", "!", "if", "then", "else", "elif", "do", "while", "until", "tim
 COMPOUND_OPENERS = {"if", "case", "for", "select", "while", "until", "{"}
 COMPOUND_CLOSERS = {"fi", "esac", "done", "}"}
 LOOPS = {"for", "select", "while", "until"}
+# In bash, coproc NAME followed by a compound command names the coprocess, which runs that command. A word that opens a
+# compound command is never the name, so coproc while (( i < 3 )) is a loop.
+OPENER = "|".join(map(re.escape, COMPOUND_OPENERS))
+COPROC_NAME = re.compile(rf"[ \t]+(?!(?:{OPENER})\b)[A-Za-z_][A-Za-z_0-9]*(?=[ \t]+(?:\(|(?:{OPENER})(?:\s|$)))")
+PIPELINE_ENDS = {";", "&", "&&", "||", ")"}  # operators that end a pipeline, as an unjoined line break does
 MAY_SKIP_CD = {"|", "|&", "||"}  # operators after which a cd may run in a subshell or not at all
 SUBSHELL_BEFORE = {"|", "|&", "&"}  # operators after which the command before them may have run in a subshell
 
@@ -86,7 +91,7 @@ class Write(NamedTuple):
     """A file a command may write.
 
     It holds the word, the directory the word resolves from, the /name that a cp or mv into a directory adds, and
-    whether an & job writes the file.
+    whether a background job, an & list or a coprocess, writes the file.
     """
 
     word: str
@@ -300,6 +305,9 @@ def read_shell(command, cwd, bodies, active):
     """
     found, words, redirect, heredocs, levels = [], [], None, [], []
     jobs = [0]  # where in found the current list of each open level starts, so a closing & marks the writes in it
+    # A coprocess runs its pipeline in a ( ) subshell in the background, as zsh does: coproc opens a ( level, the end of
+    # the pipeline closes it, and closing it marks the writes in it as an & does. coprocs holds the depth of each one.
+    coprocs = []
     # cwd is where the next command runs. A cd holds for the commands that && joins after it, pipelines included, and
     # for the rest of a { } list around it. After ;, a line break or || the next command runs whether or not the cd
     # worked, so the directory is unknown once one starts, unless it is the exit of `cd x || exit`. A cd in a pipeline
@@ -357,7 +365,14 @@ def read_shell(command, cwd, bodies, active):
             levels.append((opener, cwd, after_cd, start, previous, len(found), changes, token.start()))
             jobs.append(len(found))
             after_cd, defining = False, None
-        if kind == "redirect":
+        if name == text == "coproc":  # a quoted coproc is not the reserved word
+            levels.append(("(", cwd, after_cd, start, previous, len(found), changes, token.start()))
+            jobs.append(len(found))
+            coprocs.append(len(levels))
+            after_cd, words = False, []
+            if named := COPROC_NAME.match(command, position):
+                position = named.end()
+        elif kind == "redirect":
             redirect = text
         elif kind == "word" and redirect is None:
             words.append(text)
@@ -368,6 +383,8 @@ def read_shell(command, cwd, bodies, active):
                 found.append(Write(text, closed[0] if closed else cwd))
             redirect = None
         elif kind == "operator":
+            if coprocs and coprocs[-1] == len(levels) and (text in PIPELINE_ENDS or (text == "\n" and not joined)):
+                position, text = token.start(), ")"  # close the coprocess, then read the operator again
             redirect, closed = None, ()
             header = function_header(words) if text == "(" else None
             writes, directory = ([], cwd) if header else simple_command(words, cwd, bodies, active)  # NAME ( calls nothing
@@ -398,9 +415,12 @@ def read_shell(command, cwd, bodies, active):
             elif text == ")" and defining == "header":
                 defining = "body"
             elif text == ")" and levels and levels[-1][0] == "(":
-                _, cwd, after_cd, start, previous, _, _, _ = levels.pop()
+                _, cwd, after_cd, start, previous, mark, _, _ = levels.pop()
                 jobs.pop()
                 pending = None
+                if coprocs and coprocs[-1] > len(levels):
+                    coprocs.pop()
+                    found[mark:] = [write._replace(job=True) for write in found[mark:]]
             elif text == "\n" and heredocs:
                 position, heredocs = heredoc_end(command, position, heredocs), []
         joined = kind == "operator" and text != ")"
@@ -408,6 +428,9 @@ def read_shell(command, cwd, bodies, active):
             changes, seen = changes + 1, cwd
     writes, directory = simple_command(words, cwd, bodies, active)
     found.extend(writes)
+    if coprocs:  # the command ends a coprocess still open, which leaves the shell where it started
+        _, directory, _, start, previous, mark, _, _ = levels[coprocs[0] - 1]
+        found[mark:] = [write._replace(job=True) for write in found[mark:]]
     moves = moves or (directory != cwd and in_shell(levels))
     exits = exits or (may_exit_zero(words, previous) and previous not in ("|", "|&")
                       and all(level[0] != "(" for level in levels))
