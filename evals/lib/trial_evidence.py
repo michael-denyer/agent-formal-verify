@@ -38,6 +38,8 @@ def digest_map(value):
 
 def verify_journal(path, trial, events_path, events_digest, observations, expected):
     """Accept passing observations only when the private journal ends with their seal."""
+    from run import stream_status
+
     if path.is_symlink() or not path.is_file():
         raise ValueError("independent execution requires the original command journal")
     if any(observations.get(name) != expected[name]
@@ -64,6 +66,10 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
     if not isinstance(workspace, str) or not Path(workspace).is_absolute():
         raise ValueError("command journal has no trial workspace")
     with events_path.open(encoding="utf8") as source:
+        status, reason = stream_status(expected["harness"], source, strict=True)
+        if status != "completed":
+            raise ValueError(reason)
+        source.seek(0)
         if expected["harness"] == "opencode":
             parsed = transcript.read_opencode(source, workspace, isolated=True)
         else:

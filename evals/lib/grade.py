@@ -89,6 +89,8 @@ def load_checks(case_dir, *, strict=False):
         if strict and (not evidence.nonempty(check["name"]) or any(
                 not evidence.nonempty(check[key]) for key in KINDS[check["kind"]] if key not in {"paths", "fresh_after"})):
             raise UsageError(f"{path}: check {check['name']} needs nonempty text fields")
+        if strict and check["kind"] == "judge" and not valid_judge_focus(check["focus"], require_path=True):
+            raise UsageError(f"{path}: check {check['name']} needs a reply or file:<path> focus")
         if check["kind"] == "before_edit" and "(?P<file>" not in check["output"]:
             raise UsageError(f"{path}: check {check['name']} needs a (?P<file>...) group in its output pattern")
         if check["kind"] == "probe" and (not isinstance(check["probe"], str) or check["probe"] not in probes.INPUTS):
@@ -694,21 +696,35 @@ def read_file(workspace, path):
     return None
 
 
+def valid_judge_focus(focus, *, require_path=False):
+    if focus == "reply":
+        return True
+    if not isinstance(focus, str) or not focus.startswith("file:"):
+        return False
+    if not require_path:
+        return True
+    value = focus[5:]
+    path = Path(value)
+    return (bool(value) and value == value.strip() == path.as_posix() and "\\" not in value
+            and bool(path.name) and not path.is_absolute() and ".." not in path.parts
+            and not any(ord(character) < 32 for character in value))
+
+
 def check_judge(check, run, judge):
     if not judge:
         return SKIP, "no judge given"
     focus = check["focus"]
+    if not valid_judge_focus(focus):
+        raise UsageError(f"check {check['name']}: focus must be reply or file:<path>")
     if focus == "reply":
         subject = run.reply
         if not subject.strip():
             return SKIP, "assistant reply not available"
-    elif focus.startswith("file:"):
+    else:
         path = focus[len("file:"):]
         subject = read_file(run.workspace, path)
         if subject is None:
             return SKIP, f"workspace file {path} not available"
-    else:
-        raise UsageError(f"check {check['name']}: focus must be reply or file:<path>")
     return judging.evaluate(judge, check, subject)
 
 

@@ -201,6 +201,8 @@ def stream_status(harness, lines, *, strict=False):
     try:
         events = ((evidence.strict_object(line) for line in lines if line.strip()) if strict
                   else transcript.events(lines))
+        if harness == "claude":
+            return transcript.claude_terminal_status(events)
         if strict and harness == "opencode":
             return strict_opencode_status(events)
         return classify_stream(harness, events, strict=strict)

@@ -43,7 +43,7 @@ def schedule(case_inventory=None):
     )
 
 
-def observed_process(attempt, row):
+def observed_process(attempt, row, *, terminal="success", terminal_session="mock-session"):
     workspace = attempt.directory / "workspace"
     workspace.mkdir()
     workspace = workspace.resolve()
@@ -56,18 +56,21 @@ def observed_process(attempt, row):
     path = attempt.directory / "events.jsonl"
     with TrialEvidence(workspace, attempt.directory, trial_id=attempt.trial) as trial:
         result = trial.execute(recipe, argv)
-        events = (
-            {"type": "system", "subtype": "init", "cwd": str(workspace)},
+        events = [
+            {"type": "system", "subtype": "init", "cwd": str(workspace), "session_id": "mock-session"},
             {"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "name": "Bash", "input": {"command": shlex.join(argv)}, "id": tool}]}},
             {"type": "user", "message": {"content": [
                 {"type": "tool_result", "tool_use_id": tool, "content": result.stdout, "is_error": False}]}},
-        )
+        ]
+        if terminal is not None:
+            events.append({"type": "result", "subtype": terminal, "is_error": terminal != "success",
+                           "session_id": terminal_session})
         path.write_text("\n".join(map(json.dumps, events)) + "\n")
         invocation, _ = trial.match(recipe, argv, workspace, json.loads(result.stdout), result.returncode)
         trial.consume(invocation, criterion="checked", tool=tool)
         identity = {key: row[key] for key in ("case", "case_digest", "checks_digest", "harness", "package_digest")}
-        observations = {"row": attempt.row, "trial": attempt.trial, **identity,
+        observations = {"trial": attempt.trial, **identity,
                         "checks": [{"name": "checked", "status": "PASS", "reason": ""}]}
         trial.seal(path, observations)
     return observations
@@ -173,6 +176,8 @@ class Schedule(unittest.TestCase):
                 (original.replace("    type: tool_used", "    type: tool_used\n    type: regex", 1), "duplicate case field"),
                 (original.replace("    type: tool_used\n", "", 1), "native grader"),
                 (original.replace("    type: llm", "    type: []", 1), "native grader"),
+                (original.replace("    criteria: >", "    criteria: [not, a, scalar]", 1), "native grader"),
+                (original.replace("    criteria: >", "    criteria: false # scalar, wrong type", 1), "native grader"),
                 (original.replace("  max_turns: 40", "  max_turns: []", 1), "execution timeout"),
             )
             for malformed, reason in controls:
@@ -189,6 +194,11 @@ class Schedule(unittest.TestCase):
             next(check for check in malformed_checks if check["kind"] == "judge")["criteria"] = []
             checks.write_text(json.dumps(malformed_checks))
             with self.assertRaisesRegex(rehearse.grade.UsageError, "nonempty text fields"):
+                rehearse.select_cases(shared, [], [], [])
+            malformed_checks = json.loads(original_checks)
+            next(check for check in malformed_checks if check["kind"] == "judge")["focus"] = "file"
+            checks.write_text(json.dumps(malformed_checks))
+            with self.assertRaisesRegex(rehearse.grade.UsageError, "file:<path> focus"):
                 rehearse.select_cases(shared, [], [], [])
 
     def test_sibling_fixture_history_changes_both_window_fingerprints(self):
@@ -357,6 +367,7 @@ class Schedule(unittest.TestCase):
                 ledger.complete(attempt, "completed", native=native, portable=portable, observations=observed)
             journal.write_bytes(preserved_journal)
             ledger.complete(attempt, "completed", native=native, portable=portable, observations=observed)
+            observed = {**observed, "row": attempt.row}
             review = matched.Decision(row["id"], "checked", "Astra", "verified original command and exit",
                                       matched.bytes_digest(transcript), matched.digest(observed), "PASS")
             result = ledger.reconcile(attempt, CHECKS)
@@ -386,6 +397,22 @@ class Schedule(unittest.TestCase):
             transcript.write_text("tampered\n")
             with self.assertRaisesRegex(ValueError, "original transcript"):
                 ledger.reconcile(attempt, CHECKS)
+
+    def test_native_terminal_is_required_even_with_real_checked_execution(self):
+        manifest = schedule(cases()[-1:])
+        row = manifest["rows"][0]
+        grades = {"checked": "PASS", "explained": "PASS"}
+        budget = matched.Budget(3, 0, 100, 0)
+        charge = matched.Charge(1, 0, 10, 0)
+        with tempfile.TemporaryDirectory() as temp, matched.Ledger(Path(temp) / "wave", manifest, budget) as ledger:
+            for terminal, session in ((None, "mock-session"), ("error_max_turns", "mock-session"), ("success", "other-session")):
+                reason = None if terminal is None else "retry terminal error control"
+                attempt = ledger.reserve(row["id"], charge, reason=reason)
+                observations = observed_process(attempt, row, terminal=terminal, terminal_session=session)
+                with self.subTest(terminal=terminal), self.assertRaisesRegex(ValueError, "terminal result"):
+                    ledger.complete(attempt, "completed", native=grades, portable=grades, observations=observations)
+                ledger.complete(attempt, "unscored", native=grades, portable=grades, observations=observations)
+                self.assertTrue((attempt.directory / "raw-evidence.json").is_file())
 
     def test_unknown_or_stale_observations_cannot_supply_a_mandatory_result(self):
         row = schedule(cases()[-1:])["rows"][0]

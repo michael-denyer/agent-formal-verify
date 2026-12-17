@@ -52,12 +52,12 @@ check = subprocess.run(command.split(), capture_output=True, text=True, check=Tr
 cwd, ident = os.getcwd(), 'fixture-check'
 if harness == 'claude':
     events = (
-        {'type': 'system', 'subtype': 'init', 'cwd': cwd},
+        {'type': 'system', 'subtype': 'init', 'cwd': cwd, 'session_id': 'offline-fixture'},
         {'type': 'assistant', 'message': {'content': [
             {'type': 'tool_use', 'name': 'Bash', 'input': {'command': command}, 'id': ident}]}},
         {'type': 'user', 'message': {'content': [
             {'type': 'tool_result', 'tool_use_id': ident, 'content': check.stdout, 'is_error': False}]}},
-        {'type': 'result', 'subtype': 'success', 'is_error': False},
+        {'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': 'offline-fixture'},
     )
 else:
     events = (
@@ -212,6 +212,15 @@ def yaml_section(lines, key):
     return lines[first:end]
 
 
+def yaml_text_value(value):
+    if re.fullmatch(r"'(?:[^']|'')+'|\"(?:[^\"\\]|\\.)+\"", value):
+        return True
+    plain = re.split(r"\s+#", value, maxsplit=1)[0].rstrip()
+    return (bool(plain) and plain[0] not in "[{&*!|>@`'\"" and not re.search(r":(?:\s|$)", plain)
+            and plain.lower() not in {"null", "~", "true", "false", "yes", "no", "on", "off", ".inf", ".nan"}
+            and re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|0[xob][0-9a-fA-F]+)", plain) is None)
+
+
 def case_metadata(case, checks):
     data = (case / "case.yaml").read_text(encoding="utf8")
     if len(data) > evidence.SOURCE_LIMIT or any("\t" in row[:len(row) - len(row.lstrip())] for row in data.splitlines()):
@@ -241,8 +250,11 @@ def case_metadata(case, checks):
         value = fields.get(required, "")
         if value in (">", "|", ">-", "|-", ">+", "|+"):
             marker = next(i for i, row in enumerate(block) if row.startswith(f"    {required}:"))
-            value = block[marker + 1].strip() if marker + 1 < len(block) and block[marker + 1].startswith("      ") else ""
-        if required is None or value.strip("'\"") in ("", "[]", "{}", "null", "~"):
+            valid_text = (marker + 1 < len(block) and block[marker + 1].startswith("      ")
+                          and bool(block[marker + 1].strip()))
+        else:
+            valid_text = yaml_text_value(value)
+        if required is None or not valid_text:
             raise ValueError(f"invalid native grader type or required field for {case.name}")
         native_judges += kind == "llm"
         for key in ("target", "focus"):
@@ -397,8 +409,8 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
         events = command(wrap(mock), cwd=workspace, env=env, deadline=deadline)
         finish()
         lines = events.splitlines()
-        if harness == "opencode" and run.stream_status(harness, lines, strict=True)[0] != "completed":
-            raise TimeoutError("mocked portable stream did not complete")
+        if run.stream_status(harness, lines, strict=True)[0] != "completed":
+            raise TimeoutError(f"mocked {harness} stream did not complete")
         parsed = transcript.READERS[harness](lines, str(workspace))
         bounded = replace(recipe, timeout=min(recipe.timeout, remaining(deadline)))
         status, reason = grade.match_verification(check, parsed, workspace, bounded, trial=trial)

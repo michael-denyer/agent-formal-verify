@@ -322,11 +322,15 @@ class Ledger:
             raise ValueError("the reserved attempt already has an outcome")
         transcript = self.transcript_for(attempt, required=outcome == "completed")
         journal = None
-        if observations is not None and any(item["status"] == grade.PASS for item in observations["checks"]):
-            path = attempt.directory / "command-events.jsonl"
-            trial_evidence.verify_journal(path, attempt.trial, attempt.directory / "events.jsonl", transcript,
-                                          observations, self.rows[attempt.row])
-            journal = bytes_digest(path)
+        if observations is not None:
+            if observations.get("row", attempt.row) != attempt.row or observations.get("trial") != attempt.trial:
+                raise ValueError("independent observations must belong to this attempt's trial")
+            observations = {**observations, "row": attempt.row}
+            if outcome == "completed" and any(item["status"] == grade.PASS for item in observations["checks"]):
+                path = attempt.directory / "command-events.jsonl"
+                trial_evidence.verify_journal(path, attempt.trial, attempt.directory / "events.jsonl", transcript,
+                                              observations, self.rows[attempt.row])
+                journal = bytes_digest(path)
         raw = {"row": attempt.row, "number": attempt.number, "trial": attempt.trial, "transcript": transcript,
                "native_grades": native, "portable_grades": portable, "observations": observations, "journal": journal}
         destination = attempt.directory / "raw-evidence.json"
