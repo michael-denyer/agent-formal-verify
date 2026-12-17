@@ -14,6 +14,7 @@ import posixpath
 import re
 from collections import Counter
 from dataclasses import dataclass, replace
+from pathlib import PurePosixPath
 
 import shell
 
@@ -87,17 +88,18 @@ def events(lines):
             yield event
 
 
-def relative(path, *workspaces):
+def relative(path, *workspaces, preserve_parents=False):
     """Return path relative to the first workspace that holds it, else path without a leading ./.
 
     A relative path starts from the first workspace, as the harness's tools take it from their working directory.
+    For file resolution in a relocated workspace, keep parent components until after following directory links.
     """
     path = path or ""
     first = next((workspace for workspace in workspaces if workspace), None)
     if path and first and not path.startswith("/"):
         path = posixpath.join(os.path.abspath(first), path)
     if path.startswith("/"):
-        path = posixpath.normpath(path)
+        path = str(PurePosixPath(path)) if preserve_parents else posixpath.normpath(path)
         for workspace in workspaces:
             if not workspace:
                 continue
@@ -284,7 +286,7 @@ def _shell_directories(run, exited, working):
         if call.issued not in starts:
             starts[call.issued] = directory
             if exited.get(call.issued):
-                end = shell.end_directory(call.command, directory)
+                end = shell.effects(call.command, directory).directory
                 directory = end if end is None or _within(end, (*run.roots, *working)) else start
         yield replace(call, cwd=starts[call.issued])
 

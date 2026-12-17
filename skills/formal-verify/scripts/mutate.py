@@ -78,8 +78,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 import kani
-import lean_ledger
 import lean_mutations
+import lean_source
 import runner
 import storage
 from kani_reader import function_sources, item_path
@@ -486,7 +486,7 @@ LANGUAGES = {
     ".tla": Language("TLA+", needs_detects=True, takes_only=True, runner=tla_runner),
     # Every mutation of a model reads the same comments, so they are found once per model text.
     ".lean": Language("Lean", needs_detects=False, takes_only=False, runner=lean_runner,
-                      comments=lru_cache(maxsize=2)(lean_ledger.comments)),
+                      comments=lru_cache(maxsize=2)(lean_source.comments)),
     ".rs": Language("Rust", needs_detects=True, takes_only=False, runner=rust_runner),
 }
 
