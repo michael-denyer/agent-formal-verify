@@ -77,13 +77,13 @@ After the final edit, `complete.py` runs the checker, required TLA+ reach checks
 
 ## Auditing Lean evidence
 
-Lean proofs cover a handwritten model rather than compiled production code. The Lean checker runs five audits, and completion requires all five to pass.
+Lean proofs cover a handwritten model rather than compiled production code. The Lean checker runs four audits, and strict completion in `complete.py` requires all four to pass. A fifth check compares the Lean model with production code in a separate test run by the project's native test runner.
 
 1. **Unfinished proofs and axioms.** `lean-analysis.lean` audits every declaration in every `.lean` file in the Lake project for `sorry` and for any axiom beyond Lean's three standard axioms, `propext`, `Classical.choice` and `Quot.sound`.
-2. **Hypothesis witnesses.** Every public theorem needs either a checked `.witness` file that proves concrete values satisfy all of its hypotheses at once, or a `WITNESS no-hypotheses` verdict.
-3. **Kernel replay.** When the pinned Lean toolchain includes `leanchecker`, the checker replays every built module through the Lean kernel a second time to detect declarations added outside normal type checking. `complete.py` requires a pin that includes `leanchecker`.
-4. **Differential checks.** After a Lean proof passes, the agent tests manual and generated concrete inputs against the production implementation in its native test runner. The report states the input count, integer widths and any unrun cases.
-5. **Approximations section.** Every Lean model header ends with an `Approximations` section that classifies each transcribed construct against the source location it cites. `lean-check.sh` parses and validates every entry and rejects missing or malformed sections.
+2. **Hypothesis witnesses.** A `<Property>.witness` theorem proves that concrete values satisfy all of a property's hypotheses at once. Plain `lean-check.sh` reports a missing witness as `WITNESS absent` and rejects a witness whose statement does not match its property. Strict completion in `complete.py` requires every public theorem to have a checked witness or a `WITNESS no-hypotheses` verdict.
+3. **Kernel replay.** When the pinned Lean toolchain includes `leanchecker`, `lean-check.sh` replays every built module through the Lean kernel a second time to detect declarations added outside normal type checking. Plain `lean-check.sh` passes and prints `UNAVAILABLE kernel replay` when the pin omits `leanchecker`. Strict completion in `complete.py` requires a pin that includes `leanchecker`.
+4. **Approximations section.** Every Lean model header ends with an `Approximations` section that classifies each transcribed construct against the source location it cites. Plain `lean-check.sh` validates every entry, rejects malformed sections or entries that name unknown declarations and reports a missing section as `LEDGER absent`. Strict completion in `complete.py` requires the section and fails when it is absent.
+5. **Differential checks.** `complete.py` does not run the production comparison, so a `COMPLETE` verdict does not cover it. After a Lean proof passes, the agent runs a separate test in the project's native test runner that compares manual and generated concrete inputs against the production implementation. The report states the input count, integer widths and any unrun cases.
 
 | Approximations class | Relationship to production code | What applies to production code |
 | --- | --- | --- |
