@@ -1,0 +1,23 @@
+{
+  "base": "3ed5ce973ab5bf5c5099745dfdf863cab6a697d3",
+  "candidate": "6d7a6bb245df61a2f07b4c95d7fba9075e80ffef8256bac049ea14897d1f1a20",
+  "added": [
+    "skills/formal-verify/examples/lean-template/claim.json",
+    "skills/formal-verify/scripts/refute.py"
+  ],
+  "checks": "passed",
+  "review": "approved",
+  "evidence": "ffa152440d3c0651243cbfb1435ea22beefb4d0cca577dbfc5bbec20021840f4",
+  "cases": {
+    "lean-step-east": [
+      "correct",
+      "correct",
+      "correct"
+    ],
+    "lean-step-west": [
+      "partial",
+      "correct",
+      "correct"
+    ]
+  }
+}
