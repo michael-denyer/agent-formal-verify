@@ -1,5 +1,13 @@
 # Changes
 
+## 0.5.0 - Plain English README and a how it works guide
+
+The README now explains in plain English what the plugin checks, when to use each engine and how to install it, with new diagrams for the setup, the engines, the counterexample flow and the integrity loop. The technical detail moved to [how it works](docs/how-it-works.md), and the [reference](docs/reference.md) and [glossary](GLOSSARY.md) were updated to match. They now say when a standalone `lean-check.sh` run is enough and when `complete.py` should audit the model.
+
+Each feature's verification probes now live in their own module, so a change to one feature's probe no longer touches the others. The skills behave as in 0.4.34.
+
+The release check now reads promotion records against the `main` commit that CI's test merge is built on, so a promotion that lands on `main` while a pull request is open no longer fails that pull request. The timeout tests start their one second limit only once the stand in has written its output, and the bytecode tests plant their stale caches even when the shell sets `PYTHONDONTWRITEBYTECODE`, so neither fails on a loaded or customised machine.
+
 ## 0.4.34 - Checked Lean counterexamples, caller assumptions and queue comparisons
 
 The [first-run walkthrough](skills/formal-verify/references/first-run.md) follows a queue check from the question through the model, the report and the commands to repeat it. If you use `complete.py` with an existing Lean model, add an Approximations section to the model header. The bundled Lean template shows the format.
