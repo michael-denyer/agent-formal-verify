@@ -736,7 +736,8 @@ def run_check(check, run, judge=None, *, workspace=None, probe_workspace=False, 
     return check_evidence(check, run, workspace, probe_workspace, package_root)
 
 
-def grade(case_dir, harness, lines, workspace=None, judge=None, *, probe_workspace=False, executable_checks=True):
+def grade(case_dir, harness, lines, workspace=None, judge=None, *,
+          probe_workspace=False, executable_checks=True, judge_skip_reason=None):
     """Return (results, run), results being a list of (status, name, reason)."""
     if harness not in transcript.READERS:
         raise UsageError(f"harness must be one of {', '.join(transcript.READERS)}")
@@ -748,6 +749,9 @@ def grade(case_dir, harness, lines, workspace=None, judge=None, *, probe_workspa
     for check in checks:
         if not executable_checks and check["kind"] in EXECUTABLE_CHECKS:
             results.append((SKIP, check["name"], "isolated trial did not complete"))
+            continue
+        if judge_skip_reason and check["kind"] == "judge":
+            results.append((SKIP, check["name"], judge_skip_reason))
             continue
         try:
             status, reason = run_check(check, run, judge, workspace=workspace, probe_workspace=probe_workspace,

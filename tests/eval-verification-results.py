@@ -235,16 +235,18 @@ class Grader(unittest.TestCase):
 
     def test_strict_stream_rejects_partial_json_and_provider_block(self):
         runner = importlib.import_module("run")
-        complete = '{"type":"step_finish","part":{"reason":"stop"}}'
-        self.assertEqual(runner.stream_status("opencode", [complete], strict=True)[0], "completed")
-        self.assertEqual(runner.stream_status("opencode", [complete, '{"type":'], strict=True)[0], "unscored")
-        self.assertEqual(runner.stream_status("opencode", [complete, '{"type":"error"}'], strict=True)[0], "failed")
+        opened = '{"type":"step_start","part":{"messageID":"first"}}'
+        complete = '{"type":"step_finish","part":{"messageID":"first","reason":"stop"}}'
+        self.assertEqual(runner.stream_status("opencode", [opened, complete], strict=True)[0], "completed")
+        self.assertEqual(runner.stream_status("opencode", [opened, complete, '{"type":'], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("opencode", [opened, complete, '{"type":"error"}'], strict=True)[0],
+                         "failed")
         for part in ({}, {"reason": "content-filter"}, {"reason": "other"}):
             trace = [json.dumps({"type": "step_finish", "part": part})]
             self.assertEqual(runner.stream_status("opencode", trace, strict=True)[0], "unscored")
-        running = '{"type":"tool_use","part":{"callID":"job","state":{"status":"running"}}}'
-        self.assertEqual(runner.stream_status("opencode", [complete, running], strict=True)[0], "unscored")
-        self.assertEqual(runner.stream_status("opencode", [running, complete], strict=True)[0], "unscored")
+        running = '{"type":"tool_use","part":{"messageID":"first","callID":"job","state":{"status":"running"}}}'
+        self.assertEqual(runner.stream_status("opencode", [opened, complete, running], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("opencode", [opened, running, complete], strict=True)[0], "unscored")
         stop = '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
         start = '{"type":"tool_execution_start","toolCallId":"job"}'
         end = '{"type":"tool_execution_end","toolCallId":"job"}'
@@ -257,19 +259,41 @@ class Grader(unittest.TestCase):
         first = '{"type":"step_finish","part":{"messageID":"first","reason":"stop"}}'
         text = '{"type":"text","part":{"messageID":"second","text":"Unfinished answer"}}'
         second = '{"type":"step_finish","part":{"messageID":"second","reason":"stop"}}'
-        self.assertEqual(runner.stream_status("opencode", [first, text], strict=True)[0], "unscored")
-        self.assertEqual(runner.stream_status("opencode", [first, text, first], strict=True)[0], "unscored")
-        self.assertEqual(runner.stream_status("opencode", [first, text, second, '{"type":"metadata"}'],
-                                              strict=True)[0], "completed")
         first_text = '{"type":"text","part":{"messageID":"first","text":"Earlier answer"}}'
+        start = [first_text, first]
+        self.assertEqual(runner.stream_status("opencode", [*start, text], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("opencode", [*start, text, first], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("opencode", [*start, text, second, '{"type":"metadata"}'],
+                                              strict=True)[0], "completed")
         for reason in ("content-filter", "error", "length", "tool-calls", "stop"):
             terminal = json.dumps({"type": "step_finish", "part": {"messageID": "second", "reason": reason}})
             self.assertEqual(runner.stream_status("opencode", [first_text, first, terminal], strict=True)[0],
                              "unscored")
-        self.assertEqual(runner.stream_status("opencode", [first, "[]"], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("opencode", [*start, "[]"], strict=True)[0], "unscored")
         stop = '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
         update = '{"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta"}}'
         self.assertEqual(runner.stream_status("pi", [stop, update], strict=True)[0], "unscored")
+
+    def test_opencode_terminal_failures_and_malformed_identities_cannot_be_overwritten(self):
+        runner = importlib.import_module("run")
+        start = {"type": "step_start", "part": {"messageID": "first"}}
+        stop = {"type": "step_finish", "part": {"messageID": "first", "reason": "stop"}}
+        for kind in ("step_start", "text"):
+            missing = {"type": kind, "part": {"text": "not tied to the terminal stop"}}
+            self.assertEqual(runner.stream_status("opencode", map(json.dumps, [start, stop, missing, stop]),
+                                                  strict=True)[0], "unscored")
+        for invalid in (None, "", 7, False, [], {}):
+            parts = [{"type": "text", "part": {"messageID": invalid, "text": "answer"}},
+                     {"type": "step_finish", "part": {"messageID": invalid, "reason": "stop"}}]
+            self.assertEqual(runner.stream_status("opencode", map(json.dumps, parts), strict=True)[0], "unscored")
+        for reason, expected in (("error", "failed"), ("length", "unscored"), ("content-filter", "unscored"),
+                                 ("tool-calls", "unscored")):
+            terminal = {"type": "step_finish", "part": {"messageID": "first", "reason": reason}}
+            self.assertEqual(runner.stream_status("opencode", map(json.dumps, [start, terminal, stop]),
+                                                  strict=True)[0], expected)
+        calls = {"type": "step_finish", "part": {"messageID": "first", "reason": "tool-calls"}}
+        self.assertEqual(runner.stream_status("opencode", map(json.dumps, [start, calls, start, stop]),
+                                              strict=True)[0], "completed")
 
     def test_pi_terminal_stop_follows_consistent_tool_results(self):
         runner = importlib.import_module("run")
@@ -283,6 +307,12 @@ class Grader(unittest.TestCase):
         recorded_exit["isError"] = False
         for events in ([request, result, stop], [request, result, stop, recorded_exit]):
             self.assertEqual(runner.stream_status("pi", map(json.dumps, events), strict=True)[0], "completed")
+        del result["message"]["isError"]
+        recorded_exit["isError"] = True
+        self.assertEqual(runner.stream_status("pi", map(json.dumps, [request, recorded_exit, result, stop]),
+                                              strict=True)[0], "unscored")
+        error = {"type": "message_end", "message": {"role": "assistant", "stopReason": "error"}}
+        self.assertEqual(runner.stream_status("pi", map(json.dumps, [error, stop]), strict=True)[0], "failed")
 
     def test_isolated_runner_requires_explicit_probe_consent(self):
         runner = importlib.import_module("run")
