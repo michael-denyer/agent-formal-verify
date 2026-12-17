@@ -99,6 +99,14 @@ agy plugin install /absolute/path/to/agent-formal-verify
 
 Tool caches survive plugin updates. Run setup again only if a release introduces a new system prerequisite.
 
+## First run
+
+The [bounded queue walkthrough](../skills/formal-verify/references/first-run.md)
+uses a writable scratch project and an installed skill. It checks the queue's
+claim guard, shows what files to keep, then reruns with a one-character guard
+change and with a missing checker. Its [deliverables table](../skills/formal-verify/references/first-run.md#what-you-receive)
+covers TLA+, Lean and Rust projects and the evidence you can retain from each run.
+
 ## Scope and evidence
 
 TLC explores thread interleavings for the model sizes in the check matrix. Lean proves properties of the model for every input satisfying the theorem's hypotheses. Kani checks the production Rust function within the harness's input and loop bounds. A passing harness needs a satisfied cover condition, which the harness author places at a boundary of interest. If you specify a tool, the agent uses it and reports what it leaves unchecked. See the [verification skill](../skills/formal-verify/SKILL.md).

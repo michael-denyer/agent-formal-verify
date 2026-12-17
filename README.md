@@ -65,11 +65,24 @@ For local checkouts and skills-only installs, see [shared installation](docs/ref
 
 ## Getting started
 
+After [installation](#install) and tool setup, try the bundled bounded queue in
+a scratch project. The [first-run walkthrough](docs/reference.md#first-run)
+shows where to copy the example and how to run it without an agent.
+
 ```text
-Use formal-verify to check this queue's shutdown protocol and window arithmetic.
+Use formal-verify to check whether Claim in tla/BoundedQueue.tla can admit
+one too many pending items. Exercise the checks and mutations and tell me
+which configurations you checked and how to run them again.
 ```
 
 In Claude Code, use `/agent-formal-verify:formal-verify`. In Codex, type `$formal-verify` or request the plugin's `formal-verify` skill. In Pi, use `/skill:formal-verify`. In OpenCode or Antigravity, request the `formal-verify` skill.
+
+The example gives you `tla/BoundedQueue.tla`, `tla/BoundedQueue.matrix` and
+`tla/BoundedQueue.mutations`. The check reports `DETECTED claim one item past
+the window: InWindow fails in run 'window=1 items=3 workers=1'` when it tries the
+deliberate bug. The original model passed its matrix and detected all 14
+mutations. The [deliverables](skills/formal-verify/references/first-run.md#what-you-receive)
+show what stays in your project and what you can save from the report.
 
 ## How it works
 
