@@ -532,6 +532,15 @@ for (const method of ["merge", "squash"]) {
       assert.equal(stray.step, "Pack tarball");
       assert.match(stray.stderr, /npm archive inventory differs.*stray\.py/);
       assert.doesNotMatch(stray.outputs, /filename=|sha256=/);
+      const damaged = ["truncated trailer", "invalid CRC", "truncated stream"].map((mode) =>
+        tagPreflight(repo, promoted, later, { customize: (pack) => { pack.gzip_damage = mode; } }));
+      assert.deepEqual(damaged.map((result) => result.step), Array(3).fill("Pack tarball"));
+      for (const result of damaged) {
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, /could not verify npm archive/);
+        assert.doesNotMatch(result.stderr, /Traceback/);
+        assert.doesNotMatch(result.outputs, /filename=|sha256=/);
+      }
       repo.git("switch", "-q", "main");
       repo.write(lean, "# changed without renewal\n");
       const stale = repo.commit();

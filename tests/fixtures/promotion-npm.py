@@ -17,7 +17,8 @@ fixture = json.loads(Path(".git/pack-fixture.json").read_bytes())
 filename = "fixture-release.tgz"
 if "--pack-destination" in args:
     destination = Path(args[args.index("--pack-destination") + 1])
-    with tarfile.open(destination / filename, "w:gz") as archive:
+    pack_path = destination / filename
+    with tarfile.open(pack_path, "w:gz") as archive:
         for item in fixture["archive"]:
             path = item["path"]
             data = item["content"].encode() if "content" in item else Path(path).read_bytes()
@@ -25,6 +26,17 @@ if "--pack-destination" in args:
             member.mode = item["mode"]
             member.size = len(data)
             archive.addfile(member, io.BytesIO(data))
+    if damage := fixture.get("gzip_damage"):
+        data = bytearray(pack_path.read_bytes())
+        if damage == "truncated trailer":
+            del data[-8:]
+        elif damage == "invalid CRC":
+            data[-8] ^= 1
+        elif damage == "truncated stream":
+            del data[len(data) // 2:]
+        else:
+            raise SystemExit(f"unknown gzip damage {damage}")
+        pack_path.write_bytes(data)
 elif "--dry-run" not in args:
     raise SystemExit("expected a dry run or a private pack destination")
 

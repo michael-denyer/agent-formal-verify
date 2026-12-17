@@ -7,6 +7,7 @@ import json
 import re
 import sys
 from functools import cache
+from gzip import open as open_gzip
 from pathlib import Path
 from posixpath import basename, dirname, join, normpath
 from shutil import copyfileobj
@@ -14,8 +15,9 @@ from stat import S_ISREG
 from subprocess import check_output, run
 from tarfile import TarError
 from tarfile import open as open_tar
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from urllib.parse import unquote
+from zlib import error as ZlibError
 
 # The required paths and other names that expose each command or example
 # through an existing page, driver or entry point.
@@ -172,24 +174,33 @@ def npm_inventory(work, expected, *args):
 
 
 def archive_inventory(archive, expected):
-    with TemporaryDirectory() as directory, open_tar(archive) as tar:
-        root = Path(directory)
-        members = {}
-        for member in tar:
-            name = member.name.removeprefix("package/")
-            if member.name == name or name in members or not member.isfile():
-                raise SystemExit(f"npm archive member is not a unique regular file: {member.name}")
-            members[name] = member
-        require_paths("npm archive", members, expected)
-        for name, member in members.items():
-            if member.mode & EXECUTE_BITS != expected[name][0]:
-                raise SystemExit(f"npm archive executable mode differs: {name}")
-            path = root / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tar.extractfile(member) as source, path.open("xb") as extracted:
-                copyfileobj(source, extracted)
-            path.chmod(0o644 | expected[name][0])
-            checked_bytes(path, "npm archive", expected[name])
+    try:
+        with TemporaryDirectory() as directory, TemporaryFile(dir=directory) as payload:
+            # A tar reader stops at its end marker. Read gzip through EOF so
+            # the archive's CRC and length are checked before parsing the tar.
+            with open_gzip(archive, "rb") as compressed:
+                copyfileobj(compressed, payload)
+            payload.seek(0)
+            root = Path(directory)
+            with open_tar(fileobj=payload, mode="r:") as tar:
+                members = {}
+                for member in tar:
+                    name = member.name.removeprefix("package/")
+                    if member.name == name or name in members or not member.isfile():
+                        raise SystemExit(f"npm archive member is not a unique regular file: {member.name}")
+                    members[name] = member
+                require_paths("npm archive", members, expected)
+                for name, member in members.items():
+                    if member.mode & EXECUTE_BITS != expected[name][0]:
+                        raise SystemExit(f"npm archive executable mode differs: {name}")
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with tar.extractfile(member) as source, path.open("xb") as extracted:
+                        copyfileobj(source, extracted)
+                    path.chmod(0o644 | expected[name][0])
+                    checked_bytes(path, "npm archive", expected[name])
+    except (EOFError, OSError, TarError, ZlibError) as error:
+        raise SystemExit(f"could not verify npm archive {archive.name}: {error}") from None
 
 
 def inventory(tracked, archive=False):
@@ -611,10 +622,7 @@ if __name__ == "__main__":
         print(f"Verified copied and packed inventories for {sum(name.startswith('skills/') for name in files)} skill files")
     elif len(sys.argv) == 3 and sys.argv[1] == "--verify-archive":
         archive = Path(sys.argv[2])
-        try:
-            archive_inventory(archive, tracked_package(tree_at("HEAD")))
-        except (OSError, TarError) as error:
-            raise SystemExit(f"could not verify npm archive {archive.name}: {error}") from None
+        archive_inventory(archive, tracked_package(tree_at("HEAD")))
         print(f"Verified npm archive {archive.name} against the checked-out tree")
     elif len(sys.argv) == 2:
         check(sys.argv[1])
