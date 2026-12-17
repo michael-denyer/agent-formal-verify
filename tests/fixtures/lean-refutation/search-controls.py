@@ -71,10 +71,7 @@ def portable():
         reviewed = refute.digest(b"original certificate bytes")
         proof.write_bytes(b"changed certificate bytes")
         report = {"evidence": [proof.name], "evidence_sha256": {proof.name: reviewed}}
-        destination = work / "result"
-        rejected(refute.Rejected, lambda: API["publish"](destination, work, report, time.monotonic() + 1),
-                 "staged evidence changed")
-        assert not destination.exists()
+        rejected(refute.Rejected, lambda: API["evidence_files"](work, report), "staged evidence changed")
 
 
 def run_cli(mutations, request, output, code, status, *args):
@@ -116,6 +113,11 @@ def real(project, work):
     assert candidate["inputs"] == cases["one-past-window"]["expected"][0]
     explicit = json.loads((stage / "refutation.json").read_text())
     assert explicit["evidence"]["mutant"]["kernel_replay"] == "pass", explicit
+    proof = explicit["evidence"]["mutant"]
+    damaged = {**explicit, "evidence": {**explicit["evidence"], "mutant": {"kernel_replay": proof["kernel_replay"]}}}
+    rejected(refute.Rejected, lambda: API["validate_explicit"](
+        damaged, (stage / "candidate.json").read_bytes(), result, str(hit)
+    ), "lacks a complete certificate")
     test_integrity(observed[0], work)
 
     miss = write_request(work / "miss-request.json", {**BASE, "inputs": cases["smaller-destination"]["inputs"]})
@@ -124,6 +126,7 @@ def real(project, work):
     proof = work / "miss-result/finite-certificate.lean"
     assert refute.digest(proof.read_bytes()) == result["certificate_sha256"]
     assert proof.read_text().count("theorem search_no_refutation_") == 24
+    test_completion_report(mutations, miss, work / "miss-result", result)
     test_finite_binding(observed[0], work, cases["smaller-destination"]["inputs"])
 
     # Even a full, correctly ordered screen is insufficient for a miss.
@@ -230,6 +233,30 @@ end Step
     selection.write_text("broken\n", encoding="utf-8")
     result = run_cli(selection, domain, work / "invalid-mutation-result", 2, "invalid_input")
     assert "broken" in result["reason"], result
+    selection.write_bytes(bytes([255, 254]))
+    result = run_cli(selection, domain, work / "invalid-encoding-result", 2, "invalid_input")
+    assert "UTF-8" in result["reason"], result
+
+
+def test_completion_report(mutations, request, files, result):
+    verified = {name: value for name, value in result.items() if name != "paths"}
+    API["validate_worker_report"](verified, 1)
+    for field in verified:
+        partial = {name: value for name, value in verified.items() if name != field}
+        rejected(refute.Rejected, lambda partial=partial: API["validate_worker_report"](partial, 1), "complete")
+
+    rows_file = files / "finite-rows.json"
+    raw_rows = rows_file.read_bytes()
+    rows = json.loads(raw_rows)
+    changed = API["json_bytes"]([*rows[:-1], rows[0]])
+    altered = {**verified, "rows_sha256": refute.digest(changed),
+               "evidence_sha256": {**verified["evidence_sha256"], rows_file.name: refute.digest(changed)}}
+    try:
+        rows_file.write_bytes(changed)
+        rejected(refute.Rejected, lambda: API["verified_completion"](files, altered, 1, mutations, request, 256),
+                 "did not enumerate the exact domain")
+    finally:
+        rows_file.write_bytes(raw_rows)
 
 
 def test_finite_binding(prepared, work, inputs):

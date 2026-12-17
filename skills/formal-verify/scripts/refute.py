@@ -295,6 +295,10 @@ def prepare(mutation_path, request_path, request, raw_request, work):
     if (project / "lakefile.lean").exists():
         raise Rejected("executable Lake configuration is outside the supported fragment")
     raw_mutations = mutation_path.read_bytes()
+    try:
+        raw_mutations.decode("utf-8")
+    except UnicodeError as error:
+        raise BadInput("mutation file must be UTF-8") from error
     before = snapshot(project, model, mutation_path, request_path)
     if before[str(request_path)] != digest(raw_request):
         raise Rejected("candidate changed while it was being read")
