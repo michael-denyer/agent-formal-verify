@@ -46,7 +46,7 @@ Use an unprefixed branch name. Keep each pull request focused on one problem. De
 
 Update the three plugin manifests, `package.json`, the Claude marketplace entry and `CHANGES.md` together. `node --test tests/plugin.test.mjs` checks that the versions, descriptions and license declarations agree. Document changes to setup requirements or pinned tools so users know what an update requires.
 
-After the release merges, tag the merge commit `v<version>` and push the tag. The publish workflow checks that the tag matches `package.json` and publishes to npm through trusted publishing with provenance. A new file that the Pi package or the OpenCode plugin loads at runtime belongs in the `files` list of `package.json` and in the package contents that the metadata test expects, which fails on any other difference from `npm pack`.
+After the release merges, tag the merge commit `v<version>` and push the tag. The verification job requires the tagged commit on the first-parent history of `main`. It checks the version, installed skills, eligibility against the tagged commit's own first parent and the archive before the separate job publishes to npm with provenance. A new file that the Pi package or the OpenCode plugin loads at runtime belongs in the `files` list of `package.json` and in the package contents that the metadata test expects, which fails on any other difference from `npm pack`.
 
 ### Promoting a gated feature
 

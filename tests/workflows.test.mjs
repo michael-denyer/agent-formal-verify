@@ -239,18 +239,35 @@ test("publish workflow validates main ancestry, tag version, skips published ver
   // A tag named origin/main shadows the remote-tracking branch if looked up ambiguously.
   git("tag", "origin/main", sideSha);
 
+  git("checkout", "-q", "--detach", mainSha);
   const onMain = spawnSync("bash", ["-euo", "pipefail", "-c", ancestryStep.run], {
     cwd: repo, encoding: "utf8",
     env: { ...gitEnv, GITHUB_SHA: mainSha },
   });
   assert.equal(onMain.status, 0, onMain.stderr);
 
+  git("checkout", "-q", "--detach", sideSha);
   const offMain = spawnSync("bash", ["-euo", "pipefail", "-c", ancestryStep.run], {
     cwd: repo, encoding: "utf8",
     env: { ...gitEnv, GITHUB_SHA: sideSha },
   });
   assert.equal(offMain.status, 1);
   assert.match(offMain.stdout, /::error::.*is not on main/);
+
+  git("switch", "-q", "main");
+  git("merge", "--no-ff", "-qm", "Merge side", "side");
+  const merge = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", merge);
+  assert.equal(git("merge-base", "--is-ancestor", sideSha, merge), "");
+  const runAncestry = (sha) => spawnSync("bash", ["-euo", "pipefail", "-c", ancestryStep.run], {
+    cwd: repo, encoding: "utf8", env: { ...gitEnv, GITHUB_SHA: sha },
+  });
+  assert.equal(runAncestry(merge).status, 0);
+  git("checkout", "-q", "--detach", sideSha);
+  const reachableSide = runAncestry(sideSha);
+  assert.equal(reachableSide.status, 1, reachableSide.stderr);
+  assert.match(reachableSide.stdout, /first-parent/);
+  assert.match(runAncestry(merge).stdout, /checkout.*tagged commit/);
 
   git("update-ref", "-d", "refs/remotes/origin/main");
   const missingOriginMain = spawnSync("bash", ["-euo", "pipefail", "-c", ancestryStep.run], {
@@ -341,6 +358,21 @@ if [ "\${STUB_PUBLISHED:-}" = "1" ]; then printf '%s\\n' "${pkgVersion}"; else e
   });
   assert.equal(goodHash.status, 0, goodHash.stderr);
   assert.equal(readFileSync(pubLog, "utf8").trim(), `publish ${tarballPath} --provenance --ignore-scripts`);
+});
+
+test("publish eligibility and archive verification run before the job with publication credentials", () => {
+  const jobs = loadWorkflow("publish.yml").jobs;
+  assert.deepEqual(jobs.verify.permissions, { contents: "read" });
+  assert.equal(jobs.npm.needs, "verify");
+  const steps = jobs.verify.steps;
+  const install = steps.findIndex((step) => step.run === "npm ci --ignore-scripts");
+  const eligibility = steps.findIndex((step) => step.name === "Check release eligibility");
+  const pack = steps.findIndex((step) => step.id === "pack");
+  const upload = steps.findIndex((step) => String(step.uses || "").startsWith("actions/upload-artifact@"));
+  assert.ok(install >= 0 && install < eligibility && eligibility < pack && pack < upload);
+  assert.equal(steps[install]["working-directory"], "tests/skills-cli");
+  assert.match(steps[eligibility].run, /check-promotion\.py.*HEAD\^1/);
+  assert.match(steps[pack].run, /check-promotion\.py --verify-archive "\$tarball"/);
 });
 
 test("security workflow runs both TLC fuzzers and both pass smoke and stubbed Atheris entrypoints", () => {

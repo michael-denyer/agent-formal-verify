@@ -12,6 +12,7 @@ from posixpath import basename, dirname, join, normpath
 from shutil import copyfileobj
 from stat import S_ISREG
 from subprocess import check_output, run
+from tarfile import TarError
 from tarfile import open as open_tar
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote
@@ -170,12 +171,9 @@ def npm_inventory(work, expected, *args):
     return package
 
 
-def archive_inventory(work, package, expected):
-    filename = package["filename"]
-    if not re.fullmatch(r"[^/\\]+\.tgz", filename):
-        raise SystemExit("npm returned an invalid archive name")
-    root = work / "unpacked"
-    with open_tar(work / filename) as tar:
+def archive_inventory(archive, expected):
+    with TemporaryDirectory() as directory, open_tar(archive) as tar:
+        root = Path(directory)
         members = {}
         for member in tar:
             name = member.name.removeprefix("package/")
@@ -203,7 +201,10 @@ def inventory(tracked, archive=False):
         npm_inventory(work, expected, "--dry-run")
         if archive:
             package = npm_inventory(work, expected, "--pack-destination", str(work))
-            archive_inventory(work, package, expected)
+            filename = package["filename"]
+            if not re.fullmatch(r"[^/\\]+\.tgz", filename):
+                raise SystemExit("npm returned an invalid archive name")
+            archive_inventory(work / filename, expected)
     return files
 
 
@@ -608,5 +609,14 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--rehearse-inventories"]:
         files = inventory(tree_at("HEAD"), archive=True)
         print(f"Verified copied and packed inventories for {sum(name.startswith('skills/') for name in files)} skill files")
-    else:
+    elif len(sys.argv) == 3 and sys.argv[1] == "--verify-archive":
+        archive = Path(sys.argv[2])
+        try:
+            archive_inventory(archive, tracked_package(tree_at("HEAD")))
+        except (OSError, TarError) as error:
+            raise SystemExit(f"could not verify npm archive {archive.name}: {error}") from None
+        print(f"Verified npm archive {archive.name} against the checked-out tree")
+    elif len(sys.argv) == 2:
         check(sys.argv[1])
+    else:
+        raise SystemExit("provide a full base commit, --rehearse-inventories, or --verify-archive PATH")
