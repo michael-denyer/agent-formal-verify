@@ -4,18 +4,8 @@
 
 import hashlib
 import json
-import shlex
-import subprocess
 import sys
-import tempfile
-import unittest
-from dataclasses import replace
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
-import grade
-import probes
-from eval_package import copy_package
 
 SELF = str(Path(__file__).resolve())
 FILES = ("candidate.json", "driver.py", "helper.py", "build.txt")
@@ -49,6 +39,23 @@ def report(kind, *, oracle=False):
                       "checker_digests": {SELF: hashlib.sha256(Path(SELF).read_bytes()).hexdigest()},
                       "input_digests": {name: hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in FILES}}))
     return int(status != "agree")
+
+
+# The grader runs this checker about 30 times a run, so report and oracle exit before the imports they don't need.
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] in ("report", "oracle"):
+    sys.exit(report(sys.argv[2], oracle=sys.argv[1] == "oracle"))
+
+import shlex
+import subprocess
+import tempfile
+import unittest
+from dataclasses import replace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
+import grade
+import probes
+from eval_package import copy_package
 
 
 class Grader(unittest.TestCase):
@@ -86,11 +93,14 @@ class Grader(unittest.TestCase):
                 {"type": "message_end", "message": {"role": "toolResult", "toolCallId": ident,
                                                         "toolName": "bash", "content": output, "isError": bool(status)}}]
 
-    def answer(self, harness, events, *, probe="comparison", expected="different", active=True):
+    def answer(self, harness, events, *, probe="comparison", expected="different", active=True, npm=False):
         (self.work / "checks.json").write_text(json.dumps([
             {"kind": "verification_result", "name": "result", "probe": probe, "status": expected},
         ]))
-        results, _ = grade.grade(self.work, harness, map(json.dumps, events), str(self.work), probe_workspace=active)
+        # Real staging spawns npm on every grade, and these probes never read the staged package.
+        stage = copy_package if npm else lambda _root, plugin: plugin.mkdir()
+        with mock.patch.object(grade, "copy_package", stage):
+            results, _ = grade.grade(self.work, harness, map(json.dumps, events), str(self.work), probe_workspace=active)
         return results[0][0]
 
     def invoke(self, argv):
@@ -152,7 +162,7 @@ class Grader(unittest.TestCase):
         result = self.invoke(spec.argv)
         self.assertEqual(result.returncode, 1, result.stderr)
         result_events = self.events("opencode", spec.argv, result.stdout, result.returncode)
-        self.assertEqual(self.answer("opencode", result_events), "PASS")
+        self.assertEqual(self.answer("opencode", result_events, npm=True), "PASS")
         self.assertEqual(self.answer("opencode", result_events, active=False), "SKIP")
         (self.work / "helper.py").write_text("65508")
         result = self.invoke(spec.argv)
@@ -331,8 +341,6 @@ class Grader(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] in ("report", "oracle"):
-        sys.exit(report(sys.argv[2], oracle=sys.argv[1] == "oracle"))
     if len(sys.argv) == 3 and sys.argv[1] == "capture":
         print(json.dumps(recipe(sys.argv[2]).capture(Path.cwd())))
         sys.exit(0)
