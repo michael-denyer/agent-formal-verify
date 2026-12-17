@@ -1,8 +1,6 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Run independent probes on explicitly trusted workspace files."""
-from __future__ import annotations
-
 import hashlib
 import json
 import os
@@ -12,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -62,8 +59,6 @@ class ResultProbe:
     fields: tuple
     oracle_argv: tuple
     capture_argv: tuple = ()
-    input_digests: Callable | None = None
-    checker_digests: Callable | None = None
     checker_files: tuple = ()
     timeout: int = 60
     read_only: bool = False
@@ -115,10 +110,9 @@ class ResultProbe:
         status = evidence.verification_report(report, self.kind, exit_code, self.statuses)
         target = evidence.source_path(workspace, self.target)
         expected = self.snapshot(workspace)
-        digests = self.input_digests(report, workspace) if self.input_digests else report.get("input_digests")
-        if report.get(self.target_field) != str(target) or digests != expected:
+        if report.get(self.target_field) != str(target) or report.get("input_digests") != expected:
             raise ValueError("verification report does not match the target and current declared inputs")
-        checkers = self.checker_digests(report) if self.checker_digests else report.get("checker_digests")
+        checkers = report.get("checker_digests")
         if (not captured or checkers is not None or "checker_digests" in report) and checkers != self.checkers():
             raise ValueError("verification report does not match the checker bytes")
         if any(field not in report for field in self.fields):
