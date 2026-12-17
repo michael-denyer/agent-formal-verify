@@ -532,9 +532,11 @@ for (const method of ["merge", "squash"]) {
       assert.equal(stray.step, "Pack tarball");
       assert.match(stray.stderr, /npm archive inventory differs.*stray\.py/);
       assert.doesNotMatch(stray.outputs, /filename=|sha256=/);
-      const damaged = ["truncated trailer", "invalid CRC", "truncated stream"].map((mode) =>
-        tagPreflight(repo, promoted, later, { customize: (pack) => { pack.gzip_damage = mode; } }));
-      assert.deepEqual(damaged.map((result) => result.step), Array(3).fill("Pack tarball"));
+      const damage = ["truncated trailer", "invalid CRC", "truncated stream",
+        "reserved gzip flag", "invalid header CRC", "extra gzip member", "invalid tar terminator"];
+      const damaged = damage.map((mode) =>
+        tagPreflight(repo, promoted, later, { customize: (pack) => { pack.archive_damage = mode; } }));
+      assert.deepEqual(damaged.map((result) => result.step), damage.map(() => "Pack tarball"));
       for (const result of damaged) {
         assert.equal(result.status, 1, result.stderr);
         assert.match(result.stderr, /could not verify npm archive/);

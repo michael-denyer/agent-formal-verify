@@ -7,16 +7,16 @@ import json
 import re
 import sys
 from functools import cache
-from gzip import open as open_gzip
 from pathlib import Path
 from posixpath import basename, dirname, join, normpath
 from shutil import copyfileobj
 from stat import S_ISREG
 from subprocess import check_output, run
-from tarfile import TarError
+from tarfile import BLOCKSIZE, TarError
 from tarfile import open as open_tar
 from tempfile import TemporaryDirectory, TemporaryFile
 from urllib.parse import unquote
+from zlib import decompressobj
 from zlib import error as ZlibError
 
 # The required paths and other names that expose each command or example
@@ -173,13 +173,25 @@ def npm_inventory(work, expected, *args):
     return package
 
 
+def expand_gzip(archive, payload):
+    # Use the same gzip header and trailer validation as npm, and require the
+    # single complete member written by npm pack.
+    decoder = decompressobj(wbits=31)
+    with archive.open("rb") as compressed:
+        for chunk in iter(lambda: compressed.read(65536), b""):
+            if decoder.eof:
+                raise ZlibError("data follows the gzip member")
+            payload.write(decoder.decompress(chunk))
+            if decoder.unused_data:
+                raise ZlibError("data follows the gzip member")
+    if not decoder.eof:
+        raise EOFError("gzip archive ended before its trailer")
+
+
 def archive_inventory(archive, expected):
     try:
         with TemporaryDirectory() as directory, TemporaryFile(dir=directory) as payload:
-            # A tar reader stops at its end marker. Read gzip through EOF so
-            # the archive's CRC and length are checked before parsing the tar.
-            with open_gzip(archive, "rb") as compressed:
-                copyfileobj(compressed, payload)
+            expand_gzip(archive, payload)
             payload.seek(0)
             root = Path(directory)
             with open_tar(fileobj=payload, mode="r:") as tar:
@@ -190,6 +202,13 @@ def archive_inventory(archive, expected):
                         raise SystemExit(f"npm archive member is not a unique regular file: {member.name}")
                     members[name] = member
                 require_paths("npm archive", members, expected)
+                # npm's tar reader treats a single zero block as padding and
+                # keeps reading. Require the complete tar end record here.
+                payload.seek(tar.offset)
+                end = b"\0" * (2 * BLOCKSIZE)
+                if payload.read(len(end)) != end or any(
+                        chunk.strip(b"\0") for chunk in iter(lambda: payload.read(65536), b"")):
+                    raise TarError("missing tar terminator or nonzero data follows the terminator")
                 for name, member in members.items():
                     if member.mode & EXECUTE_BITS != expected[name][0]:
                         raise SystemExit(f"npm archive executable mode differs: {name}")
