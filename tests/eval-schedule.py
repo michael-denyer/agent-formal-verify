@@ -1,0 +1,191 @@
+# Copyright (c) 2026 Michael Denyer
+# SPDX-License-Identifier: GPL-3.0-only
+"""Test the matched scheduler without credentials, providers or model judges."""
+
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
+import matched
+import rehearse
+
+BASELINE = "1" * 40
+CANDIDATE = "2" * 40
+FIXTURE = "3" * 64
+TOOLS = "4" * 64
+TRANSCRIPT = "5" * 64
+HARNESS_MODELS = {"claude": "local/native-stub", "opencode": "local/portable-stub"}
+INVENTORIES = {harness: {"baseline": "6" * 64, "candidate": "7" * 64} for harness in HARNESS_MODELS}
+
+
+def cases():
+    legacy = [f"legacy-{index:02}" for index in range(12)]
+    return [matched.Case(name, FIXTURE, 3 if name in legacy[:2] else 1, 1, 10) for name in legacy] + [
+        matched.Case(name, FIXTURE, 3, 1, 10) for name in ("search-birch", "search-pine")
+    ]
+
+
+def schedule(case_inventory=None):
+    return matched.build_schedule(
+        {"baseline": BASELINE, "candidate": CANDIDATE}, INVENTORIES, HARNESS_MODELS,
+        {harness: TOOLS for harness in HARNESS_MODELS}, cases() if case_inventory is None else case_inventory,
+    )
+
+
+class Schedule(unittest.TestCase):
+    def test_inventory_pins_installed_bytes_and_executable_modes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "checker"
+            binary.write_bytes(b"one")
+            ordinary = matched.digest(rehearse.inventory(root))
+            binary.chmod(0o700)
+            executable = matched.digest(rehearse.inventory(root))
+            self.assertNotEqual(executable, ordinary)
+            binary.write_bytes(b"two")
+            self.assertNotEqual(matched.digest(rehearse.inventory(root)), executable)
+            (root / "alias").symlink_to(binary)
+            with self.assertRaisesRegex(ValueError, "unexpected installed entry"):
+                rehearse.inventory(root)
+
+    def test_checked_in_case_inventory_keeps_existing_execution_unknowns_visible(self):
+        root = Path(__file__).resolve().parents[1] / "evals"
+        selected, uncovered = rehearse.select_cases(root, [], [], ["lean-step-east", "lean-step-west"])
+        self.assertEqual({case.name for case in selected}, {case.parent.name for case in root.glob("*/case.yaml")})
+        self.assertTrue({"kani-frame-size", "kani-record-codec"} <= uncovered.keys())
+        for case in selected:
+            expected = 3 if case.name in {"lean-step-east", "lean-step-west"} else 1
+            self.assertEqual(case.repeats, expected)
+            self.assertRegex(case.digest, "^[a-f0-9]{64}$")
+        preflight = schedule(selected)["rows"][:8]
+        for case in matched.PROVIDER_PREFLIGHT:
+            self.assertEqual({row["harness"] for row in preflight if row["case"] == case}, set(matched.HARNESSES))
+        with self.assertRaisesRegex(ValueError, "must exist"):
+            rehearse.select_cases(root, [], [], ["absent"])
+
+    def test_rows_are_unique_repeatable_and_alternate_in_adjacent_pairs(self):
+        manifest = schedule()
+        self.assertEqual(manifest, schedule(reversed(cases())))
+        rows = manifest["rows"]
+        self.assertEqual(len(rows), 88)
+        self.assertEqual(manifest["counts"], {"agent_sessions": 88, "judge_criteria": 88})
+        self.assertEqual(len({row["id"] for row in rows}), len(rows))
+        fields = ("harness", "model", "case", "repeat")
+        for index in range(0, len(rows), 2):
+            first, second = rows[index:index + 2]
+            self.assertEqual([first[name] for name in fields], [second[name] for name in fields])
+            self.assertEqual([first["revision"], second["revision"]],
+                             ["baseline", "candidate"] if index % 4 == 0 else ["candidate", "baseline"])
+        self.assertTrue(all(row["case_digest"] == FIXTURE and row["tools_digest"] == TOOLS for row in rows))
+        with self.assertRaisesRegex(ValueError, "duplicate case"):
+            schedule([cases()[0], cases()[0]])
+
+    def test_resume_preserves_the_first_attempt_and_only_reserves_missing_rows(self):
+        manifest = schedule(cases()[-1:])
+        row = manifest["rows"][0]
+        budget = matched.Budget(30, 10, 300, 1000)
+        charge = matched.Charge(1, 1, 10, 50)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "wave"
+            with matched.Ledger(root, manifest, budget, clock=lambda: 10) as ledger:
+                with self.assertRaisesRegex(ValueError, "manifest order"):
+                    ledger.reserve(manifest["rows"][1]["id"], charge)
+                attempt = ledger.reserve(row["id"], charge)
+                (attempt.directory / "events.jsonl").write_text("preserved evidence\n")
+                ledger.complete(attempt, "failed")
+                with (self.assertRaisesRegex(ValueError, "already has a controller"),
+                      matched.Ledger(root, manifest, budget, resume=True)):
+                    self.fail("a second writer opened the same directory")
+            with self.assertRaisesRegex(ValueError, "output root"), matched.Ledger(root, manifest, budget):
+                self.fail("an existing directory was reused without explicit resume")
+            with matched.Ledger(root, manifest, budget, resume=True, clock=lambda: 20) as ledger:
+                self.assertEqual(ledger.missing(), [entry["id"] for entry in manifest["rows"][1:]])
+                with self.assertRaisesRegex(ValueError, "retry.*reason"):
+                    ledger.reserve(row["id"], charge)
+                retry = ledger.reserve(row["id"], charge, reason="provider exited before output")
+                ledger.complete(retry, "completed")
+                self.assertNotEqual(retry.directory, attempt.directory)
+                self.assertEqual((attempt.directory / "events.jsonl").read_text(), "preserved evidence\n")
+                self.assertEqual([item["reason"] for item in ledger.records], [None, "provider exited before output"])
+            with (self.assertRaisesRegex(ValueError, "manifest"),
+                  matched.Ledger(root, schedule(cases()[-2:]), budget, resume=True)):
+                self.fail("different schedules cannot resume on the same output root")
+
+    def test_interrupted_attempt_is_reserved_and_requires_a_labelled_retry(self):
+        manifest = schedule(cases()[-1:])
+        first, following = manifest["rows"][:2]
+        budget = matched.Budget(2, 3, 60, 300)
+        charge = matched.Charge(1, 1, 10, 100)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "wave"
+            with matched.Ledger(root, manifest, budget, clock=lambda: 10) as ledger:
+                ledger.reserve(first["id"], charge)
+            with matched.Ledger(root, manifest, budget, resume=True, clock=lambda: 20) as ledger:
+                self.assertNotIn(first["id"], ledger.missing())
+                self.assertIn(following["id"], ledger.missing())
+                with self.assertRaisesRegex(ValueError, "retry.*reason"):
+                    ledger.reserve(first["id"], charge)
+                ledger.reserve(first["id"], charge, reason="interrupted before completion")
+                with self.assertRaisesRegex(ValueError, "agent sessions"):
+                    ledger.reserve(following["id"], charge)
+
+    def test_every_budget_cap_is_checked_before_creating_an_attempt(self):
+        manifest = schedule(cases()[-1:])
+        row = manifest["rows"][0]["id"]
+        adequate = matched.Budget(1, 2, 30, 90)
+        charge = matched.Charge(1, 2, 30, 90)
+        caps = {
+            "agent sessions": replace(adequate, agent_sessions=0),
+            "judge calls": replace(adequate, judge_calls=1),
+            "elapsed time": replace(adequate, seconds=29),
+            "spend": replace(adequate, usd_micros=89),
+        }
+        for name, budget in caps.items():
+            with (self.subTest(cap=name), tempfile.TemporaryDirectory() as temp,
+                  matched.Ledger(Path(temp) / "wave", manifest, budget, clock=lambda: 10) as ledger):
+                with self.assertRaisesRegex(ValueError, name):
+                    ledger.reserve(row, charge)
+                self.assertEqual(ledger.records, [])
+                self.assertIn(row, ledger.missing())
+
+    def test_grade_correction_requires_exact_trial_criterion_and_evidence(self):
+        row = schedule()["rows"][0]
+        self.assertEqual(row["harness"], "claude")
+        row_id = row["id"]
+        checks = [{"name": "checked", "kind": "verification_result"}]
+        native = {"checked": "FAIL"}
+        portable = {"checked": "PASS"}
+        observed = {"row": row_id, "trial": "8" * 32,
+                    "checks": [{"name": "checked", "status": "PASS", "reason": ""}]}
+        review = matched.Decision(row_id, "checked", "Astra", "verified original command and exit", TRANSCRIPT,
+                                  matched.digest(observed), "PASS")
+        conflict = matched.reconcile(row, checks, native, portable, observed, TRANSCRIPT)
+        self.assertFalse(conflict["eligible"])
+        for bad in (replace(review, row="unrelated"), replace(review, criterion="other"),
+                    replace(review, transcript=FIXTURE), replace(review, observations=FIXTURE)):
+            with self.subTest(review=bad), self.assertRaisesRegex(ValueError, "decision"):
+                matched.reconcile(row, checks, native, portable, observed, TRANSCRIPT, [bad])
+        result = matched.reconcile(row, checks, native, portable, observed, TRANSCRIPT, [review])
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["native_grades"], native)
+        self.assertEqual(result["portable_grades"], portable)
+        self.assertEqual(result["observations"], observed)
+        self.assertEqual(result["verdicts"]["checked"]["status"], "PASS")
+        self.assertEqual(result["verdicts"]["checked"]["decision"]["reviewer"], "Astra")
+        result = matched.reconcile(row, checks, None, portable, observed, TRANSCRIPT)
+        self.assertFalse(result["eligible"])
+        with self.assertRaisesRegex(ValueError, "matching schedule row"):
+            matched.reconcile(row, checks, portable, portable, {**observed, "row": "another-row"}, TRANSCRIPT)
+        for status in ("SKIP", "FAIL"):
+            with self.subTest(observations=status):
+                unavailable = {**observed, "checks": [{"name": "checked", "status": status, "reason": ""}]}
+                result = matched.reconcile(row, checks, portable, portable, unavailable, TRANSCRIPT)
+                self.assertFalse(result["eligible"])
+                self.assertNotEqual(result["verdicts"]["checked"]["status"], "PASS")
+
+
+if __name__ == "__main__":
+    unittest.main()

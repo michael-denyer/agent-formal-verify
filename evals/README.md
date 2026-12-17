@@ -185,6 +185,21 @@ The agent sees its trial home, installed plugin, and the shared system and tool 
 
 `grades.json` keeps the raw transcript and judge grades. `observations.json` reports independent execution attribution separately. Each accepted registered command has a completion in the private `command-events.jsonl` journal with the trial ID, input digests, checker digests, exit and output identity. A criterion without a registered independent observation receives no execution credit. Isolated comparisons retain the raw score and report a comparison score only after every required execution observation passes. The runner invokes a configured judge after the independent execution observations pass.
 
+### Matched evaluation rehearsal
+
+On the dedicated Linux evaluation host with Python 3.12 or later, use `rehearse.py` with both full commit IDs, the proposed model IDs, and a fresh output directory. Place the pinned `claude` and `opencode` executables in the tool directory's `bin/` and provision the repository's checker tools first. The model IDs are labels in the dry run. The rehearsal validates each installed package with the selected harness, then captures a real local checker exit through a mock agent in a network-disabled sandbox. It also checks that the controller can read the shared criteria and that neither agent can read them.
+
+```sh
+python3 -I evals/lib/rehearse.py \
+  --baseline "$BASELINE_COMMIT" --candidate "$CANDIDATE_COMMIT" \
+  --tools "$EVAL_TOOLS" --out "$FRESH_DRY_RUN" \
+  --claude-model "$CLAUDE_EVAL_MODEL" --opencode-model "$OPENCODE_EVAL_MODEL"
+```
+
+The candidate supplies the same case files to both revisions. By default the scheduler includes every case and runs one pair per harness. Add `--new-case NAME` for each case under promotion and `--renew-case NAME` for each existing case being requalified. Each of those cases gets three pairs per harness. The order reverses on successive pairs. `manifest.json` records the rows and counts. `preflight.json` records installed inventories, tool identities and criteria that still need independent command observations. An unattributed mandatory criterion blocks promotion. Judge criteria are a count of grading opportunities. Retries and additional judge invocations require their own budget.
+
+For a budgeted controller, reserve a row before launch and give each retry an explicit reason and a fresh attempt directory. On resume, reuse the exact manifest and authorized budget and start with the next missing row. A reservation interrupted before a result remains charged until examined. Retain native transcript grades, portable grades, independent observations and reconciled verdicts. A reviewer correction must identify the exact row and criterion and bind the preserved transcript and observations.
+
 ### Repeated comparisons
 
 Use `compare.py` to run the same cases and grading options across models. Omit `--case` to run every case. Repeat `--model` and `--case` to select multiple models or cases. See [Judge checks](#judge-checks) to configure the judge commands.

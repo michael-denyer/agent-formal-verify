@@ -41,8 +41,10 @@ class Sandbox:
             self.prefix += ["--ro-bind", str(path), str(path)]
         self.prefix += ["--chdir", str(home / "cwd")]
 
-    def command(self, argv, *, socket_dir=None):
-        extra = ["--share-net", "--ro-bind", str(socket_dir), "/run/afv"] if socket_dir is not None else []
+    def command(self, argv, *, socket_dir=None, share_network=True):
+        extra = ["--ro-bind", str(socket_dir), "/run/afv"] if socket_dir is not None else []
+        if socket_dir is not None and share_network:
+            extra.append("--share-net")
         return [*self.prefix, *extra, "--", *argv]
 
 
@@ -98,7 +100,7 @@ class CaptureRequest(socketserver.StreamRequestHandler):
 
 
 @contextmanager
-def start_trial(home, tools, recipes, env, deadline, private_roots):
+def start_trial(home, tools, recipes, env, deadline, private_roots, *, agent_network=True):
     """Start the private recorder before the agent runs and join it before grading."""
     home, tools = (Path(path).resolve(strict=True) for path in (home, tools))
     if not tools.is_dir():
@@ -135,4 +137,4 @@ def start_trial(home, tools, recipes, env, deadline, private_roots):
                 worker.join()
 
         stack.callback(finish)
-        yield trial, lambda argv: sandbox.command(argv, socket_dir=capability), finish
+        yield trial, lambda argv: sandbox.command(argv, socket_dir=capability, share_network=agent_network), finish
