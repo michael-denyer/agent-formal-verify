@@ -76,11 +76,11 @@ def execution_block(yaml_text):
 def case_prompt(yaml_text):
     """Return execution.prompt, a `|` block scalar, with its common indent removed and one trailing newline."""
     block = execution_block(yaml_text)
+    key_indent = min((len(row) - len(row.lstrip()) for row in block
+                      if row.strip() and not row.lstrip().startswith("#")), default=0)
     for i, row in enumerate(block):
-        match = re.match(r"^(\s+)prompt:\s*\|\s*$", row)
-        if not match:
+        if not re.fullmatch(" " * key_indent + r"prompt: *\| *", row):
             continue
-        key_indent = len(match.group(1))
         body = []
         for line in block[i + 1:]:
             if line.strip() and len(line) - len(line.lstrip()) <= key_indent:
@@ -89,7 +89,9 @@ def case_prompt(yaml_text):
         indents = [len(line) - len(line.lstrip()) for line in body if line.strip()]
         if not indents:
             break
-        width = min(indents)
+        width = indents[0]
+        if min(indents) != width:
+            raise ValueError("case.yaml has inconsistent execution.prompt indentation")
         return "\n".join(line[width:] for line in body).rstrip("\n") + "\n"
     raise ValueError("case.yaml has no execution.prompt block scalar")
 
@@ -201,6 +203,8 @@ def stream_status(harness, lines, *, strict=False):
     try:
         events = ((evidence.strict_object(line) for line in lines if line.strip()) if strict
                   else transcript.events(lines))
+        if harness == "claude":
+            return transcript.claude_terminal_status(events)
         if strict and harness == "opencode":
             return strict_opencode_status(events)
         return classify_stream(harness, events, strict=strict)
@@ -213,6 +217,7 @@ def strict_opencode_status(events):
     message_id = None
     step_open = False
     stopped = False
+    session_id = None
     tool_status = {}
     tool_owners = {}
     tool_inputs = {}
@@ -220,9 +225,17 @@ def strict_opencode_status(events):
         kind = event.get("type")
         if kind == "error":
             return "failed", "OpenCode reported an error event"
+        part = event.get("part") or {}
+        for source in (event, part):
+            if "sessionID" in source:
+                reported = source["sessionID"]
+                if not isinstance(reported, str) or not reported or session_id is not None and reported != session_id:
+                    return "unscored", "OpenCode activity has a missing or conflicting session identity"
+                session_id = reported
         if kind not in ("step_start", "text", "reasoning", "tool_use", "step_finish"):
             continue
-        part = event.get("part") or {}
+        if "sessionID" not in event and "sessionID" not in part:
+            return "unscored", "OpenCode activity has no session identity"
         ident = part.get("messageID")
         if not isinstance(ident, str) or not ident:
             return "unscored", "OpenCode activity is missing a message identity"
@@ -429,10 +442,12 @@ def remove_provider_auth(harness, home):
 
 
 def run_case(root, name, harness, model, out_dir, judge, real, *,
-             probe_workspace=False, local_qwen=False, isolated_tools=None):
+             probe_workspace=False, local_qwen=False, isolated_tools=None, trial_id=None):
     """Run and grade one case, preserving the directory and any partial grades when it fails."""
     if isolated_tools is not None and not probe_workspace:
         raise ValueError("--isolated-tools requires --probe-workspace")
+    if trial_id is not None and isolated_tools is None:
+        raise ValueError("a reserved trial identity requires isolated tools")
     case_dir = root / "evals" / name
     run_dir = Path(tempfile.mkdtemp(prefix=f"{name}-{harness}-", dir=out_dir))
     scaffold_log = run_dir / "scaffold.log"
@@ -467,6 +482,7 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
                 trial, wrap, finish = stack.enter_context(isolated_trial.start_trial(
                     home, isolated_tools, recipes, env, deadline,
                     (root, case_dir, case_dir / "case.yaml", case_dir / "checks.json"),
+                    trial_id=trial_id,
                 ))
                 stack.callback(remove_provider_auth, harness, home)
                 if not local_qwen:
@@ -489,7 +505,9 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
                         parsed = transcript.READERS[harness](handle, str(workspace))
                     observations = grade.trial_observations(
                         case_dir, parsed, workspace, trial, completed=status == "completed",
+                        harness=harness if trial_id is not None else None,
                     )
+                    trial.seal(events, observations)
                     checks = observations["checks"]
                     if not checks or any(check["status"] != grade.PASS for check in checks):
                         live_judge = None

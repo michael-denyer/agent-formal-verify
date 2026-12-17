@@ -24,6 +24,7 @@ import lean_step_probe
 import probes
 import queue_window_probe
 import transcript
+import trial_evidence
 import window_case_probe
 from eval_package import copy_package
 from judging import FAIL, PASS, SKIP
@@ -69,11 +70,12 @@ def valid_replay(check):
             and check["fixed"] != check["reverted"])
 
 
-def load_checks(case_dir):
+def load_checks(case_dir, *, strict=False):
     """Read and validate <case-dir>/checks.json."""
     path = Path(case_dir) / "checks.json"
     try:
-        checks = json.loads(path.read_text(encoding="utf8"))
+        raw = path.read_text(encoding="utf8")
+        checks = evidence.strict_json(raw) if strict else json.loads(raw)
     except (OSError, ValueError) as error:
         raise UsageError(f"cannot read {path}: {error}")
     if not isinstance(checks, list) or not checks:
@@ -84,6 +86,8 @@ def load_checks(case_dir):
         missing = [key for key in KINDS[check["kind"]] if key not in check]
         if missing:
             raise UsageError(f"{path}: check {check['name']} lacks {', '.join(missing)}")
+        if strict:
+            validate_check_shape(path, check)
         if check["kind"] == "before_edit" and "(?P<file>" not in check["output"]:
             raise UsageError(f"{path}: check {check['name']} needs a (?P<file>...) group in its output pattern")
         if check["kind"] == "probe" and (not isinstance(check["probe"], str) or check["probe"] not in probes.INPUTS):
@@ -116,6 +120,34 @@ def load_checks(case_dir):
         if "fresh_after" in check and check["kind"] not in ("output", "mutation_replay"):
             raise UsageError(f"{path}: check {check['name']}: fresh_after applies only to an output check or a mutation_replay check")
     return checks
+
+
+def validate_check_shape(path, check):
+    label = f"{path}: check {check['name']}"
+    if not evidence.nonempty(check["name"]) or any(
+            not evidence.nonempty(check[key]) for key in KINDS[check["kind"]] if key not in {"paths", "fresh_after"}):
+        raise UsageError(f"{label} needs nonempty text fields")
+    if check["kind"] == "judge" and not valid_judge_focus(check["focus"], require_path=True):
+        raise UsageError(f"{label} needs a reply or file:<path> focus")
+    for field in {"paths", "fresh_after"} & check.keys():
+        values = check[field]
+        if (not isinstance(values, list) or not values or not all(valid_relative_path(value) for value in values)
+                or len(set(values)) != len(values)):
+            raise UsageError(f"{label} needs unique workspace-relative paths in {field}")
+    for field in {"path", "model", "output_file"} & check.keys():
+        if not valid_relative_path(check[field]):
+            raise UsageError(f"{label} needs a normalized workspace-relative {field}")
+    if "ok" in check and type(check["ok"]) is not bool:
+        raise UsageError(f"{label} needs a boolean ok field")
+    if "call" in check and not evidence.nonempty(check["call"]):
+        raise UsageError(f"{label} needs a nonempty call")
+    for field in {"command", "pattern", "output"} & check.keys():
+        if not evidence.nonempty(check[field]):
+            raise UsageError(f"{label} needs a nonempty {field} pattern")
+        try:
+            re.compile(check[field])
+        except re.error as error:
+            raise UsageError(f"{label} has an invalid {field} pattern: {error}") from error
 
 
 def matches(pattern, text):
@@ -633,7 +665,7 @@ def match_verification(check, run, root, probe, *, trial=None):
         if independent[0] != check["status"] or signature != independent:
             return FAIL, "recorded verification verdict or evidence disagrees with the independent recheck"
         if trial is not None:
-            trial.consume(invocation)
+            trial.consume(invocation, criterion=check.get("name"), tool=call.tool_id)
     except probes.ProbeUnavailable as error:
         return SKIP, str(error)
     except (ValueError, TypeError, KeyError, OSError) as error:
@@ -689,21 +721,38 @@ def read_file(workspace, path):
     return None
 
 
+def valid_judge_focus(focus, *, require_path=False):
+    if focus == "reply":
+        return True
+    if not isinstance(focus, str) or not focus.startswith("file:"):
+        return False
+    return not require_path or valid_relative_path(focus[5:])
+
+
+def valid_relative_path(value):
+    if not isinstance(value, str):
+        return False
+    path = Path(value)
+    return (bool(value) and value == value.strip() == path.as_posix() and "\\" not in value
+            and bool(path.name) and not path.is_absolute() and ".." not in path.parts
+            and not any(ord(character) < 32 for character in value))
+
+
 def check_judge(check, run, judge):
     if not judge:
         return SKIP, "no judge given"
     focus = check["focus"]
+    if not valid_judge_focus(focus):
+        raise UsageError(f"check {check['name']}: focus must be reply or file:<path>")
     if focus == "reply":
         subject = run.reply
         if not subject.strip():
             return SKIP, "assistant reply not available"
-    elif focus.startswith("file:"):
+    else:
         path = focus[len("file:"):]
         subject = read_file(run.workspace, path)
         if subject is None:
             return SKIP, f"workspace file {path} not available"
-    else:
-        raise UsageError(f"check {check['name']}: focus must be reply or file:<path>")
     return judging.evaluate(judge, check, subject)
 
 
@@ -763,10 +812,10 @@ def grade(case_dir, harness, lines, workspace=None, judge=None, *,
     return results, run
 
 
-def trial_observations(case_dir, run, workspace, trial, *, completed):
+def trial_observations(case_dir, run, workspace, trial, *, completed, harness=None):
     """Report attribution separately from the unchanged transcript and judge grades."""
     package_root = Path(case_dir).absolute().parent.parent.resolve()
-    checks = load_checks(case_dir)
+    checks = load_checks(case_dir, strict=harness is not None)
     results = []
     for check in checks:
         if check["kind"] not in TRIAL_CHECKS:
@@ -783,7 +832,10 @@ def trial_observations(case_dir, run, workspace, trial, *, completed):
             except (ValueError, OSError) as error:
                 status, reason = FAIL, str(error)
         results.append({"name": check["name"], "status": status, "reason": reason})
-    return {"trial": trial.trial_id, "checks": results}
+    identity = {} if harness is None else trial_evidence.observation_identity(
+        Path(case_dir), checks, harness, Path(workspace).parent / "plugin",
+    )
+    return {"trial": trial.trial_id, "checks": results, **identity}
 
 
 def report(results, run):

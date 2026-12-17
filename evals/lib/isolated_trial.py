@@ -21,6 +21,10 @@ SYSTEM_PATHS = ("/usr", "/bin", "/lib", "/lib64", "/etc/ssl", "/etc/resolv.conf"
 CAPTURE_CLIENT = Path(__file__).with_name("agent_capture.py")
 
 
+def tool_search_path(tools):
+    return f"{tools / 'bin'}:/usr/local/bin:/usr/bin:/bin"
+
+
 class Sandbox:
     def __init__(self, home, tools, runner_roots, frozen=()):
         binary = shutil.which("bwrap")
@@ -41,8 +45,10 @@ class Sandbox:
             self.prefix += ["--ro-bind", str(path), str(path)]
         self.prefix += ["--chdir", str(home / "cwd")]
 
-    def command(self, argv, *, socket_dir=None):
-        extra = ["--share-net", "--ro-bind", str(socket_dir), "/run/afv"] if socket_dir is not None else []
+    def command(self, argv, *, socket_dir=None, share_network=True):
+        extra = ["--ro-bind", str(socket_dir), "/run/afv"] if socket_dir is not None else []
+        if socket_dir is not None and share_network:
+            extra.append("--share-net")
         return [*self.prefix, *extra, "--", *argv]
 
 
@@ -98,12 +104,12 @@ class CaptureRequest(socketserver.StreamRequestHandler):
 
 
 @contextmanager
-def start_trial(home, tools, recipes, env, deadline, private_roots):
+def start_trial(home, tools, recipes, env, deadline, private_roots, *, agent_network=True, trial_id=None):
     """Start the private recorder before the agent runs and join it before grading."""
     home, tools = (Path(path).resolve(strict=True) for path in (home, tools))
     if not tools.is_dir():
         raise ValueError("isolated tools path must be a directory")
-    trial = TrialEvidence(home / "cwd", home.parent)
+    trial = TrialEvidence(home / "cwd", home.parent, trial_id=trial_id)
     for recipe in recipes:
         recipe.snapshot(trial.workspace)
     paths = {trial.workspace / name for recipe in recipes for name in recipe.files}
@@ -113,7 +119,7 @@ def start_trial(home, tools, recipes, env, deadline, private_roots):
     private = (*[Path(path).resolve(strict=True) for path in private_roots],
                home.parent.parent, Path(__file__).resolve().parents[2])
     sandbox = Sandbox(home, tools, private, (*sorted(paths), client))
-    clean_path = f"{tools / 'bin'}:/usr/local/bin:/usr/bin:/bin"
+    clean_path = tool_search_path(tools)
     env.update(HOME=str(home), TMPDIR="/tmp")
     for variable, subdirectory in (("ELAN_HOME", "elan"), ("RUSTUP_HOME", "rustup"),
                                    ("KANI_HOME", "kani"), ("TLC_CACHE", "tlc")):
@@ -135,4 +141,4 @@ def start_trial(home, tools, recipes, env, deadline, private_roots):
                 worker.join()
 
         stack.callback(finish)
-        yield trial, lambda argv: sandbox.command(argv, socket_dir=capability), finish
+        yield trial, lambda argv: sandbox.command(argv, socket_dir=capability, share_network=agent_network), finish

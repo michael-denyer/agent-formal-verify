@@ -183,7 +183,22 @@ Use `--probe-workspace --isolated-tools /path/to/tool-directory` for `run.py` or
 
 The agent sees its trial home, installed plugin, and the shared system and tool directories. The controller keeps the case criteria, probes, other trials and command journal outside that filesystem. For a live provider, pass an explicit dedicated credential profile with `--real-home`. OpenCode supports a snapshot of `opencode.db` or its legacy `auth.json`. Pi uses `auth.json`. The controller removes the trial's credential files before returning the results. [OpenCode provider storage](https://opencode.ai/docs/cli/providers/#storage)
 
-`grades.json` keeps the raw transcript and judge grades. `observations.json` reports independent execution attribution separately. Each accepted registered command has a completion in the private `command-events.jsonl` journal with the trial ID, input digests, checker digests, exit and output identity. A criterion without a registered independent observation receives no execution credit. Isolated comparisons retain the raw score and report a comparison score only after every required execution observation passes. The runner invokes a configured judge after the independent execution observations pass.
+`grades.json` keeps the raw transcript and judge grades. `observations.json` reports independent execution attribution separately. Each accepted registered command has a completion in the private `command-events.jsonl` journal with the trial ID, input digests, checker digests, exit and output identity. The recorder binds the journal to the preserved transcript and claimed criteria before judging. A criterion without a registered independent observation receives no execution credit. Isolated comparisons retain the raw score and report a comparison score only after every required execution observation passes. The runner invokes a configured judge after the independent execution observations pass.
+
+### Matched evaluation rehearsal
+
+On the dedicated Linux evaluation host with Python 3.12 or later, run `rehearse.py` from the candidate revision with both full commit IDs, the proposed model IDs, and a fresh output directory. Place the pinned `claude` and `opencode` executables in the tool directory's `bin/`. Put the checkers for the selected cases in its read-only `elan/`, `kani/`, `rustup/` or `tlc/` directories. The model IDs are labels in the dry run. The rehearsal validates each installed package, runs the required checker binaries in the trial sandbox and captures a real local checker exit through a mock agent with networking disabled. It also checks that the controller can read the shared criteria and that neither agent can read them.
+
+```sh
+python3 -I evals/lib/rehearse.py \
+  --baseline "$BASELINE_COMMIT" --candidate "$CANDIDATE_COMMIT" \
+  --tools "$EVAL_TOOLS" --out "$FRESH_DRY_RUN" \
+  --claude-model "$CLAUDE_EVAL_MODEL" --opencode-model "$OPENCODE_EVAL_MODEL"
+```
+
+The candidate supplies the same case files to both revisions. By default the scheduler includes every case and runs one pair per harness. Add `--new-case NAME` for each case under promotion and `--renew-case NAME` for each existing case being requalified. Each of those cases gets three pairs per harness. The order reverses on successive pairs. `manifest.json` records the rows and separate counts for native Claude graders and portable regrading of both harnesses. `preflight.json` records installed inventory digests, tool identities and criteria that still need independent command observations. An unattributed mandatory criterion blocks promotion. Judge criteria are grading opportunities. Retries and additional judge invocations require their own budget. Use `--timeout` to set the rehearsal's end-to-end limit in seconds.
+
+For a budgeted controller, reserve a row before launch and pass its reserved trial ID when starting the isolated runner. Give each retry an explicit reason and a fresh attempt directory. On resume, reuse the exact manifest and authorized budget and start with the next missing row. An interrupted reservation still counts against the budget. Record the transcript, native grades, portable grades and independent observations when the attempt completes. The adjudicator reads that preserved evidence and writes separate verdicts. A reviewer correction must identify a registered execution criterion and bind that attempt's transcript and observations.
 
 ### Repeated comparisons
 
