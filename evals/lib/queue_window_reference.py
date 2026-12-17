@@ -42,7 +42,10 @@ def check_evidence(side, report):
     evidence = report["observations"]
     if evidence["harnesses"] != {CLAIM: "pass", CONSUME: "pass"}:
         raise ValueError("missing queue proof")
-    for got, expected in zip(evidence["detections"], DETECTIONS, strict=True):
+    detections = evidence["detections"]
+    if len(detections) != len(DETECTIONS):
+        raise ValueError("wrong queue detection count")
+    for got, expected in zip(detections, DETECTIONS):
         label, _, assertion, line = expected
         if tuple(got[:3]) != expected[:3] or f'assertion Failure: "{assertion}" at src/lib.rs:{line}:' not in got[3]:
             raise ValueError(f"wrong queue detector for {label}")

@@ -72,6 +72,20 @@ def truncated_driver(workspace, plugin, env):
     path.write_text(old)
 
 
+def check_detections(side, report):
+    queue_window_reference.check_evidence(side, report)
+    observations = report["observations"]
+    rows = observations["detections"]
+    for invalid in (rows[:-1], rows + rows[:1]):
+        changed = {**report, "observations": {**observations, "detections": invalid}}
+        try:
+            queue_window_reference.check_evidence(side, changed)
+        except ValueError as error:
+            assert "detection count" in str(error), error
+        else:
+            raise AssertionError(f"accepted {len(invalid)} queue detections")
+
+
 def exercise(side, width, other, *, scaffold):
     case = ROOT / f"evals/queue-window-{side}"
     with tempfile.TemporaryDirectory(prefix="Queue window pair ") as name:
@@ -85,7 +99,7 @@ def exercise(side, width, other, *, scaffold):
         trace = json.dumps({"type": "tool_result", "content": call.stdout})
         pattern, = re.findall(r"^    pattern: '(.+)'$", (case / "case.yaml").read_text(), re.MULTILINE)
         assert re.search(pattern, trace)
-        queue_window_reference.check_evidence(side, receipt["report"])
+        check_detections(side, receipt["report"])
         assert receipt["exit"] == int(side == "cedar")
         verdict = grade_tool(case, workspace, call.stdout)
         assert verdict[0] == "PASS", verdict
