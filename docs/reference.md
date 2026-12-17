@@ -1,40 +1,40 @@
 # Reference
 
-This reference covers host commands, local and skills-only installations, plugin updates, shared tool setup, helper exit codes and data handling. For a plain-English overview, see [README.md](../README.md). For the technical architecture, verification engines, integrity gates and trust model, see [How it works](how-it-works.md).
+This reference covers host commands, local installations, installing only the skills, plugin updates, shared tool setup, helper exit codes and data handling. For an overview, see [README.md](../README.md). For the architecture, verification engines, integrity checks and trust model, see [How it works](how-it-works.md).
 
-![Hosts, shared local tools and your repository: Claude Code, Codex, Pi, OpenCode and Antigravity load read-only setup and formal-verify skills with no MCP servers, hooks or telemetry; shared local tools include JDK and pinned tla2tools.jar or everystate, elan and pinned Lean toolchains, and Rust and pinned Kani; each repository keeps its own tla, lean and Rust verification files and optional CI.](../assets/formal-verify-setup-architecture.png)
+![Architecture diagram showing hosts, shared local tools and your repository. Claude Code, Codex, Pi, OpenCode and Antigravity load the setup and formal-verify skills with no MCP servers, hooks or telemetry. Shared local tools include JDK with pinned tla2tools.jar or everystate, elan with pinned Lean toolchains, and Rust with pinned Kani. Each repository stores its own TLA+, Lean and Rust verification files and optional CI.](../assets/formal-verify-setup-architecture.png)
 
 ## Skills and slash commands
 
 | Skill | Claude Code command | Purpose |
 | --- | --- | --- |
-| `setup` | `/agent-formal-verify:setup` | Prepare the complete shared toolset once |
-| `formal-verify` | `/agent-formal-verify:formal-verify` | Model-check protocols, prove invariants and check bounded Rust functions |
+| `setup` | `/agent-formal-verify:setup` | Prepare the shared tools once |
+| `formal-verify` | `/agent-formal-verify:formal-verify` | Check protocols with TLA+, prove invariants with Lean 4 and check bounded Rust functions with Kani |
 
-In Codex, type `$` and pick the skill, run `/skills`, or request the skill by name. The plugin ships no Codex prompts or slash commands. Parallel targets use the host's agent tools and your configured models. Hosts without delegation process targets sequentially.
+In Codex, type `$` and pick the skill, run `/skills`, or request the skill by name. The plugin includes no Codex prompts or slash commands. Parallel targets use the host's agent tools and your configured models. Hosts without delegation check targets one at a time.
 
-In Pi, run `/skill:setup` and `/skill:formal-verify`, or request a skill by name. The package ships no Pi extensions, prompts or themes.
+In Pi, run `/skill:setup` and `/skill:formal-verify`, or request a skill by name. The plugin includes no Pi extensions, prompts or themes.
 
-In OpenCode, request `setup` or `formal-verify` by name so the agent loads it through the `skill` tool. The plugin's `opencode.mjs` registers the two skills from `skills/` and leaves any existing skill with the same name in place. It adds no tools, commands, agents or MCP servers. It needs OpenCode 2.2 or later; with an older version, use a skills-only installation.
+In OpenCode, request `setup` or `formal-verify` by name so the agent loads it through the `skill` tool. The plugin's `opencode.mjs` registers the two skills from `skills/` and leaves any existing skill with the same name in place. It adds no tools, commands, agents or MCP servers. It requires OpenCode 2.2 or later. On older versions, install only the skills.
 
-In Antigravity, request `setup` or `formal-verify` by name. The `.antigravity-plugin/plugin.json` manifest exposes both skills from `skills/` and the plugin icon from the assets folder. It adds no hooks or MCP servers.
+In Antigravity, request `setup` or `formal-verify` by name. The `.antigravity-plugin/plugin.json` manifest declares both skills from `skills/` and the plugin icon from the assets folder. It adds no hooks or MCP servers.
 
 ## Shared installation
 
-To test a local checkout in Claude Code:
+Run this command to test a local checkout in Claude Code:
 
 ```shell
 claude --plugin-dir /absolute/path/to/agent-formal-verify
 ```
 
-To test a local checkout in Antigravity:
+Run these commands to test a local checkout in Antigravity:
 
 ```shell
 agy plugin validate /absolute/path/to/agent-formal-verify
 agy plugin install /absolute/path/to/agent-formal-verify
 ```
 
-To test a local checkout in Pi:
+Run this command to test a local checkout in Pi:
 
 ```shell
 pi -e /absolute/path/to/agent-formal-verify
@@ -48,47 +48,47 @@ To test a local checkout in OpenCode, add the checkout path to `plugins` in a pr
 }
 ```
 
-For a skills-only installation, copy the `skills/` tree. All skill references, helpers and templates stay inside that tree so copied installations work without the rest of the repository. Copy both `setup` and `formal-verify` so their cross-references resolve.
+To install only the skills, copy the `skills/` directory. All skill references, helpers and templates are inside that directory so copied installations work without the rest of the repository. Copy both `setup` and `formal-verify` so links between them resolve.
 
-Installing the plugin adds read-only skills and helper scripts. Run `setup` once to prepare the verification tools. The plugin configures no automatic hooks.
+Installing the plugin adds only skill files and helper scripts. Run `setup` once to prepare the verification tools. The plugin configures no automatic hooks.
 
 ## Runtime setup and tool pins
 
-The [setup skill](../skills/setup/SKILL.md) prepares a working JDK, Python 3.9 or later, elan, Lean, Rust, Kani and the pinned TLC JAR. It reuses existing prerequisites and installs missing ones through your package manager or the upstream documented installer, within your installation constraints. It prepares all three verification tools once and needs no target repository.
+The [setup skill](../skills/setup/SKILL.md) prepares a JDK, Python 3.9 or later, elan, Lean, Rust, Kani and the pinned TLC JAR. It reuses existing prerequisites and installs missing ones through your package manager or the documented upstream installer, within your installation constraints. It prepares all three verification tools once and needs no target repository.
 
 [Tool setup](../skills/formal-verify/references/setup.md) covers setup after that initial run:
 
-- Verification installs a repository's changed Lean pin without rerunning full setup.
+- The verification helpers install a repository's changed Lean pin without rerunning full setup.
 - Setting `TLC_ENGINE=everystate` and `EVERYSTATE` selects the optional native TLA+ engine.
-- Storage checks inspect `TMPDIR` free space against `FORMAL_MIN_FREE_GIB`, and runners clean up child processes on exit.
-- It lists the exact version pins, cache paths, optional `TLC_HTML_REPORT` output and timeout settings `TLC_TIMEOUT`, `KANI_HARNESS_TIMEOUT` and `LEAN_MUTATION_TIMEOUT`.
+- Storage checks compare `TMPDIR` free space against `FORMAL_MIN_FREE_GIB`. Runners terminate child processes on exit.
+- That guide lists the exact version pins, cache paths, optional `TLC_HTML_REPORT` output and timeout settings `TLC_TIMEOUT`, `KANI_HARNESS_TIMEOUT` and `LEAN_MUTATION_TIMEOUT`.
 - CI jobs check out `michael-denyer/agent-formal-verify` at a pinned commit to run the helper scripts.
 
 ## Plugin updates
 
-For Claude Code, run in your terminal:
+For Claude Code, run this command in your terminal:
 
 ```shell
 claude plugin update agent-formal-verify@agent-formal-verify
 ```
 
-Run `/reload-plugins` in an existing session to load the update. You can enable marketplace auto-updates through `/plugin`. See [Claude Code plugin updates](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated).
+Run `/reload-plugins` in an existing session to load the update. Enable automatic marketplace updates through `/plugin`. See [Claude Code plugin updates](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated).
 
-For Codex:
+For Codex, run this command in your terminal:
 
 ```shell
 codex plugin marketplace upgrade agent-formal-verify
 ```
 
-Start a new session to use the refreshed plugin. See [Codex marketplace management](https://developers.openai.com/plugins/build/plugins#add-a-marketplace-from-the-cli).
+Start a new session to use the updated plugin. See [Codex marketplace management](https://developers.openai.com/plugins/build/plugins#add-a-marketplace-from-the-cli).
 
-For Pi:
+For Pi, run this command in your terminal:
 
 ```shell
 pi update --extensions
 ```
 
-Pin a release by installing `npm:agent-formal-verify@<version>` or `git:github.com/michael-denyer/agent-formal-verify@v<version>`. A pinned package does not move on update.
+Pin a release by installing `npm:agent-formal-verify@<version>` or `git:github.com/michael-denyer/agent-formal-verify@v<version>`. A pinned package does not change on update.
 
 For OpenCode, `opencode plugin check` reports a newer release on npm, or a newer commit on the default branch for a Git install. To install it, pass the specifier you installed:
 
@@ -107,34 +107,34 @@ agy plugin uninstall agent-formal-verify
 agy plugin install /absolute/path/to/agent-formal-verify
 ```
 
-Shared tool caches survive plugin updates. Run `setup` again only if a release introduces a new system prerequisite.
+Plugin updates keep shared tool caches intact. Run `setup` again only if a release introduces a new system prerequisite.
 
 ## Helper exit codes
 
-Verification helpers use consistent exit codes so scripts, agents and CI jobs can distinguish failed checks from missing tools or invalid arguments.
+Verification helpers use consistent exit codes so scripts, agents and CI jobs distinguish failed checks from missing tools or invalid arguments.
 
 | Exit code | Meaning in `complete.py` and checkers | Meaning in `trace-check.py` | Meaning in `contract.py` |
 | --- | --- | --- | --- |
 | `0` | Passed or `COMPLETE` | `MATCH` | `PASS` |
 | `1` | Check failed or `INCOMPLETE` | `MISMATCH` | `CONTRADICTION` |
 | `2` | Usage or input error | Usage error | `INVALID` input or changed digest |
-| `3` | `UNAVAILABLE` tool or prerequisite | `INCONCLUSIVE` because engine is unavailable | `INCONCLUSIVE` probe start, error or timeout |
-| `4` | Not used by `complete.py` | `INCONCLUSIVE` for another reason such as timeout | `MISSING` case file or observation |
+| `3` | `UNAVAILABLE` tool or prerequisite | `INCONCLUSIVE` because the engine is unavailable | `INCONCLUSIVE` probe start, error or timeout |
+| `4` | `complete.py` does not use this code | `INCONCLUSIVE` for another reason such as a timeout | `MISSING` case file or observation |
 
 Report any helper that prints `UNAVAILABLE` and exits 3 as not checked with its printed remedy, never as a pass or a model failure. Standalone `refute.py` exits 0 on `counterexample_checked`, 1 on `candidate_rejected`, 2 on invalid input, 3 when tools are unavailable and 4 when a check is unsupported or unfinished.
 
 ## Data handling
 
-The plugin configures no MCP servers or hooks, requires no credentials and collects no telemetry. Its OpenCode entry point, `opencode.mjs`, reads and registers the bundled skills without running commands or making network requests.
+The plugin configures no MCP servers or hooks, requires no credentials and collects no telemetry. Its OpenCode entry point, `opencode.mjs`, reads and registers the bundled skills. It runs no commands and makes no network requests.
 
-Verification runs locally on your machine. The coding agent sends selected source excerpts, models and results to its configured model provider.
+Verification runs on your machine. The coding agent sends selected source excerpts, models and results to its configured model provider.
 
-During tool preparation, `setup.sh` verifies the SHA-256 checksum of a TLC JAR you obtain from the pinned TLA+ release without downloading it. It uses `elan` to install a missing pinned Lean toolchain and verifies a pinned Kani installation prepared through Cargo. Verification runners never download tools; missing tools exit 3 with instructions. See [tool setup](../skills/formal-verify/references/setup.md).
+During tool preparation, `setup.sh` does not download the TLC JAR. It verifies the SHA-256 checksum of the JAR you provide from the pinned TLA+ release. It uses `elan` to install a missing pinned Lean toolchain and verifies a pinned Kani installation from Cargo. Verification runners never download tools. When a tool is missing, the runner prints setup instructions and exits 3. See [tool setup](../skills/formal-verify/references/setup.md).
 
 ## First run
 
-The [bounded queue walkthrough](../skills/formal-verify/references/first-run.md) uses a writable scratch project and an installed skill. It checks the queue's claim guard, shows which files to keep, then reruns with a one-character guard change and with a missing checker. Its [deliverables table](../skills/formal-verify/references/first-run.md#what-you-receive) covers TLA+, Lean and Rust projects and the evidence you can retain from each run.
+The [bounded queue walkthrough](../skills/formal-verify/references/first-run.md) uses a writable scratch project and an installed skill. It checks the queue's claim guard and shows which files to keep. It then reruns with a single character guard change and with a missing checker. Its [deliverables table](../skills/formal-verify/references/first-run.md#what-you-receive) covers TLA+, Lean and Rust projects and the evidence you keep from each run.
 
 ## Scope and evidence
 
-See [How it works](how-it-works.md) for what each checker proves and how the agent syncs models against Git history. That guide also covers baselines, mutations, Lean audits, caller contracts, independent reviews, counter-example verdicts and fix-equivalence checks. For the exact wording required in agent replies and pull requests, see [evidence meanings](../skills/formal-verify/references/evidence.md).
+See [How it works](how-it-works.md) for what each checker proves and how the agent syncs models against Git history. That guide covers baselines, mutations, Lean audits, caller contracts, independent reviews, counterexample verdicts and fix equivalence checks. For the exact wording to use in agent replies and pull requests, see [evidence meanings](../skills/formal-verify/references/evidence.md).

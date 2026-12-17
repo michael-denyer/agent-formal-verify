@@ -6,74 +6,74 @@ This glossary defines the verification and plugin terms used across the document
 
 **Axiom**
 
-A statement accepted without proof. The Lean audit lists any declaration that relies on an axiom beyond Lean's three standard axioms, `propext`, `Classical.choice` and `Quot.sound`.
+An axiom is a statement that Lean accepts without proof. The Lean audit lists any declaration that relies on an axiom beyond Lean's three standard axioms, `propext`, `Classical.choice` and `Quot.sound`.
 
 **Baseline record**
 
-A pre-edit snapshot created by `baseline.py record` outside the repository. It freezes existing TLA+ matrix runs and properties, Lean `.statements` records and Rust `#[cfg(kani)]` proof modules so `baseline.py compare` detects unintended specification changes.
+A baseline record is a snapshot that `baseline.py record` creates outside the repository before editing. It saves existing TLA+ matrix runs and properties, Lean `.statements` records and Rust `#[cfg(kani)]` proof modules so `baseline.py compare` detects unintended specification changes.
 
 **Caller contract**
 
-Concrete input-output examples grounded in real callers, tests or documented behavior. The `contract.py` helper checks them against the implementation using a reviewed probe and recorded digest.
+A caller contract is a set of concrete input and output examples taken from callers, tests or documented behavior. The `contract.py` helper checks those examples against the implementation with a reviewed probe and a recorded digest.
 
-**Counter-example**
+**Counterexample**
 
-A concrete step-by-step schedule in TLA+ or a concrete input in Lean or Kani that breaks a checked property.
+A counterexample is a concrete sequence of ordered steps in TLA+ or a concrete input in Lean or Kani that violates a checked property.
 
 **Cover condition**
 
-A `kani::cover!` statement placed at a boundary of interest in a Rust proof. Kani requires every cover condition to be reachable so a proof cannot pass vacuously.
+A cover condition is a `kani::cover!` statement at a boundary of interest in a Rust proof. Kani requires every cover condition to be reachable so a proof cannot pass only because its assumptions exclude all valid inputs.
 
 **Fairness**
 
-A TLA+ assumption stating that a thread or process that stays able to take a step eventually takes it. Liveness checks depend on fairness so a stalled scheduler does not trigger false failures.
+Fairness is a TLA+ assumption that a thread or process able to take a step eventually takes it. Liveness checks depend on fairness so a stalled scheduler does not cause false failures.
 
 **Invariant**
 
-A property that must remain true in every reachable state.
+An invariant is a property that remains true in every reachable state.
 
 **Kernel replay**
 
-A second verification pass run by Lean's `leanchecker` binary over every declaration in the built modules. It catches any declaration added without passing through normal type checking.
+Kernel replay is a second verification pass that Lean's `leanchecker` binary runs over every declaration in the built modules. It detects any declaration added outside normal type checking.
 
 **Liveness property**
 
-A property stating that something desirable eventually happens, such as a waiting thread waking up or a request completing.
+A liveness property states that a required event eventually happens, such as a waiting thread waking up or a request completing.
 
 **Mutation**
 
-A deliberate bug planted in a temporary copy of a model or Rust crate to test whether the existing properties catch it. Mutation checks measure whether a model's properties reject broken behavior.
+A mutation is a deliberate bug that `mutate.py` inserts into a temporary copy of a model or Rust crate to test whether the existing properties reject it. Mutation checks measure whether a model's properties detect broken behavior.
 
 **Reach check**
 
-A TLA+ matrix check confirming that a boundary state, such as a full queue or a parked worker, is reachable in the model.
+A reach check is a TLA+ matrix check that confirms a boundary state, such as a full queue or a parked worker, is reachable in the model.
 
 **Sorry**
 
-Lean's placeholder for an unfinished proof. The Lean audit rejects any declaration that depends on `sorry`.
+Sorry is Lean's placeholder for an unfinished proof. The Lean audit rejects any declaration that depends on `sorry`.
 
 **Unwind bound**
 
-The maximum number of loop iterations Kani explores in a Rust proof. Kani fails a proof if the unwind bound is too small for the inputs under check.
+An unwind bound is the maximum number of loop iterations Kani explores in a Rust proof. Kani fails a proof if the unwind bound is too small for the inputs under check.
 
 **Witness**
 
-A Lean proof showing that concrete values satisfy all hypotheses of a theorem at once. It confirms the theorem is not true only because its preconditions are impossible.
+A witness is a Lean proof that concrete values satisfy all hypotheses of a theorem at once. It confirms the theorem does not hold only because its preconditions are impossible.
 
-## Plugin-specific terms
+## Plugin terms
 
 **Approximations section**
 
-The section of a Lean model's header comment that classifies each construct the model transcribes as `exact`, `over`, `under` or `divergent` against the code it cites. The class states which proofs, witnesses and counter-examples about that construct carry over to the production code.
+An Approximations section is the part of a Lean model's header comment that classifies each transcribed construct as `exact`, `over`, `under` or `divergent` against the cited code. The class states which proofs, witnesses and counterexamples about that construct apply to the production code.
 
 **Matrix execution plan**
 
-The ordered TLC runs for a matrix, with the checks in effect at each run. Each reach check belongs to the first matching run in its own spec section, even when another section names the same spec.
+A matrix execution plan is the ordered list of TLC runs for a matrix and the checks in effect for each run. Each reach check belongs to the first matching run in its own spec section, even when another section names the same spec.
 
 **Model kind**
 
-Which checker a model file targets, either Lean with `.statements`, TLA+ with `.matrix` or Kani with `.rs`. The baseline helper records, compares and moves each kind by its own rules.
+A model kind identifies which checker a model file targets: Lean with `.statements`, TLA+ with `.matrix` or Kani with `.rs`. The baseline helper records, compares and moves each kind by its own rules.
 
 **Original check**
 
-A theorem, example or guard in the unmutated Lean model. A mutation failure can be attributed to it when the same check has the same elaborated statement in the mutant. For an example or guard, that identity includes the particular occurrence in the source.
+An original check is a theorem, example or guard in the unmutated Lean model. The runner attributes a mutation failure to that check when the mutant keeps the same elaborated statement. For an example or guard, that identity includes its exact occurrence in the source.
