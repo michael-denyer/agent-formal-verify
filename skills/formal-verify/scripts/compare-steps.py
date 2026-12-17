@@ -1,17 +1,26 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Compare complete deterministic observations from two trusted local Python drivers."""
+import os
+import sys
+
+if __name__ == '__main__' and not (sys.flags.isolated and sys.flags.no_site):
+    os.execv(sys.executable, [sys.executable, '-I', '-S', '-B', os.path.abspath(__file__), *sys.argv[1:]])
+
 import argparse
 import hashlib
 import json
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+sys.pycache_prefix = str(Path(tempfile.gettempdir()) / ('comparison-imports-' + uuid.uuid4().hex))
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 import processes
 import storage
 from contract import read_object, render
@@ -80,6 +89,7 @@ def inventory(spec, base, driver, bindings):
         path = root / relative
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError('source must be a regular file without symlinks')
+        bindings.append((path, path))
         if '__pycache__' in relative.parts or path.suffix in ('.pyc', '.pyo', '.so', '.pyd'):
             raise ValueError('cached or native Python modules are unsupported')
         if name in found:
@@ -171,6 +181,26 @@ def compare(args, report):
     inventories = {side: inventory(data['sources'][side], Path(args.cases).absolute().parent, drivers[side], bindings) for side in drivers}
     report.update(case_file=str(path), case_sha256=initial, widths=data['widths'],
                   constants=data['constants'], settings=data['settings'], count=len(data['cases']), drivers={})
+    tla_snapshot, tla_error = None, None
+    if args.tla is not None:
+        try:
+            installed = Path(__file__).resolve().with_name('comparison_tla.py')
+            if not installed.is_file():
+                raise FileNotFoundError(f'installed TLA comparison helper is missing: {installed}')
+            if installed.resolve() != installed:
+                raise ValueError('installed TLA comparison helper must be a local file')
+            import comparison_tla
+
+            location = getattr(getattr(comparison_tla, '__spec__', None), 'origin', None)
+            if not isinstance(location, str) or Path(location).resolve() != installed:
+                raise ValueError('TLA comparison helper was not loaded from this installation')
+            if any(not callable(getattr(comparison_tla, name, None)) for name in ('snapshot_inputs', 'check_snapshot', 'compare')):
+                raise ValueError('installed TLA comparison helper is incomplete')
+            tla_snapshot = comparison_tla.snapshot_inputs(args.tla)
+        except (ImportError, FileNotFoundError) as error:
+            tla_error = (3, str(error))
+        except (OSError, ValueError, TypeError, SyntaxError) as error:
+            tla_error = (4, str(error))
     all_rows = {}
     for side, driver_path in drivers.items():
         entries, driver = inventories[side]
@@ -204,17 +234,66 @@ def compare(args, report):
             for name, entry in entries.items():
                 if digest(source / name) != entry['sha256']:
                     raise RuntimeError('staged input changed')
-    check_bindings(bindings)
-    for entries, _ in inventories.values():
-        if any(digest(Path(entry['path'])) != entry['sha256'] for entry in entries.values()):
-            raise RuntimeError('declared input changed')
-    if digest(path) != initial:
-        raise RuntimeError('case file changed')
+    def revalidate():
+        try:
+            check_bindings(bindings)
+            for entries, _ in inventories.values():
+                if any(digest(Path(entry['path'])) != entry['sha256'] for entry in entries.values()):
+                    raise RuntimeError('declared input changed')
+            if digest(path) != initial:
+                raise RuntimeError('case file changed')
+        except OSError as error:
+            raise RuntimeError(f'comparison input no longer available: {error}') from error
+
+    revalidate()
     differences = [{'id': case['id'], 'code': code, 'model': model}
                    for case, code, model in zip(data['cases'], all_rows['code'], all_rows['model'])
                    if render(code) != render(model)]
     report.update(status='different' if differences else 'agree', differences=len(differences),
                   first_difference=differences[0] if differences else None)
+    if args.tla is not None:
+        report['two_way'] = {name: report[name] for name in ('status', 'differences', 'first_difference')}
+        report['tla'] = {'status': 'not_run', 'reason': 'requires complete two-way agreement'}
+        if not differences:
+            report['status'] = 'inconclusive'
+            report['tla'] = {'status': 'inconclusive'}
+            try:
+                if tla_error is not None:
+                    status, report['tla']['reason'] = tla_error
+                else:
+                    try:
+                        comparison_tla.check_snapshot(tla_snapshot)
+                        status = comparison_tla.compare(args.tla, data, all_rows['code'], report['tla'],
+                                                        initial=tla_snapshot)
+                        comparison_tla.check_snapshot(tla_snapshot)
+                        expected = {0: 'agree', 1: 'different', 3: 'inconclusive', 4: 'inconclusive'}
+                        tla = report['tla']
+                        if type(status) is not int or status not in expected or expected[status] != tla.get('status'):
+                            raise ValueError('TLA comparison helper returned no complete verdict')
+                        if status == 1:
+                            first = tla.get('first_difference')
+                            if not isinstance(first, dict) or not isinstance(first.get('id'), str) or not first['id']:
+                                raise ValueError('TLA comparison helper did not attribute its discrepancy')
+                    except (AttributeError, TypeError, ValueError) as error:
+                        report['tla'] = {'status': 'inconclusive', 'reason': str(error)}
+                        status = 4
+            finally:
+                try:
+                    revalidate()
+                except RuntimeError as error:
+                    # Both conclusions rely on the same inputs remaining bound.
+                    # Retain the original input digests for diagnosis, not verdicts.
+                    report['two_way'] = {'status': 'inconclusive', 'reason': str(error)}
+                    report['tla'] = {'status': 'inconclusive', 'reason': str(error)}
+                    report.pop('differences', None)
+                    report.pop('first_difference', None)
+                    raise
+            report['status'] = report['tla']['status']
+            if status in (3, 4):
+                report['reason'] = report['tla'].get('reason') or 'TLA comparison did not establish a verdict'
+            elif status == 1:
+                report['reason'] = 'TLA projection differs at ' + report['tla']['first_difference']['id']
+            return status
     return int(bool(differences))
 
 
@@ -224,6 +303,7 @@ def main():
     parser.add_argument('--code', required=True)
     parser.add_argument('--model', required=True)
     parser.add_argument('--json', action='store_true')
+    parser.add_argument('--tla', help='also check the bounded queue QueueProjection.tla')
     parser.add_argument('--timeout', type=float, default=30)
     args = parser.parse_args()
     report = {'kind': 'step-comparison', 'version': 1, 'status': 'inconclusive',
@@ -231,6 +311,8 @@ def main():
               'python': sys.version.split()[0],
               'bootstrap_sha256': digest(Path(__file__).with_name('comparison_driver.py'))}
     try:
+        if args.tla is not None and not args.tla.strip():
+            raise ValueError('--tla requires a nonempty entry path')
         if not 0 < args.timeout <= 3600:
             raise ValueError('timeout must be in (0, 3600]')
         with processes.signal_cleanup():

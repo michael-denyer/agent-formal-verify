@@ -85,13 +85,15 @@ test('ambient imports ignored and undeclared transitive import inconclusive', t 
 });
 test('missing tool, crash, timeout and Python child are unresolved', t => {
   const f = fixture(t);
-  for (const [body, expected] of [
+  for (const [body, expected, timeout = false] of [
     ["raise FileNotFoundError('missing-tool')", 3], ["raise RuntimeError('crash')", 4],
-    ['import time; time.sleep(5)', 4],
+    ['import time; time.sleep(5)', 4, true],
     ["import subprocess, sys; subprocess.run([sys.executable, '-c', 'print(1)'])", 4],
   ]) {
     writeFileSync(join(f.root, 'code.py'), body);
-    assert.equal(f.run(['--timeout', '0.2']).code, expected);
+    const r = f.run(timeout ? ['--timeout', '0.2'] : []);
+    assert.equal(r.code, expected);
+    if (timeout) assert.match(r.report.reason, /driver timed out/);
   }
 });
 test('simultaneous runs use separate staging', async t => {
@@ -154,7 +156,9 @@ test('background native children are stopped after success, failure and timeout'
     const pid = join(f.root, 'child.pid');
     const body = `import subprocess, time\nfrom pathlib import Path\nchild = subprocess.Popen(['/bin/sleep', '30'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\nPath(${JSON.stringify(pid)}).write_text(str(child.pid))\n${mode}\n`;
     writeFileSync(join(f.root, 'code.py'), body + driver.replace('VALUE', '1'));
-    const r = f.run(['--timeout', '0.6']);
+    const timed = mode === 'time.sleep(5)';
+    const r = f.run(timed ? ['--timeout', '0.6'] : []);
+    if (timed) assert.match(r.report.reason, /driver timed out/);
     assert.equal(r.code, mode === 'pass' ? 0 : 4);
     const status = spawnSync('ps', ['-p', readFileSync(pid, 'utf8'), '-o', 'stat='], { encoding: 'utf8' });
     assert.ok(status.status === 1 || status.stdout.trim().startsWith('Z'), status.stdout);
@@ -210,14 +214,16 @@ test('a killed driver retains its session until surviving children are stopped',
     writeFileSync(join(f.root, 'code.py'), `import os, subprocess, time\nfrom pathlib import Path\nchild = subprocess.Popen(['/bin/sleep', '30'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\nPath(${JSON.stringify(ids)}).write_text(f'{os.getpid()} {child.pid}')\n${signal === 'exit' ? 'os._exit(7)' : 'time.sleep(30)'}\n${driver.replace('VALUE', '1')}`);
     f.save();
     const result = new Promise((res, rej) => {
-      const p = spawn('python3', [...f.args(), '--timeout', '0.6']); let out = '';
+      const p = spawn('python3', [...f.args(), '--timeout', '5']); let out = '';
       p.stdout.on('data', b => { out += b; }); p.on('error', rej);
       p.on('close', code => res({ code, report: JSON.parse(out) }));
     });
     for (let i = 0; (!existsSync(ids) || !readFileSync(ids, 'utf8').trim()) && i < 300; i++) await new Promise(res => setTimeout(res, 10));
     const [leader, child] = readFileSync(ids, 'utf8').split(' ').map(Number);
+    const killedAt = Date.now();
     if (signal !== 'exit') process.kill(leader, signal);
     const r = await result; assert.equal(r.code, 4); assert.equal(r.report.status, 'inconclusive');
+    assert.ok(Date.now() - killedAt < 15000, 'cleanup should finish within the bounded timeout');
     const status = spawnSync('ps', ['-p', String(child), '-o', 'stat='], { encoding: 'utf8' });
     assert.ok(status.status === 1 || status.stdout.trim().startsWith('Z'), status.stdout);
   }
