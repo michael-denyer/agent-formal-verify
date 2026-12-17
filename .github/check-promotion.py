@@ -8,9 +8,11 @@ import re
 import sys
 from functools import cache
 from pathlib import Path
+from posixpath import basename, dirname, relpath
 from subprocess import check_output, run
 from tarfile import open as open_tar
 from tempfile import TemporaryDirectory
+from urllib.parse import unquote
 
 # The required paths and other names that expose each command or example
 # through an existing page, driver or entry point.
@@ -173,6 +175,32 @@ def protected(record):
     return set(record.get("protected", record["added"]))
 
 
+def matching_paths(head, markers, scopes):
+    if not scopes:
+        return []
+    args = [arg for marker in markers for arg in ("-e", marker)]
+    result = run(["git", "--literal-pathspecs", "grep", "-l", "-z", "-F", *args, head, "--", *scopes],
+                 check=False, capture_output=True)
+    if result.returncode not in (0, 1):
+        raise SystemExit(result.stderr.decode().strip())
+    return [path.removeprefix(head + ":") for path in names(result.stdout)]
+
+
+def check_dependencies(name, head, protected_paths, owned_paths):
+    _, _, pair = FEATURES[name]
+    scopes = sorted(owned_paths | {path for path in protected_paths if path.startswith("evals/")})
+    scopes.extend(f"evals/{case}/" for case in pair)
+    for other, (required, markers, _) in FEATURES.items():
+        if other == name or not matching_paths(head, (*markers, *required), scopes):
+            continue
+        needed = {"skills/formal-verify/" + path for path in required}
+        if missing := needed - protected_paths:
+            raise SystemExit(f"{approval_path(name)}: missing protected dependency {sorted(missing)}")
+        path = approval_path(other)
+        if path not in tree_at(head) or read_record(head, path).get("status") == "retired":
+            raise SystemExit(f"{approval_path(name)}: dependency {other} needs an active approval")
+
+
 def check_unchanged(name, record, approved, head, extended=False):
     _, markers, pair = FEATURES[name]
     modern = "version" in record
@@ -231,14 +259,7 @@ def exposure(name, head):
             path.startswith(route) if route.endswith("/") else path == route for route in GIT_ROUTES
         ):
             return path
-    args = [arg for marker in markers for arg in ("-e", marker)]
-    result = run(["git", "grep", "-l", "-z", "-F", *args, head, "--", *GIT_ROUTES],
-                 check=False, capture_output=True)
-    if result.returncode == 0:
-        return names(result.stdout)[0].removeprefix(head + ":")
-    if result.returncode != 1:
-        raise SystemExit(result.stderr.decode().strip())
-    return None
+    return next(iter(matching_paths(head, markers, GIT_ROUTES)), None)
 
 
 @cache
@@ -269,6 +290,16 @@ def check_retirement_absence(name, head, removed):
         raise SystemExit(f"retired {name} feature in {remnant}")
     if remnants := removed & tree_at(head).keys():
         raise SystemExit(f"retired {name} inventory in {sorted(remnants)}")
+    # Look for complete rooted and relative paths. Basenames alone would
+    # conflate unrelated files such as README.md or case.yaml.
+    basenames = {basename(path) for path in removed}
+    for route in matching_paths(head, sorted(basenames | {"%"}), GIT_ROUTES):
+        text = unquote(git("show", f"{head}:{route}").decode(errors="replace"))
+        for path in sorted(removed):
+            relative = re.escape(relpath(path, dirname(route) or "."))
+            rooted = re.escape(path)
+            if re.search(rf"(?:(?<![\w.\-/])(?:\./)?{relative}|(?<![\w.\-]){rooted})(?![\w.\-/])", text):
+                raise SystemExit(f"retired {name} inventory linked from {route}: {path}")
 
 
 def verify_unchanged(name, base, head, extended=False):
@@ -322,7 +353,8 @@ def verify_group(base, head):
     group = promotion_changes(base, head)
     tracked = tree_at(head)
     candidate = group_digest(tracked, group)
-    added = sorted(changed(base, head, "skills/", added=True))
+    new_files = set(changed(base, head, added=True))
+    added = sorted(file for file in new_files if file.startswith("skills/"))
     records = {path: read_record(head, path) for path in group}
     if any("version" not in record for record in records.values()):
         raise SystemExit("mixed legacy and versioned promotion records")
@@ -362,15 +394,15 @@ def verify_group(base, head):
         if old is not None and owned(old) - owned_paths:
             raise SystemExit(f"{path}: lost prior owned paths")
         prior_owned = owned(old) if old is not None else set()
-        if claimed := owned_paths - prior_owned - set(added):
-            raise SystemExit(f"{path}: new ownership must cover newly added skill paths: {sorted(claimed)}")
-        if (not owned_paths <= protected_paths or group_owned & owned_paths
-                or any(not file.startswith("skills/") for file in owned_paths)):
+        if claimed := owned_paths - prior_owned - new_files:
+            raise SystemExit(f"{path}: new ownership must cover newly added paths: {sorted(claimed)}")
+        if not owned_paths <= protected_paths or group_owned & owned_paths:
             raise SystemExit(f"{path}: invalid or overlapping ownership")
         required = {"skills/formal-verify/" + file for file in FEATURES[name][0]}
         if (not required <= protected_paths or not protected_paths <= tracked.keys()
                 or any(file.startswith(PROMOTIONS) for file in protected_paths)):
             raise SystemExit(f"{path}: required or named protected paths differ from the tree")
+        check_dependencies(name, head, protected_paths, owned_paths)
         group_owned.update(owned_paths)
     if unowned := set(added) - group_owned:
         raise SystemExit(f"promotion group has added skill files without ownership: {sorted(unowned)}")

@@ -408,6 +408,9 @@ const invalidGroup = [
   ["missing ownership", (repo) => repo.promote({
     changes: { "lean-search": { owned: [] } },
   }), /ownership|owned/],
+  ["omitted dependency", (repo) => repo.promote({
+    changes: { "lean-search": { protected: [search] } },
+  }), /missing protected dependency.*refute\.py/],
   ["lost legacy protection", (repo) => repo.promote({
     changes: { lean: { owned: [lean], protected: [lean] } },
   }), /prior protected.*claim\.json/],
@@ -491,4 +494,49 @@ test("rollback cannot bless a historically invalid joint approval", () => {
   const broken = repo.promote({ changes: { "lean-search": { evidence: "invalid" } } });
   repo.rollback(broken);
   assert.match(repo.check(broken).stderr, /SHA-256.*evidence/);
+});
+
+test("changing a helper renews the feature that calls it", () => {
+  const repo = qualifiedSearch();
+  const promoted = repo.promote();
+  repo.write(lean, "# changed existing helper\n");
+  repo.issueGroup(promoted, [], { lean: repo.renewal });
+  const result = repo.check(promoted);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /stale approval.*refute\.py/);
+});
+
+test("rollback checks links to owned inventory even without an entry-point marker", () => {
+  const repo = qualifiedSearch();
+  const guide = skill + "examples/lean-template/README.md";
+  repo.write(guide, "[Example](./claim.json)\n");
+  const beforeRetirement = repo.commit();
+  const cases = ["lean-step-east", "lean-step-west"];
+  const removeLean = () => {
+    repo.remove(oldTemplate);
+    repo.remove(lean);
+    repo.write(repo.shared, "# shared code\n");
+    for (const name of cases) repo.remove("evals/" + name);
+  };
+  const removed = [...cases.flatMap((name) => [
+    "evals/" + name + "/case.yaml", "evals/" + name + "/checks.json",
+  ]), oldTemplate, lean].sort();
+  const prior = repo.git("show", repo.base + ":" + approvalPath("lean"));
+  const retirement = {
+    status: "retired", owned: [], protected: [],
+    rollback: { previous: sha256(prior), reason: "Withdraw the explicit refutation helper.", removed, survivors: [] },
+  };
+  removeLean();
+  repo.issueGroup(beforeRetirement, [], { lean: retirement });
+  assert.match(repo.check(beforeRetirement).stderr, /retired.*README\.md/);
+
+  repo.git("reset", "--hard", beforeRetirement);
+  removeLean();
+  repo.write(guide, "The example was withdrawn.\n");
+  const retired = repo.issueGroup(beforeRetirement, [], { lean: retirement });
+  const clean = repo.check(beforeRetirement);
+  assert.equal(clean.status, 0, clean.stderr);
+  repo.write("docs/example.md", `[Example](../${oldTemplate})\n`);
+  repo.commit();
+  assert.match(repo.check(retired).stderr, /retired.*docs\/example\.md/);
 });
