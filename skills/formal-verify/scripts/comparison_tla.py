@@ -17,6 +17,7 @@ from tlc_results import ActionResult, Outcome, RunResult
 from tlc_tasks import run_task
 
 ADAPTER_SHA256 = 'c039e0f4e843c67a8200bf694bdeb6e45245c812d7a8084ba38d22ace513692b'
+PROJECTION_SHA256 = 'f98be4d78c1af443aed9ba58360ccf4452b1edf35e7255c2c9ee41f74daafcb4'
 
 
 def queue_projection():
@@ -25,7 +26,10 @@ def queue_projection():
     module = types.ModuleType('queue_projection')
     module.__file__ = str(path)
     module.source_sha256 = hashlib.sha256(source).hexdigest()
-    exec(compile(source, str(path), 'exec'), module.__dict__)  # noqa: S102 - execute only the installed helper from its captured source bytes
+    code = compile(source, str(path), 'exec')
+    if module.source_sha256 != PROJECTION_SHA256:
+        raise ValueError('installed projection helper differs from the trusted source')
+    exec(code, module.__dict__)  # noqa: S102 - execute only the installed helper from its pinned source bytes
     if any(not callable(getattr(module, name, None)) for name in ('imports', 'prepare', 'vectors', 'trace_rows')):
         raise ValueError('installed projection helper is incomplete')
     return module
@@ -106,6 +110,8 @@ def assess(results, module, groups, projection):
                 or reached.exit_code != 12 or not reached.trace_finished):
             raise ValueError(f'window {window} has no exact last-row witness')
         last_id = projection.trace_rows(reached.trace, rows, complete=True)
+        if last_id != rows[-1]['input']['id']:
+            raise ValueError(f'window {window} witness did not identify the expected final input')
         result = tasks[window, 'run']
         if result.outcome is Outcome.PASS:
             if result.search_finished is not True or result.states != len(rows):
@@ -114,8 +120,11 @@ def assess(results, module, groups, projection):
               and result.violation.kind == 'Invariant' and result.violation.name == 'ProjectionOK'
               and result.exit_code == 12 and result.trace_finished):
             differing_id = projection.trace_rows(result.trace, rows, complete=False)
+            cursor = len(result.trace.steps)
+            if not 1 <= cursor <= len(rows) or differing_id != rows[cursor - 1]['input']['id']:
+                raise ValueError(f'window {window} discrepancy did not identify its input')
             differences.append({'window': window, 'id': differing_id,
-                                'cursor': len(result.trace.steps), 'invariant': 'ProjectionOK'})
+                                'cursor': cursor, 'invariant': 'ProjectionOK'})
         else:
             raise ValueError(f'window {window} has no attributed comparison: {result.detail}')
         evidence.append({'window': window, 'operations': len(rows), 'last_id': last_id,
@@ -210,7 +219,8 @@ def compare(raw_module, data, rows, report, *, initial=None):
                         or checked.violation is None or checked.violation.kind != 'Invariant'
                         or checked.violation.name != 'ProjectionOK' or not checked.violation.initial):
                     raise ValueError('the attributed row did not independently violate ProjectionOK')
-                projection.trace_rows(checked.trace, [groups[window][cursor - 1]], complete=True)
+                if projection.trace_rows(checked.trace, [groups[window][cursor - 1]], complete=True) != difference['id']:
+                    raise ValueError('isolated row replay did not identify the attributed input')
             if status != int(bool(differences)):
                 raise ValueError('matrix exit and typed projection evidence disagree')
             if (sha(Path(projection.__file__)) != projection.source_sha256 or canonical.read_bytes() != adapter):
