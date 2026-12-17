@@ -218,10 +218,14 @@ private def witnessRecord (name : Name) (status : String) (reason := "") : Strin
   s!"WITNESS {record.compress}"
 
 open Lean Meta in
+private def typedBinders (xs : Array Expr) : MetaM (Array (Expr × Expr)) :=
+  xs.mapM fun x => return (x, ← inferType x)
+
+open Lean Meta in
 private def witnessLine (property : ConstantInfo) (witness? : Option ConstantInfo) : MetaM String :=
   forallTelescope property.type fun xs _ => do
     let name := property.name
-    let binders ← xs.mapM fun x => return (x, ← inferType x)
+    let binders ← typedBinders xs
     let hyps ← binders.filterM fun (_, type) => isProp type
     if hyps.isEmpty then return witnessRecord name "no-hypotheses"
     let proofs := hyps.map (·.1.fvarId!)
@@ -486,6 +490,223 @@ unsafe def analyze (path : String) : IO UInt32 := do
     ("errors", toJson errors)]).compress
   return 0
 
+namespace Refutation
+open Lean Elab Meta
+
+private def fail (message : String) : IO α := throw (IO.userError message)
+
+private structure Span where
+  definition : Bool
+  start : Nat
+  stop : Nat
+  deriving ToJson
+
+-- Project a restricted source using Lean's parser without running any commands.
+private def keepCommand (command : Syntax) : IO Bool := do
+  let kind := command.getKind
+  if (command.find? (·.isOfKind ``Parser.Term.attributes)).isSome then
+    fail "declaration attributes are outside the refutation fragment"
+  if [``Parser.Command.moduleDoc, ``Parser.Command.eval, ``Parser.Command.guardCmd,
+      ``Parser.Command.example].contains kind then return false
+  if [``Parser.Command.namespace, ``Parser.Command.end].contains kind then return true
+  if kind == ``Parser.Command.declaration then
+    let declaration := command[1].getKind
+    if [``Parser.Command.theorem, ``Parser.Command.example].contains declaration then return false
+    if [``Parser.Command.definition, ``Parser.Command.structure,
+        ``Parser.Command.instance].contains declaration then return true
+  fail s!"unsupported command: {kind}"
+
+private unsafe def retain (path : String) : IO Unit := do
+  let source ← IO.FS.readFile path
+  let input := Parser.mkInputContext source path
+  let (header, initial, diagnostics) ← Parser.parseHeader input
+  -- Inspect syntax before processing imports, using the parser shared by both supported pins.
+  if (header.raw.find? fun stx =>
+      [``Parser.Module.import, ``Parser.Module.prelude, ``Parser.Module.moduleTk].contains stx.getKind).isSome then
+    fail "explicit imports are outside the supported fragment, as are prelude and module headers"
+  let (env, diagnostics) ← processHeader header {} diagnostics input
+  let mut messages := diagnostics
+  let mut state := initial
+  let mut spans : Array Span := #[]
+  repeat
+    let (command, next, diagnostics) := Parser.parseCommand input { env, options := {} } state messages
+    state := next
+    messages := diagnostics
+    if messages.hasErrors then fail "could not parse the restricted source"
+    if Parser.isTerminalCommand command then break
+    if ← keepCommand command then
+      let some start := command.getPos? | fail "command start is missing"
+      let some stop := command.getTailPos? | fail "command end is missing"
+      let definition := command.isOfKind ``Parser.Command.declaration &&
+        command[1].isOfKind ``Parser.Command.definition
+      spans := spans.push { definition, start := start.byteIdx, stop := stop.byteIdx }
+  IO.println (toJson spans).compress
+
+private def candidateValue (type : Expr) (value : Json) : MetaM Expr := do
+  if type.isConstOf ``Nat then
+    let .ok number := value.getNat? | throwError "expected one natural number"
+    return mkNatLit number
+  let .ok (values : Array Nat) := fromJson? value | throwError "expected an array of natural record fields"
+  let .const name [] := type | throwError "expected a flat record of naturals"
+  let env ← getEnv
+  let some info := getStructureInfo? env name | throwError "expected a flat record of naturals"
+  let ctor := getStructureCtor env name
+  unless info.fieldNames.size == values.size do throwError "wrong record field count"
+  forallTelescope ctor.type fun fields result => do
+    unless result == type && fields.size == values.size do throwError "unsupported record constructor"
+    unless ← fields.allM (fun field => return (← inferType field).isConstOf ``Nat) do
+      throwError "record fields must be naturals"
+    return mkAppN (.const ctor.name []) (values.map mkNatLit)
+
+private def candidateParts (property : ConstantInfo) (values : Array Json) : MetaM (Array Expr) := do
+  unless property.levelParams.isEmpty do throwError "universe parameters are unsupported"
+  forallTelescope property.type fun binders conclusion => do
+    let mut data := #[]
+    let mut actual := #[]
+    let mut hypotheses := #[]
+    for (binder, type) in ← typedBinders binders do
+      let localDecl ← binder.fvarId!.getDecl
+      unless localDecl.binderInfo.isExplicit do throwError "implicit binders are unsupported"
+      if ← isProp type then
+        hypotheses := hypotheses.push type
+      else
+        let some value := values[data.size]? | throwError "candidate has too few arguments"
+        data := data.push binder
+        actual := actual.push (← candidateValue type value)
+    unless data.size == values.size do throwError "candidate has too many arguments"
+    let conclusion := conclusion.replaceFVars data actual
+    let instantiated := hypotheses.map (·.replaceFVars data actual)
+    unless (← isProp conclusion) && !(conclusion.hasFVar || instantiated.any (·.hasFVar)) do
+      throwError "proof-dependent binders or conclusion are unsupported"
+    return instantiated.push (mkNot conclusion)
+
+private partial def expressionKey (term : Expr) : String :=
+  reprStr (nameless (term.replace fun e => match e with
+    | .mdata _ inner => some inner
+    | _ => none))
+
+-- Compare the elaborated objects, not their retained source or final dependency names.
+private def declarationBody (info : ConstantInfo) : String × Array Expr × Array Name :=
+  match info with
+  | .defnInfo v => (reprStr ("definition", v.safety), #[v.value], v.all.toArray)
+  | .thmInfo v => ("theorem", #[v.value], #[])
+  | .opaqueInfo v => ("opaque " ++ toString v.isUnsafe, #[v.value], #[])
+  | .ctorInfo v => (reprStr ("constructor", v.induct, v.cidx, v.numParams, v.numFields, v.isUnsafe), #[], #[v.induct])
+  | .inductInfo v => (reprStr ("inductive", v.numParams, v.numIndices, v.numNested, v.isRec, v.isUnsafe, v.isReflexive), #[],
+      (v.all ++ v.ctors).toArray)
+  | .recInfo v => (reprStr ("recursor", v.numParams, v.numIndices, v.numMotives, v.numMinors, v.k, v.isUnsafe,
+      v.rules.map fun rule => (rule.ctor, rule.nfields)), (v.rules.map (·.rhs)).toArray, v.all.toArray)
+  | .axiomInfo v => ("axiom " ++ toString v.isUnsafe, #[], #[])
+  | .quotInfo _ => ("quotient", #[], #[])
+
+private def errorCount (messages : MessageLog) : Nat :=
+  (messages.toList.filter (·.severity == .error)).length
+
+private def retainedNames : Frontend.FrontendM (Array Name) := do
+  let mut roots := #[]
+  repeat
+    let before ← Frontend.getCommandState
+    if ← Frontend.processCommand then break
+    let command := (← get).commands.back!
+    if !(← keepCommand command) then continue
+    let after ← Frontend.getCommandState
+    if errorCount after.messages > errorCount before.messages then
+      fail "a retained command did not elaborate cleanly"
+    let names := after.env.constants.map₂.toList.filterMap fun (name, _) =>
+      if before.env.constants.map₂.contains name then none else some name
+    if command.isOfKind ``Parser.Command.declaration && names.isEmpty then
+      fail "a retained declaration added no elaborated constants"
+    roots := roots ++ names.toArray
+  return roots
+
+private def environmentRecord (env : Environment) (roots : Array Name)
+    (inModel : Name → Bool) : IO Json := do
+  let mut pending := roots
+  let mut seen : NameSet := {}
+  let mut records : Array Json := #[]
+  let mut index := 0
+  while index < pending.size do
+    let name := pending[index]!
+    index := index + 1
+    if seen.contains name || !inModel name then continue
+    seen := seen.insert name
+    let some info := env.find? name | fail s!"missing retained dependency {name}"
+    let (kind, bodies, dependencies) := declarationBody info
+    let terms := #[info.type] ++ bodies
+    if terms.any (fun term => term.hasSorry || term.hasMVar || term.hasFVar) then
+      fail s!"retained declaration {name} contains an unresolved term"
+    records := records.push (Json.mkObj [("name", toJson (reprStr name)), ("kind", toJson kind),
+      ("levels", toJson (info.levelParams.map reprStr)), ("terms", toJson (terms.map expressionKey))])
+    pending := pending ++ dependencies
+    for term in terms do pending := pending ++ term.getUsedConstants
+  return Json.mkObj [("roots", toJson (roots.map reprStr)), ("declarations", toJson records)]
+
+private unsafe def sourceEnvironment (path moduleName : String) (requireClean : Bool) : IO Unit := do
+  let input := Parser.mkInputContext (← IO.FS.readFile path) (moduleName.replace "." "/" ++ ".lean")
+  let (header, parserState, messages) ← Parser.parseHeader input
+  let opts := ({} : Options).setBool `Elab.async true
+  let (env, messages) ← processHeader header opts messages input
+  let (roots, state) ← (retainedNames { inputCtx := input }).run {
+    commandState := Command.mkState (env.setMainModule moduleName.toName) messages opts
+    parserState
+    cmdPos := parserState.pos
+  }
+  if requireClean && state.commandState.messages.hasErrors then
+    fail "the original model did not elaborate cleanly"
+  let env := state.commandState.env
+  let record ← environmentRecord env roots (fun name => !env.isImportedConst name)
+  IO.println record.compress
+
+private unsafe def compiledEnvironment (moduleName expected : String) : IO Unit := do
+  let input ← IO.ofExcept (Json.parse (← IO.FS.readFile expected))
+  let names : Array String ← IO.ofExcept (input.getObjVal? "roots" >>= fromJson?)
+  let env ← importModules #[{ module := moduleName.toName }] {} (loadExts := true)
+  let some index := env.getModuleIdx? moduleName.toName | fail "expected compiled module is missing"
+  let inModel := fun name => env.getModuleIdxFor? name == some index
+  let roots := env.constants.toList.filterMap fun (name, _) =>
+    if inModel name && names.contains (reprStr name) then some name else none
+  let record ← environmentRecord env roots.toArray inModel
+  IO.println record.compress
+
+private def display (term : Expr) : MetaM String := do
+  let format ← withOptions (·.setBool `pp.fullNames true) (ppExpr term)
+  return format.pretty 1000
+
+private unsafe def withTheorem (moduleName propertyName : String)
+    (use : ConstantInfo → MetaM String) : IO Unit := do
+  let env ← importModules #[{ module := moduleName.toName }] {} (loadExts := true)
+  let some index := env.getModuleIdx? moduleName.toName | fail "expected module is missing"
+  let name := propertyName.toName
+  unless env.getModuleIdxFor? name == some index && !isPrivateName name do
+    fail "expected public theorem from the selected module"
+  let some (property@(.thmInfo _)) := env.find? name | fail "expected a theorem"
+  let (result, _) ← (use property).run'.toIO { fileName := "<candidate>", fileMap := default } { env }
+  IO.println result
+
+private unsafe def derive (moduleName propertyName input : String) : IO Unit := do
+  let values : Array Json ← IO.ofExcept (Json.parse input >>= fromJson?)
+  withTheorem moduleName propertyName fun property => do
+    let parts ← candidateParts property values
+    let goal := parts.pop.foldr mkAnd parts.back!
+    return (toJson #[← display (mkNot goal), ← display goal]).compress
+
+private unsafe def parts (moduleName propertyName input : String) : IO Unit := do
+  let values : Array Json ← IO.ofExcept (Json.parse input >>= fromJson?)
+  withTheorem moduleName propertyName fun property => do
+    let parts ← (← candidateParts property values).mapM fun part => do
+      return #[← display part, ← display (mkNot part)]
+    return (toJson parts).compress
+
+private unsafe def keys (moduleName propertyName input : String) : IO Unit := do
+  let values : Array Json ← IO.ofExcept (Json.parse input >>= fromJson?)
+  withTheorem moduleName propertyName fun property => do
+    let parts ← candidateParts property values
+    let goal := parts.pop.foldr mkAnd parts.back!
+    return (toJson (#[expressionKey (mkNot goal), expressionKey goal] ++
+      parts.map (fun part => expressionKey (mkNot part)))).compress
+
+end Refutation
+
 unsafe def main (args : List String) : IO UInt32 := do
   enableInitializersExecution
   Lean.initSearchPath (← Lean.findSysroot)
@@ -493,4 +714,18 @@ unsafe def main (args : List String) : IO UInt32 := do
   | ["audit", sourceList, moduleList] => runAudit false sourceList moduleList
   | ["audit", "--freeze", sourceList, moduleList] => runAudit true sourceList moduleList
   | ["analyze", path] => analyze path
+  | ["refute-environment", path, moduleName, mode] =>
+    Refutation.sourceEnvironment path moduleName (mode == "original"); return 0
+  | ["refute-compiled-environment", moduleName, expected] =>
+    Refutation.compiledEnvironment moduleName expected; return 0
+  | ["refute-keys", moduleName, property, candidate] => Refutation.keys moduleName property candidate; return 0
+  | ["refute-key", moduleName, certificate] =>
+    Refutation.withTheorem moduleName certificate (fun property => pure (Refutation.expressionKey property.type))
+    return 0
+  | ["refute-retain", path] => Refutation.retain path; return 0
+  | ["refute-derive", moduleName, property, candidate] => Refutation.derive moduleName property candidate; return 0
+  | ["refute-parts", moduleName, property, candidate] => Refutation.parts moduleName property candidate; return 0
+  | ["refute-type", moduleName, certificate] =>
+    Refutation.withTheorem moduleName certificate (fun property => Refutation.display property.type)
+    return 0
   | _ => throw <| IO.userError "usage: lean-analysis.lean audit [--freeze] <sources> <module-list> | analyze <source.lean>"
