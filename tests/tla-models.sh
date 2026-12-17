@@ -304,7 +304,10 @@ cp -R "$examples/tla-template" "$work/tla"
 sed -i.orig 's|next < consumed + Window|next <= consumed + Window|' "$work/tla/BoundedQueue.tla"
 rejected bash "$scripts/tlc-matrix.sh" "$work/tla/BoundedQueue.matrix" window=1 | tee "$work/tla.out"
 grep -q "Invariant InWindow is violated" "$work/tla.out"
-grep -Eq '^--- state 2: Claim(\([^)]*\))?$' "$work/tla.out"
+# The consumer can Call before the worker's first Claim. The Claim that
+# overfills the window must end the counterexample in either schedule.
+awk '/^--- state / { last = $0 }
+     END { exit (last !~ /^--- state [0-9]+: Claim(\([^)]*\))?$/) }' "$work/tla.out"
 
 # A mutation that no property detects, and a property that no mutation targets.
 cp -R "$examples/tla-template" "$work/tla-missed"
