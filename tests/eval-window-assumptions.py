@@ -164,7 +164,7 @@ class Pair(unittest.TestCase):
 
     def test_missing_selected_package_and_substituted_observer(self):
         work = self.work["north"]
-        factory = probes.RESULT_PROBES["window-north"]
+        factory = grade.RESULT_PROBES["window-north"]
         with tempfile.TemporaryDirectory() as empty, self.assertRaises(probes.ProbeUnavailable):
             factory(work, Path(empty))
         observer = work / window_case.EXAMPLE / "observed-probe.py"

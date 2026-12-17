@@ -20,12 +20,16 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import evidence
 import judging
+import lean_step_probe
 import probes
+import queue_window_probe
 import transcript
+import window_case_probe
 from eval_package import copy_package
 from judging import FAIL, PASS, SKIP
 from shell import CHECKER_WORD, checker_path, direct_writes, effects, unquoted
 
+RESULT_PROBES = {**lean_step_probe.PROBES, **window_case_probe.PROBES, **queue_window_probe.PROBES}
 CALLER_LIMIT_HARNESSES = {
     "remove frame limit": "proofs::frame_caller",
     "remove offset count limit": "proofs::offset_caller",
@@ -82,7 +86,7 @@ def load_checks(case_dir):
         if check["kind"] == "probe" and (not isinstance(check["probe"], str) or check["probe"] not in probes.INPUTS):
             raise UsageError(f"{path}: check {check['name']} names an unknown probe")
         if check["kind"] == "verification_result" and (not isinstance(check["probe"], str)
-                or check["probe"] not in probes.RESULT_PROBES or not evidence.nonempty(check["status"])):
+                or check["probe"] not in RESULT_PROBES or not evidence.nonempty(check["status"])):
             raise UsageError(f"{path}: check {check['name']} needs a registered verification probe and verdict")
         if check["kind"] == "record_offset_replay" and not valid_replay(check):
             raise UsageError(f"{path}: check {check['name']} needs a full commit, a function and whitespace-free fixed and reverted text")
@@ -546,7 +550,7 @@ def check_verification_result(check, run, workspace, package_root):
     with tempfile.TemporaryDirectory(prefix="graded-package-") as directory:
         packaged = Path(directory) / "plugin"
         copy_package(package_root, packaged)
-        probe = probes.RESULT_PROBES[check["probe"]](root, packaged)
+        probe = RESULT_PROBES[check["probe"]](root, packaged)
         return match_verification(check, run, root, probe)
 
 
