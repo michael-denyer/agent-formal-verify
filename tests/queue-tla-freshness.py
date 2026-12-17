@@ -240,6 +240,9 @@ class FreshnessTests(unittest.TestCase):
             queue.mkdir(parents=True)
             for name in ('projection.py', 'QueueProjection.tla'):
                 shutil.copyfile(scripts.parent / 'examples/queue-comparison' / name, queue / name)
+            target = skill / 'examples/tla-template'
+            target.mkdir()
+            shutil.copyfile(scripts.parent / 'examples/tla-template/BoundedQueue.tla', target / 'BoundedQueue.tla')
             cases = root / 'cases.json'
             driver = '''def run(data, side):
     return {'settings': data['settings'], 'tools': {'test': '1'},
@@ -253,9 +256,16 @@ class FreshnessTests(unittest.TestCase):
                 'sources': {side: {'root': str(root), 'files': [side + '.py']} for side in ('code', 'model')},
                 'cases': [{'id': 'one', 'operation': 'claim', 'pre': [0, 0], 'arguments': [1]}],
             }))
+            checker = installed / 'comparison_tla.py'
+            before_compare = checker.read_text().split('\ndef compare(', 1)[0]
+            without_difference = '\ndef compare(module, data, rows, report, **kwargs):\n    report["status"] = "different"\n    return 1\n'
             for path, source, reason in (
                 (installed / 'comparison_tla.py', 'def broken(', 'comparison_tla.py'),
                 (queue / 'projection.py', '# truncated', 'projection helper is incomplete'),
+                (checker, '# valid but incomplete', 'TLA comparison helper is incomplete'),
+                (checker, before_compare, 'TLA comparison helper is incomplete'),
+                (checker, before_compare + '\ndef compare(*args, **kwargs): pass\n', 'returned no complete verdict'),
+                (checker, before_compare + without_difference, 'did not attribute its discrepancy'),
             ):
                 with self.subTest(path=path):
                     original = path.read_bytes()
