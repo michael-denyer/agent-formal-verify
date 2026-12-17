@@ -200,12 +200,12 @@ def stream_status(harness, lines, *, strict=False):
     try:
         events = ((evidence.strict_object(line) for line in lines if line.strip()) if strict
                   else transcript.events(lines))
-        return classify_stream(harness, events)
+        return classify_stream(harness, events, strict=strict)
     except (ValueError, RecursionError):
         return "unscored", "event stream contains an incomplete or malformed record"
 
 
-def classify_stream(harness, events):
+def classify_stream(harness, events, *, strict=False):
     """Recognize harness errors and missing or truncated final model requests."""
     finished = False
     pending = False
@@ -240,6 +240,8 @@ def classify_stream(harness, events):
         return "unscored", f"{display_name} truncated the final model response at its output limit"
     if finish_reason in ("tool-calls", "toolUse"):
         return "unscored", f"{display_name} did not finish the model response after a tool call"
+    if strict and finish_reason != "stop":
+        return "unscored", f"{display_name} did not report a successful terminal stop"
     return "completed", None
 
 
@@ -275,11 +277,15 @@ def stage_provider_auth(harness, source, home):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(auth, target)
         target.chmod(0o600)
+        return target
+    return None
 
 
 def run_case(root, name, harness, model, out_dir, judge, real, *,
              probe_workspace=False, local_qwen=False, isolated_tools=None):
     """Run and grade one case, preserving the directory and any partial grades when it fails."""
+    if isolated_tools is not None and not probe_workspace:
+        raise ValueError("--isolated-tools requires --probe-workspace")
     case_dir = root / "evals" / name
     run_dir = Path(tempfile.mkdtemp(prefix=f"{name}-{harness}-", dir=out_dir))
     scaffold_log = run_dir / "scaffold.log"
@@ -316,8 +322,8 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
                     home, isolated_tools, recipes, env, deadline,
                     (root, case_dir, case_dir / "case.yaml", case_dir / "checks.json"),
                 ))
-                if not local_qwen:
-                    stage_provider_auth(harness, source, home)
+                if not local_qwen and (auth := stage_provider_auth(harness, source, home)) is not None:
+                    stack.callback(auth.unlink, missing_ok=True)
                 command = wrap(command)
                 timeout = max(0, deadline - time.monotonic())
             status, problem = launch(command, env, workspace, events, run_dir / "stderr.txt", timeout)
@@ -327,15 +333,24 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
                 if status == "completed":
                     status, problem = stream_status(harness, handle, strict=trial is not None)
                     handle.seek(0)
-                live_judge = None if trial is not None and status != "completed" else judge
+                live_judge = judge
+                if trial is not None:
+                    parsed = transcript.READERS[harness](handle, str(workspace))
+                    observations = grade.trial_observations(
+                        case_dir, parsed, workspace, trial, completed=status == "completed",
+                    )
+                    checks = observations["checks"]
+                    if not checks or any(check["status"] != grade.PASS for check in checks):
+                        live_judge = None
+                    handle.seek(0)
                 results, run = grade.grade(
                     case_dir, harness, handle, str(workspace), live_judge,
-                    probe_workspace=probe_workspace or trial is not None,
+                    probe_workspace=probe_workspace,
+                    executable_checks=trial is None or status == "completed",
                 )
             grades = grade.document(harness, results, run)
             (run_dir / "grades.json").write_text(json.dumps(grades, indent=2) + "\n", encoding="utf8")
-            if trial is not None:
-                observations = grade.trial_observations(case_dir, run, workspace, trial, completed=status == "completed")
+            if observations is not None:
                 (run_dir / "observations.json").write_text(json.dumps(observations, indent=2) + "\n", encoding="utf8")
     except (grade.UsageError, OSError, ValueError, TypeError, AttributeError) as error:
         if status is None:
@@ -373,6 +388,8 @@ def validate_options(args):
         raise ValueError("--runs must be a positive integer")
     if args.local_qwen and args.harness != "opencode":
         raise ValueError("--local-qwen requires --harness opencode")
+    if args.isolated_tools is not None and not args.probe_workspace:
+        raise ValueError("--isolated-tools requires --probe-workspace")
     if args.harness == "pi" and (files := pi_prompt_files(args.real_home)):
         raise ValueError(f"Pi would add {' and '.join(files)} to every run's system prompt; move them aside first")
 

@@ -7,6 +7,7 @@ import json
 import subprocess
 import time
 import uuid
+from collections import Counter
 from pathlib import Path
 from threading import Lock
 
@@ -38,6 +39,7 @@ class TrialEvidence:
         self.trial_id = uuid.uuid4().hex
         self._lock = Lock()
         self._latest = {}
+        self._starts = Counter()
         self._used = set()
         self._journal = None
 
@@ -64,6 +66,7 @@ class TrialEvidence:
         invocation = uuid.uuid4().hex
         command = wrap(argv) if wrap is not None else argv
         with self._lock:
+            self._starts[argv] += 1
             self._latest[argv] = invocation, identity, None
             self._write("start", invocation=invocation, argv=list(argv), launch=list(command), **identity)
         try:
@@ -88,7 +91,7 @@ class TrialEvidence:
             raise ValueError("workspace or checker changed during the observed command")
         return result
 
-    def claim(self, probe, argv, workspace, output, reported_exit):
+    def claim(self, probe, argv, workspace, output, reported_exit, *, calls=1):
         """Consume one matching, independently observed command completion."""
         root = Path(workspace).resolve(strict=True)
         if root != self.workspace:
@@ -97,6 +100,8 @@ class TrialEvidence:
             event = self._latest.get(argv)
             if event is None or event[2] is None:
                 raise ValueError("no independent completed command event for this trial")
+            if self._starts[argv] != calls:
+                raise ValueError("verification calls and observed starts do not match in this trial")
             invocation, before, result = event
             if invocation in self._used:
                 raise ValueError("independent command event was already used")

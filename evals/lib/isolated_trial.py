@@ -31,7 +31,7 @@ class Sandbox:
             raise ValueError("a sandbox mount would expose the runner or another trial")
         if any(tools.is_relative_to(root) for root in runner_roots):
             raise ValueError("provision the trial tools outside the runner and trial directories")
-        self.prefix = [binary, "--unshare-all", "--unshare-user", "--share-net", "--disable-userns", "--cap-drop", "ALL",
+        self.prefix = [binary, "--unshare-all", "--unshare-user", "--disable-userns", "--cap-drop", "ALL",
                        "--die-with-parent", "--new-session",
                        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/run"]
         for path in (*mounts, tools):
@@ -42,7 +42,7 @@ class Sandbox:
         self.prefix += ["--chdir", str(home / "cwd")]
 
     def command(self, argv, *, socket_dir=None):
-        extra = ["--ro-bind", str(socket_dir), "/run/afv"] if socket_dir is not None else []
+        extra = ["--share-net", "--ro-bind", str(socket_dir), "/run/afv"] if socket_dir is not None else []
         return [*self.prefix, *extra, "--", *argv]
 
 

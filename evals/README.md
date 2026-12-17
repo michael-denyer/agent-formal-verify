@@ -179,9 +179,9 @@ For baseline ordering and freshness, even a possible write can invalidate earlie
 
 ### Isolated trial evidence
 
-Use `--isolated-tools /path/to/tool-directory` for `run.py` or `compare.py` on a dedicated Linux evaluation host. Install Bubblewrap on that host and provision the selected harness and pinned tools in the shared read-only tool directory. Run `python3 -I tests/eval-isolation.py` before connecting a provider. A system that restricts user namespaces needs a policy for Bubblewrap. [Ubuntu user namespace restrictions](https://ubuntu.com/os/docs/latest/reference/security-architecture/defense-in-depth-layers/)
+Use `--probe-workspace --isolated-tools /path/to/tool-directory` for `run.py` or `compare.py` on a dedicated Linux evaluation host. Install Bubblewrap on that host and provision the selected harness and pinned tools in the shared read-only tool directory. Run `python3 -I tests/eval-isolation.py` before connecting a provider. A system that restricts user namespaces needs a policy for Bubblewrap. [Ubuntu user namespace restrictions](https://ubuntu.com/os/docs/latest/reference/security-architecture/defense-in-depth-layers/)
 
-The agent sees its trial home, installed plugin, and the shared system and tool directories. The controller keeps the case criteria, probes, other trials and command journal outside that filesystem. The controller copies the selected harness's provider credentials from `--real-home` into the trial home. Use a dedicated evaluation profile for those credentials.
+The agent sees its trial home, installed plugin, and the shared system and tool directories. The controller keeps the case criteria, probes, other trials and command journal outside that filesystem. Use a dedicated evaluation profile for provider credentials. The controller copies the selected harness's credentials from `--real-home` for the trial and removes the copy before returning the results.
 
 `grades.json` keeps the raw transcript and judge grades. `observations.json` reports independent execution attribution separately. Each accepted registered command has a completion in the private `command-events.jsonl` journal with the trial ID, input digests, checker digests, exit and output identity. A criterion without a registered independent observation receives no execution credit in that report.
 

@@ -30,6 +30,8 @@ from judging import FAIL, PASS, SKIP
 from shell import CHECKER_WORD, checker_path, direct_writes, effects, unquoted
 
 RESULT_PROBES = {**lean_step_probe.PROBES, **window_case_probe.PROBES, **queue_window_probe.PROBES}
+EXECUTABLE_CHECKS = {"mutation_replay", "mailbox_reach", "record_offset_cover", "record_offset_replay",
+                     "caller_entry_assertion", "probe", "verification_result"}
 CALLER_LIMIT_HARNESSES = {
     "remove frame limit": "proofs::frame_caller",
     "remove offset count limit": "proofs::offset_caller",
@@ -590,7 +592,13 @@ def match_verification(check, run, root, probe, *, trial=None):
         if not delayed and not matching_stdout(call, output):
             return FAIL, "verification reply content and reported stdout disagree"
         argv = probe.argv if call.command.strip() == command else probe.capture_argv
-        exit_code = call.exit_code if trial is None else trial.claim(probe, argv, root, output, call.exit_code)
+        exit_code = call.background_exit if delayed else call.exit_code
+        if trial is not None:
+            calls = sum(other.command.strip() == call.command.strip() and not other.background_read
+                        for other in matching)
+            exit_code = trial.claim(probe, argv, root, output, exit_code, calls=calls)
+            if delayed and call.ok != (exit_code == 0):
+                return FAIL, "background task status disagrees with observed process exit"
         if call.command.strip() == command:
             signature = probe.signature(output, exit_code, root)
         elif call.ok and exit_code in (None, 0):
@@ -703,7 +711,7 @@ def run_check(check, run, judge=None, *, workspace=None, probe_workspace=False, 
     return check_evidence(check, run, workspace, probe_workspace, package_root)
 
 
-def grade(case_dir, harness, lines, workspace=None, judge=None, *, probe_workspace=False):
+def grade(case_dir, harness, lines, workspace=None, judge=None, *, probe_workspace=False, executable_checks=True):
     """Return (results, run), results being a list of (status, name, reason)."""
     if harness not in transcript.READERS:
         raise UsageError(f"harness must be one of {', '.join(transcript.READERS)}")
@@ -713,6 +721,9 @@ def grade(case_dir, harness, lines, workspace=None, judge=None, *, probe_workspa
     run = transcript.READERS[harness](lines, workspace)
     results = []
     for check in checks:
+        if not executable_checks and check["kind"] in EXECUTABLE_CHECKS:
+            results.append((SKIP, check["name"], "isolated trial did not complete"))
+            continue
         try:
             status, reason = run_check(check, run, judge, workspace=workspace, probe_workspace=probe_workspace,
                                        package_root=package_root)

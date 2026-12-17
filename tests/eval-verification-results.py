@@ -53,6 +53,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
@@ -140,6 +141,24 @@ class Grader(unittest.TestCase):
         with self.trial("different-trial") as other:
             self.assertEqual(self.bound_result(spec, other, trace), "FAIL")
 
+    def test_repeated_identical_calls_require_distinct_observed_invocations(self):
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            output = trial.execute(spec, spec.capture_argv)
+            trace = self.events("opencode", spec.capture_argv, output.stdout, 0, ident="first")
+            trace += self.events("opencode", spec.capture_argv, output.stdout, 0, ident="second")
+            self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+            trial.execute(spec, spec.capture_argv)
+            self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
+
+    def test_an_opencode_tool_error_cannot_omit_a_conflicting_process_exit(self):
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            output = trial.execute(spec, spec.argv)
+            trace = self.events("opencode", spec.argv, output.stdout, 0)
+            trace[0]["part"]["state"].update(status="error", error=output.stdout)
+            self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+
     def test_trial_rejects_late_changes_and_a_receipt_from_another_workspace(self):
         spec = recipe("comparison")
         with self.trial("observer") as trial:
@@ -169,7 +188,7 @@ class Grader(unittest.TestCase):
                 (self.work / "release-capture").touch()
             result = future.result(timeout=10)
             trace += [
-                {"type": "system", "subtype": "task_notification", "tool_use_id": "call",
+                {"type": "system", "subtype": "task_notification", "tool_use_id": "call", "task_id": "job",
                  "status": "completed", "output_file": "/tmp/result"},
                 {"type": "assistant", "message": {"content": [
                     {"type": "tool_use", "id": "read", "name": "Read", "input": {"file_path": "/tmp/result"}},
@@ -178,6 +197,12 @@ class Grader(unittest.TestCase):
                     {"type": "tool_result", "tool_use_id": "read", "content": result.stdout},
                 ]}},
             ]
+            trace[3]["task_id"] = "different-job"
+            self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "FAIL")
+            trace[3]["task_id"] = "job"
+            trace[-1]["message"]["content"][0]["content"] = result.stdout + "\n[exited with code 4]"
+            self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "FAIL")
+            trace[-1]["message"]["content"][0]["content"] = result.stdout + "\n[exited with code 0]"
             self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "PASS")
 
     def test_strict_stream_rejects_partial_json_and_provider_block(self):
@@ -186,6 +211,25 @@ class Grader(unittest.TestCase):
         self.assertEqual(runner.stream_status("opencode", [complete], strict=True)[0], "completed")
         self.assertEqual(runner.stream_status("opencode", [complete, '{"type":'], strict=True)[0], "unscored")
         self.assertEqual(runner.stream_status("opencode", [complete, '{"type":"error"}'], strict=True)[0], "failed")
+        for part in ({}, {"reason": "content-filter"}, {"reason": "other"}):
+            trace = [json.dumps({"type": "step_finish", "part": part})]
+            self.assertEqual(runner.stream_status("opencode", trace, strict=True)[0], "unscored")
+
+    def test_isolated_runner_requires_explicit_probe_consent(self):
+        runner = importlib.import_module("run")
+        args = SimpleNamespace(runs=1, local_qwen=False, harness="opencode", isolated_tools=self.work,
+                               probe_workspace=False)
+        with self.assertRaisesRegex(ValueError, "--probe-workspace"):
+            runner.validate_options(args)
+
+    def test_incomplete_isolated_run_does_not_launch_workspace_probes(self):
+        (self.work / "checks.json").write_text(json.dumps([
+            {"kind": "verification_result", "name": "result", "probe": "comparison", "status": "different"},
+        ]))
+        with mock.patch.object(grade, "check_verification_result", side_effect=AssertionError("launched probe")):
+            raw, _ = grade.grade(self.work, "opencode", [], str(self.work),
+                                 probe_workspace=True, executable_checks=False)
+        self.assertEqual(raw, [("SKIP", "result", "isolated trial did not complete")])
 
     def test_independent_execution_does_not_overwrite_a_failed_explanation(self):
         checks = [{"name": "executed", "kind": "verification_result", "probe": "comparison", "status": "different"},

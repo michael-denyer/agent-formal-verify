@@ -49,6 +49,7 @@ class Call:
     invalid_reply: bool = False
     reported_stdout: str | None = None
     background_read: bool = False
+    background_exit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -193,7 +194,7 @@ def read_claude(lines, workspace=None):
     finished = {}  # output file of a background run that has ended -> its shell call
     exited = {}  # issue position of a main-session shell call -> whether it ran in the foreground and exited 0
     background = set()  # tool use ids of shell runs in the background
-    background_launches = set()
+    background_launches = {}
     stream_cwd, working = None, []
     for position, event in enumerate(events(lines)):
         kind = event.get("type")
@@ -205,7 +206,7 @@ def read_claude(lines, workspace=None):
             call = _reply(pending, replies, event.get("tool_use_id"))
             if call is not None and call["kind"] == "shell":
                 call.update(ok=event.get("status") == "completed", answered=position)
-                finished[event["output_file"]] = call, event.get("status")
+                finished[event["output_file"]] = call, event.get("status"), tool_id(event.get("task_id"))
         elif kind == "result" and isinstance(event.get("usage"), dict):
             results.append(event["usage"])
         elif kind == "assistant":
@@ -239,7 +240,7 @@ def read_claude(lines, workspace=None):
                         background.add(ident)
                         if (tool_id(report["backgroundTaskId"]) and report.get("interrupted", False) is False
                                 and block.get("is_error", False) is False):
-                            background_launches.add(ident)
+                            background_launches[ident] = report["backgroundTaskId"]
                     if ("is_error" in block and type(block["is_error"]) is not bool
                             or call["kind"] == "shell" and (ident in background or not _typed_foreground_reply(report))):
                         call["invalid_reply"] = True
@@ -254,11 +255,14 @@ def read_claude(lines, workspace=None):
                     if owner is not None:
                         # The Read numbers each line, and Claude Code ends the file with the run's exit line.
                         text = re.sub(r"(?m)^ *\d+\t", "", call["output"])
-                        text = re.sub(r"\n*\[exited with code -?\d+\]\n*\Z", "\n", text)
-                        original, outcome = owner
+                        exit_line = re.search(r"\n*\[exited with code (-?\d+)\]\n*\Z", text)
+                        if exit_line:
+                            text = text[:exit_line.start()] + "\n"
+                        original, outcome, task_id = owner
                         entries.append({**original, "output": text, "answered": position,
-                                        "background_read": outcome in ("completed", "failed")
-                                        and original["tool_id"] in background_launches})
+                                        "background_exit": int(exit_line[1]) if exit_line else None,
+                                        "background_read": task_id is not None and outcome in ("completed", "failed")
+                                        and task_id == background_launches.get(original["tool_id"])})
     usages = results or list(fallback.values())
     tokens_in = sum(u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0) for u in usages)
     tokens_out = sum(u.get("output_tokens", 0) for u in usages)
@@ -384,7 +388,7 @@ def _opencode_call(part):
         call = _entry("shell", name, command=args.get("command", ""), output=output, ok=not failed and exit_code in (None, 0))
         return {**call, "cwd": workdir if isinstance(workdir, str) else None,
                 "exit_code": exit_code if not failed and type(exit_code) is int else None,
-                "invalid_reply": malformed or "exit" in metadata and type(exit_code) is not int}
+                "invalid_reply": failed or malformed or "exit" in metadata and type(exit_code) is not int}
     if name in OPENCODE_EDITS:
         return _entry("edit", name, path=path, output=output, ok=not failed)
     if name == "read":
