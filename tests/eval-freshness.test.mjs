@@ -254,6 +254,12 @@ test("a shell write in the background returns at its task notification, and one 
     assert.equal(verdict([sent(`true & ${sed}`), answer("")], run), "PASS", `${label}: a write after an & job`);
     assert.equal(verdict([sent(`f() { ${sed}; }; f &`), answer("")], run), "FAIL", `${label}: a function that writes, called in an & job`);
     assert.equal(verdict([sent(`f() { ${sed}; }; f`), answer("")], run), "PASS", `${label}: a function that writes, called in the foreground`);
+    assert.equal(verdict([sent(`coproc ${sed}`), answer("")], run), "FAIL", `${label}: a write in a coprocess`);
+    assert.equal(verdict([sent(`coproc { true; ${sed}; }`), answer("")], run), "FAIL", `${label}: a write in a compound coprocess`);
+    assert.equal(verdict([sent(`coproc NAME { ${sed}; }`), answer("")], run), "FAIL", `${label}: a write in a named coprocess`);
+    assert.equal(verdict([sent(`f() { ${sed}; }; coproc f`), answer("")], run), "FAIL", `${label}: a function that writes, called in a coprocess`);
+    assert.equal(verdict([sent(`coproc while ((0)); do ${sed}; done`), answer("")], run), "FAIL", `${label}: a write in a coprocess loop on (( ))`);
+    assert.equal(verdict([sent(`coproc true && ${sed}`), answer("")], run), "PASS", `${label}: a write after a coprocess`);
     const [folder, file] = [path.slice(0, path.lastIndexOf("/")), path.slice(path.lastIndexOf("/") + 1)];
     assert.equal(verdict([sent(`f() { sed -i '' 's/a/b/' ${file}; }\ncd ${folder} && f &`), answer("")], run), "FAIL",
       `${label}: a function defined at the root that writes where it is called, in an & job`);
@@ -265,6 +271,7 @@ test("a shell write in the background returns at its task notification, and one 
   { harness: "opencode" })[replay];
   assert.equal(opencode(sed), "PASS", "an OpenCode write before the run");
   assert.equal(opencode(`${sed} &`), "FAIL", "an OpenCode write in an & job");
+  assert.equal(opencode(`coproc ${sed}`), "FAIL", "an OpenCode write in a coprocess");
 });
 
 test("a checker or completion run that Claude Code sent after an edit in the same message counts as after the edit", () => {
