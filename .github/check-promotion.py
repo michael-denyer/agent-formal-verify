@@ -89,6 +89,7 @@ LEGACY_FEATURES = frozenset({"lean", "callers", "comparison"})
 COMMON_FIELDS = {"base", "candidate", "added", "checks", "review", "evidence"}
 ROUTES = ("skills/", "opencode.mjs", "package.json", "README.md", "CHANGES.md")
 PACKAGE_ROOT = frozenset({"package.json", "README.md", "CHANGES.md", "LICENSE", "opencode.mjs"})
+EXECUTE_BITS = 0o111
 GIT_ROUTES = (*ROUTES, "evals/", "docs/", "GLOSSARY.md", "LICENSE", ".claude-plugin/",
               ".codex-plugin/", ".antigravity-plugin/", ".agents/plugins/")
 
@@ -110,16 +111,18 @@ def tracked_package(tracked):
         mode, kind, oid = tracked[name].split(b"\t", 1)[0].split()
         if kind != b"blob" or mode not in (b"100644", b"100755"):
             raise SystemExit(f"tracked package entry is not a regular file: {name}")
-        entries[name] = mode == b"100755", oid
+        entries[name] = EXECUTE_BITS if mode == b"100755" else 0, oid
     return entries
 
 
-def checked_bytes(path, label, expected):
-    executable, oid = expected
-    mode = path.lstat().st_mode
-    if not S_ISREG(mode):
+def checked_bytes(path, label, expected, *, independent_copy=False):
+    execute_bits, oid = expected
+    metadata = path.lstat()
+    if not S_ISREG(metadata.st_mode):
         raise SystemExit(f"{label} entry is not a regular file: {path}")
-    if bool(mode & 0o111) != executable:
+    if independent_copy and metadata.st_nlink != 1:
+        raise SystemExit(f"{label} entry is a hard link: {path}")
+    if metadata.st_mode & EXECUTE_BITS != execute_bits:
         raise SystemExit(f"{label} executable mode differs: {path}")
     data = path.read_bytes()
     # Compare the installed bytes with the committed blob, even when a local Git
@@ -143,7 +146,7 @@ def installed_inventory(expected):
             installed["skills/" + path.relative_to(root).as_posix()] = path
     require_paths("installed skill", installed, expected)
     for name, path in installed.items():
-        checked_bytes(path, "installed copy", expected[name])
+        checked_bytes(path, "installed copy", expected[name], independent_copy=True)
 
 
 def npm_inventory(work, expected, *args):
@@ -159,10 +162,10 @@ def npm_inventory(work, expected, *args):
             raise SystemExit(f"npm inventory repeats {name}")
         if type(mode) is not int:
             raise SystemExit(f"npm inventory has an invalid mode: {name}")
-        packed[name] = bool(mode & 0o111)
+        packed[name] = mode & EXECUTE_BITS
     require_paths("npm", packed, expected)
-    for name, executable in packed.items():
-        if executable != expected[name][0]:
+    for name, execute_bits in packed.items():
+        if execute_bits != expected[name][0]:
             raise SystemExit(f"npm executable mode differs: {name}")
     return package
 
@@ -181,13 +184,13 @@ def archive_inventory(work, package, expected):
             members[name] = member
         require_paths("npm archive", members, expected)
         for name, member in members.items():
-            if bool(member.mode & 0o111) != expected[name][0]:
+            if member.mode & EXECUTE_BITS != expected[name][0]:
                 raise SystemExit(f"npm archive executable mode differs: {name}")
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             with tar.extractfile(member) as source, path.open("xb") as extracted:
                 copyfileobj(source, extracted)
-            path.chmod(0o755 if expected[name][0] else 0o644)
+            path.chmod(0o644 | expected[name][0])
             checked_bytes(path, "npm archive", expected[name])
 
 

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, linkSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, gitEnv, removeFixtures, root } from "./helpers.mjs";
@@ -124,6 +124,36 @@ test("a copied skill must preserve executable bits and cannot alias the source",
   });
   assert.equal(alias.status, 1, alias.stderr);
   assert.match(alias.stderr, /installed.*(link|regular).*SKILL\.md/);
+});
+
+test("an installed hard link cannot pass as an independent copy", () => {
+  const repo = release();
+  const relative = "formal-verify/SKILL.md";
+  const alias = repo.check(undefined, (copy) => {
+    const path = join(copy, relative);
+    rmSync(path);
+    linkSync(join(repo.cwd, "skills", relative), path);
+  });
+  assert.equal(alias.status, 1, alias.stderr);
+  assert.match(alias.stderr, /installed.*hard link.*SKILL\.md/);
+});
+
+test("copy, npm listing and archive must all preserve each tracked execute bit", () => {
+  const repo = release();
+  const path = skill + "scripts/ready.sh";
+  repo.write(path, "#!/bin/sh\nexit 0\n");
+  chmodSync(join(repo.cwd, path), 0o755);
+  repo.commit();
+  const good = repo.rehearse();
+  assert.equal(good.status, 0, good.stderr);
+
+  const copy = repo.check(undefined, (installed) => chmodSync(join(installed, "formal-verify/scripts/ready.sh"), 0o645));
+  const listing = repo.rehearse((pack) => { pack.files.find((file) => file.path === path).mode = 0o645; });
+  const archive = repo.rehearse((pack) => { pack.archive.find((file) => file.path === path).mode = 0o645; });
+  assert.deepEqual([copy.status, listing.status, archive.status], [1, 1, 1]);
+  assert.match(copy.stderr, /installed copy executable mode differs.*ready\.sh/);
+  assert.match(listing.stderr, /npm executable mode differs.*ready\.sh/);
+  assert.match(archive.stderr, /npm archive executable mode differs.*ready\.sh/);
 });
 
 test("reject a tracked link to a file that would be missing after installation", () => {
