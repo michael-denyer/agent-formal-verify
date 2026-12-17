@@ -50,7 +50,7 @@ function release() {
       ...options, encoding: "buffer",
     })).digest("hex");
   };
-  return { write, version, commit, check, base, digest, git };
+  return { write, version, commit, check, base, digest, git, cwd };
 }
 
 test("a version bump cannot ship a deferred helper already present on the base", () => {
@@ -206,13 +206,40 @@ for (const merge of ["merge", "squash"]) {
   });
 }
 
-test("the required installation job checks the proposed merge against the PR base", () => {
+test("the required installation job checks the proposed merge with full history", () => {
   const job = loadWorkflow("ci.yml").jobs["skills-only"];
   const step = jobStep("ci.yml", "skills-only", "Check release eligibility");
   assert.equal(job.steps[0].with["fetch-depth"], 0);
+  assert.equal(job.steps[0].with.ref, undefined);
   assert.ok(job.steps.some((item) => item.run === "diff -qr skills .agents/skills"));
   assert.equal(job.steps.at(-1).name, step.name);
   assert.equal(step.if, "github.event_name == 'pull_request' && github.base_ref == 'main'");
-  assert.equal(step.env.BASE_SHA, "${{ github.event.pull_request.base.sha }}");
-  assert.equal(step.run, 'python3 -I .github/check-promotion.py "$BASE_SHA"');
+});
+
+test("the release step checks a test merge against the main it was built on, not the event's earlier base", () => {
+  const repo = candidate();
+  const promoted = repo.issue();
+  repo.git("switch", "-c", "unrelated", repo.base);
+  repo.write("README.md", "unrelated pull request\n");
+  const unrelated = repo.commit();
+  repo.git("switch", "-c", "helper", promoted);
+  repo.write(lean, "# edited after approval\n");
+  const helper = repo.commit();
+  cpSync(join(root, ".github/check-promotion.py"), join(repo.cwd, ".github/check-promotion.py"));
+  // GitHub's base.sha stays at an earlier main, here from before the promotion, until the branch merges main.
+  const event = { "${{ github.event.pull_request.base.sha }}": repo.base };
+  const step = jobStep("ci.yml", "skills-only", "Check release eligibility");
+  const env = { ...gitEnv };
+  for (const [name, value] of Object.entries(step.env ?? {})) env[name] = event[value] ?? assert.fail(value);
+  const run = (head) => {
+    repo.git("switch", "-C", "test-merge", promoted);
+    repo.git("merge", "--no-ff", "-m", "Test merge", head);
+    rmSync(join(repo.cwd, ".agents/skills"), { recursive: true, force: true });
+    cpSync(join(repo.cwd, "skills"), join(repo.cwd, ".agents/skills"), { recursive: true });
+    return spawnSync("bash", ["-e", "-c", step.run], { cwd: repo.cwd, encoding: "utf8", env });
+  };
+  const passed = run(unrelated);
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, new RegExp(`lean\\.json against base ${promoted}`));
+  assert.match(run(helper).stderr, /stale approval for skills\/formal-verify\/scripts\/refute\.py/);
 });
