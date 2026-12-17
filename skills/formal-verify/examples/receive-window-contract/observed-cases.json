@@ -1,0 +1,152 @@
+{
+  "size_4_base_0": {
+    "input": {"size": 4, "operations": [["receive", -1], ["receive", 0], ["receive", 3], ["receive", 4], ["receive", 5], ["deliver"]]},
+    "expected": {
+      "public": [
+        {"operation": "receive", "result": false, "last": 3},
+        {"operation": "receive", "result": true, "last": 3},
+        {"operation": "receive", "result": true, "last": 3},
+        {"operation": "receive", "result": false, "last": 3},
+        {"operation": "receive", "result": false, "last": 3},
+        {"operation": "deliver", "result": [0], "last": 4}
+      ],
+      "calls": [
+        {"operation": "receive", "base": 0, "size": 4, "sequence": 0, "index": 0},
+        {"operation": "receive", "base": 0, "size": 4, "sequence": 3, "index": 3},
+        {"operation": "deliver", "base": 0, "size": 4, "sequence": 0, "index": 0},
+        {"operation": "deliver", "base": 0, "size": 4, "sequence": 0, "index": 0},
+        {"operation": "deliver", "base": 1, "size": 4, "sequence": 1, "index": 1}
+      ],
+      "observed_coverage": {"receive": {"observations": 2, "window_inputs": true}, "deliver": {"observations": 3, "window_inputs": true}}
+    }
+  },
+  "size_4_base_6": {
+    "input": {"size": 4, "operations": [["receive", 0], ["deliver"], ["receive", 1], ["deliver"], ["receive", 2], ["deliver"], ["receive", 3], ["deliver"], ["receive", 4], ["deliver"], ["receive", 5], ["deliver"], ["receive", 5], ["receive", 6], ["receive", 9], ["receive", 10], ["receive", 11], ["deliver"]]},
+    "expected": {
+      "public": [
+        {"operation": "receive", "result": true, "last": 3},
+        {"operation": "deliver", "result": [0], "last": 4},
+        {"operation": "receive", "result": true, "last": 4},
+        {"operation": "deliver", "result": [1], "last": 5},
+        {"operation": "receive", "result": true, "last": 5},
+        {"operation": "deliver", "result": [2], "last": 6},
+        {"operation": "receive", "result": true, "last": 6},
+        {"operation": "deliver", "result": [3], "last": 7},
+        {"operation": "receive", "result": true, "last": 7},
+        {"operation": "deliver", "result": [4], "last": 8},
+        {"operation": "receive", "result": true, "last": 8},
+        {"operation": "deliver", "result": [5], "last": 9},
+        {"operation": "receive", "result": false, "last": 9},
+        {"operation": "receive", "result": true, "last": 9},
+        {"operation": "receive", "result": true, "last": 9},
+        {"operation": "receive", "result": false, "last": 9},
+        {"operation": "receive", "result": false, "last": 9},
+        {"operation": "deliver", "result": [6], "last": 10}
+      ],
+      "calls": [
+        {"operation": "receive", "base": 0, "size": 4, "sequence": 0, "index": 0},
+        {"operation": "deliver", "base": 0, "size": 4, "sequence": 0, "index": 0},
+        {"operation": "deliver", "base": 0, "size": 4, "sequence": 0, "index": 0},
+        {"operation": "deliver", "base": 1, "size": 4, "sequence": 1, "index": 1},
+        {"operation": "receive", "base": 1, "size": 4, "sequence": 1, "index": 1},
+        {"operation": "deliver", "base": 1, "size": 4, "sequence": 1, "index": 1},
+        {"operation": "deliver", "base": 1, "size": 4, "sequence": 1, "index": 1},
+        {"operation": "deliver", "base": 2, "size": 4, "sequence": 2, "index": 2},
+        {"operation": "receive", "base": 2, "size": 4, "sequence": 2, "index": 2},
+        {"operation": "deliver", "base": 2, "size": 4, "sequence": 2, "index": 2},
+        {"operation": "deliver", "base": 2, "size": 4, "sequence": 2, "index": 2},
+        {"operation": "deliver", "base": 3, "size": 4, "sequence": 3, "index": 3},
+        {"operation": "receive", "base": 3, "size": 4, "sequence": 3, "index": 3},
+        {"operation": "deliver", "base": 3, "size": 4, "sequence": 3, "index": 3},
+        {"operation": "deliver", "base": 3, "size": 4, "sequence": 3, "index": 3},
+        {"operation": "deliver", "base": 4, "size": 4, "sequence": 4, "index": 0},
+        {"operation": "receive", "base": 4, "size": 4, "sequence": 4, "index": 0},
+        {"operation": "deliver", "base": 4, "size": 4, "sequence": 4, "index": 0},
+        {"operation": "deliver", "base": 4, "size": 4, "sequence": 4, "index": 0},
+        {"operation": "deliver", "base": 5, "size": 4, "sequence": 5, "index": 1},
+        {"operation": "receive", "base": 5, "size": 4, "sequence": 5, "index": 1},
+        {"operation": "deliver", "base": 5, "size": 4, "sequence": 5, "index": 1},
+        {"operation": "deliver", "base": 5, "size": 4, "sequence": 5, "index": 1},
+        {"operation": "deliver", "base": 6, "size": 4, "sequence": 6, "index": 2},
+        {"operation": "receive", "base": 6, "size": 4, "sequence": 6, "index": 2},
+        {"operation": "receive", "base": 6, "size": 4, "sequence": 9, "index": 1},
+        {"operation": "deliver", "base": 6, "size": 4, "sequence": 6, "index": 2},
+        {"operation": "deliver", "base": 6, "size": 4, "sequence": 6, "index": 2},
+        {"operation": "deliver", "base": 7, "size": 4, "sequence": 7, "index": 3}
+      ],
+      "observed_coverage": {"receive": {"observations": 8, "window_inputs": true}, "deliver": {"observations": 21, "window_inputs": true}}
+    }
+  },
+  "size_1_base_0": {
+    "input": {"size": 1, "operations": [["receive", -1], ["receive", 0], ["receive", 0], ["receive", 1], ["receive", 2], ["deliver"]]},
+    "expected": {
+      "public": [
+        {"operation": "receive", "result": false, "last": 0},
+        {"operation": "receive", "result": true, "last": 0},
+        {"operation": "receive", "result": true, "last": 0},
+        {"operation": "receive", "result": false, "last": 0},
+        {"operation": "receive", "result": false, "last": 0},
+        {"operation": "deliver", "result": [0], "last": 1}
+      ],
+      "calls": [
+        {"operation": "receive", "base": 0, "size": 1, "sequence": 0, "index": 0},
+        {"operation": "receive", "base": 0, "size": 1, "sequence": 0, "index": 0},
+        {"operation": "deliver", "base": 0, "size": 1, "sequence": 0, "index": 0},
+        {"operation": "deliver", "base": 0, "size": 1, "sequence": 0, "index": 0},
+        {"operation": "deliver", "base": 1, "size": 1, "sequence": 1, "index": 0}
+      ],
+      "observed_coverage": {"receive": {"observations": 2, "window_inputs": true}, "deliver": {"observations": 3, "window_inputs": true}}
+    }
+  },
+  "size_1_base_3": {
+    "input": {"size": 1, "operations": [["receive", 0], ["deliver"], ["receive", 1], ["deliver"], ["receive", 2], ["deliver"], ["receive", 2], ["receive", 3], ["receive", 3], ["receive", 4], ["receive", 5], ["deliver"]]},
+    "expected": {
+      "public": [
+        {"operation": "receive", "result": true, "last": 0},
+        {"operation": "deliver", "result": [0], "last": 1},
+        {"operation": "receive", "result": true, "last": 1},
+        {"operation": "deliver", "result": [1], "last": 2},
+        {"operation": "receive", "result": true, "last": 2},
+        {"operation": "deliver", "result": [2], "last": 3},
+        {"operation": "receive", "result": false, "last": 3},
+        {"operation": "receive", "result": true, "last": 3},
+        {"operation": "receive", "result": true, "last": 3},
+        {"operation": "receive", "result": false, "last": 3},
+        {"operation": "receive", "result": false, "last": 3},
+        {"operation": "deliver", "result": [3], "last": 4}
+      ],
+      "calls": [
+        {"operation": "receive", "base": 0, "size": 1, "sequence": 0, "index": 0},
+        {"operation": "deliver", "base": 0, "size": 1, "sequence": 0, "index": 0},
+        {"operation": "deliver", "base": 0, "size": 1, "sequence": 0, "index": 0},
+        {"operation": "deliver", "base": 1, "size": 1, "sequence": 1, "index": 0},
+        {"operation": "receive", "base": 1, "size": 1, "sequence": 1, "index": 0},
+        {"operation": "deliver", "base": 1, "size": 1, "sequence": 1, "index": 0},
+        {"operation": "deliver", "base": 1, "size": 1, "sequence": 1, "index": 0},
+        {"operation": "deliver", "base": 2, "size": 1, "sequence": 2, "index": 0},
+        {"operation": "receive", "base": 2, "size": 1, "sequence": 2, "index": 0},
+        {"operation": "deliver", "base": 2, "size": 1, "sequence": 2, "index": 0},
+        {"operation": "deliver", "base": 2, "size": 1, "sequence": 2, "index": 0},
+        {"operation": "deliver", "base": 3, "size": 1, "sequence": 3, "index": 0},
+        {"operation": "receive", "base": 3, "size": 1, "sequence": 3, "index": 0},
+        {"operation": "receive", "base": 3, "size": 1, "sequence": 3, "index": 0},
+        {"operation": "deliver", "base": 3, "size": 1, "sequence": 3, "index": 0},
+        {"operation": "deliver", "base": 3, "size": 1, "sequence": 3, "index": 0},
+        {"operation": "deliver", "base": 4, "size": 1, "sequence": 4, "index": 0}
+      ],
+      "observed_coverage": {"receive": {"observations": 5, "window_inputs": true}, "deliver": {"observations": 12, "window_inputs": true}}
+    }
+  },
+  "fresh_window": {
+    "input": {"size": 4, "advance": 0, "sequences": [-1, 0, 1, 2, 3, 4, 5]},
+    "expected": {"delivered": [], "accepts": [false, true, true, true, true, false, false], "last": 3}
+  },
+  "slid_window": {
+    "input": {"size": 4, "advance": 6, "sequences": [4, 5, 6, 7, 8, 9, 10, 11]},
+    "expected": {"delivered": [0, 1, 2, 3, 4, 5], "accepts": [false, false, true, true, true, true, false, false], "last": 9}
+  },
+  "one_slot_slid": {
+    "input": {"size": 1, "advance": 3, "sequences": [1, 2, 3, 4, 5]},
+    "expected": {"delivered": [0, 1, 2], "accepts": [false, false, true, false, false], "last": 3}
+  }
+}
