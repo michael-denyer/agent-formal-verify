@@ -241,7 +241,12 @@ class _Engine:
     # The most distinct states a run may hold for the runner to explore it again for its actions, or None for any number.
     explore_limit = None
 
-    def __init__(self):
+    def __init__(self, *, isolated=False):
+        self._isolated = isolated
+        self._process_options = {}
+        if isolated:
+            ambient = {"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "TLA_LIBRARY", "TLA_PATH"}
+            self._process_options["env"] = {name: value for name, value in os.environ.items() if name not in ambient}
         timeout_raw = os.environ.get("TLC_TIMEOUT", "").strip() or DEFAULT_TIMEOUT
         self.limit, self.timeout_seconds = runner.parse_limit("TLC_TIMEOUT", timeout_raw, "run time limit", "sixty minutes")
         self.workers = os.environ.get("TLC_WORKERS", "").strip() or "auto"
@@ -249,6 +254,12 @@ class _Engine:
             raise runner.Unavailable(f"UNAVAILABLE TLC_WORKERS={self.workers!r} is not a worker count; set auto or a whole "
                                      "number from 1 to 2147483647, or unset it for auto")
         self._warned_disk = False
+
+    def _executable(self, name):
+        if not self._isolated:
+            return name
+        located = shutil.which(name)
+        return str(Path(located or name).absolute()) if located or os.sep in name else name
 
     def _run_listing(self, directory, module, config, token, definitions, progress_label, options=()):
         """Run module through a wrapper named token whose state constraint nothing satisfies, so it explores no further than Init.
@@ -319,7 +330,8 @@ class _Engine:
                     continue
 
         with log.open("w", encoding="utf-8") as stream:
-            returncode, timed_out = processes.guarded(command, watch, stdout=stream, stderr=subprocess.STDOUT)
+            options = {**self._process_options, "cwd": log.parent} if self._isolated else {}
+            returncode, timed_out = processes.guarded(command, watch, stdout=stream, stderr=subprocess.STDOUT, **options)
         return returncode, runner.read_raw(log), timed_out
 
 
@@ -334,12 +346,12 @@ class Tlc(_Engine):
         """Return the path where the pinned JAR must be saved, under TLC_CACHE."""
         return Path(os.environ.get("TLC_CACHE") or Path.home() / ".cache/tla") / f"tla2tools-{cls.version}.jar"
 
-    def __init__(self):
-        super().__init__()
-        self.java = os.environ.get("JAVA") or "java"
+    def __init__(self, *, isolated=False):
+        super().__init__(isolated=isolated)
+        self.java = self._executable(os.environ.get("JAVA") or "java")
         try:
             # The JVM prints in the platform encoding, which need not be UTF-8.
-            runtime = processes.run_captured([self.java, "-version"], errors="replace").returncode
+            runtime = processes.run_captured([self.java, "-version"], errors="replace", **self._process_options).returncode
         except OSError:
             runtime = 127
         if runtime:
@@ -347,12 +359,14 @@ class Tlc(_Engine):
         # A JAR the user supplies is trusted; the cached one must match the pin.
         supplied = os.environ.get("TLC_JAR")
         self.jar = supplied or str(self.cached_jar())
+        if isolated:
+            self.jar = str(Path(self.jar).absolute())
         if not supplied:
             self._check_pinned_jar()
         elif not Path(supplied).is_file():
             raise runner.Unavailable(f"UNAVAILABLE supplied TLC_JAR {supplied} does not exist")
         try:
-            probe = processes.run_captured([self.java, "-cp", self.jar, "tlc2.TLC", "-help"], errors="replace")
+            probe = processes.run_captured([self.java, "-cp", self.jar, "tlc2.TLC", "-help"], errors="replace", **self._process_options)
             status, output = probe.returncode, probe.stdout + probe.stderr
         except OSError as error:
             status, output = 127, str(error)
@@ -444,11 +458,11 @@ class Everystate(_Engine):
         "(or with Homebrew, Cargo or npm) and set EVERYSTATE if it is not on PATH"
     )
 
-    def __init__(self):
-        super().__init__()
-        self.binary = os.environ.get("EVERYSTATE", "").strip() or "everystate"
+    def __init__(self, *, isolated=False):
+        super().__init__(isolated=isolated)
+        self.binary = self._executable(os.environ.get("EVERYSTATE", "").strip() or "everystate")
         try:
-            probe = processes.run_captured([self.binary, "--version"], errors="replace")
+            probe = processes.run_captured([self.binary, "--version"], errors="replace", **self._process_options)
             status, stdout, stderr = probe.returncode, probe.stdout, probe.stderr
         except OSError as error:
             raise runner.Unavailable(f"UNAVAILABLE {self.binary} cannot run: {error}; {self.remedy}") from error
@@ -522,13 +536,13 @@ class Everystate(_Engine):
         return self._run_watched(command, log, progress_label)
 
 
-def engine():
+def engine(*, isolated=False):
     """Return the selected TLA+ engine from TLC_ENGINE (default: tlc)."""
     raw = os.environ.get("TLC_ENGINE", "").strip()
     if not raw or raw == "tlc":
-        return Tlc()
+        return Tlc(isolated=isolated)
     if raw == "everystate":
-        return Everystate()
+        return Everystate(isolated=isolated)
     raise runner.Unavailable(f"UNAVAILABLE TLC_ENGINE={raw!r} is not supported; use 'tlc' or 'everystate'")
 
 
