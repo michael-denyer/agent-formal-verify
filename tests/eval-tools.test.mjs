@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { command, fixture, removeFixtures, root } from "./helpers.mjs";
 
@@ -15,7 +15,10 @@ const filename = "tla2tools-v1.7.4.jar";
 
 function repository() {
   const dir = fixture();
-  cpSync(join(root, "evals/lib"), join(dir, "evals/lib"), { recursive: true });
+  // Concurrent test files write the live __pycache__ by temp file and rename, which races with the copy.
+  cpSync(join(root, "evals/lib"), join(dir, "evals/lib"), {
+    recursive: true, filter: (source) => basename(source) !== "__pycache__",
+  });
   mkdirSync(join(dir, "skills/formal-verify/scripts"), { recursive: true });
   writeFileSync(join(dir, "skills/formal-verify/scripts/tlc_engines.py"), `class Tlc:
     version = "v1.7.4"
