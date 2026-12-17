@@ -61,11 +61,13 @@ for (const side of ['code', 'model']) for (const indirect of [false, true]) {
     const f = fixture(t);
     const module = join(f.root, 'target.py');
     writeFileSync(module, 'VALUE = 1\n');
-    const cached = spawnSync('python3', ['-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' });
+    // -E here and below keeps the stale cache beside the source whatever the caller's shell sets:
+    // PYTHONDONTWRITEBYTECODE would stop it being written, and PYTHONPYCACHEPREFIX would put it elsewhere.
+    const cached = spawnSync('python3', ['-E', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' });
     assert.equal(cached.stdout.trim(), '1');
     const old = statSync(module);
     writeFileSync(module, 'VALUE = 2\n'); utimesSync(module, old.atime, old.mtime);
-    assert.equal(spawnSync('python3', ['-B', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
+    assert.equal(spawnSync('python3', ['-E', '-B', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
     writeFileSync(join(f.root, 'bridge.py'), 'from target import VALUE\n');
     writeFileSync(join(f.root, `${side}.py`), `from ${indirect ? 'bridge' : 'target'} import VALUE\n${driver}`);
     f.data.sources[side].files.push('target.py', ...(indirect ? ['bridge.py'] : []));
@@ -130,10 +132,10 @@ test('shebang children and explicit external loaders cannot reuse stale bytecode
   const f = fixture(t);
   const target = join(f.root, 'target.py');
   writeFileSync(target, 'VALUE = 1\n');
-  assert.equal(spawnSync('python3', ['-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
+  assert.equal(spawnSync('python3', ['-E', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
   const old = statSync(target);
   writeFileSync(target, 'VALUE = 2\n'); utimesSync(target, old.atime, old.mtime);
-  assert.equal(spawnSync('python3', ['-B', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
+  assert.equal(spawnSync('python3', ['-E', '-B', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
   const script = join(f.root, 'step');
   writeFileSync(script, '#!/usr/bin/env python3\nfrom target import VALUE\nprint(VALUE)\n', { mode: 0o755 });
   f.data.sources.code.files.push('target.py', 'step');
@@ -192,10 +194,10 @@ test('relative file loaders cannot read cached or undeclared project code', t =>
   const f = fixture(t);
   const target = join(f.root, 'target.py');
   writeFileSync(target, 'VALUE = 1\n');
-  assert.equal(spawnSync('python3', ['-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
+  assert.equal(spawnSync('python3', ['-E', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
   const old = statSync(target);
   writeFileSync(target, 'VALUE = 2\n'); utimesSync(target, old.atime, old.mtime);
-  assert.equal(spawnSync('python3', ['-B', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
+  assert.equal(spawnSync('python3', ['-E', '-B', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
   const load = `import importlib.machinery, importlib.util, os, sys\nassert sys.pycache_prefix\nloader = importlib.machinery.SourceFileLoader('target', os.path.relpath(${JSON.stringify(target)}))\nspec = importlib.util.spec_from_loader('target', loader)\nmodule = importlib.util.module_from_spec(spec)\nloader.exec_module(module)\n`;
   writeFileSync(join(f.root, 'code.py'), load + driver.replace('VALUE', 'module.VALUE'));
   for (const files of [['code.py', 'target.py'], ['code.py']]) {
