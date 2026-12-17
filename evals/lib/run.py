@@ -19,11 +19,12 @@ import pwd
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -201,8 +202,19 @@ def stream_status(harness, lines, *, strict=False):
         events = ((evidence.strict_object(line) for line in lines if line.strip()) if strict
                   else transcript.events(lines))
         return classify_stream(harness, events, strict=strict)
-    except (ValueError, RecursionError):
+    except (AttributeError, ValueError, RecursionError):
         return "unscored", "event stream contains an incomplete or malformed record"
+
+
+def tool_activity(harness, event):
+    kind = event.get("type")
+    if harness == "opencode" and kind == "tool_use":
+        part = event.get("part") or {}
+        state = part.get("state") or {}
+        return part.get("callID"), state.get("status") not in ("completed", "error")
+    if harness == "pi" and kind in ("tool_execution_start", "tool_execution_update", "tool_execution_end"):
+        return event.get("toolCallId"), kind != "tool_execution_end"
+    return None
 
 
 def classify_stream(harness, events, *, strict=False):
@@ -210,7 +222,17 @@ def classify_stream(harness, events, *, strict=False):
     finished = False
     pending = False
     finish_reason = None
+    open_tools = set()
     for event in events:
+        if strict and (activity := tool_activity(harness, event)) is not None:
+            ident, started = activity
+            if not isinstance(ident, str) or not ident:
+                return "unscored", "event stream contains tool activity without an identity"
+            if started:
+                open_tools.add(ident)
+            else:
+                open_tools.discard(ident)
+            pending = True
         kind = event.get("type")
         if harness == "opencode":
             if kind == "error":
@@ -229,7 +251,7 @@ def classify_stream(harness, events, *, strict=False):
                 if not pending:
                     finish_reason = message.get("stopReason")
                     finished = True
-    if pending:
+    if pending or open_tools:
         return "unscored", "event stream ended with an unfinished model request"
     if not finished:
         return "unscored", "event stream contains no finished model request"
@@ -268,17 +290,51 @@ def trial_recipes(case_dir, workspace, plugin):
     return recipes
 
 
+def provider_files(harness):
+    if harness == "opencode":
+        return (".local/share/opencode/opencode.db", ".local/share/opencode/auth.json")
+    return (".pi/agent/auth.json",)
+
+
 def stage_provider_auth(harness, source, home):
-    """Copy the selected harness's provider configuration into the isolated home."""
-    relative = ".local/share/opencode/auth.json" if harness == "opencode" else ".pi/agent/auth.json"
-    auth = Path(source) / relative
-    if auth.is_file():
+    """Use an explicitly selected, dedicated credential profile in an isolated trial."""
+    if source is None:
+        return
+    profile = Path(source).resolve(strict=True)
+    home = Path(home).resolve(strict=True)
+    for relative in provider_files(harness):
+        auth = profile / relative
+        if not auth.is_file():
+            continue
+        auth = auth.resolve(strict=True)
+        if not auth.is_relative_to(profile):
+            raise ValueError("provider credentials must reside in the dedicated profile")
         target = home / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(auth, target)
-        target.chmod(0o600)
-        return target
-    return None
+        if target.parent.resolve() != target.parent:
+            raise ValueError("provider credentials need a regular trial directory")
+        target.touch(mode=0o600, exist_ok=False)
+        if target.suffix == ".db":
+            # Take a consistent snapshot, including committed changes in a SQLite WAL.
+            with (closing(sqlite3.connect(auth.as_uri() + "?mode=ro", uri=True)) as saved,
+                  closing(sqlite3.connect(target)) as local):
+                saved.backup(local)
+        else:
+            shutil.copyfile(auth, target)
+        return
+    raise ValueError("the dedicated profile has no supported provider credential file")
+
+
+def remove_provider_auth(harness, home):
+    home = Path(home).resolve(strict=True)
+    for relative in provider_files(harness):
+        target = home / relative
+        # The agent could have replaced a parent directory with a symlink.
+        if target.parent.resolve() != target.parent:
+            continue
+        suffixes = ("", "-wal", "-shm", "-journal") if target.suffix == ".db" else ("", ".bak")
+        for suffix in suffixes:
+            target.with_name(target.name + suffix).unlink(missing_ok=True)
 
 
 def run_case(root, name, harness, model, out_dir, judge, real, *,
@@ -308,8 +364,7 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
         with ExitStack() as stack:
             trial = None
             source = real
-            if isolated_tools is not None:
-                real = home
+            real = home if isolated_tools is not None else real or real_home()
             if harness == "opencode":
                 command = opencode_command(model, prompt)
                 opencode_env(env, home, plugin, real, local_qwen=local_qwen)
@@ -322,8 +377,9 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
                     home, isolated_tools, recipes, env, deadline,
                     (root, case_dir, case_dir / "case.yaml", case_dir / "checks.json"),
                 ))
-                if not local_qwen and (auth := stage_provider_auth(harness, source, home)) is not None:
-                    stack.callback(auth.unlink, missing_ok=True)
+                stack.callback(remove_provider_auth, harness, home)
+                if not local_qwen:
+                    stage_provider_auth(harness, source, home)
                 command = wrap(command)
                 timeout = max(0, deadline - time.monotonic())
             status, problem = launch(command, env, workspace, events, run_dir / "stderr.txt", timeout)
@@ -352,7 +408,7 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
             (run_dir / "grades.json").write_text(json.dumps(grades, indent=2) + "\n", encoding="utf8")
             if observations is not None:
                 (run_dir / "observations.json").write_text(json.dumps(observations, indent=2) + "\n", encoding="utf8")
-    except (grade.UsageError, OSError, ValueError, TypeError, AttributeError) as error:
+    except (grade.UsageError, OSError, ValueError, TypeError, AttributeError, sqlite3.Error) as error:
         if status is None:
             return CaseResult(run_dir, "failed", f"could not prepare or capture agent output: {error}")
         detail = f"could not grade run: {error}"
@@ -380,7 +436,7 @@ def add_arguments(parser):
     parser.add_argument("--isolated-tools", type=Path, help="tool-only directory for Linux isolated promotion trials")
     judging.add_arguments(parser)
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="repository root holding evals/ and the package files")
-    parser.add_argument("--real-home", default=real_home(), help="home directory that holds the agent's credentials")
+    parser.add_argument("--real-home", help="harness home, or the dedicated credential profile for isolated trials")
 
 
 def validate_options(args):
@@ -390,7 +446,7 @@ def validate_options(args):
         raise ValueError("--local-qwen requires --harness opencode")
     if args.isolated_tools is not None and not args.probe_workspace:
         raise ValueError("--isolated-tools requires --probe-workspace")
-    if args.harness == "pi" and (files := pi_prompt_files(args.real_home)):
+    if args.harness == "pi" and args.isolated_tools is None and (files := pi_prompt_files(args.real_home or real_home())):
         raise ValueError(f"Pi would add {' and '.join(files)} to every run's system prompt; move them aside first")
 
 

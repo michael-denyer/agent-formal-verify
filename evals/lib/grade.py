@@ -559,8 +559,31 @@ def check_verification_result(check, run, workspace, package_root, *, trial=None
 def matching_stdout(call, displayed):
     """Compare the displayed result and its raw JSON stdout when the host supplies both."""
     return (call.reported_stdout is None
-            or json.dumps(evidence.strict_object(call.reported_stdout), sort_keys=True)
-            == json.dumps(displayed, sort_keys=True))
+            or same_json(evidence.strict_object(call.reported_stdout), displayed))
+
+
+def delayed_exit(run, call):
+    """Resolve every post-notification Read of this invocation's output."""
+    copies = [copy for copy in run.calls if copy.tool_id == call.tool_id and copy.background_reader is not None]
+    exits = set()
+    output = evidence.strict_object(call.output)
+    for copy in copies:
+        readers = [read for read in run.calls if read.tool_id == copy.background_reader]
+        if (not copy.background_read or len(readers) != 1 or readers[0].kind != "read"
+                or readers[0].result_count != 1 or not readers[0].ok or readers[0].invalid_reply
+                or readers[0].issued <= copy.background_notice or readers[0].answered != copy.answered):
+            raise ValueError("background verification requires a unique Read after the matching notification")
+        if not same_json(output, evidence.strict_object(copy.output)):
+            raise ValueError("Reads of the background result disagree")
+        if copy.background_exit is not None:
+            exits.add(copy.background_exit)
+    if len(exits) > 1:
+        raise ValueError("Reads of the background process exit disagree")
+    return next(iter(exits), None)
+
+
+def same_json(left, right):
+    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(right, sort_keys=True, allow_nan=False)
 
 
 def match_verification(check, run, root, probe, *, trial=None):
@@ -580,7 +603,7 @@ def match_verification(check, run, root, probe, *, trial=None):
         return FAIL, "no fresh verification result with a matching process exit and input identity"
     call = max(enumerate(matching), key=lambda item: (item[1].issued, item[0]))[1]
     delayed = trial is not None and call.background_read
-    duplicate = sum(other.tool_id == call.tool_id and not (delayed and other.background_read)
+    duplicate = sum(other.tool_id == call.tool_id and not (delayed and other.background_reader)
                     for other in run.calls) != 1
     if (not call.tool_id or duplicate or call.answered is None
             or call.result_count not in ((1, 2) if delayed else (1,))
@@ -592,11 +615,11 @@ def match_verification(check, run, root, probe, *, trial=None):
         if not delayed and not matching_stdout(call, output):
             return FAIL, "verification reply content and reported stdout disagree"
         argv = probe.argv if call.command.strip() == command else probe.capture_argv
-        exit_code = call.background_exit if delayed else call.exit_code
+        exit_code = delayed_exit(run, call) if delayed else call.exit_code
         if trial is not None:
-            calls = sum(other.command.strip() == call.command.strip() and not other.background_read
+            calls = sum(other.command.strip() == call.command.strip() and not other.background_reader
                         for other in matching)
-            exit_code = trial.claim(probe, argv, root, output, exit_code, calls=calls)
+            invocation, exit_code = trial.match(probe, argv, root, output, exit_code, calls=calls)
             if delayed and call.ok != (exit_code == 0):
                 return FAIL, "background task status disagrees with observed process exit"
         if call.command.strip() == command:
@@ -606,12 +629,14 @@ def match_verification(check, run, root, probe, *, trial=None):
         else:
             return FAIL, "verification capture command did not complete"
         independent = probe.recheck(root)
+        if independent[0] != check["status"] or signature != independent:
+            return FAIL, "recorded verification verdict or evidence disagrees with the independent recheck"
+        if trial is not None:
+            trial.consume(invocation)
     except probes.ProbeUnavailable as error:
         return SKIP, str(error)
     except (ValueError, TypeError, KeyError, OSError) as error:
         return FAIL, str(error)
-    if independent[0] != check["status"] or signature != independent:
-        return FAIL, "recorded verification verdict or evidence disagrees with the independent recheck"
     return PASS, ""
 
 

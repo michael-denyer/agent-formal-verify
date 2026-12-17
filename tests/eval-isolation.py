@@ -84,7 +84,10 @@ def main():
             if result.returncode:
                 raise SystemExit(result.stderr or result.stdout)
             finish()
-            assert trial.claim(probe, command, workspace, evidence.strict_object('{"result": "observed"}'), 1) == 1
+            invocation, exit_code = trial.match(probe, command, workspace,
+                                                evidence.strict_object('{"result": "observed"}'), 1)
+            assert exit_code == 1
+            trial.consume(invocation)
             print(result.stdout.strip())
         assert (workspace / "agent-note").exists()
 

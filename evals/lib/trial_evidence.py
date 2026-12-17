@@ -91,8 +91,8 @@ class TrialEvidence:
             raise ValueError("workspace or checker changed during the observed command")
         return result
 
-    def claim(self, probe, argv, workspace, output, reported_exit, *, calls=1):
-        """Consume one matching, independently observed command completion."""
+    def match(self, probe, argv, workspace, output, reported_exit, *, calls=1):
+        """Identify a matching independently observed completion without consuming it."""
         root = Path(workspace).resolve(strict=True)
         if root != self.workspace:
             raise ValueError("verification result belongs to a different trial workspace")
@@ -114,6 +114,13 @@ class TrialEvidence:
                 actual, sort_keys=True, allow_nan=False,
             ):
                 raise ValueError("transcript result disagrees with observed stdout")
+            return invocation, result.returncode
+
+    def consume(self, invocation):
+        with self._lock:
+            if invocation in self._used:
+                raise ValueError("independent command event was already used")
+            if not any(event[0] == invocation and event[2] is not None for event in self._latest.values()):
+                raise ValueError("independent command event was superseded")
             self._used.add(invocation)
             self._write("claimed", invocation=invocation)
-            return result.returncode

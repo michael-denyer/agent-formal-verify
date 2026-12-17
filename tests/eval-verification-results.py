@@ -5,8 +5,10 @@
 import hashlib
 import importlib
 import json
+import sqlite3
 import sys
 import time
+from copy import deepcopy
 from pathlib import Path
 
 SELF = str(Path(__file__).resolve())
@@ -202,7 +204,21 @@ class Grader(unittest.TestCase):
             trace[3]["task_id"] = "job"
             trace[-1]["message"]["content"][0]["content"] = result.stdout + "\n[exited with code 4]"
             self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "FAIL")
+            conflicting = deepcopy(trace[-1])
             trace[-1]["message"]["content"][0]["content"] = result.stdout + "\n[exited with code 0]"
+            duplicate = [*trace[:-1], conflicting, trace[-1]]
+            self.assertEqual(self.bound_result(delayed, trial, duplicate, harness="claude"), "FAIL")
+            second_request = deepcopy(trace[-2])
+            second_request["message"]["content"][0]["id"] = "second-read"
+            conflicting["message"]["content"][0]["tool_use_id"] = "second-read"
+            conflicting_reads = [*trace[:-2], second_request, conflicting, *trace[-2:]]
+            self.assertEqual(self.bound_result(delayed, trial, conflicting_reads, harness="claude"), "FAIL")
+            trace[2]["tool_use_result"]["returnCodeInterpretation"] = "Exit code 4"
+            self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "FAIL")
+            del trace[2]["tool_use_result"]["returnCodeInterpretation"]
+            trace[3]["status"] = "failed"
+            self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "FAIL")
+            trace[3]["status"] = "completed"
             self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "PASS")
 
     def test_strict_stream_rejects_partial_json_and_provider_block(self):
@@ -214,6 +230,15 @@ class Grader(unittest.TestCase):
         for part in ({}, {"reason": "content-filter"}, {"reason": "other"}):
             trace = [json.dumps({"type": "step_finish", "part": part})]
             self.assertEqual(runner.stream_status("opencode", trace, strict=True)[0], "unscored")
+        running = '{"type":"tool_use","part":{"callID":"job","state":{"status":"running"}}}'
+        self.assertEqual(runner.stream_status("opencode", [complete, running], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("opencode", [running, complete], strict=True)[0], "unscored")
+        stop = '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+        start = '{"type":"tool_execution_start","toolCallId":"job"}'
+        end = '{"type":"tool_execution_end","toolCallId":"job"}'
+        self.assertEqual(runner.stream_status("pi", [stop, start], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("pi", [start, end, stop, '{"type":"agent_end"}'], strict=True)[0],
+                         "completed")
 
     def test_isolated_runner_requires_explicit_probe_consent(self):
         runner = importlib.import_module("run")
@@ -230,6 +255,26 @@ class Grader(unittest.TestCase):
             raw, _ = grade.grade(self.work, "opencode", [], str(self.work),
                                  probe_workspace=True, executable_checks=False)
         self.assertEqual(raw, [("SKIP", "result", "isolated trial did not complete")])
+
+    def test_dedicated_opencode_database_is_staged_without_touching_the_source(self):
+        runner = importlib.import_module("run")
+        profile = self.package.parent / "profile"
+        home = self.package.parent / "isolated-home"
+        home.mkdir()
+        relative = Path(".local/share/opencode/opencode.db")
+        source = profile / relative
+        source.parent.mkdir(parents=True)
+        with sqlite3.connect(source) as database:
+            database.execute("PRAGMA journal_mode=WAL")
+            database.execute("CREATE TABLE fixture(value TEXT)")
+            database.execute("INSERT INTO fixture VALUES ('synthetic fixture')")
+            database.commit()
+            runner.stage_provider_auth("opencode", profile, home)
+            with sqlite3.connect(home / relative) as staged:
+                self.assertEqual(staged.execute("SELECT value FROM fixture").fetchone(), ("synthetic fixture",))
+            runner.remove_provider_auth("opencode", home)
+            self.assertFalse((home / relative).exists())
+            self.assertEqual(database.execute("SELECT value FROM fixture").fetchone(), ("synthetic fixture",))
 
     def test_independent_execution_does_not_overwrite_a_failed_explanation(self):
         checks = [{"name": "executed", "kind": "verification_result", "probe": "comparison", "status": "different"},

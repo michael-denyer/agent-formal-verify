@@ -50,6 +50,8 @@ class Call:
     reported_stdout: str | None = None
     background_read: bool = False
     background_exit: int | None = None
+    background_reader: str | None = None
+    background_notice: int | None = None
 
 
 @dataclass(frozen=True)
@@ -206,7 +208,7 @@ def read_claude(lines, workspace=None):
             call = _reply(pending, replies, event.get("tool_use_id"))
             if call is not None and call["kind"] == "shell":
                 call.update(ok=event.get("status") == "completed", answered=position)
-                finished[event["output_file"]] = call, event.get("status"), tool_id(event.get("task_id"))
+                finished[event["output_file"]] = call, event.get("status"), tool_id(event.get("task_id")), position
         elif kind == "result" and isinstance(event.get("usage"), dict):
             results.append(event["usage"])
         elif kind == "assistant":
@@ -239,6 +241,7 @@ def read_claude(lines, workspace=None):
                     if call["kind"] == "shell" and isinstance(report, dict) and report.get("backgroundTaskId"):
                         background.add(ident)
                         if (tool_id(report["backgroundTaskId"]) and report.get("interrupted", False) is False
+                                and report.get("returnCodeInterpretation", "") == ""
                                 and block.get("is_error", False) is False):
                             background_launches[ident] = report["backgroundTaskId"]
                     if ("is_error" in block and type(block["is_error"]) is not bool
@@ -258,9 +261,10 @@ def read_claude(lines, workspace=None):
                         exit_line = re.search(r"\n*\[exited with code (-?\d+)\]\n*\Z", text)
                         if exit_line:
                             text = text[:exit_line.start()] + "\n"
-                        original, outcome, task_id = owner
+                        original, outcome, task_id, notice = owner
                         entries.append({**original, "output": text, "answered": position,
                                         "background_exit": int(exit_line[1]) if exit_line else None,
+                                        "background_reader": ident, "background_notice": notice,
                                         "background_read": task_id is not None and outcome in ("completed", "failed")
                                         and task_id == background_launches.get(original["tool_id"])})
     usages = results or list(fallback.values())
