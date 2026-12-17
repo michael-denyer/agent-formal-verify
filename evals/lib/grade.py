@@ -426,7 +426,7 @@ def mutates(run, call, model, workspace):
     if workspace:
         try:
             root = Path(workspace).resolve()
-            if any((root / path).resolve() != root / path for path in (target, model)):
+            if not all(evidence.resolves_to_itself(root / path) for path in (target, model)):
                 return False
             # Rebase before resolving so a directory link followed by ".." is checked in this copy.
             return (root / operand).resolve() == root / target
