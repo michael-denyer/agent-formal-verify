@@ -302,7 +302,8 @@ grep -q '^FAIL Pool action Finish: never fired in any run (line 8)$' "$work/pool
 
 cp -R "$examples/tla-template" "$work/tla"
 sed -i.orig 's|next < consumed + Window|next <= consumed + Window|' "$work/tla/BoundedQueue.tla"
-rejected bash "$scripts/tlc-matrix.sh" "$work/tla/BoundedQueue.matrix" window=1 | tee "$work/tla.out"
+# One worker, because several may report a longer counter-example than the shortest, such as one with a Call step.
+TLC_WORKERS=1 rejected bash "$scripts/tlc-matrix.sh" "$work/tla/BoundedQueue.matrix" window=1 | tee "$work/tla.out"
 grep -q "Invariant InWindow is violated" "$work/tla.out"
 grep -Eq '^--- state 2: Claim(\([^)]*\))?$' "$work/tla.out"
 
