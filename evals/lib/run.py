@@ -76,11 +76,11 @@ def execution_block(yaml_text):
 def case_prompt(yaml_text):
     """Return execution.prompt, a `|` block scalar, with its common indent removed and one trailing newline."""
     block = execution_block(yaml_text)
+    key_indent = min((len(row) - len(row.lstrip()) for row in block
+                      if row.strip() and not row.lstrip().startswith("#")), default=0)
     for i, row in enumerate(block):
-        match = re.match(r"^(\s+)prompt:\s*\|\s*$", row)
-        if not match:
+        if not re.fullmatch(" " * key_indent + r"prompt: *\| *", row):
             continue
-        key_indent = len(match.group(1))
         body = []
         for line in block[i + 1:]:
             if line.strip() and len(line) - len(line.lstrip()) <= key_indent:
@@ -89,7 +89,9 @@ def case_prompt(yaml_text):
         indents = [len(line) - len(line.lstrip()) for line in body if line.strip()]
         if not indents:
             break
-        width = min(indents)
+        width = indents[0]
+        if min(indents) != width:
+            raise ValueError("case.yaml has inconsistent execution.prompt indentation")
         return "\n".join(line[width:] for line in body).rstrip("\n") + "\n"
     raise ValueError("case.yaml has no execution.prompt block scalar")
 
@@ -232,6 +234,8 @@ def strict_opencode_status(events):
                 session_id = reported
         if kind not in ("step_start", "text", "reasoning", "tool_use", "step_finish"):
             continue
+        if "sessionID" not in event and "sessionID" not in part:
+            return "unscored", "OpenCode activity has no session identity"
         ident = part.get("messageID")
         if not isinstance(ident, str) or not ident:
             return "unscored", "OpenCode activity is missing a message identity"

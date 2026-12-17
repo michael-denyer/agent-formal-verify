@@ -139,6 +139,8 @@ def validate_check_shape(path, check):
             raise UsageError(f"{label} needs a normalized workspace-relative {field}")
     if "ok" in check and type(check["ok"]) is not bool:
         raise UsageError(f"{label} needs a boolean ok field")
+    if "call" in check and not evidence.nonempty(check["call"]):
+        raise UsageError(f"{label} needs a nonempty call")
     for field in {"command", "pattern", "output"} & check.keys():
         if not evidence.nonempty(check[field]):
             raise UsageError(f"{label} needs a nonempty {field} pattern")

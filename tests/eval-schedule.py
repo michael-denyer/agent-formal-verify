@@ -188,6 +188,8 @@ class Schedule(unittest.TestCase):
                 (original.replace("    criteria: >", "    criteria: false # scalar, wrong type", 1), "native grader"),
                 (original.replace("    criteria: >", "    criteria: # missing text", 1), "native grader"),
                 (original.replace("    tool: Skill", "    tool: # missing tool", 1), "native grader"),
+                (original.replace("    tool: Skill", "    tool: .5", 1), "native grader"),
+                (original.replace("    tool: Skill", "    tool: +.Inf", 1), "native grader"),
                 (original.replace("  max_turns: 40", "  max_turns: []", 1), "execution timeout"),
                 (original.replace("    target: trace", "    target: false", 1), "native grader target"),
                 (original.replace("    type: llm", "    type: llm\n    focus: []", 1), "native grader focus"),
@@ -207,6 +209,16 @@ class Schedule(unittest.TestCase):
                 spec.write_text(malformed)
                 with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
                     rehearse.select_cases(shared, [], [], [])
+            before, prompt = original.split("  prompt: |\n", 1)
+            body, after = prompt.split("\ncontext:", 1)
+            nested = "\n".join("  " + line for line in body.splitlines())
+            spec.write_text(before + "  settings:\n    prompt: |\n" + nested + "\ncontext:" + after)
+            with self.assertRaisesRegex(ValueError, "execution.prompt"):
+                rehearse.select_cases(shared, [], [], [])
+            shadowed = original.replace("  prompt: |", "  hint: |\n    prompt: |\n      Wrong prompt\n  prompt: |", 1)
+            spec.write_text(shadowed)
+            rehearse.select_cases(shared, [], [], [])
+            self.assertEqual(rehearse.run.case_prompt(shadowed), rehearse.run.case_prompt(original))
             spec.write_text(original)
             checks = case / "checks.json"
             original_checks = checks.read_text()
@@ -235,11 +247,13 @@ class Schedule(unittest.TestCase):
             checks = case / "checks.json"
             original = checks.read_text()
             for kind, field, value in (("before_edit", "paths", None), ("file", "path", "../checks.json"),
-                                       ("command", "pattern", "[")):
+                                       ("command", "pattern", "["), ("output", "call", None),
+                                       ("output", "call", []), ("output", "call", " ")):
                 modified = json.loads(original)
                 next(check for check in modified if check["kind"] == kind)[field] = value
                 checks.write_text(json.dumps(modified))
-                with self.subTest(kind=kind), self.assertRaisesRegex(rehearse.grade.UsageError, "path|invalid pattern"):
+                with self.subTest(kind=kind, value=value), self.assertRaisesRegex(
+                        rehearse.grade.UsageError, "path|invalid pattern|nonempty call"):
                     rehearse.select_cases(shared, [], [], [])
 
     def test_sibling_fixture_history_changes_both_window_fingerprints(self):
@@ -448,7 +462,7 @@ class Schedule(unittest.TestCase):
             ({"terminal": "error_max_turns"}, "terminal result"),
             ({"terminal_session": "other-session"}, "session identity"),
             ({"body_session": "other-session"}, "session identity"),
-            ({"body_session": "other-session", "initialized": False}, "session identity"),
+            ({"initialized": False}, "session start"),
             ({"unfinished": True}, "unanswered tool request"),
         )
         budget = matched.Budget(len(controls), 0, 100, 0)
@@ -467,7 +481,7 @@ class Schedule(unittest.TestCase):
         manifest = schedule(cases()[-1:])
         row = manifest["rows"][0]
         grades = {"checked": "PASS", "explained": "PASS"}
-        budget = matched.Budget(4, 0, 100, 0)
+        budget = matched.Budget(5, 0, 100, 0)
         charge = matched.Charge(1, 0, 10, 0)
         request = {"type": "assistant", "session_id": "mock-session", "message": {"content": [
             {"type": "tool_use", "name": "Bash", "id": "extra", "input": {"command": "true", "run_in_background": True}}]}}
@@ -479,7 +493,8 @@ class Schedule(unittest.TestCase):
         finished = {"type": "system", "subtype": "task_notification", "session_id": "mock-session",
                     "tool_use_id": "extra", "task_id": "bg-extra", "status": "completed"}
         with tempfile.TemporaryDirectory() as temp, matched.Ledger(Path(temp) / "wave", manifest, budget) as ledger:
-            for index, events in enumerate(((request, reply), (auto, reply), (request, reply, {**finished, "task_id": "other"}))):
+            controls = ((request, reply), (auto, reply), (request, reply, {**finished, "task_id": "other"}), (finished,))
+            for index, events in enumerate(controls):
                 attempt = ledger.reserve(row["id"], charge, reason="incomplete background diagnostic" if index else None)
                 observations = observed_process(attempt, row, additional=events)
                 with self.assertRaisesRegex(ValueError, "background task"):

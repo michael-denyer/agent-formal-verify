@@ -113,14 +113,18 @@ def claude_terminal_status(events):
         if kind == "system" and event.get("subtype") == "init":
             if initialized:
                 return "unscored", "Claude Code reported a repeated session start"
+            cwd = event.get("cwd")
+            if "session_id" not in event or not isinstance(cwd, str) or not posixpath.isabs(cwd):
+                return "unscored", "Claude Code session start lacks its identity or workspace"
             initialized = True
+        if not initialized and kind in ("assistant", "user", "stream_event", "result"):
+            return "unscored", "Claude Code emitted trial activity before its session start"
         if kind == "system" and event.get("subtype") == "task_notification":
             owner, task = tool_id(event.get("tool_use_id")), tool_id(event.get("task_id"))
-            if owner in bash or task in jobs.values():
-                if (owner not in bash or not task or owner in completed_jobs
-                        or event.get("status") not in ("completed", "failed", "stopped")):
-                    return "unscored", "Claude Code background task notification is unmatched or incomplete"
-                completed_jobs[owner] = task
+            if (owner not in bash or not task or owner in completed_jobs
+                    or event.get("status") not in ("completed", "failed", "stopped")):
+                return "unscored", "Claude Code background task notification is unmatched or incomplete"
+            completed_jobs[owner] = task
         if kind in ("assistant", "user"):
             content = (event.get("message") or {}).get("content")
             if isinstance(content, list):

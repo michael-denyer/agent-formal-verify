@@ -217,9 +217,11 @@ def yaml_text_value(value):
     if re.fullmatch(r"(?:'(?:[^']|'')+'|\"(?:[^\"\\]|\\.)+\")(?:\s+#.*)?", value):
         return True
     plain = re.split(r"\s+#", value, maxsplit=1)[0].rstrip()
+    numeric = r"[+-]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9_]+)(?:[eE][+-]?[0-9]+)?"
+    base_prefixed = r"[+-]?0(?:[xX][0-9a-fA-F_]+|[oO][0-7_]+|[bB][01_]+)"
     return (bool(plain) and plain[0] not in "#[{&*!|>@`'\"" and not re.search(r":(?:\s|$)", plain)
-            and plain.lower() not in {"null", "~", "true", "false", "yes", "no", "on", "off", ".inf", ".nan"}
-            and re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|0[xob][0-9a-fA-F]+)", plain) is None)
+            and plain.lower() not in {"null", "~", "true", "false", "yes", "no", "on", "off", ".inf", "+.inf", "-.inf", ".nan"}
+            and re.fullmatch(rf"{numeric}|{base_prefixed}", plain) is None)
 
 
 def yaml_text_field(fields, key, lines, indent):
@@ -275,9 +277,11 @@ def case_metadata(case, checks):
             raise ValueError(f"case {case.name} has an invalid {key}")
     execution = yaml_fields(run.execution_block(data), 2)
     timeout = run.case_timeout(data)
-    if (timeout < 1 or execution.get("timeout_seconds") != str(timeout) or not run.case_prompt(data).strip()
-            or not re.fullmatch(r"[1-9][0-9]*", execution.get("max_turns", ""))):
-        raise ValueError(f"invalid execution timeout or prompt for {case.name}")
+    if execution.get("prompt") != "|" or not run.case_prompt(data).strip():
+        raise ValueError(f"case {case.name} needs a direct execution.prompt literal block")
+    if timeout < 1 or execution.get("timeout_seconds") != str(timeout) or not re.fullmatch(
+            r"[1-9][0-9]*", execution.get("max_turns", "")):
+        raise ValueError(f"invalid execution timeout or turn limit for {case.name}")
     for key in ("allowed_tools", "disallowed_tools"):
         yaml_inline_list(execution.get(key, ""), f"{case.name} {key}", r"[A-Za-z][a-zA-Z0-9_:-]*")
     context = yaml_fields(yaml_section(lines, "context"), 2)
