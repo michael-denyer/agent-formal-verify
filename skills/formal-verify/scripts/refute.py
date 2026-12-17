@@ -48,14 +48,14 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def analysis_tool(pin, *args, library=None):
+def analysis_tool(pin, *args, library=None, stdin=None):
     env = os.environ.copy()
     env.pop("LEAN_PATH", None)
     env.pop("LEAN_SRC_PATH", None)
     if library is not None:
         env["LEAN_PATH"] = str(library)
     argv = ["elan", "run", pin, "lean", "--run", str(HERE / "lean-analysis.lean"), "refute-" + args[0], *map(str, args[1:])]
-    result = processes.run_captured(argv, env=env, timeout=90, encoding="utf-8")
+    result = processes.run_captured(argv, env=env, timeout=90, encoding="utf-8", input=stdin)
     if result.returncode:
         raise Rejected(result.stdout + result.stderr)
     return result.stdout.strip()
@@ -227,6 +227,10 @@ def snapshot(project, model, mutation_path, candidate_path):
     return {str(path): digest(path.read_bytes()) if path.is_file() else None for path in sorted(paths)}
 
 
+def compiled_files(library):
+    return {path: digest(path.read_bytes()) for path in sorted(library.rglob("*")) if path.is_file()}
+
+
 @dataclass(frozen=True)
 class Prepared:
     project: Path
@@ -247,6 +251,7 @@ class Prepared:
     prefix: Path
     tool_inputs: dict
     version: str
+    staged_evidence: dict
 
     @property
     def module(self):
@@ -265,8 +270,15 @@ class Prepared:
         if (digest(self.original.with_suffix(".statements").read_bytes()) != self.before[str(self.model.with_suffix(".statements"))]
                 or digest((self.baseline.parent / "selected.mutations").read_bytes()) != self.before[str(self.mutation_path)]):
             raise Rejected("staged mutation or frozen statements changed during checking")
+        if self.evidence_snapshot() != self.staged_evidence:
+            raise Rejected("staged declarations or compiled model changed during checking")
         if any(digest((self.prefix / "bin" / name).read_bytes()) != value for name, value in self.tool_inputs.items()):
             raise Rejected("toolchain changed during checking")
+
+    def evidence_snapshot(self):
+        return {**compiled_files(self.library),
+                self.original_env: digest(self.original_env.read_bytes()),
+                self.mutant_env: digest(self.mutant_env.read_bytes())}
 
 
 def prepare(mutation_path, request_path, request, raw_request, work):
@@ -330,6 +342,8 @@ def prepare(mutation_path, request_path, request, raw_request, work):
     # Parse before building: no imports or executable commands can affect selection.
     projection(pin, original)
     checked(baseline, original)
+    library = baseline / ".lake/build/lib/lean"
+    compilation = compiled_files(library)
     edit = select_edit(original, staged_mutations, request["mutation"])
     mutant = work / model.name
     mutant.write_text(edit.apply(), encoding="utf-8")
@@ -338,9 +352,14 @@ def prepare(mutation_path, request_path, request, raw_request, work):
     original_env = source_environment(pin, original, work / "original-environment.json", original=True)
     mutant_env = source_environment(pin, mutant, work / "mutant-environment.json", original=False)
     require_compiled_environment(baseline, original, original_env)
+    if compiled_files(library) != compilation:
+        raise Rejected("staged compiled original changed during attribution")
+    staged_evidence = {**compilation,
+                       original_env: digest(original_env.read_bytes()),
+                       mutant_env: digest(mutant_env.read_bytes())}
     return Prepared(project, model, mutation_path, request_path, before, baseline, original, mutant,
                     edit, statement, original_source, mutant_source, original_env, mutant_env,
-                    pin, prefix, tool_inputs, version.stdout.strip())
+                    pin, prefix, tool_inputs, version.stdout.strip(), staged_evidence)
 
 
 def check_candidate(mutation_path, candidate_path, work):

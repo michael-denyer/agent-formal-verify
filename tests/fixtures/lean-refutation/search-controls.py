@@ -6,6 +6,7 @@ import json
 import runpy
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -31,6 +32,11 @@ def rejected(error_type, action, expected):
         raise AssertionError(f"unexpectedly accepted {expected}")
 
 
+def write_request(path, document):
+    path.write_bytes(API["json_bytes"](document))
+    return path
+
+
 def portable():
     parse = API["parse_domain"]
     canonical_rows = API["canonical_rows"]
@@ -54,6 +60,21 @@ def portable():
     for changed in (negative[:-1], negative[:1] + negative[:-1], negative[::-1],
                     [[[True, [0, 0], [0, 0]], False], *negative[1:]]):
         rejected(refute.Rejected, lambda changed=changed: check_screen(changed, rows), "exact domain")
+    for status, code in (("counterexample_checked", 0), ("finite_domain_checked", 1)):
+        partial = {"kind": "lean_search", "version": 1, "status": status}
+        rejected(refute.Rejected, lambda partial=partial, code=code: API["validate_worker_report"](partial, code),
+                 "without complete checked evidence")
+
+    with tempfile.TemporaryDirectory() as temporary:
+        work = Path(temporary)
+        proof = work / "finite-certificate.lean"
+        reviewed = refute.digest(b"original certificate bytes")
+        proof.write_bytes(b"changed certificate bytes")
+        report = {"evidence": [proof.name], "evidence_sha256": {proof.name: reviewed}}
+        destination = work / "result"
+        rejected(refute.Rejected, lambda: API["publish"](destination, work, report, time.monotonic() + 1),
+                 "staged evidence changed")
+        assert not destination.exists()
 
 
 def run_cli(mutations, request, output, code, status, *args):
@@ -75,7 +96,7 @@ def run_cli(mutations, request, output, code, status, *args):
 def real(project, work):
     mutations = project / "Model/BoundedQueue.mutations"
     cases = ORACLE["cases"]
-    hit = API["write_json"](work / "hit-request.json", {**BASE, "inputs": cases["one-past-window"]["inputs"]})
+    hit = write_request(work / "hit-request.json", {**BASE, "inputs": cases["one-past-window"]["inputs"]})
     if (project / "lean-toolchain").read_text().strip() == "leanprover/lean4:v4.20.0":
         old = run_cli(mutations, hit, work / "old-result", 3, "unavailable")
         assert "ships no leanchecker" in old["reason"], old
@@ -97,12 +118,13 @@ def real(project, work):
     assert explicit["evidence"]["mutant"]["kernel_replay"] == "pass", explicit
     test_integrity(observed[0], work)
 
-    miss = API["write_json"](work / "miss-request.json", {**BASE, "inputs": cases["smaller-destination"]["inputs"]})
+    miss = write_request(work / "miss-request.json", {**BASE, "inputs": cases["smaller-destination"]["inputs"]})
     result = run_cli(mutations, miss, work / "miss-result", 1, "finite_domain_checked")
     assert (result["proposed"], result["screened"], result["replayed"]) == (24, 24, 24)
     proof = work / "miss-result/finite-certificate.lean"
     assert refute.digest(proof.read_bytes()) == result["certificate_sha256"]
     assert proof.read_text().count("theorem search_no_refutation_") == 24
+    test_finite_binding(observed[0], work, cases["smaller-destination"]["inputs"])
 
     # Even a full, correctly ordered screen is insufficient for a miss.
     for name, selection, error in (
@@ -165,7 +187,7 @@ def test_integrity(prepared, work):
 
 
 def test_preflight(work, mutations, request):
-    wrong_shape = API["write_json"](work / "wrong-shape.json", {**BASE, "inputs": [[1, 1]]})
+    wrong_shape = write_request(work / "wrong-shape.json", {**BASE, "inputs": [[1, 1]]})
     result = run_cli(mutations, wrong_shape, work / "wrong-shape-result", 2, "invalid_input")
     assert "domain shape" in result["reason"], result
 
@@ -200,11 +222,47 @@ end Step
         capture_output=True, text=True, timeout=90, check=False,
     )
     assert freeze.returncode == 0, (freeze.stdout, freeze.stderr)
-    domain = API["write_json"](work / "unsupported-domain.json", {
+    domain = write_request(work / "unsupported-domain.json", {
         "version": 1, "mutation": "no increment", "theorem": "Step.property", "inputs": [[0, 0], [0, 0]],
     })
     result = run_cli(selection, domain, work / "unsupported-result", 4, "inconclusive")
     assert "expected a flat record of naturals" in result["reason"], result
+    selection.write_text("broken\n", encoding="utf-8")
+    result = run_cli(selection, domain, work / "invalid-mutation-result", 2, "invalid_input")
+    assert "broken" in result["reason"], result
+
+
+def test_finite_binding(prepared, work, inputs):
+    rows = list(API["canonical_rows"](API["parse_domain"]({**BASE, "inputs": inputs}), 256))
+    real_analysis = API["analysis_json"]
+
+    def duplicate_row(prepared, operation, *args, stdin, **kwargs):
+        assert operation == "search-negative-terms"
+        supplied = json.loads(stdin)
+        assert supplied == rows
+        supplied[-1] = supplied[0]
+        return real_analysis(prepared, operation, *args, stdin=API["json_bytes"](supplied), **kwargs)
+
+    duplicated = work / "duplicate-proof-row"
+    duplicated.mkdir()
+    with patch.dict(API["prove_miss"].__globals__, {"analysis_json": duplicate_row}):
+        rejected(refute.Rejected, lambda: API["prove_miss"](duplicated, prepared, BASE["theorem"], rows),
+                 "negative propositions did not enumerate the exact domain")
+
+    changed = work / "changed-proof"
+    changed.mkdir()
+
+    def alter_saved_source(prepared, operation, *args, **kwargs):
+        result = real_analysis(prepared, operation, *args, **kwargs)
+        if operation == "search-keys":
+            source = changed / "finite/Model" / prepared.model.name
+            with source.open("ab") as stream:
+                stream.write(b"\n-- Changed after Lean supplied the checked theorem keys\n")
+        return result
+
+    with patch.dict(API["prove_miss"].__globals__, {"analysis_json": alter_saved_source}):
+        rejected(refute.Rejected, lambda: API["prove_miss"](changed, prepared, BASE["theorem"], rows),
+                 "staged finite certificate changed")
 
 
 if __name__ == "__main__":

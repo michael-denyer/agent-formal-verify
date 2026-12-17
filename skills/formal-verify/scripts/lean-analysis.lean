@@ -753,25 +753,28 @@ private unsafe def searchSignature (moduleName propertyName : String) : IO Unit 
           shapes := shapes.push (toJson count)
       return (Json.arr shapes).compress
 
-private unsafe def searchScreenTerms (moduleName propertyName path : String) : IO Unit := do
-  let request ← IO.ofExcept (Json.parse (← IO.FS.readFile path) >>= Json.getArr?)
+private def readSearchInput : IO Json := do
+  IO.ofExcept (Json.parse (← (← IO.getStdin).getLine))
+
+private unsafe def searchScreenTerms (moduleName propertyName : String) : IO Unit := do
+  let request ← IO.ofExcept ((← readSearchInput).getArr?)
   let rows ← IO.ofExcept (request.mapM arguments >>= product)
   withTheorem moduleName propertyName fun property => do
     let result ← rows.mapM fun row => do
       return Json.arr #[Json.arr row, Json.str (← display (← candidateGoal property row))]
     return (Json.arr result).compress
 
-private unsafe def searchNegativeTerms (moduleName propertyName path : String) : IO Unit := do
-  let rows : Array (Array Json) ← IO.ofExcept (Json.parse (← IO.FS.readFile path) >>= fromJson?)
+private unsafe def searchNegativeTerms (moduleName propertyName : String) : IO Unit := do
+  let rows : Array (Array Json) ← IO.ofExcept (fromJson? (← readSearchInput))
   if rows.size > 4096 then fail "finite domain exceeds 4096 rows"
   withTheorem moduleName propertyName fun property => do
     let result ← rows.mapM fun row => do
       let negative := mkNot (← candidateGoal property row)
-      return toJson #[← display negative, expressionKey negative]
+      return Json.arr #[Json.arr row, Json.str (← display negative), Json.str (expressionKey negative)]
     return (Json.arr result).compress
 
-private unsafe def searchKeys (moduleName path : String) : IO Unit := do
-  let names : Array String ← IO.ofExcept (Json.parse (← IO.FS.readFile path) >>= fromJson?)
+private unsafe def searchKeys (moduleName : String) : IO Unit := do
+  let names : Array String ← IO.ofExcept (fromJson? (← readSearchInput))
   let env ← importModules #[{ module := moduleName.toName }] {} (loadExts := true)
   let some index := env.getModuleIdx? moduleName.toName | fail "expected module is missing"
   let keys ← names.mapM fun name => do
@@ -799,13 +802,13 @@ unsafe def main (args : List String) : IO UInt32 := do
   | ["refute-key", moduleName, certificate] =>
     Refutation.withTheorem moduleName certificate (fun property => pure (Refutation.expressionKey property.type))
     return 0
-  | ["refute-search-screen-terms", moduleName, property, path] =>
-    Refutation.searchScreenTerms moduleName property path; return 0
+  | ["refute-search-screen-terms", moduleName, property] =>
+    Refutation.searchScreenTerms moduleName property; return 0
   | ["refute-search-signature", moduleName, property] =>
     Refutation.searchSignature moduleName property; return 0
-  | ["refute-search-negative-terms", moduleName, property, path] =>
-    Refutation.searchNegativeTerms moduleName property path; return 0
-  | ["refute-search-keys", moduleName, path] => Refutation.searchKeys moduleName path; return 0
+  | ["refute-search-negative-terms", moduleName, property] =>
+    Refutation.searchNegativeTerms moduleName property; return 0
+  | ["refute-search-keys", moduleName] => Refutation.searchKeys moduleName; return 0
   | ["refute-retain", path] => Refutation.retain path; return 0
   | ["refute-derive", moduleName, property, candidate] => Refutation.derive moduleName property candidate; return 0
   | ["refute-parts", moduleName, property, candidate] => Refutation.parts moduleName property candidate; return 0
