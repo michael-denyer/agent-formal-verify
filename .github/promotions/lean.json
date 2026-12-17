@@ -1,13 +1,13 @@
 {
-  "base": "fcba19f0a3b93728f073141cb07bc8f918d924e9",
-  "candidate": "dc4bd1b00bb7eecee7a68f59b1b2f68cae1ee9d9b2c7a9c9bce6b0a44801cd88",
+  "base": "5e1a9d4c6b393035e9e555cc35dbb152b05f6982",
+  "candidate": "3e890f74c1a55288ae495ddc250df3c2887818b3bd77a21b2971b2839b8aa36e",
   "added": [
     "skills/formal-verify/examples/lean-template/claim.json",
     "skills/formal-verify/scripts/refute.py"
   ],
   "checks": "passed",
   "review": "approved",
-  "evidence": "156a33c4c1651b375c807cff40cf0cc43ed442f17a22289c47900864e34a4fc8",
+  "evidence": "69291dbe35fd27e11b7449ec6f9a1e5318b88ba2445f929e417860139b3fc4c9",
   "cases": {
     "lean-step-east": [
       "correct",
