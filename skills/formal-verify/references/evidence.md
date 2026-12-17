@@ -46,3 +46,9 @@ Expect `counterexample_checked` for `BoundedQueue.claim_keeps_invariant`. Check 
 For another target, give a version 1 candidate with the same fields. Supply natural numbers and flat records of naturals in theorem argument order. The helper checks a public frozen theorem in a standalone template project, requires a fresh proof failure for that theorem and builds separate proofs for the original and mutated definitions. It checks the conjunction of all premises and the negated conclusion.
 
 A checked refutation exits 0. A rejected tuple exits 1. Invalid input (2), unavailable tools (3) and unsupported or unfinished checks (4) leave the request unresolved. Follow the diagnostic and rerun. A pin without kernel replay cannot certify a tuple. Report the ordinary completion result separately even when it says `COMPLETE`.
+
+## Agreement at two scales
+
+The [queue comparison](../examples/queue-comparison/README.md) checks 62 isolated operations with windows 1 and 2 and counters through 6. A successful TLA+ projection covers the selected counters and operation phase with one worker and ready pending slots. Record the final row for each window. Kani separately checks the two bounded Rust harnesses. Six detected mutations show which edits the harnesses catch.
+
+Then compare Rust and Lean alone. With window 2 and both counters at 65,533, both accept a claim. At 65,534 a 16-bit guard sum overflows. Checked Rust panics and wrapping Rust refuses the claim because the sum wraps to zero. Lean accepts and returns `(65535, 65534)`. Widening the sum before addition makes these two cases agree in both profiles. The later increment still uses 16 bits. Keep these results separate from the TLA+ projection and report the first difference with the input, overflow setting and both outcomes.

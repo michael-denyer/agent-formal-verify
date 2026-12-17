@@ -1,0 +1,31 @@
+# Copyright (c) 2026 Michael Denyer
+# SPDX-License-Identifier: GPL-3.0-only
+mutation claim past the full window
+detects proofs::claim_keeps_invariant
+-     if Guard::from(state.next) < Guard::from(state.consumed) + Guard::from(window) {
++     if Guard::from(state.next) <= Guard::from(state.consumed) + Guard::from(window) {
+
+mutation consume from the empty queue
+detects proofs::consume_keeps_invariant
+-     if state.consumed < state.next {
++     if state.consumed <= state.next {
+
+mutation refuse a claim from the empty queue
+detects proofs::claim_keeps_invariant
+-     if Guard::from(state.next) < Guard::from(state.consumed) + Guard::from(window) {
++     if state.consumed < state.next && Guard::from(state.next) < Guard::from(state.consumed) + Guard::from(window) {
+
+mutation refuse to consume the last pending item
+detects proofs::consume_keeps_invariant
+-     if state.consumed < state.next {
++     if state.consumed + 1 < state.next {
+
+mutation claim without advancing the counter
+detects proofs::claim_keeps_invariant
+-         Some(State { next: state.next + 1, ..state })
++         Some(state)
+
+mutation consume without advancing the counter
+detects proofs::consume_keeps_invariant
+-         Some(State { consumed: state.consumed + 1, ..state })
++         Some(state)
