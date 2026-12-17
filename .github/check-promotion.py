@@ -9,6 +9,8 @@ import sys
 from functools import cache
 from pathlib import Path
 from posixpath import basename, dirname, join, normpath
+from shutil import copyfileobj
+from stat import S_ISREG
 from subprocess import check_output, run
 from tarfile import open as open_tar
 from tempfile import TemporaryDirectory
@@ -86,6 +88,7 @@ PROMOTIONS = ".github/promotions/"
 LEGACY_FEATURES = frozenset({"lean", "callers", "comparison"})
 COMMON_FIELDS = {"base", "candidate", "added", "checks", "review", "evidence"}
 ROUTES = ("skills/", "opencode.mjs", "package.json", "README.md", "CHANGES.md")
+PACKAGE_ROOT = frozenset({"package.json", "README.md", "CHANGES.md", "LICENSE", "opencode.mjs"})
 GIT_ROUTES = (*ROUTES, "evals/", "docs/", "GLOSSARY.md", "LICENSE", ".claude-plugin/",
               ".codex-plugin/", ".antigravity-plugin/", ".agents/plugins/")
 
@@ -94,39 +97,110 @@ def git(*args):
     return check_output(["git", *args])
 
 
+def require_paths(label, actual, expected):
+    if actual.keys() != expected.keys():
+        raise SystemExit(f"{label} inventory differs: {sorted(actual.keys() ^ expected.keys())}")
+
+
+def tracked_package(tracked):
+    entries = {}
+    for name in sorted(PACKAGE_ROOT | {path for path in tracked if path.startswith("skills/")}):
+        if name not in tracked:
+            raise SystemExit(f"missing tracked package file: {name}")
+        mode, kind, oid = tracked[name].split(b"\t", 1)[0].split()
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            raise SystemExit(f"tracked package entry is not a regular file: {name}")
+        entries[name] = mode == b"100755", oid
+    return entries
+
+
+def checked_bytes(path, label, expected):
+    executable, oid = expected
+    mode = path.lstat().st_mode
+    if not S_ISREG(mode):
+        raise SystemExit(f"{label} entry is not a regular file: {path}")
+    if bool(mode & 0o111) != executable:
+        raise SystemExit(f"{label} executable mode differs: {path}")
+    data = path.read_bytes()
+    # Compare the installed bytes with the committed blob, even when a local Git
+    # setting lets mode changes or ignored worktree edits escape git diff.
+    blob = hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False)
+    if blob.hexdigest().encode() != oid:
+        raise SystemExit(f"{label} bytes differ: {path}")
+    return data
+
+
+def installed_inventory(expected):
+    root = Path(".agents/skills")
+    for directory in (root.parent, root):
+        if directory.is_symlink():
+            raise SystemExit(f"installed directory is a link: {directory}")
+    installed = {}
+    for path in root.rglob("*"):
+        if path.is_symlink():
+            raise SystemExit(f"installed entry is a link: {path}")
+        if not path.is_dir():
+            installed["skills/" + path.relative_to(root).as_posix()] = path
+    require_paths("installed skill", installed, expected)
+    for name, path in installed.items():
+        checked_bytes(path, "installed copy", expected[name])
+
+
+def npm_inventory(work, expected, *args):
+    listing = json.loads(check_output([
+        "npm", "pack", "--offline", "--ignore-scripts", "--json", "--cache", str(work), *args,
+    ]))
+    # npm 12 indexes the listing by package name. Earlier versions return an array.
+    package, = listing.values() if isinstance(listing, dict) else listing
+    packed = {}
+    for entry in package["files"]:
+        name, mode = entry["path"], entry["mode"]
+        if name in packed:
+            raise SystemExit(f"npm inventory repeats {name}")
+        if type(mode) is not int:
+            raise SystemExit(f"npm inventory has an invalid mode: {name}")
+        packed[name] = bool(mode & 0o111)
+    require_paths("npm", packed, expected)
+    for name, executable in packed.items():
+        if executable != expected[name][0]:
+            raise SystemExit(f"npm executable mode differs: {name}")
+    return package
+
+
+def archive_inventory(work, package, expected):
+    filename = package["filename"]
+    if not re.fullmatch(r"[^/\\]+\.tgz", filename):
+        raise SystemExit("npm returned an invalid archive name")
+    root = work / "unpacked"
+    with open_tar(work / filename) as tar:
+        members = {}
+        for member in tar:
+            name = member.name.removeprefix("package/")
+            if member.name == name or name in members or not member.isfile():
+                raise SystemExit(f"npm archive member is not a unique regular file: {member.name}")
+            members[name] = member
+        require_paths("npm archive", members, expected)
+        for name, member in members.items():
+            if bool(member.mode & 0o111) != expected[name][0]:
+                raise SystemExit(f"npm archive executable mode differs: {name}")
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tar.extractfile(member) as source, path.open("xb") as extracted:
+                copyfileobj(source, extracted)
+            path.chmod(0o755 if expected[name][0] else 0o644)
+            checked_bytes(path, "npm archive", expected[name])
+
+
 def inventory(tracked, archive=False):
+    expected = tracked_package(tracked)
+    installed_inventory({name: entry for name, entry in expected.items() if name.startswith("skills/")})
+    files = {path: checked_bytes(Path(path), "package source", entry) for path, entry in expected.items()}
     with TemporaryDirectory() as directory:
-        args = ["--pack-destination", directory] if archive else ["--dry-run"]
-        listing = json.loads(check_output([
-            "npm", "pack", "--offline", "--ignore-scripts", "--json", "--cache", directory, *args,
-        ]))
-        # npm 12 indexes the listing by package name. Earlier versions return an array.
-        package, = listing.values() if isinstance(listing, dict) else listing
-        packed = {file["path"] for file in package["files"]}
-        files = {path: Path(path).read_bytes() for path in packed}
+        work = Path(directory)
+        npm_inventory(work, expected, "--dry-run")
         if archive:
-            with open_tar(Path(directory) / package["filename"]) as tar:
-                entries = set()
-                for member in tar:
-                    path = member.name.removeprefix("package/")
-                    if (path == member.name or path in entries or not member.isfile()
-                            or tar.extractfile(member).read() != files.get(path)):
-                        raise SystemExit(f"npm archive differs at {member.name}")
-                    entries.add(path)
-                if entries != packed:
-                    raise SystemExit(f"npm archive inventory differs: {sorted(entries ^ packed)}")
-    copy = Path(".agents/skills")
-    installed = {"skills/" + path.relative_to(copy).as_posix()
-                 for path in copy.rglob("*") if path.is_file()}
-    expected = {path for path in tracked if path.startswith("skills/")}
-    if installed != expected:
-        raise SystemExit(f"installed skill inventory differs: {sorted(installed ^ expected)}")
-    for path in installed:
-        if (Path(".agents") / path).read_bytes() != Path(path).read_bytes():
-            raise SystemExit(f"installed copy differs: {path}")
-    expected.update({"package.json", "README.md", "CHANGES.md", "LICENSE", "opencode.mjs"})
-    if packed != expected:
-        raise SystemExit(f"npm inventory differs: {sorted(packed ^ expected)}")
+            package = npm_inventory(work, expected, "--pack-destination", str(work))
+            archive_inventory(work, package, expected)
     return files
 
 
@@ -528,4 +602,8 @@ def check(base):
 
 
 if __name__ == "__main__":
-    check(sys.argv[1])
+    if sys.argv[1:] == ["--rehearse-inventories"]:
+        files = inventory(tree_at("HEAD"), archive=True)
+        print(f"Verified copied and packed inventories for {sum(name.startswith('skills/') for name in files)} skill files")
+    else:
+        check(sys.argv[1])

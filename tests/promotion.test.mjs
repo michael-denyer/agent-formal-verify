@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, gitEnv, removeFixtures, root } from "./helpers.mjs";
@@ -18,8 +18,13 @@ const oldTemplate = skill + "examples/lean-template/claim.json";
 const approvalPath = (name) => ".github/promotions/" + name + ".json";
 
 function release() {
-  const cwd = join(fixture(), "clean checkout");
-  const options = { cwd, encoding: "utf8", env: gitEnv };
+  const workspace = fixture();
+  const cwd = join(workspace, "clean checkout");
+  const npm = join(workspace, "bin/npm");
+  cpSync(join(root, "tests/fixtures/promotion-npm.py"), npm);
+  chmodSync(npm, 0o755);
+  const env = { ...gitEnv, PATH: join(workspace, "bin") + ":" + gitEnv.PATH };
+  const options = { cwd, encoding: "utf8", env };
   const git = (...args) => execFileSync("git", args, options).trim();
   const write = (path, contents) => {
     mkdirSync(dirname(join(cwd, path)), { recursive: true });
@@ -41,11 +46,25 @@ function release() {
   version("0.4.33");
   const base = commit();
   const installed = join(cwd, ".agents/skills");
-  const check = (parent = base, afterCopy = () => {}) => {
+  const prepare = (afterCopy = () => {}, customize = () => {}) => {
     rmSync(installed, { recursive: true, force: true });
     cpSync(join(cwd, "skills"), installed, { recursive: true });
     afterCopy(installed);
-    return spawnSync("python3", ["-I", join(root, ".github/check-promotion.py"), parent], options);
+    const paths = git("ls-tree", "-r", "--name-only", "HEAD", "--", "skills",
+      "package.json", "README.md", "CHANGES.md", "LICENSE", "opencode.mjs").split("\n");
+    const files = paths.map((path) => ({ path, mode: lstatSync(join(cwd, path)).mode & 0o777 }));
+    const pack = { files, archive: files.map((file) => ({ ...file })) };
+    customize(pack);
+    write(".git/pack-fixture.json", JSON.stringify(pack));
+  };
+  const checker = (arg) => spawnSync("python3", ["-I", join(root, ".github/check-promotion.py"), arg], options);
+  const check = (parent = base, afterCopy, customize) => {
+    prepare(afterCopy, customize);
+    return checker(parent);
+  };
+  const rehearse = (customize) => {
+    prepare(undefined, customize);
+    return checker("--rehearse-inventories");
   };
   const stagedTree = () => {
     git("add", ".");
@@ -54,7 +73,7 @@ function release() {
     });
   };
   const digest = () => sha256(stagedTree());
-  return { write, version, commit, check, base, digest, git, cwd, stagedTree };
+  return { write, version, commit, check, rehearse, prepare, env, base, digest, git, cwd, stagedTree };
 }
 
 test("a version bump cannot ship a deferred helper already present on the base", () => {
@@ -82,8 +101,52 @@ test("compare each inventory with the tracked release, including files only one 
   repo.write("skills/formal-verify/.npmignore", "extra.py\n");
   repo.write(skill + "extra.py", "");
   repo.commit();
-  const omitted = repo.check();
+  const omitted = repo.check(undefined, undefined, (pack) => {
+    pack.files = pack.files.filter((file) => file.path !== skill + "extra.py");
+  });
   assert.match(omitted.stderr, /npm.*extra\.py/);
+  const unpackaged = repo.check(undefined, undefined, (pack) => {
+    pack.files.push({ path: skill + "untracked.py", mode: 0o644 });
+  });
+  assert.match(unpackaged.stderr, /npm.*untracked\.py/);
+});
+
+test("a copied skill must preserve executable bits and cannot alias the source", () => {
+  const repo = release();
+  const relative = "formal-verify/SKILL.md";
+  const wrongMode = repo.check(undefined, (copy) => chmodSync(join(copy, relative), 0o755));
+  assert.equal(wrongMode.status, 1, wrongMode.stderr);
+  assert.match(wrongMode.stderr, /installed.*(mode|executable).*SKILL\.md/);
+  const alias = repo.check(undefined, (copy) => {
+    const path = join(copy, relative);
+    rmSync(path);
+    symlinkSync(join(repo.cwd, "skills", relative), path);
+  });
+  assert.equal(alias.status, 1, alias.stderr);
+  assert.match(alias.stderr, /installed.*(link|regular).*SKILL\.md/);
+});
+
+test("reject a tracked link to a file that would be missing after installation", () => {
+  const repo = release();
+  repo.write("tests/host-only.py", "# unavailable to an installed skill\n");
+  symlinkSync("../../../tests/host-only.py", join(repo.cwd, skill, "scripts/linked.py"));
+  repo.commit();
+  const result = repo.check();
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /tracked.*(link|regular).*linked\.py/);
+});
+
+test("the real rehearsal protocol compares extracted archive names, modes and bytes", () => {
+  const repo = release();
+  const path = skill + "SKILL.md";
+  const good = repo.rehearse();
+  assert.equal(good.status, 0, good.stderr);
+  assert.match(good.stdout, /Verified copied and packed inventories/);
+  for (const assignment of [{ path, content: "changed" }, { path, mode: 0o755 }, { path, name: "skills/../SKILL.md" }]) {
+    const result = repo.rehearse((pack) => Object.assign(pack.archive.find((file) => file.path === path), assignment));
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /npm archive.*SKILL\.md/);
+  }
 });
 
 test("a guide alone can still route users to a deferred command", () => {
@@ -216,7 +279,9 @@ test("the required installation job checks the proposed merge with full history"
   const step = jobStep("ci.yml", "skills-only", "Check release eligibility");
   assert.equal(job.steps[0].with["fetch-depth"], 0);
   assert.equal(job.steps[0].with.ref, undefined);
-  assert.ok(job.steps.some((item) => item.run === "diff -qr skills .agents/skills"));
+  assert.equal(job.steps[1].run, "npm ci --ignore-scripts");
+  assert.equal(job.steps[1]["working-directory"], "tests/skills-cli");
+  assert.equal(job.steps[2].run, "bash .github/rehearse-release-inventories.sh");
   assert.equal(job.steps.at(-1).name, step.name);
   assert.equal(step.if, "github.event_name == 'pull_request' && github.base_ref == 'main'");
 });
@@ -234,13 +299,12 @@ test("the release step checks a test merge against the main it was built on, not
   // GitHub's base.sha stays at an earlier main, here from before the promotion, until the branch merges main.
   const event = { "${{ github.event.pull_request.base.sha }}": repo.base };
   const step = jobStep("ci.yml", "skills-only", "Check release eligibility");
-  const env = { ...gitEnv };
+  const env = { ...repo.env };
   for (const [name, value] of Object.entries(step.env ?? {})) env[name] = event[value] ?? assert.fail(value);
   const run = (head) => {
     repo.git("switch", "-C", "test-merge", promoted);
     repo.git("merge", "--no-ff", "-m", "Test merge", head);
-    rmSync(join(repo.cwd, ".agents/skills"), { recursive: true, force: true });
-    cpSync(join(repo.cwd, "skills"), join(repo.cwd, ".agents/skills"), { recursive: true });
+    repo.prepare();
     return spawnSync("bash", ["-e", "-c", step.run], { cwd: repo.cwd, encoding: "utf8", env });
   };
   const passed = run(unrelated);
@@ -287,6 +351,37 @@ function issueApprovalGroup(repo, parent, added, features, { extraExclusions = [
   }
   return repo.commit();
 }
+
+test("promote one feature while holding a separate track, including after main advances", () => {
+  const repo = release();
+  const held = skill + "scripts/extract-lean.py";
+  repo.git("switch", "-c", "held", repo.base);
+  repo.write(held, "# reserved command\n");
+  seedCases(repo, ["extract-ash", "extract-elm"]);
+  const heldHead = repo.commit();
+  assert.match(repo.check().stderr, /held lean-extraction/);
+
+  repo.git("switch", "main");
+  repo.write(search, "# new command\n");
+  const pair = ["search-pine", "search-birch"];
+  seedCases(repo, pair);
+  const approved = issueApprovalGroup(repo, repo.base, [search], {
+    "lean-search": { owned: [search], protected: [search], cases: outcomes(pair) },
+  });
+  const included = repo.check();
+  assert.equal(included.status, 0, included.stderr);
+  assert.match(included.stdout, /Checking .*lean-search\.json/);
+
+  repo.write("README.md", "Independent main change\n");
+  const advanced = repo.commit();
+  const unchanged = repo.check(approved);
+  assert.equal(unchanged.status, 0, unchanged.stderr);
+  assert.match(unchanged.stdout, new RegExp(`lean-search\\.json against base ${approved}`));
+  const archive = repo.rehearse();
+  assert.equal(archive.status, 0, archive.stderr);
+  repo.git("merge", "--no-ff", "-m", "Attempt to include the held track", heldHead);
+  assert.match(repo.check(advanced).stderr, /held lean-extraction/);
+});
 
 function qualifiedSearch() {
   const repo = candidate({ keepTemplate: true });
