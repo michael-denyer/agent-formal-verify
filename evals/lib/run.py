@@ -202,7 +202,7 @@ def stream_status(harness, lines, *, strict=False):
         events = ((evidence.strict_object(line) for line in lines if line.strip()) if strict
                   else transcript.events(lines))
         return classify_stream(harness, events, strict=strict)
-    except (AttributeError, ValueError, RecursionError):
+    except (AttributeError, TypeError, ValueError, RecursionError):
         return "unscored", "event stream contains an incomplete or malformed record"
 
 
@@ -222,6 +222,7 @@ def classify_stream(harness, events, *, strict=False):
     finished = False
     pending = False
     finish_reason = None
+    last_message = None
     open_tools = set()
     for event in events:
         if strict and (activity := tool_activity(harness, event)) is not None:
@@ -235,19 +236,27 @@ def classify_stream(harness, events, *, strict=False):
             pending = True
         kind = event.get("type")
         if harness == "opencode":
+            part = event.get("part")
+            message = part.get("messageID") if isinstance(part, dict) else None
             if kind == "error":
                 return "failed", "OpenCode reported an error event"
             if kind == "step_start":
                 pending = True
+                last_message = message
+            elif strict and kind in ("text", "reasoning", "tool_use"):
+                pending = True
+                if message is not None:
+                    last_message = message
             elif kind == "step_finish":
-                part = event.get("part")
+                if strict and last_message is not None and message != last_message:
+                    continue
                 finish_reason = part.get("reason") if isinstance(part, dict) else None
                 finished = True
                 pending = False
-        elif kind in ("message_start", "message_end"):
+        elif kind in ("message_start", "message_end") or strict and kind == "message_update":
             message = event.get("message")
             if isinstance(message, dict) and message.get("role") == "assistant":
-                pending = kind == "message_start"
+                pending = kind != "message_end"
                 if not pending:
                     finish_reason = message.get("stopReason")
                     finished = True

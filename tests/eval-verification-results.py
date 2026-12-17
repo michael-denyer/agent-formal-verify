@@ -118,11 +118,11 @@ class Grader(unittest.TestCase):
         directory.mkdir(mode=0o700)
         return module.TrialEvidence(self.work, directory)
 
-    def bound_result(self, spec, trial, events, *, harness="opencode", workspace=None):
+    def bound_result(self, spec, trial, events, *, harness="opencode", workspace=None, expected="different"):
         workspace = workspace or self.work
         run = grade.transcript.READERS[harness](map(json.dumps, events), str(workspace))
         return grade.match_verification(
-            {"status": "different"}, run, workspace, spec, trial=trial,
+            {"status": expected}, run, workspace, spec, trial=trial,
         )[0]
 
     def test_trial_does_not_credit_a_plausible_receipt_from_outside_the_trial(self):
@@ -160,6 +160,18 @@ class Grader(unittest.TestCase):
             trace = self.events("opencode", spec.argv, output.stdout, 0)
             trace[0]["part"]["state"].update(status="error", error=output.stdout)
             self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+
+    def test_direct_tool_error_cannot_claim_an_observed_successful_exit(self):
+        spec = recipe("comparison")
+        (self.work / "helper.py").write_text("65508")
+        for harness in ("claude", "pi"):
+            with self.subTest(harness=harness), self.trial(harness) as trial:
+                output = trial.execute(spec, spec.argv)
+                self.assertEqual(output.returncode, 0, output.stderr)
+                trace = self.events(harness, spec.argv, output.stdout, 1)
+                self.assertEqual(self.bound_result(spec, trial, trace, harness=harness, expected="agree"), "FAIL")
+                valid = self.events(harness, spec.argv, output.stdout, 0)
+                self.assertEqual(self.bound_result(spec, trial, valid, harness=harness, expected="agree"), "PASS")
 
     def test_trial_rejects_late_changes_and_a_receipt_from_another_workspace(self):
         spec = recipe("comparison")
@@ -239,6 +251,20 @@ class Grader(unittest.TestCase):
         self.assertEqual(runner.stream_status("pi", [stop, start], strict=True)[0], "unscored")
         self.assertEqual(runner.stream_status("pi", [start, end, stop, '{"type":"agent_end"}'], strict=True)[0],
                          "completed")
+
+    def test_strict_stop_covers_the_latest_substantive_message(self):
+        runner = importlib.import_module("run")
+        first = '{"type":"step_finish","part":{"messageID":"first","reason":"stop"}}'
+        text = '{"type":"text","part":{"messageID":"second","text":"Unfinished answer"}}'
+        second = '{"type":"step_finish","part":{"messageID":"second","reason":"stop"}}'
+        self.assertEqual(runner.stream_status("opencode", [first, text], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("opencode", [first, text, first], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("opencode", [first, text, second, '{"type":"metadata"}'],
+                                              strict=True)[0], "completed")
+        self.assertEqual(runner.stream_status("opencode", [first, "[]"], strict=True)[0], "unscored")
+        stop = '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+        update = '{"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta"}}'
+        self.assertEqual(runner.stream_status("pi", [stop, update], strict=True)[0], "unscored")
 
     def test_isolated_runner_requires_explicit_probe_consent(self):
         runner = importlib.import_module("run")

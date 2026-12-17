@@ -620,8 +620,8 @@ def match_verification(check, run, root, probe, *, trial=None):
             calls = sum(other.command.strip() == call.command.strip() and not other.background_reader
                         for other in matching)
             invocation, exit_code = trial.match(probe, argv, root, output, exit_code, calls=calls)
-            if delayed and call.ok != (exit_code == 0):
-                return FAIL, "background task status disagrees with observed process exit"
+            if call.ok != (exit_code == 0):
+                return FAIL, "transcript tool status disagrees with observed process exit"
         if call.command.strip() == command:
             signature = probe.signature(output, exit_code, root)
         elif call.ok and exit_code in (None, 0):
