@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { root } from "./helpers.mjs";
 
-test("verification evidence binds result, exit, target, selected inputs and independent replay", () => {
+test("verification evidence binds result, exit, target, selected inputs and independent replay", { timeout: 65_000 }, () => {
   const run = spawnSync("python3", ["-I", join(root, "tests/eval-verification-results.py")],
     { encoding: "utf8", timeout: 60_000 });
   assert.ifError(run.error);
