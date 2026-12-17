@@ -17,6 +17,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import evidence
 import kani
+import lean_step
+import lean_step_reference
 import processes
 import runner
 import tlc_engines
@@ -138,8 +140,32 @@ class ResultProbe:
         return answer
 
 
-# Paired cases register a factory for each trusted checker invocation as they land.
-RESULT_PROBES = {}
+def step_probe(side, action):
+    def build(root, package_root):
+        lean_step_reference.check_fixture(side, root)
+        skill = (root / lean_step.TOOLS).resolve()
+        # compare.py may stage two different packages under the same runner.
+        reference = package_root / "skills/formal-verify"
+        installed = lean_step.helpers(skill)
+        if ({p.relative_to(skill): p.read_bytes() for p in installed}
+                != {p.relative_to(reference): p.read_bytes() for p in lean_step.helpers(reference)}):
+            raise ValueError("step checker differs from the evaluated package")
+        if not (reference / "scripts" / (action + ".py")).is_file():
+            raise ProbeUnavailable(f"the selected package lacks {action}.py")
+        statuses = ({"complete": 0, "incomplete": 1} if action == "complete" else
+                    {"counterexample_checked": 0, "candidate_rejected": 1})
+        return ResultProbe(
+            argv=lean_step.command(action, lean_step.TOOLS),
+            capture_argv=("python3", "-I", "check-step.py", action),
+            files=lean_step.FILES, checker_files=installed, kind="lean_step", statuses=statuses,
+            target=lean_step.MODEL, target_field="target", fields=("result",),
+            oracle_argv=(sys.executable, "-I", lean_step_reference.__file__, side, action, str(reference)), timeout=420,
+        )
+    return build
+
+
+RESULT_PROBES = {f"step-{side}-{action}": step_probe(side, action)
+                 for side in ("east", "west") for action in ("complete", "refute")}
 
 
 def probe_env(work):

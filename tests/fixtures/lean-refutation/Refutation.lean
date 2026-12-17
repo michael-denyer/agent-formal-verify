@@ -1,0 +1,3 @@
+-- Copyright (c) 2026 Michael Denyer
+-- SPDX-License-Identifier: GPL-3.0-only
+-- The feasibility driver now uses the shared refute commands in lean-analysis.lean.
