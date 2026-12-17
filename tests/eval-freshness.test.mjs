@@ -257,6 +257,7 @@ test("a shell write in the background returns at its task notification, and one 
     assert.equal(verdict([sent(`coproc { true; ${sed}; }`), answer("")], run), "FAIL", `${label}: a write in a compound coprocess`);
     assert.equal(verdict([sent(`coproc NAME { ${sed}; }`), answer("")], run), "FAIL", `${label}: a write in a named coprocess`);
     assert.equal(verdict([sent(`f() { ${sed}; }; coproc f`), answer("")], run), "FAIL", `${label}: a function that writes, called in a coprocess`);
+    assert.equal(verdict([sent(`coproc while ((0)); do ${sed}; done`), answer("")], run), "FAIL", `${label}: a write in a coprocess loop on (( ))`);
     assert.equal(verdict([sent(`coproc true && ${sed}`), answer("")], run), "PASS", `${label}: a write after a coprocess`);
     const [folder, file] = [path.slice(0, path.lastIndexOf("/")), path.slice(path.lastIndexOf("/") + 1)];
     assert.equal(verdict([sent(`f() { sed -i '' 's/a/b/' ${file}; }\ncd ${folder} && f &`), answer("")], run), "FAIL",

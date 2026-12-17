@@ -373,6 +373,12 @@ test("a coprocess writes what the same pipeline sent to the background with & wr
     ["cd src && ", "echo x > f1"],
     ["f() { echo x > f1; }; ", "f"],
     ["f() { echo x > f1; }\ncd src && ", "f"],
+    // A word that opens a compound command is not the NAME of a named coprocess, though ( or { follows it.
+    ["", "if (true); then echo x > f1; fi"],
+    ["", "while ((0)); do echo x > f1; done"],
+    ["", "until { true; }; do echo x > f1; done"],
+    ["", "for ((i=0; i<1; i++)); do echo x > f1; done"],
+    ["", "case (x) in x) echo x > f1 ;; esac"],
   ];
   const done = python(["-c", script, lib, JSON.stringify(pipelines)]);
   assert.equal(done.status, 0, done.stderr);

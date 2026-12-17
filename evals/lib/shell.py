@@ -41,8 +41,10 @@ PREFIXES = {"{", "!", "if", "then", "else", "elif", "do", "while", "until", "tim
 COMPOUND_OPENERS = {"if", "case", "for", "select", "while", "until", "{"}
 COMPOUND_CLOSERS = {"fi", "esac", "done", "}"}
 LOOPS = {"for", "select", "while", "until"}
-# In bash, coproc NAME followed by a compound command names the coprocess, which runs that command.
-COPROC_NAME = re.compile(rf"[ \t]+[A-Za-z_][A-Za-z_0-9]*(?=[ \t]+(?:\(|(?:{'|'.join(map(re.escape, COMPOUND_OPENERS))})(?:\s|$)))")
+# In bash, coproc NAME followed by a compound command names the coprocess, which runs that command. A word that opens a
+# compound command is never the name, so coproc while (( i < 3 )) is a loop.
+OPENER = "|".join(map(re.escape, COMPOUND_OPENERS))
+COPROC_NAME = re.compile(rf"[ \t]+(?!(?:{OPENER})\b)[A-Za-z_][A-Za-z_0-9]*(?=[ \t]+(?:\(|(?:{OPENER})(?:\s|$)))")
 PIPELINE_ENDS = {";", "&", "&&", "||", ")"}  # operators that end a pipeline, as an unjoined line break does
 MAY_SKIP_CD = {"|", "|&", "||"}  # operators after which a cd may run in a subshell or not at all
 SUBSHELL_BEFORE = {"|", "|&", "&"}  # operators after which the command before them may have run in a subshell
