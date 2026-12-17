@@ -69,11 +69,12 @@ def valid_replay(check):
             and check["fixed"] != check["reverted"])
 
 
-def load_checks(case_dir):
+def load_checks(case_dir, *, strict=False):
     """Read and validate <case-dir>/checks.json."""
     path = Path(case_dir) / "checks.json"
     try:
-        checks = json.loads(path.read_text(encoding="utf8"))
+        raw = path.read_text(encoding="utf8")
+        checks = evidence.strict_json(raw) if strict else json.loads(raw)
     except (OSError, ValueError) as error:
         raise UsageError(f"cannot read {path}: {error}")
     if not isinstance(checks, list) or not checks:
@@ -633,7 +634,7 @@ def match_verification(check, run, root, probe, *, trial=None):
         if independent[0] != check["status"] or signature != independent:
             return FAIL, "recorded verification verdict or evidence disagrees with the independent recheck"
         if trial is not None:
-            trial.consume(invocation)
+            trial.consume(invocation, criterion=check.get("name"), tool=call.tool_id)
     except probes.ProbeUnavailable as error:
         return SKIP, str(error)
     except (ValueError, TypeError, KeyError, OSError) as error:

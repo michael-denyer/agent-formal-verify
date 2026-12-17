@@ -493,6 +493,7 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
                     observations = grade.trial_observations(
                         case_dir, parsed, workspace, trial, completed=status == "completed",
                     )
+                    trial.seal(events, observations)
                     checks = observations["checks"]
                     if not checks or any(check["status"] != grade.PASS for check in checks):
                         live_judge = None

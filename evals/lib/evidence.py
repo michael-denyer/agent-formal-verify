@@ -431,13 +431,17 @@ def unique_fields(pairs):
     return result
 
 
-def strict_object(output):
+def strict_json(output):
     def reject_constant(value):
         raise ValueError(f"non-JSON number {value}")
 
     if not isinstance(output, str) or len(output) > SOURCE_LIMIT:
         raise ValueError("missing or oversized verification result")
-    value = json.loads(output, object_pairs_hook=unique_fields, parse_constant=reject_constant)
+    return json.loads(output, object_pairs_hook=unique_fields, parse_constant=reject_constant)
+
+
+def strict_object(output):
+    value = strict_json(output)
     if not isinstance(value, dict):
         raise TypeError("verification result must be one JSON object")
     return value

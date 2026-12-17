@@ -28,6 +28,7 @@ import matched
 import processes
 import run
 import transcript
+import trial_evidence
 
 PROBE_CASE = "window-base-north"
 SKILLS = {"formal-verify", "setup"}
@@ -204,6 +205,73 @@ def confirm_controller(shared, candidate, active=None):
     return matched.digest(expected)
 
 
+def yaml_fields(lines, indent):
+    """Read direct mapping fields in the repository's block-style case format."""
+    values = {}
+    for line in lines:
+        text = line.lstrip()
+        if not text or text.startswith("#") or len(line) - len(text) != indent:
+            continue
+        field = re.fullmatch(r"([a-z][a-z0-9_]*):(?: +(.+))?", text.rstrip())
+        if not field or field[1] in values:
+            raise ValueError(f"unsupported or duplicate case field: {text[:80]}")
+        values[field[1]] = field[2] or ""
+    return values
+
+
+def yaml_section(lines, key):
+    try:
+        first = lines.index(key + ":") + 1
+    except ValueError as error:
+        raise ValueError(f"case.yaml needs its {key} block") from error
+    end = next((i for i in range(first, len(lines)) if lines[i] and not lines[i][0].isspace()
+                and not lines[i].startswith("#")), len(lines))
+    return lines[first:end]
+
+
+def case_metadata(case, checks):
+    data = (case / "case.yaml").read_text(encoding="utf8")
+    if len(data) > evidence.SOURCE_LIMIT or any("\t" in row[:len(row) - len(row.lstrip())] for row in data.splitlines()):
+        raise ValueError(f"invalid case.yaml size or indentation for {case.name}")
+    lines = data.splitlines()
+    top = yaml_fields(lines, 0)
+    if top.get("schema_version") not in {'"1.1"', "'1.1'"} or top.get("name", "").strip("'\"") != case.name:
+        raise ValueError(f"unsupported schema version or case name for {case.name}")
+    execution = yaml_fields(run.execution_block(data), 2)
+    timeout = run.case_timeout(data)
+    if timeout < 1 or execution.get("timeout_seconds") != str(timeout) or not run.case_prompt(data).strip():
+        raise ValueError(f"invalid execution timeout or prompt for {case.name}")
+    context = yaml_fields(yaml_section(lines, "context"), 2)
+    if context.get("scaffold_script", "").strip("'\"") != "scaffold.sh" or not (case / "scaffold.sh").is_file():
+        raise ValueError(f"unsupported scaffold for {case.name}")
+    graders = yaml_section(lines, "graders")
+    starts = [i for i, row in enumerate(graders) if row.startswith("  - ")]
+    names = []
+    for first, last in zip(starts, (*starts[1:], len(graders))):
+        fields = yaml_fields(["    " + graders[first][4:], *graders[first + 1:last]], 4)
+        names.append(fields.get("name", "").strip("'\""))
+        for key in ("target", "focus"):
+            value = fields.get(key, "")
+            if value.startswith("{"):
+                flow = re.fullmatch(r"\{\s*(.*?)\s*\}", value)
+                if flow is None:
+                    raise ValueError(f"invalid inline grader field in {case.name}")
+                segments = [segment.strip() for segment in flow[1].split(",")]
+                yaml_fields(segments, 0)
+    if names != [check["name"] for check in checks] or len(names) != len(set(names)):
+        raise ValueError(f"native and portable grading criteria differ for {case.name}")
+    tags = re.fullmatch(r"\[([^\n]+)\](?:\s+#.*)?", top.get("tags", ""))
+    if tags is None:
+        raise ValueError(f"case {case.name} needs declared tool tags")
+    tokens = []
+    for token in tags[1].split(","):
+        match = re.fullmatch(r"(['\"]?)([a-z0-9]+(?:-[a-z0-9]+)*)\1", token.strip())
+        if not match or match[2] in tokens:
+            raise ValueError(f"invalid or duplicate case tag for {case.name}")
+        tokens.append(match[2])
+    return timeout, tokens
+
+
 def select_cases(shared, requested, additions, renewals):
     """Require named new and renewed cases while retaining the whole existing registry."""
     available = {path.parent.name for path in shared.glob("*/case.yaml")}
@@ -219,7 +287,8 @@ def select_cases(shared, requested, additions, renewals):
     cases = []
     for name in sorted(selected):
         case = shared / name
-        checks = grade.load_checks(case)
+        checks = grade.load_checks(case, strict=True)
+        timeout, _ = case_metadata(case, checks)
         blocked = [check["name"] for check in checks
                    if check["kind"] in grade.TRIAL_CHECKS and check["kind"] != "verification_result"]
         if blocked:
@@ -227,8 +296,7 @@ def select_cases(shared, requested, additions, renewals):
         cases.append(matched.Case(name, matched.digest({"case": inventory(case), "shared": common}),
                                   3 if name in additions or name in renewals else 1,
                                   sum(check["kind"] == "judge" for check in checks),
-                                  run.case_timeout((case / "case.yaml").read_text(encoding="utf8")),
-                                  matched.digest(checks)))
+                                  timeout, matched.digest(checks)))
     return cases, uncovered
 
 
@@ -237,11 +305,8 @@ def required_checkers(shared, cases):
     pins = set()
     for case in cases:
         directory = shared / case.name
-        text = (directory / "case.yaml").read_text(encoding="utf8")
-        line = re.search(r"(?m)^tags:\s*\[([^\n]*)\]\s*$", text)
-        if not line:
-            raise ValueError(f"case {case.name} needs declared tool tags")
-        tags.update(tag.strip() for tag in line[1].split(","))
+        _, declared = case_metadata(directory, grade.load_checks(directory, strict=True))
+        tags.update(declared)
         pins.update(path.read_text(encoding="utf8").strip() for path in directory.rglob("lean-toolchain"))
     if any(case.name.startswith("queue-window-") for case in cases):
         pins.update(path.read_text(encoding="utf8").strip() for path in (shared / "lib/queue-window").rglob("lean-toolchain"))
@@ -337,7 +402,14 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
         remaining(deadline)
         if status != grade.PASS:
             raise FailedControl(f"independent fixture observation failed for {harness}: {reason}")
-    observation = {"name": check["name"], "status": status, "reason": reason}
+        observation = {"name": check["name"], "status": status, "reason": reason}
+        event_path = scratch / "events.jsonl"
+        event_path.write_text(events, encoding="utf8")
+        observations = {"trial": trial.trial_id, "checks": [observation]}
+        trial.seal(event_path, observations)
+        journal = scratch / "command-events.jsonl"
+        trial_evidence.verify_journal(journal, trial.trial_id, event_path, matched.bytes_digest(event_path),
+                                      observations, harness)
     return {"package_inventory": matched.digest(installed), "skills": confirmed, "observations": [observation],
             "tools": runtime,
             "private_criteria": "readable by controller, denied to mock agent", "agent_network": "disabled"}

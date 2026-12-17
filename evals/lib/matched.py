@@ -17,6 +17,7 @@ from pathlib import Path
 
 import evidence
 import grade
+import trial_evidence
 
 HARNESSES = ("claude", "opencode")
 REVISIONS = ("baseline", "candidate")
@@ -34,8 +35,7 @@ def digest(value):
 
 
 def bytes_digest(path):
-    with Path(path).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+    return trial_evidence.file_sha256(path)
 
 
 def hex_digest(value, length):
@@ -79,19 +79,20 @@ def build_schedule(revisions, inventories, harness_models, tools, cases):
     cases = sorted(cases, key=lambda case: (case.name not in PROVIDER_PREFLIGHT, case.name))
     if not cases or len({case.name for case in cases}) != len(cases):
         raise ValueError("empty schedule or duplicate case")
-    pairs = [(case, harness, repeat) for case in cases for harness in HARNESSES for repeat in range(1, case.repeats + 1)]
-    pairs.sort(key=lambda pair: not (pair[0].name in PROVIDER_PREFLIGHT and pair[2] == 1))
+    rounds = [(case, repeat) for case in cases for repeat in range(1, case.repeats + 1)]
+    rounds.sort(key=lambda pair: not (pair[0].name in PROVIDER_PREFLIGHT and pair[1] == 1))
     rows = []
-    for case, harness, repeat in pairs:
-        order = REVISIONS if len(rows) % 4 == 0 else tuple(reversed(REVISIONS))
-        for revision in order:
-            row = {"harness": harness, "model": harness_models[harness], "case": case.name,
-                   "repeat": repeat, "revision": revision, "commit": revisions[revision],
-                   "package_digest": inventories[harness][revision], "case_digest": case.digest,
-                   "checks_digest": case.checks_digest,
-                   "tools_digest": tools[harness], "judge_criteria": case.judge_criteria,
-                   "timeout_seconds": case.timeout_seconds}
-            rows.append({"id": digest(row), **row})
+    for case, repeat in rounds:
+        harness_order = HARNESSES if repeat % 2 else tuple(reversed(HARNESSES))
+        for harness, order in zip(harness_order, (REVISIONS, tuple(reversed(REVISIONS)))):
+            for revision in order:
+                row = {"harness": harness, "model": harness_models[harness], "case": case.name,
+                       "repeat": repeat, "revision": revision, "commit": revisions[revision],
+                       "package_digest": inventories[harness][revision], "case_digest": case.digest,
+                       "checks_digest": case.checks_digest,
+                       "tools_digest": tools[harness], "judge_criteria": case.judge_criteria,
+                       "timeout_seconds": case.timeout_seconds}
+                rows.append({"id": digest(row), **row})
     inputs = {"revisions": revisions, "inventories": inventories, "harness_models": harness_models,
               "tools": tools, "cases": [asdict(case) for case in cases]}
     return {"version": 1, "inputs": inputs, "rows": rows,
@@ -318,8 +319,14 @@ class Ledger:
         if record["outcome"] is not None:
             raise ValueError("the reserved attempt already has an outcome")
         transcript = self.transcript_for(attempt, required=outcome == "completed")
+        journal = None
+        if observations is not None and any(item["status"] == grade.PASS for item in observations["checks"]):
+            path = attempt.directory / "command-events.jsonl"
+            trial_evidence.verify_journal(path, attempt.trial, attempt.directory / "events.jsonl", transcript,
+                                          observations, self.rows[attempt.row]["harness"])
+            journal = bytes_digest(path)
         raw = {"row": attempt.row, "number": attempt.number, "trial": attempt.trial, "transcript": transcript,
-               "native_grades": native, "portable_grades": portable, "observations": observations}
+               "native_grades": native, "portable_grades": portable, "observations": observations, "journal": journal}
         destination = attempt.directory / "raw-evidence.json"
         if destination.is_symlink():
             raise ValueError("raw attempt evidence must be a regular file")
@@ -344,6 +351,12 @@ class Ledger:
         raw = read_document(path)
         if digest(raw) != record["evidence"]:
             raise ValueError("raw attempt evidence differs from the completed attempt")
+        if raw["journal"] is not None:
+            journal = attempt.directory / "command-events.jsonl"
+            trial_evidence.verify_journal(journal, attempt.trial, attempt.directory / "events.jsonl", record["transcript"],
+                                          raw["observations"], row["harness"])
+            if bytes_digest(journal) != raw["journal"]:
+                raise ValueError("command journal differs from the completed attempt")
         result = reconcile_attempt(row, attempt, checks, raw["native_grades"], raw["portable_grades"],
                                    raw["observations"], record["transcript"], decisions)
         destination = attempt.directory / f"reconciled-{digest(result)}.json"
@@ -414,6 +427,8 @@ def reconcile_attempt(row, attempt, checks, native, portable, observations, tran
             status, reason = grade.SKIP, "native transcript grade is missing"
         elif conflict and decision is None:
             status, reason = grade.SKIP, "native and portable grades disagree"
+        elif required and status != independent:
+            status, reason = grade.SKIP, "portable grade disagrees with independent execution"
         elif status is None:
             status, reason = grade.SKIP, "portable grade is missing"
         verdicts[name] = {"status": status, "reason": reason, "decision": asdict(decision) if decision else None}

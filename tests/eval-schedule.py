@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Test the matched scheduler without credentials, providers or model judges."""
 
+import json
+import shlex
+import shutil
 import sys
 import tempfile
 import unittest
@@ -11,7 +14,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
 import matched
+import probes
 import rehearse
+from trial_evidence import TrialEvidence
 
 BASELINE = "1" * 40
 CANDIDATE = "2" * 40
@@ -36,6 +41,35 @@ def schedule(case_inventory=None):
         {"baseline": BASELINE, "candidate": CANDIDATE}, INVENTORIES, HARNESS_MODELS,
         {harness: TOOLS for harness in HARNESS_MODELS}, cases() if case_inventory is None else case_inventory,
     )
+
+
+def observed_process(attempt):
+    workspace = attempt.directory / "workspace"
+    workspace.mkdir()
+    workspace = workspace.resolve()
+    (workspace / "input.txt").write_text("trial input\n")
+    argv = (sys.executable, "-I", "-c", "import json; print(json.dumps({'value': 42}))")
+    recipe = probes.ResultProbe(argv=argv, files=("input.txt",), kind="scheduler-test", statuses={"ok": 0},
+                                target="input.txt", target_field="target", fields=(),
+                                oracle_argv=argv, checker_files=(Path(__file__).resolve(),))
+    tool = "actual-check"
+    path = attempt.directory / "events.jsonl"
+    with TrialEvidence(workspace, attempt.directory, trial_id=attempt.trial) as trial:
+        result = trial.execute(recipe, argv)
+        events = (
+            {"type": "system", "subtype": "init", "cwd": str(workspace)},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": shlex.join(argv)}, "id": tool}]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": tool, "content": result.stdout, "is_error": False}]}},
+        )
+        path.write_text("\n".join(map(json.dumps, events)) + "\n")
+        invocation, _ = trial.match(recipe, argv, workspace, json.loads(result.stdout), result.returncode)
+        trial.consume(invocation, criterion="checked", tool=tool)
+        observations = {"row": attempt.row, "trial": attempt.trial,
+                        "checks": [{"name": "checked", "status": "PASS", "reason": ""}]}
+        trial.seal(path, observations)
+    return observations
 
 
 class Schedule(unittest.TestCase):
@@ -85,7 +119,13 @@ class Schedule(unittest.TestCase):
         for case in matched.PROVIDER_PREFLIGHT:
             self.assertEqual({row["harness"] for row in preflight if row["case"] == case}, set(matched.HARNESSES))
         renewed = [replace(case, repeats=3) if case.name in matched.PROVIDER_PREFLIGHT else case for case in selected]
-        self.assertEqual(schedule(renewed)["rows"][:8], preflight)
+        expanded = schedule(renewed)["rows"]
+        self.assertEqual(expanded[:8], preflight)
+        for name in matched.PROVIDER_PREFLIGHT:
+            for harness in matched.HARNESSES:
+                starts = [row["revision"] for row in expanded[::2] if row["case"] == name and row["harness"] == harness]
+                self.assertEqual(starts[0], starts[2])
+                self.assertNotEqual(starts[0], starts[1])
         tools = rehearse.required_checkers(root, selected)
         self.assertTrue(all(tools[name] for name in ("tla", "lean", "rust")))
         self.assertIn("leanprover/lean4:v4.35.0", tools["lean_pins"])
@@ -108,6 +148,36 @@ class Schedule(unittest.TestCase):
         self.assertTrue(all(row["case_digest"] == FIXTURE and row["tools_digest"] == TOOLS for row in rows))
         with self.assertRaisesRegex(ValueError, "duplicate case"):
             schedule([cases()[0], cases()[0]])
+
+    def test_case_schema_rejects_ambiguous_input_and_accepts_quoted_tool_tags(self):
+        root = Path(__file__).resolve().parents[1] / "evals"
+        with tempfile.TemporaryDirectory() as temp:
+            shared = Path(temp)
+            (shared / "lib").mkdir()
+            (shared / "lib/fixture.py").write_text("known shared bytes\n")
+            case = shared / "lean-step-east"
+            shutil.copytree(root / case.name, case)
+            spec = case / "case.yaml"
+            original = spec.read_text().replace("tags: [lean]", 'tags: ["lean"]')
+            spec.write_text(original)
+            selected, _ = rehearse.select_cases(shared, [], [], [])
+            self.assertTrue(rehearse.required_checkers(shared, selected)["lean"])
+            controls = (
+                (original.replace('"1.1"', '"9.0"', 1), "schema version"),
+                (original.replace("  prompt: |", "  message: |", 1), "execution.prompt"),
+                (original.replace("  timeout_seconds: 1200", "  timeout_seconds: 10\n  timeout_seconds: 1200", 1),
+                 "duplicate case field"),
+                (original.replace("    type: tool_used", "    type: tool_used\n    type: regex", 1), "duplicate case field"),
+            )
+            for malformed, reason in controls:
+                spec.write_text(malformed)
+                with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                    rehearse.select_cases(shared, [], [], [])
+            spec.write_text(original)
+            checks = case / "checks.json"
+            checks.write_text(checks.read_text().replace('"kind": "skill"', '"kind": "reply", "kind": "skill"', 1))
+            with self.assertRaisesRegex(rehearse.grade.UsageError, "duplicate JSON fields"):
+                rehearse.select_cases(shared, [], [], [])
 
     def test_resume_preserves_the_first_attempt_and_only_reserves_missing_rows(self):
         manifest = schedule(cases()[-1:])
@@ -237,16 +307,17 @@ class Schedule(unittest.TestCase):
         charge = matched.Charge(1, 1, 10, 50)
         with tempfile.TemporaryDirectory() as temp, matched.Ledger(Path(temp) / "wave", manifest, budget) as ledger:
             original = ledger.reserve(row["id"], charge)
-            (original.directory / "events.jsonl").write_text("original transcript\n")
-            original_observation = {"row": row["id"], "trial": original.trial,
-                                    "checks": [{"name": "checked", "status": "PASS", "reason": ""}]}
+            original_observation = observed_process(original)
             ledger.complete(original, "completed", native=portable, portable=portable, observations=original_observation)
             self.assertTrue(ledger.reconcile(original, CHECKS)["eligible"])
             attempt = ledger.reserve(row["id"], charge, reason="independent diagnostic repeat")
             transcript = attempt.directory / "events.jsonl"
-            transcript.write_text("preserved raw transcript\n")
-            observed = {"row": row["id"], "trial": attempt.trial,
-                        "checks": [{"name": "checked", "status": "PASS", "reason": ""}]}
+            transcript.write_text("{}\n")
+            bogus = {"row": row["id"], "trial": attempt.trial,
+                     "checks": [{"name": "checked", "status": "PASS", "reason": ""}]}
+            with self.assertRaisesRegex(ValueError, "original command journal"):
+                ledger.complete(attempt, "completed", native=portable, portable=portable, observations=bogus)
+            observed = observed_process(attempt)
             ledger.complete(attempt, "completed", native=native, portable=portable, observations=observed)
             review = matched.Decision(row["id"], "checked", "Astra", "verified original command and exit",
                                       matched.bytes_digest(transcript), matched.digest(observed), "PASS")
@@ -289,6 +360,9 @@ class Schedule(unittest.TestCase):
             unavailable = {**observed, "checks": [{"name": "checked", "status": status, "reason": ""}]}
             result = matched.reconcile_attempt(row, attempt, CHECKS, grades, grades, unavailable, FIXTURE, ())
             self.assertFalse(result["eligible"])
+        failed = {**grades, "checked": "FAIL"}
+        disagreement = matched.reconcile_attempt(row, attempt, CHECKS, failed, failed, observed, FIXTURE, ())
+        self.assertFalse(disagreement["eligible"])
 
 
 if __name__ == "__main__":
