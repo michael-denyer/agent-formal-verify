@@ -705,6 +705,83 @@ private unsafe def keys (moduleName propertyName input : String) : IO Unit := do
     return (toJson (#[expressionKey (mkNot goal), expressionKey goal] ++
       parts.map (fun part => expressionKey (mkNot part)))).compress
 
+private def naturals (raw : Json) : Except String (Array Json) := do
+  let bounds ← raw.getArr?
+  let [start, stop] := bounds.toList | throw "expected a pair of inclusive bounds"
+  let first ← start.getNat?
+  let last ← stop.getNat?
+  if last < first || last - first >= 4096 then
+    throw "invalid or excessive finite range"
+  return (List.range (last - first + 1)).toArray.map fun offset => toJson (first + offset)
+
+private def product (choices : Array (Array Json)) : Except String (Array (Array Json)) := do
+  let mut rows := #[#[]]
+  for values in choices do
+    if rows.size * values.size > 4096 then throw "finite domain exceeds 4096 rows"
+    rows := rows.flatMap fun row => values.map row.push
+  return rows
+
+private def arguments (raw : Json) : Except String (Array Json) := do
+  let bounds ← raw.getArr?
+  match bounds.toList with
+  | [] => return #[Json.arr #[]]
+  | Json.arr _ :: _ =>
+    let choices ← bounds.mapM naturals
+    return (← product choices).map Json.arr
+  | _ => naturals raw
+
+private def candidateGoal (property : ConstantInfo) (row : Array Json) : MetaM Expr := do
+  let parts ← candidateParts property row
+  return parts.pop.foldr mkAnd parts.back!
+
+private unsafe def searchSignature (moduleName propertyName : String) : IO Unit := do
+  withTheorem moduleName propertyName fun property => do
+    unless property.levelParams.isEmpty do throwError "universe parameters are unsupported"
+    forallTelescope property.type fun binders _ => do
+      let mut shapes : Array Json := #[]
+      for (binder, type) in ← typedBinders binders do
+        let localDecl ← binder.fvarId!.getDecl
+        unless localDecl.binderInfo.isExplicit do throwError "implicit binders are unsupported"
+        if ← isProp type then continue
+        if type.isConstOf ``Nat then
+          shapes := shapes.push Json.null
+        else
+          let .const name [] := type | throwError "expected a flat record of naturals"
+          let some info := getStructureInfo? (← getEnv) name | throwError "expected a flat record of naturals"
+          let count := info.fieldNames.size
+          let _ ← candidateValue type (Json.arr (Array.replicate count (toJson (0 : Nat))))
+          shapes := shapes.push (toJson count)
+      return (Json.arr shapes).compress
+
+private unsafe def searchScreenTerms (moduleName propertyName path : String) : IO Unit := do
+  let request ← IO.ofExcept (Json.parse (← IO.FS.readFile path) >>= Json.getArr?)
+  let rows ← IO.ofExcept (request.mapM arguments >>= product)
+  withTheorem moduleName propertyName fun property => do
+    let result ← rows.mapM fun row => do
+      return Json.arr #[Json.arr row, Json.str (← display (← candidateGoal property row))]
+    return (Json.arr result).compress
+
+private unsafe def searchNegativeTerms (moduleName propertyName path : String) : IO Unit := do
+  let rows : Array (Array Json) ← IO.ofExcept (Json.parse (← IO.FS.readFile path) >>= fromJson?)
+  if rows.size > 4096 then fail "finite domain exceeds 4096 rows"
+  withTheorem moduleName propertyName fun property => do
+    let result ← rows.mapM fun row => do
+      let negative := mkNot (← candidateGoal property row)
+      return toJson #[← display negative, expressionKey negative]
+    return (Json.arr result).compress
+
+private unsafe def searchKeys (moduleName path : String) : IO Unit := do
+  let names : Array String ← IO.ofExcept (Json.parse (← IO.FS.readFile path) >>= fromJson?)
+  let env ← importModules #[{ module := moduleName.toName }] {} (loadExts := true)
+  let some index := env.getModuleIdx? moduleName.toName | fail "expected module is missing"
+  let keys ← names.mapM fun name => do
+    let name := name.toName
+    unless env.getModuleIdxFor? name == some index && !isPrivateName name do
+      fail "expected public certificate theorem from the selected module"
+    let some (.thmInfo property) := env.find? name | fail "expected a certificate theorem"
+    return expressionKey property.type
+  IO.println (toJson keys).compress
+
 end Refutation
 
 unsafe def main (args : List String) : IO UInt32 := do
@@ -722,6 +799,13 @@ unsafe def main (args : List String) : IO UInt32 := do
   | ["refute-key", moduleName, certificate] =>
     Refutation.withTheorem moduleName certificate (fun property => pure (Refutation.expressionKey property.type))
     return 0
+  | ["refute-search-screen-terms", moduleName, property, path] =>
+    Refutation.searchScreenTerms moduleName property path; return 0
+  | ["refute-search-signature", moduleName, property] =>
+    Refutation.searchSignature moduleName property; return 0
+  | ["refute-search-negative-terms", moduleName, property, path] =>
+    Refutation.searchNegativeTerms moduleName property path; return 0
+  | ["refute-search-keys", moduleName, path] => Refutation.searchKeys moduleName path; return 0
   | ["refute-retain", path] => Refutation.retain path; return 0
   | ["refute-derive", moduleName, property, candidate] => Refutation.derive moduleName property candidate; return 0
   | ["refute-parts", moduleName, property, candidate] => Refutation.parts moduleName property candidate; return 0

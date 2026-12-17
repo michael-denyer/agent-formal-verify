@@ -9,6 +9,9 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+
+_capture_deadline = ContextVar("capture_deadline", default=None)
 
 # While guarded starts a process, the signals that signal_cleanup catches wait here until the process can be stopped.
 _deferred = None
@@ -314,8 +317,23 @@ def report_progress(line):
             print(line, file=stream, flush=True)
 
 
+@contextmanager
+def deadline_until(deadline):
+    """Cap nested captures at the same monotonic deadline."""
+    current = _capture_deadline.get()
+    token = _capture_deadline.set(deadline if current is None else min(deadline, current))
+    try:
+        yield
+    finally:
+        _capture_deadline.reset(token)
+
+
 def communicate(process, label=None, *, timeout=None):
     """Capture output within the optional timeout, writing elapsed time to stderr when labelled."""
+    cap = _capture_deadline.get()
+    if cap is not None:
+        remaining = max(0, cap - time.monotonic())
+        timeout = remaining if timeout is None else min(timeout, remaining)
     if label is None or sys.stderr is None:
         return process.communicate(timeout=timeout)
     start = time.monotonic()

@@ -1,0 +1,213 @@
+# Copyright (c) 2026 Michael Denyer
+# SPDX-License-Identifier: GPL-3.0-only
+"""Exercise the search protocol against frozen data and the real pinned Lean."""
+
+import json
+import runpy
+import subprocess
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPTS = ROOT / "skills/formal-verify/scripts"
+sys.path.insert(0, str(SCRIPTS))
+import refute
+
+CLI = SCRIPTS / "search-lean.py"
+API = runpy.run_path(str(CLI))
+ORACLE = json.loads(Path(__file__).with_name("search-oracles.json").read_text(encoding="utf-8"))
+BASE = {key: ORACLE[key] for key in ("version", "mutation", "theorem")}
+
+
+def rejected(error_type, action, expected):
+    try:
+        action()
+    except error_type as error:
+        assert expected in str(error), error
+    else:
+        raise AssertionError(f"unexpectedly accepted {expected}")
+
+
+def portable():
+    parse = API["parse_domain"]
+    canonical_rows = API["canonical_rows"]
+    check_screen = API["check_screen"]
+    inputs = ORACLE["cases"]["one-past-window"]["inputs"]
+    rows = list(canonical_rows(parse({**BASE, "inputs": inputs}), 256))
+    assert len(rows) == len({json.dumps(row) for row in rows}) == 36
+    assert rows[0] == [1, [0, 0], [0, 0]] and rows[-1] == [1, [1, 1], [2, 2]]
+    rejected(refute.Rejected, lambda: list(canonical_rows(parse({**BASE, "inputs": inputs}), 35)), "35 tuples")
+    enormous = parse({**BASE, "inputs": [[0, 10**80], [0, 10**80]]})
+    rejected(refute.Rejected, lambda: list(canonical_rows(enormous, 4096)), "4096 tuples")
+    for invalid in ([[1, 0]], [[0, True]], [[-1, 0]], ["by decide"], [[[0, 0], [[0, 1]]]], [None]):
+        rejected(refute.BadInput, lambda invalid=invalid: parse({**BASE, "inputs": invalid}), "range")
+    rejected(refute.BadInput, lambda: API["read_document"]('{"version":1,"version":1}'), "duplicate JSON")
+
+    for index in (0, len(rows) - 1):
+        flags = [[row, i == index] for i, row in enumerate(rows)]
+        assert check_screen(flags, rows) == rows[index]
+    negative = [[row, False] for row in rows]
+    assert check_screen(negative, rows) is None
+    for changed in (negative[:-1], negative[:1] + negative[:-1], negative[::-1],
+                    [[[True, [0, 0], [0, 0]], False], *negative[1:]]):
+        rejected(refute.Rejected, lambda changed=changed: check_screen(changed, rows), "exact domain")
+
+
+def run_cli(mutations, request, output, code, status, *args):
+    child = subprocess.run(
+        [sys.executable, "-B", CLI, mutations, request, "--out", output, *args],
+        capture_output=True, text=True, timeout=135, check=False,
+    )
+    assert child.returncode == code, (child.returncode, child.stdout, child.stderr)
+    result = json.loads(child.stdout)
+    assert result["status"] == status, result
+    if code in (0, 1):
+        assert json.loads((output / "result.json").read_text()) == result
+        assert (output / "domain.json").read_bytes() == request.read_bytes()
+    else:
+        assert not output.exists()
+    return result
+
+
+def real(project, work):
+    mutations = project / "Model/BoundedQueue.mutations"
+    cases = ORACLE["cases"]
+    hit = API["write_json"](work / "hit-request.json", {**BASE, "inputs": cases["one-past-window"]["inputs"]})
+    if (project / "lean-toolchain").read_text().strip() == "leanprover/lean4:v4.20.0":
+        old = run_cli(mutations, hit, work / "old-result", 3, "unavailable")
+        assert "ships no leanchecker" in old["reason"], old
+        return
+
+    real_screen = API["screen"]
+    observed = []
+    with patch.dict(API["search"].__globals__, {
+        "screen": verify_screen(real_screen, cases["one-past-window"]["expected"], observed),
+    }):
+        stage = work / "hit-audit"
+        stage.mkdir()
+        result = API["worker"](mutations, hit, stage, 256, time.monotonic() + 120)
+    assert result["status"] == "counterexample_checked", result
+    assert (result["proposed"], result["screened"], result["replayed"]) == (36, 36, 1)
+    candidate = json.loads((stage / "candidate.json").read_text())
+    assert candidate["inputs"] == cases["one-past-window"]["expected"][0]
+    explicit = json.loads((stage / "refutation.json").read_text())
+    assert explicit["evidence"]["mutant"]["kernel_replay"] == "pass", explicit
+    test_integrity(observed[0], work)
+
+    miss = API["write_json"](work / "miss-request.json", {**BASE, "inputs": cases["smaller-destination"]["inputs"]})
+    result = run_cli(mutations, miss, work / "miss-result", 1, "finite_domain_checked")
+    assert (result["proposed"], result["screened"], result["replayed"]) == (24, 24, 24)
+    proof = work / "miss-result/finite-certificate.lean"
+    assert refute.digest(proof.read_bytes()) == result["certificate_sha256"]
+    assert proof.read_text().count("theorem search_no_refutation_") == 24
+
+    # Even a full, correctly ordered screen is insufficient for a miss.
+    for name, selection, error in (
+        ("all-negative", None, "decide"),
+        ("false-first", 0, "did not independently replay"),
+    ):
+        stage = work / name
+        stage.mkdir()
+        with patch.dict(API["search"].__globals__, {
+            "screen": lambda _work, _prepared, _theorem, _plan, rows, selection=selection: [
+                [row, i == selection] for i, row in enumerate(rows)
+            ],
+        }):
+            result = API["worker"](mutations, hit, stage, 256, time.monotonic() + 120)
+        assert result["status"] == "inconclusive" and error in result["reason"], result
+    test_preflight(work, mutations, hit)
+    print("PASS Lean search checked the whole truth table, replayed a hit and a miss, and rejected both false screens")
+
+
+def verify_screen(screen, expected, observed):
+    def checked(*args):
+        values = screen(*args)
+        assert [row for row, hit in values if hit] == expected, values
+        observed.append(args[1])
+        return values
+    return checked
+
+
+def test_integrity(prepared, work):
+    source = prepared.model
+    original = source.read_bytes()
+    try:
+        source.write_bytes(original + b"\n")
+        rejected(refute.Rejected, prepared.verify_unchanged, "inputs changed during checking")
+    finally:
+        source.write_bytes(original)
+
+    fake_prefix = work / "selected-tool"
+    binary = fake_prefix / "bin/lean"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"initial local tool bytes")
+    selected = replace(prepared, prefix=fake_prefix, tool_inputs={"lean": refute.digest(binary.read_bytes())})
+    selected.verify_unchanged()
+    binary.write_bytes(b"changed local tool bytes")
+    rejected(refute.Rejected, selected.verify_unchanged, "toolchain changed")
+
+    candidate_dir = work / "interrupted-replay"
+    candidate_dir.mkdir()
+    deadline = time.monotonic() + 1
+
+    def interrupt(command, *, timeout, **_):
+        assert 0 < timeout <= 1
+        assert float(command[-1]) == timeout
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    with patch.object(API["processes"], "run_captured", side_effect=interrupt):
+        rejected(subprocess.TimeoutExpired, lambda: API["replay_hit"](
+            candidate_dir, prepared, BASE, [1, [1, 0], [2, 0]], deadline
+        ), "timed out")
+
+
+def test_preflight(work, mutations, request):
+    wrong_shape = API["write_json"](work / "wrong-shape.json", {**BASE, "inputs": [[1, 1]]})
+    result = run_cli(mutations, wrong_shape, work / "wrong-shape-result", 2, "invalid_input")
+    assert "domain shape" in result["reason"], result
+
+    original = mutations.read_text(encoding="utf-8")
+    unchanged = original.replace("+   if s.next ≤ s.consumed + w then", "+   if s.next < s.consumed + w then")
+    assert unchanged != original
+    stage = work / "no-op"
+    stage.mkdir()
+
+    def unexpected_screen(*_):
+        raise AssertionError("screened an unchanged guard")
+
+    try:
+        mutations.write_text(unchanged, encoding="utf-8")
+        with patch.dict(API["search"].__globals__, {"screen": unexpected_screen}):
+            result = API["worker"](mutations, request, stage, 256, time.monotonic() + 120)
+            assert result["status"] == "inconclusive" and "proof sensitivity" in result["reason"], result
+    finally:
+        mutations.write_text(original, encoding="utf-8")
+
+    template = mutations.parents[1]
+    unsupported = work / "unsupported-binder"
+    model = refute.copy_project(template, unsupported, "Step.lean", b"""namespace Step
+def step (n : Nat) := n + 1
+theorem property (_flag : Bool) (n : Nat) : n < step n := by simp [step]
+end Step
+""")
+    selection = model.with_suffix(".mutations")
+    selection.write_text("mutation no increment\n- n + 1\n+ n\n", encoding="utf-8")
+    freeze = subprocess.run(
+        [sys.executable, "-B", SCRIPTS / "lean.py", "check", unsupported, "--freeze", model],
+        capture_output=True, text=True, timeout=90, check=False,
+    )
+    assert freeze.returncode == 0, (freeze.stdout, freeze.stderr)
+    domain = API["write_json"](work / "unsupported-domain.json", {
+        "version": 1, "mutation": "no increment", "theorem": "Step.property", "inputs": [[0, 0], [0, 0]],
+    })
+    result = run_cli(selection, domain, work / "unsupported-result", 4, "inconclusive")
+    assert "expected a flat record of naturals" in result["reason"], result
+
+
+if __name__ == "__main__":
+    portable()
+    if len(sys.argv) == 3:
+        real(*map(Path, sys.argv[1:]))

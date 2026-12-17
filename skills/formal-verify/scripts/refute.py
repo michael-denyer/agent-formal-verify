@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stdout
+from dataclasses import dataclass
 from pathlib import Path
 
 import lean
@@ -226,12 +227,49 @@ def snapshot(project, model, mutation_path, candidate_path):
     return {str(path): digest(path.read_bytes()) if path.is_file() else None for path in sorted(paths)}
 
 
-def check_candidate(mutation_path, candidate_path, work):
-    try:
-        raw_candidate = candidate_path.read_bytes()
-    except OSError as error:
-        raise BadInput(f"cannot read candidate: {error}") from error
-    candidate = load_candidate(raw_candidate)
+@dataclass(frozen=True)
+class Prepared:
+    project: Path
+    model: Path
+    mutation_path: Path
+    request_path: Path
+    before: dict
+    baseline: Path
+    original: Path
+    mutant: Path
+    edit: mutate.Mutation
+    statement: str
+    original_source: bytes
+    mutant_source: bytes
+    original_env: Path
+    mutant_env: Path
+    pin: str
+    prefix: Path
+    tool_inputs: dict
+    version: str
+
+    @property
+    def module(self):
+        return "Model." + self.model.stem
+
+    @property
+    def library(self):
+        return self.baseline / ".lake/build/lib/lean"
+
+    def verify_unchanged(self):
+        if snapshot(self.project, self.model, self.mutation_path, self.request_path) != self.before:
+            raise Rejected("inputs changed during checking")
+        if (self.original.read_bytes() != self.model.read_bytes() or self.mutant.read_text(encoding="utf-8") != self.edit.apply() or
+                any((self.baseline / name).read_bytes() != (self.project / name).read_bytes() for name in PROJECT_FILES)):
+            raise Rejected("staged inputs changed during checking")
+        if (digest(self.original.with_suffix(".statements").read_bytes()) != self.before[str(self.model.with_suffix(".statements"))]
+                or digest((self.baseline.parent / "selected.mutations").read_bytes()) != self.before[str(self.mutation_path)]):
+            raise Rejected("staged mutation or frozen statements changed during checking")
+        if any(digest((self.prefix / "bin" / name).read_bytes()) != value for name, value in self.tool_inputs.items()):
+            raise Rejected("toolchain changed during checking")
+
+
+def prepare(mutation_path, request_path, request, raw_request, work):
     if mutation_path.suffix != ".mutations" or not mutation_path.is_file():
         raise BadInput("expected an existing .mutations file")
     model = mutation_path.with_suffix(".lean")
@@ -245,8 +283,8 @@ def check_candidate(mutation_path, candidate_path, work):
     if (project / "lakefile.lean").exists():
         raise Rejected("executable Lake configuration is outside the supported fragment")
     raw_mutations = mutation_path.read_bytes()
-    before = snapshot(project, model, mutation_path, candidate_path)
-    if before[str(candidate_path)] != digest(raw_candidate):
+    before = snapshot(project, model, mutation_path, request_path)
+    if before[str(request_path)] != digest(raw_request):
         raise Rejected("candidate changed while it was being read")
     if before[str(model.with_suffix(".statements"))] is None:
         raise BadInput("the model needs a frozen .statements record")
@@ -292,14 +330,27 @@ def check_candidate(mutation_path, candidate_path, work):
     # Parse before building: no imports or executable commands can affect selection.
     projection(pin, original)
     checked(baseline, original)
-    edit = select_edit(original, staged_mutations, candidate["mutation"])
+    edit = select_edit(original, staged_mutations, request["mutation"])
     mutant = work / model.name
     mutant.write_text(edit.apply(), encoding="utf-8")
-    statement = require_attribution(original, mutant, edit, candidate["theorem"], baseline, pin)
+    statement = require_attribution(original, mutant, edit, request["theorem"], baseline, pin)
     original_source, mutant_source = check_projection(pin, original, mutant, edit)
     original_env = source_environment(pin, original, work / "original-environment.json", original=True)
     mutant_env = source_environment(pin, mutant, work / "mutant-environment.json", original=False)
     require_compiled_environment(baseline, original, original_env)
+    return Prepared(project, model, mutation_path, request_path, before, baseline, original, mutant,
+                    edit, statement, original_source, mutant_source, original_env, mutant_env,
+                    pin, prefix, tool_inputs, version.stdout.strip())
+
+
+def check_candidate(mutation_path, candidate_path, work):
+    try:
+        raw_candidate = candidate_path.read_bytes()
+    except OSError as error:
+        raise BadInput(f"cannot read candidate: {error}") from error
+    candidate = load_candidate(raw_candidate)
+    prepared = prepare(mutation_path, candidate_path, candidate, raw_candidate, work)
+    model, baseline, pin = prepared.model, prepared.baseline, prepared.pin
     arguments = ("Model." + model.stem, candidate["theorem"], json.dumps(candidate["inputs"]))
     library = baseline / ".lake/build/lib/lean"
     opposite, proposed = json.loads(analysis_tool(pin, "derive", *arguments, library=library))
@@ -311,21 +362,21 @@ def check_candidate(mutation_path, candidate_path, work):
     keys = json.loads(analysis_tool(pin, "keys", *arguments, library=library))
     if not isinstance(keys, list) or len(keys) != 2 + len(parts) or not all(isinstance(key, str) for key in keys):
         raise Rejected("invalid candidate expression identities")
-    control = certificate(baseline, work / "control", model.name, original_source, opposite,
-                          environment=original_env, expected_key=keys[0])
+    control = certificate(baseline, work / "control", model.name, prepared.original_source, opposite,
+                          environment=prepared.original_env, expected_key=keys[0])
     try:
-        mutant_certificate = certificate(baseline, work / "positive", model.name, mutant_source, proposed,
-                                          environment=mutant_env, expected_key=keys[1])
+        mutant_certificate = certificate(baseline, work / "positive", model.name, prepared.mutant_source, proposed,
+                                          environment=prepared.mutant_env, expected_key=keys[1])
         status, code, unsatisfied = "counterexample_checked", 0, None
     except CertificateFailure:
         # Failure supplies no evidence. A separate proof must establish the opposite.
-        mutant_certificate = certificate(baseline, work / "negative", model.name, mutant_source, opposite,
-                                          environment=mutant_env, expected_key=keys[0])
+        mutant_certificate = certificate(baseline, work / "negative", model.name, prepared.mutant_source, opposite,
+                                          environment=prepared.mutant_env, expected_key=keys[0])
         status, code, unsatisfied = "candidate_rejected", 1, None
         for index, (part, negated) in enumerate(parts):
             try:
-                explanation = certificate(baseline, work / f"part-{index}", model.name, mutant_source, negated,
-                                          environment=mutant_env, expected_key=keys[2 + index])
+                explanation = certificate(baseline, work / f"part-{index}", model.name, prepared.mutant_source, negated,
+                                          environment=prepared.mutant_env, expected_key=keys[2 + index])
             except CertificateFailure:
                 continue
             unsatisfied = {"kind": "hypothesis" if index < len(parts) - 1 else "negated_conclusion",
@@ -333,20 +384,14 @@ def check_candidate(mutation_path, candidate_path, work):
             break
         if unsatisfied is None:
             raise Rejected("the rejected candidate has no checked unsatisfied component")
-    if snapshot(project, model, mutation_path, candidate_path) != before:
-        raise Rejected("inputs changed during checking")
-    if (original.read_bytes() != model.read_bytes() or mutant.read_text(encoding="utf-8") != edit.apply() or
-            any((baseline / name).read_bytes() != (project / name).read_bytes() for name in PROJECT_FILES)):
-        raise Rejected("staged inputs changed during checking")
-    if any(digest((prefix / "bin" / name).read_bytes()) != value for name, value in tool_inputs.items()):
-        raise Rejected("toolchain changed during checking")
+    prepared.verify_unchanged()
     return code, {"kind": "lean_refutation", "version": 1, "status": status,
                   "target": str(model), "mutation_file": str(mutation_path), "candidate": str(candidate_path),
                   "mutation": candidate["mutation"], "theorem": candidate["theorem"], "inputs": candidate["inputs"],
-                  "digests": before, "statement_sha256": digest(statement.encode()),
-                  "edit": {"byte_offset": len(edit.original[:edit.start].encode()),
-                           "old_sha256": digest(edit.old.encode()), "new_sha256": digest(edit.new.encode())},
-                  "toolchain": {"pin": pin, "version": version.stdout.strip(), "executables": tool_inputs},
+                  "digests": prepared.before, "statement_sha256": digest(prepared.statement.encode()),
+                  "edit": {"byte_offset": len(prepared.edit.original[:prepared.edit.start].encode()),
+                           "old_sha256": digest(prepared.edit.old.encode()), "new_sha256": digest(prepared.edit.new.encode())},
+                  "toolchain": {"pin": pin, "version": prepared.version, "executables": prepared.tool_inputs},
                   "scope": "one tuple in the original and exactly selected mutated Lean model; no production claim",
                   "evidence": {"original_opposite": control, "mutant": mutant_certificate,
                                "unsatisfied": unsatisfied}}
