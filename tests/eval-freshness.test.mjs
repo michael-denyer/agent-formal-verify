@@ -376,6 +376,26 @@ test("a mutation_replay check credits a direct run with no edit, and a completio
   assert.deepEqual([scratch.r, scratch.o], ["FAIL", "PASS"], "only the mutation_replay check needs the model's mutations file");
 });
 
+test("an output check with fresh_after counts only a call issued after the last edit of those paths returned", () => {
+  const workspace = fixture();
+  const direct = { name: "o", kind: "output", call: "mutate.py", ok: true, fresh_after: [mutationsModel], pattern: "SUMMARY 1 of 1 mutations detected" };
+  const { call, ...anyCall } = direct;
+  const verdicts = (...events) => {
+    const stream = [{ type: "system", subtype: "init", cwd: workspace }, ...events.flat()].map((event) => JSON.stringify(event)).join("\n");
+    const found = gradeChecks(fixture(), [direct, { ...anyCall, name: "c" }], stream);
+    return [found.o, found.c];
+  };
+  const run = shell(mutateCall, detection(assertionClause));
+  assert.deepEqual(verdicts(edit(mutationsModel), run), ["PASS", "PASS"], "a run after the edit");
+  assert.deepEqual(verdicts(run, edit(mutationsModel)), ["FAIL", "FAIL"], "a run before the edit");
+
+  const sent = (...blocks) => blocks.map((block) => ({ type: "assistant", message: { id: "m", content: [block] } }));
+  const result = (id, content) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
+  const together = verdicts(sent({ type: "tool_use", name: "Edit", id: "e", input: { file_path: mutationsModel } },
+    { type: "tool_use", name: "Bash", id: "r", input: { command: mutateCall } }), result("e", "changed"), result("r", detection(assertionClause)));
+  assert.deepEqual(together, ["PASS", "FAIL"], "a run sent after the edit in one message counts only as a direct call");
+});
+
 test("the record-offset criteria count a Kani or mutation run only after the last edit of Cargo.toml and Cargo.lock", () => {
   const workspace = fixture();
   write(workspace, rustModel, replayLib());
