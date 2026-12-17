@@ -88,16 +88,17 @@ from tlc_tasks import run_task
 class Runner:
     """Run the selected tasks and report each result to emit."""
 
-    def __init__(self, tlc, only, emit, work, keep_results=False):
+    def __init__(self, tlc, only, emit, work, keep_results=False, *, expected_modules=None):
         self.tlc, self.only, self.emit, self.work = tlc, only, emit, work
         self.runs_total = self.passed = self.states = self.reach_total = self.reached = self.never_fired = 0
         self.failed = False
-        # Only the HTML report reads the results and their traces.
+        # HTML reports and opt-in typed observers consume the traces.
         self.results = [] if keep_results else None
         # For check_actions: each spec's passing runs, and what keeps a spec or the whole matrix without a verdict.
         self.passing = {}
         self.unjudged = set()
         self.malformed = False
+        self.expected_modules = expected_modules
 
     def report(self, result):
         if self.results is not None:
@@ -123,7 +124,7 @@ class Runner:
             self.reach_total += 1
         else:
             self.runs_total += 1
-        result = run_task(self.tlc, task, self.work, traces=self.results is not None)
+        result = run_task(self.tlc, task, self.work, traces=self.results is not None, expected_modules=self.expected_modules)
         if result.outcome is Outcome.PASS:
             self.passed += 1
             self.states += result.states
@@ -206,8 +207,8 @@ def main():
     return check_matrix(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else "")
 
 
-def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None):
-    """Run the matrix, optionally sending its typed results to an observer."""
+def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None, traces=False, expected_modules=None):
+    """Run the matrix, optionally sending typed results and requested traces to an observer."""
     evidence = {} if evidence is None else evidence
     if not Path(matrix).is_file():
         message = f"{matrix} does not exist"
@@ -222,7 +223,7 @@ def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None)
         return 2
     if planned is not None:
         planned(plan)
-    checker = engine()
+    checker = engine(isolated=True) if expected_modules is not None else engine()
     evidence["engine"] = checker.label
     report_path = validate_report_path(os.environ.get("TLC_HTML_REPORT", ""))
 
@@ -233,7 +234,8 @@ def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None)
 
     with tempfile.TemporaryDirectory(dir=storage.ensure_temp_root()) as work:
         print(f"ENGINE {checker.label}", flush=True)
-        matrix_runner = Runner(checker, only, emit, Path(work), keep_results=report_path is not None)
+        matrix_runner = Runner(checker, only, emit, Path(work), keep_results=report_path is not None or traces,
+                               expected_modules=expected_modules)
         for task in plan:
             matrix_runner.check(task)
         matrix_runner.check_actions(plan)

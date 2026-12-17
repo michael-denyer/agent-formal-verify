@@ -577,6 +577,7 @@ grep -qF 'DETECTED decode shifts each byte by eight bits: assertion Failure: ass
 grep -qF 'DETECTED encode writes 0x80 as one byte: assertion Failure: assertion failed: decode(&out[..written]) == Some((value, written)) at src/lib.rs:' "$work/kani-fuzz.out"
 grep -qx 'SUMMARY 3 of 3 mutations detected' "$work/kani-fuzz.out"
 bash "$ROOT/tests/rust-mutations.sh"
+python3 -B "$ROOT/tests/fixtures/queue-width/check.py"
 python3 "$ROOT/tests/baseline-models.py"
 python3 "$ROOT/tests/installed-completion.py" lean kani
 

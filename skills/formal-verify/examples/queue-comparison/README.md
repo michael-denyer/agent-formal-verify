@@ -9,7 +9,7 @@ installed. Each driver builds from declared sources in a separate temporary dire
 The 31 legal states comprise 13 for window 1 and 18 for window 2, with next at
 most 6. Each supplies a claim and consume: 62 operations, not histories. The
 original repository test comparing 31 states remains independent. This command
-does not establish TLA+ agreement, concurrency correctness or all-width equivalence.
+alone does not establish TLA+ agreement, concurrency correctness or all-width equivalence.
 
 The version-1 case object requires `widths` (`input` and `output`, unsigned bits),
 `constants` (integers or integer arrays), `sources`, `settings`, and nonempty
@@ -97,3 +97,89 @@ agrees on all 1,000. Direct and indirect imports with deliberately stale Python
 bytecode must still observe changed source: modulus 32,768 produces 32,740 at
 `(15,43)`, differing from the corrected Lean model's 65,508. Missing observations
 leave this requested comparison unresolved regardless of other passing checks.
+
+## Optional TLA+ comparison
+
+Add `--tla examples/queue-comparison/QueueProjection.tla` to the same command.
+Set `TLC_ENGINE=tlc` or `TLC_ENGINE=everystate` and prepare the selected engine
+first. `TLC_TIMEOUT=30s` bounds each TLA+ run; `--timeout` continues to bound
+each production or Lean driver. The bundled adapter imports the existing
+`examples/tla-template/BoundedQueue.tla`. For a target-owned adapter, copy
+`QueueProjection.tla` and `BoundedQueue.tla` together and supply the copied
+entry path. Keep the adapter byte-for-byte identical to the installed copy;
+edit the sibling queue model. Altered adapters leave the check inconclusive.
+Imported sibling modules retain their names and relationships;
+the report records their resolved paths and digests. `QueueVectors.tla` is
+reserved for the generated observations and must not already exist there,
+including under another capitalization. Case-folding module-name collisions
+and nonstandard filename suffixes are rejected before staging.
+
+Only complete two-way agreement enters this check. The exact domain remains
+13 states for window 1 and 18 for window 2, each with a claim and a consume.
+The adapter traverses 26 and 36 **operation rows**, in order, with a cursor.
+It constructs each input independently, then holds at the final row. This is
+a traversal of test inputs, not an execution history of the queue. Both a
+finished invariant search and a witness visiting every row through the last
+one are required for agreement. The separate 31-state repository control
+continues to run.
+
+Each input has one worker, seven items, an open queue, no parked threads or
+injected failures, and all pending slots ready. The actual imported `Claim`
+and `TakeNext` actions must enable a successor with the expected counters and
+phase, and must enable no disagreeing successor. Accepted claims enter
+`publish`; accepted consumes enter `idle`; refusals enter the corresponding
+`wait` phase. A matching successor cannot hide an additional wrong successor.
+This projection discards other state changes, concurrency, wakeups, progress,
+closure, failures and machine-width overflow. Run the ordinary queue matrix
+for its separate concurrency and progress checks.
+
+With `--tla`, `two_way` retains the confirmed production/Lean verdict and its
+difference summary; `tla` records the third check separately, including window
+counts, final input IDs, trace lengths, tool version and an attributed first
+difference when available. Top-level `status` and exit code answer the full
+requested comparison. The original top-level `differences` and
+`first_difference` fields still describe the production/Lean pair. A TLA+
+discrepancy names its input under `tla.first_difference` and may originate in
+the projection itself. Missing prerequisites return 3; parse failures,
+timeouts, incomplete traversal and unsupported domains return 4 with
+`status: inconclusive`, while preserving `two_way`. If the pair already
+differs, the third check is `not_run` and the pair's exit 1 is preserved.
+No projected result changes the ordinary completion schema or substitutes
+for the individual models' proof obligations.
+
+The third stage loads the current Python projection source directly, without
+reading or writing its bytecode cache, and records its digest. It rechecks the
+case file, both drivers, source-root aliases and every declared source after
+TLA+ finishes. A changed or missing input invalidates both nested verdicts;
+the original digests remain diagnostic evidence only. A missing third-stage
+helper leaves the full request inconclusive even when two-way agreement holds.
+
+A reported TLA+ discrepancy requires the engine's invariant-violation exit,
+a finished trace, and an independent one-state replay of the attributed row.
+A truncated prefix cannot turn its final printed row into a counterexample,
+even if it retains the original log footer.
+
+When `--tla` is requested, the entry module, installed projection helper,
+adapter, imported module directories and their TLA+ file membership are
+captured before either driver starts. The same lexical bindings and bytes
+must remain unchanged before the third stage and at the final verdict.
+Adding an undeclared TLA+ sibling also invalidates the requested third check.
+A change confined to TLA+ preserves a fresh two-way verdict but leaves the
+full agreement request inconclusive. Missing TLA+ inputs at the start remain
+unavailable even if they appear later; the two drivers may still establish
+their separate result. A complete two-way discrepancy skips the third stage
+and retains exit 1, including when the requested TLA+ inputs are unavailable.
+
+The installed adapter and its Python projection helper must match their pinned
+digests. A changed or incomplete copy cannot supply a new operation mapping or
+trace validator.
+The comparison CLI uses Python isolation with site initialization disabled and
+loads its helpers from this installation. All local Python imports use a fresh
+bytecode prefix with bytecode writes disabled. The staged modules, generated vectors and matrix
+must retain their expected bytes and directory membership through the engine runs.
+The checker also verifies the private modules and configuration consumed by the
+invariant, reach and isolated-row replay tasks. Native searches run from their
+private task directories with Java launcher and library environment overrides
+removed. Install model dependencies beside the entry module to include them in
+the inventory. The selected native executable and its standard library remain
+trusted.
