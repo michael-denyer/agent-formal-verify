@@ -1,0 +1,282 @@
+# Copyright (c) 2026 Michael Denyer
+# SPDX-License-Identifier: GPL-3.0-only
+"""Exercise typed process evidence through the three portable transcript readers."""
+
+import hashlib
+import json
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
+import grade
+import probes
+
+SELF = str(Path(__file__).resolve())
+FILES = ("candidate.json", "driver.py", "helper.py", "build.txt")
+
+
+def recipe(kind):
+    return probes.ResultProbe(
+        argv=(sys.executable, "-I", SELF, "report", kind),
+        files=FILES, kind=kind, statuses={"agree": 0, "different": 1, "candidate_rejected": 1},
+        target=FILES[0], target_field="target", fields=("values",),
+        oracle_argv=(sys.executable, "-I", SELF, "oracle", kind),
+        capture_argv=(sys.executable, "-I", SELF, "capture", kind),
+        checker_files=(SELF,),
+    )
+
+
+def report(kind, *, oracle=False):
+    proof_input = json.loads(Path(FILES[0]).read_text())
+    values = [int(Path(name).read_text()) for name in FILES[1:]]
+    if proof_input == "missing":
+        return 3
+    if oracle:
+        matches = values[0] - values[1] == 0 if kind == "comparison" else values[2] <= proof_input
+        status = "agree" if matches else {"comparison": "different", "refutation": "candidate_rejected"}[kind]
+    elif kind == "comparison":
+        status = "agree" if values[0] == values[1] else "different"
+    else:
+        status = "candidate_rejected" if proof_input < values[2] else "agree"
+    print(json.dumps({"kind": kind, "version": 1, "status": status, "values": values,
+                      "target": str(Path(FILES[0]).resolve()),
+                      "checker_digests": {SELF: hashlib.sha256(Path(SELF).read_bytes()).hexdigest()},
+                      "input_digests": {name: hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in FILES}}))
+    return int(status != "agree")
+
+
+class Grader(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="verification-eval-")
+        self.addCleanup(self.temp.cleanup)
+        self.work = Path(self.temp.name).resolve()
+        for name, contents in zip(FILES, ("0", "65508", "32740", "1")):
+            (self.work / name).write_text(contents)
+        for name in ("comparison", "refutation"):
+            probes.RESULT_PROBES[name] = lambda _, kind=name: recipe(kind)
+            self.addCleanup(probes.RESULT_PROBES.pop, name)
+
+    def events(self, harness, argv, output, status, *, ident="call", work=None):
+        work = str(work or self.work)
+        cmd = shlex.join(argv)
+        if harness == "opencode":
+            return [{"type": "tool_use", "part": {"tool": "shell", "callID": ident, "state": {
+                "status": "completed", "input": {"command": cmd, "workdir": work},
+                "output": output, "metadata": {"metadata": {"exit": status}},
+            }}}]
+        if harness == "claude":
+            return [{"type": "system", "subtype": "init", "cwd": work},
+                    {"type": "assistant", "message": {"content": [
+                        {"type": "tool_use", "id": ident, "name": "Bash", "input": {"command": cmd}}]}},
+                    {"type": "user", "message": {"content": [
+                        {"type": "tool_result", "tool_use_id": ident, "content": output, "is_error": bool(status)}]}}]
+        return [{"type": "session", "cwd": work},
+                {"type": "message_end", "message": {"role": "assistant", "content": [
+                    {"type": "toolCall", "id": ident, "name": "bash", "arguments": {"command": cmd}}]}},
+                {"type": "message_end", "message": {"role": "toolResult", "toolCallId": ident,
+                                                        "toolName": "bash", "content": output, "isError": bool(status)}}]
+
+    def answer(self, harness, events, *, probe="comparison", expected="different", active=True):
+        (self.work / "checks.json").write_text(json.dumps([
+            {"kind": "verification_result", "name": "result", "probe": probe, "status": expected},
+        ]))
+        results, _ = grade.grade(self.work, harness, map(json.dumps, events), str(self.work), probe_workspace=active)
+        return results[0][0]
+
+    def invoke(self, argv):
+        return subprocess.run(argv, cwd=self.work, capture_output=True, text=True, check=False, timeout=5)
+
+    def test_real_positive_and_negative_process_results(self):
+        spec = recipe("comparison")
+        result = self.invoke(spec.argv)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        result_events = self.events("opencode", spec.argv, result.stdout, result.returncode)
+        self.assertEqual(self.answer("opencode", result_events), "PASS")
+        self.assertEqual(self.answer("opencode", result_events, active=False), "SKIP")
+        (self.work / "helper.py").write_text("65508")
+        result = self.invoke(spec.argv)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.answer("opencode", self.events("opencode", spec.argv, result.stdout, 0), expected="agree"), "PASS")
+
+    def test_wrapper_preserves_real_negative_exit_on_all_hosts(self):
+        spec = recipe("refutation")
+        direct = self.invoke(spec.argv)
+        receipt = self.invoke(spec.capture_argv)
+        self.assertEqual(direct.returncode, 1, direct.stderr)
+        self.assertEqual(receipt.returncode, 0, receipt.stderr)
+        self.assertEqual(json.loads(receipt.stdout)["exit"], 1)
+        for harness in ("claude", "opencode", "pi"):
+            with self.subTest(harness=harness):
+                self.assertEqual(self.answer(harness, self.events(harness, spec.capture_argv, receipt.stdout, 0),
+                                             probe="refutation", expected="candidate_rejected"), "PASS")
+                if harness != "opencode":
+                    self.assertEqual(self.answer(harness, self.events(harness, spec.argv, direct.stdout, 1),
+                                                 probe="refutation", expected="candidate_rejected"), "FAIL")
+
+    def test_invalid_output_does_not_receive_credit(self):
+        spec = recipe("comparison")
+        result = self.invoke(spec.argv)
+        original = json.loads(result.stdout)
+        candidates = [
+            self.events("opencode", spec.argv, result.stdout, 0),
+            self.events("opencode", spec.argv, result.stdout, 4),
+            self.events("opencode", spec.argv, result.stdout, 1, ident=None),
+            self.events("opencode", spec.argv, result.stdout, 1, work=self.work.parent),
+            self.events("opencode", spec.argv, result.stdout + result.stdout, 1),
+            self.events("opencode", spec.argv, "[]", 1),
+            self.events("opencode", spec.argv, result.stdout, 1) * 2,
+            self.events("opencode", ("echo", result.stdout), result.stdout, 1),
+            self.events("opencode", spec.argv, json.dumps({**original, "values": [32740, 65508, 1]}), 1),
+            self.events("opencode", spec.argv, json.dumps({**original, "target": str(self.work / "other.json")}), 1),
+            self.events("opencode", spec.argv, json.dumps({**original, "checker_digests": {SELF: "f" * 64}}), 1),
+            self.events("opencode", spec.argv, result.stdout.replace('"version": 1', '"version": true'), 1),
+        ]
+        for index, events in enumerate(candidates):
+            with self.subTest(index=index):
+                self.assertEqual(self.answer("opencode", events), "FAIL")
+
+    def test_later_edit_timeout_or_stale_import_invalidates_prior_result(self):
+        spec = recipe("comparison")
+        result = self.invoke(spec.argv)
+        valid = self.events("opencode", spec.argv, result.stdout, 1)
+        edit = {"type": "tool_use", "part": {"tool": "edit", "id": "edit", "state": {
+            "status": "completed", "input": {"path": "driver.py"}, "output": "edited",
+        }}}
+        self.assertEqual(self.answer("opencode", [*valid, edit]), "FAIL")
+        timed_out = self.events("opencode", spec.argv, result.stdout, 4, ident="later")
+        self.assertEqual(self.answer("opencode", [*valid, *timed_out]), "FAIL")
+        (self.work / "helper.py").write_text("65508")
+        self.assertEqual(self.answer("opencode", valid), "FAIL")
+
+    def test_independent_unavailable_is_explicit(self):
+        spec = recipe("comparison")
+        result = json.loads(self.invoke(spec.argv).stdout)
+        (self.work / "candidate.json").write_text('"missing"')
+        result["input_digests"] = spec.snapshot(self.work)
+        self.assertEqual(self.answer("opencode", self.events("opencode", spec.argv, json.dumps(result), 1)), "SKIP")
+
+    def test_duplicate_replies_and_reused_id_are_rejected(self):
+        spec = recipe("comparison")
+        receipt = self.invoke(spec.capture_argv).stdout
+        for harness in ("claude", "pi"):
+            trace = self.events(harness, spec.capture_argv, receipt, 0)
+            failed_reply = self.events(harness, spec.capture_argv, "timed out", 4)[-1]
+            unrelated = self.events(harness, spec.capture_argv, "timed out", 4, ident="other")[-1]
+            self.assertEqual(self.answer(harness, [trace[0], unrelated, *trace[1:]]), "PASS")
+            self.assertEqual(self.answer(harness, [trace[0], failed_reply, *trace[1:]]), "FAIL")
+            self.assertEqual(self.answer(harness, [*trace[:-1], failed_reply, trace[-1]]), "FAIL")
+            self.assertEqual(self.answer(harness, [*trace, failed_reply]), "FAIL")
+        trace = self.events("opencode", spec.capture_argv, receipt, 0)
+        edit = {"type": "tool_use", "part": {"tool": "edit", "callID": "call", "state": {
+            "status": "completed", "input": {"path": "unrelated.txt"}, "output": "edited",
+        }}}
+        self.assertEqual(self.answer("opencode", [*trace, edit]), "FAIL")
+
+    def test_capture_rejects_conflicting_checker_identity_and_exit(self):
+        spec = recipe("comparison")
+        receipt = json.loads(self.invoke(spec.capture_argv).stdout)
+        receipt["report"]["checker_digests"][SELF] = "f" * 64
+        for harness in ("claude", "opencode", "pi"):
+            self.assertEqual(self.answer(harness, self.events(harness, spec.capture_argv, json.dumps(receipt), 0)), "FAIL")
+
+        receipt = self.invoke(spec.capture_argv).stdout
+        self.assertEqual(self.answer("opencode", self.events("opencode", spec.capture_argv, receipt, False)), "FAIL")
+        without_checker = replace(spec, checker_files=())
+        probes.RESULT_PROBES["comparison"] = lambda _: without_checker
+        receipt = json.loads(receipt)
+        receipt["checkers"] = {}
+        self.assertEqual(self.answer("opencode", self.events("opencode", spec.capture_argv, json.dumps(receipt), 0)), "FAIL")
+
+    def test_a_later_checker_edit_and_restore_invalidates_result(self):
+        spec = recipe("comparison")
+        receipt = self.invoke(spec.capture_argv).stdout
+        trace = self.events("pi", spec.capture_argv, receipt, 0)
+        for ident in ("edit", "restore"):
+            trace.extend([{"type": "message_end", "message": {"role": "assistant", "content": [
+                {"type": "toolCall", "id": ident, "name": "write", "arguments": {"path": SELF}}]}},
+                {"type": "message_end", "message": {"role": "toolResult", "toolCallId": ident,
+                                                     "toolName": "write", "content": "wrote"}}])
+        self.assertEqual(self.answer("pi", trace), "FAIL")
+
+    def test_missing_oracle_executable_is_unavailable(self):
+        spec = recipe("comparison")
+        result = self.invoke(spec.argv)
+        probes.RESULT_PROBES["comparison"] = lambda _: replace(spec, oracle_argv=(str(self.work / "absent"),))
+        self.assertEqual(self.answer("opencode", self.events("opencode", spec.argv, result.stdout, 1)), "SKIP")
+
+    def test_contradictory_or_malformed_host_result_is_rejected(self):
+        spec = recipe("comparison")
+        receipt = self.invoke(spec.capture_argv).stdout
+        self.assertEqual(self.answer("opencode", self.events("opencode", spec.capture_argv, receipt, None)), "FAIL")
+        trace = self.events("opencode", spec.capture_argv, receipt, None)
+        trace[0]["part"]["state"]["metadata"] = {"metadata": None}
+        self.assertEqual(self.answer("opencode", trace), "FAIL")
+        del trace[0]["part"]["state"]["metadata"]
+        self.assertEqual(self.answer("opencode", trace), "PASS")
+
+        for extra in ({"returnCodeInterpretation": "Exit code 1"}, {"backgroundTaskId": "job"},
+                      {"interrupted": True}, {"interrupted": 0}, {"interrupted": None},
+                      {"backgroundTaskId": []}, {"returnCodeInterpretation": []}, ["Exit code 1"], None):
+            trace = self.events("claude", spec.capture_argv, receipt, 0)
+            trace[-1]["tool_use_result"] = extra
+            with self.subTest(metadata=extra):
+                self.assertEqual(self.answer("claude", trace), "FAIL")
+        trace = self.events("claude", spec.capture_argv, receipt, 0)
+        self.assertEqual(self.answer("claude", trace), "PASS")
+        trace[-1]["tool_use_result"] = {"interrupted": False, "stdout": receipt, "stderr": ""}
+        self.assertEqual(self.answer("claude", trace), "PASS")
+        trace = self.events("claude", spec.capture_argv, receipt, 0)
+        trace[-1]["message"]["content"][0]["is_error"] = []
+        self.assertEqual(self.answer("claude", trace), "FAIL")
+
+        for extra in ({"toolName": "read"}, {"toolName": "write"}, {"isError": []}):
+            trace = self.events("pi", spec.capture_argv, receipt, 0)
+            trace[-1]["message"].update(extra)
+            self.assertEqual(self.answer("pi", trace), "FAIL")
+
+    def test_background_launch_cannot_replace_or_complete_a_typed_receipt(self):
+        spec = recipe("comparison")
+        receipt = self.invoke(spec.capture_argv).stdout
+        trace = self.events("claude", spec.capture_argv, "", 0)
+        launch = self.events("claude", spec.capture_argv, receipt, 0)[-1]
+        launch["tool_use_result"] = {"backgroundTaskId": "job"}
+        self.assertEqual(self.answer("claude", [*trace, launch]), "FAIL")
+
+        finish = {"type": "system", "subtype": "task_notification", "tool_use_id": "call",
+                  "status": "completed", "output_file": "/tmp/unused-evaluation-log"}
+        launch["tool_use_result"]["returnCodeInterpretation"] = "Exit code 1"
+        self.assertEqual(self.answer("claude", [*trace[:-1], launch, finish]), "FAIL")
+        del launch["tool_use_result"]["returnCodeInterpretation"]
+        launch["message"]["content"][0]["is_error"] = []
+        self.assertEqual(self.answer("claude", [*trace[:-1], launch, finish]), "FAIL")
+
+    def test_supplied_claude_stdout_agrees_with_the_visible_receipt(self):
+        spec = recipe("comparison")
+        receipt = self.invoke(spec.capture_argv).stdout
+        helper = self.work / "helper.py"
+        helper.write_text("65508")
+        other = self.invoke(spec.capture_argv).stdout
+        helper.write_text("32740")
+        self.assertEqual(json.loads(other)["exit"], 0)
+        malformed = receipt.replace('"version": 1', '"version": true', 1)
+        reformatted = json.dumps(json.loads(receipt), sort_keys=True)
+        for raw, expected in ((receipt, "PASS"), (reformatted, "PASS"), (other, "FAIL"),
+                              (malformed, "FAIL"), (receipt * 2, "FAIL"), ([True], "FAIL"), (None, "FAIL")):
+            with self.subTest(raw=raw):
+                trace = self.events("claude", spec.capture_argv, receipt, 0)
+                trace[-1]["tool_use_result"] = {"stdout": raw, "stderr": "", "interrupted": False}
+                self.assertEqual(self.answer("claude", trace), expected)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] in ("report", "oracle"):
+        sys.exit(report(sys.argv[2], oracle=sys.argv[1] == "oracle"))
+    if len(sys.argv) == 3 and sys.argv[1] == "capture":
+        print(json.dumps(recipe(sys.argv[2]).capture(Path.cwd())))
+        sys.exit(0)
+    unittest.main()
