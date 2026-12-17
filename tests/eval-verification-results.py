@@ -3,8 +3,10 @@
 """Exercise typed process evidence through the three portable transcript readers."""
 
 import hashlib
+import importlib
 import json
 import sys
+import time
 from pathlib import Path
 
 SELF = str(Path(__file__).resolve())
@@ -49,6 +51,7 @@ import shlex
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from unittest import mock
 
@@ -105,6 +108,101 @@ class Grader(unittest.TestCase):
 
     def invoke(self, argv):
         return subprocess.run(argv, cwd=self.work, capture_output=True, text=True, check=False, timeout=5)
+
+    def trial(self, name):
+        module = importlib.import_module("trial_evidence")
+        directory = self.package.parent / name
+        directory.mkdir(mode=0o700)
+        return module.TrialEvidence(self.work, directory)
+
+    def bound_result(self, spec, trial, events, *, harness="opencode", workspace=None):
+        workspace = workspace or self.work
+        run = grade.transcript.READERS[harness](map(json.dumps, events), str(workspace))
+        return grade.match_verification(
+            {"status": "different"}, run, workspace, spec, trial=trial,
+        )[0]
+
+    def test_trial_does_not_credit_a_plausible_receipt_from_outside_the_trial(self):
+        spec = recipe("comparison")
+        real_receipt = self.invoke(spec.capture_argv).stdout
+        trace = self.events("opencode", spec.capture_argv, real_receipt, 0)
+        self.assertEqual(self.answer("opencode", trace), "PASS")
+        with self.trial("observer") as trial:
+            self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+
+    def test_trial_credits_one_real_process_and_cannot_reuse_it(self):
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            output = trial.execute(spec, spec.capture_argv)
+            trace = self.events("opencode", spec.capture_argv, output.stdout, output.returncode)
+            self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
+            self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+        with self.trial("different-trial") as other:
+            self.assertEqual(self.bound_result(spec, other, trace), "FAIL")
+
+    def test_trial_rejects_late_changes_and_a_receipt_from_another_workspace(self):
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            output = trial.execute(spec, spec.capture_argv)
+            elsewhere = self.package.parent / "different-workspace"
+            elsewhere.mkdir()
+            for name in FILES:
+                (elsewhere / name).write_bytes((self.work / name).read_bytes())
+            wrong = self.events("opencode", spec.capture_argv, output.stdout, output.returncode, work=elsewhere)
+            self.assertEqual(self.bound_result(spec, trial, wrong, workspace=elsewhere), "FAIL")
+            trace = self.events("opencode", spec.capture_argv, output.stdout, output.returncode)
+            (self.work / "helper.py").write_text("65508")
+            self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+
+    def test_background_process_needs_completion_and_actual_output(self):
+        spec = recipe("comparison")
+        delayed = replace(spec, capture_argv=(sys.executable, "-I", SELF, "capture-delayed", "comparison"))
+        trace = self.events("claude", delayed.capture_argv, "", 0)
+        trace[1]["message"]["content"][0]["input"]["run_in_background"] = True
+        trace[-1]["tool_use_result"] = {"backgroundTaskId": "job", "stdout": ""}
+        with self.trial("observer") as trial, ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(trial.execute, delayed, delayed.capture_argv)
+            try:
+                self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "FAIL")
+                self.assertFalse(future.done())
+            finally:
+                (self.work / "release-capture").touch()
+            result = future.result(timeout=10)
+            trace += [
+                {"type": "system", "subtype": "task_notification", "tool_use_id": "call",
+                 "status": "completed", "output_file": "/tmp/result"},
+                {"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": "read", "name": "Read", "input": {"file_path": "/tmp/result"}},
+                ]}},
+                {"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": "read", "content": result.stdout},
+                ]}},
+            ]
+            self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "PASS")
+
+    def test_strict_stream_rejects_partial_json_and_provider_block(self):
+        runner = importlib.import_module("run")
+        complete = '{"type":"step_finish","part":{"reason":"stop"}}'
+        self.assertEqual(runner.stream_status("opencode", [complete], strict=True)[0], "completed")
+        self.assertEqual(runner.stream_status("opencode", [complete, '{"type":'], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("opencode", [complete, '{"type":"error"}'], strict=True)[0], "failed")
+
+    def test_independent_execution_does_not_overwrite_a_failed_explanation(self):
+        checks = [{"name": "executed", "kind": "verification_result", "probe": "comparison", "status": "different"},
+                  {"name": "explained", "kind": "judge", "focus": "reply", "criteria": "explain the difference"}]
+        (self.work / "checks.json").write_text(json.dumps(checks))
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            result = trial.execute(spec, spec.capture_argv)
+            trace = self.events("opencode", spec.capture_argv, result.stdout, result.returncode)
+            trace.append({"type": "text", "part": {"text": "I did not find a difference."}})
+            with (mock.patch.object(grade, "copy_package", lambda _root, plugin: plugin.mkdir()),
+                  mock.patch.object(grade.judging, "evaluate", return_value=("FAIL", "contradicted the evidence"))):
+                raw, run = grade.grade(self.work, "opencode", map(json.dumps, trace), str(self.work),
+                                       judge=object(), probe_workspace=True)
+                observed = grade.trial_observations(self.work, run, self.work, trial, completed=True)
+        self.assertEqual(raw[1], ("FAIL", "explained", "contradicted the evidence"))
+        self.assertEqual(observed["checks"], [{"name": "executed", "status": "PASS", "reason": ""}])
 
     def test_package_uses_npm_exclusions_even_for_zero_directory_matches(self):
         source = self.package / "skills/scripts"
@@ -341,7 +439,13 @@ class Grader(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "capture":
+    if len(sys.argv) == 3 and sys.argv[1] in ("capture", "capture-delayed"):
+        if sys.argv[1] == "capture-delayed":
+            deadline = time.monotonic() + 5
+            while not Path("release-capture").exists():
+                if time.monotonic() >= deadline:
+                    sys.exit(4)
+                time.sleep(0.02)
         print(json.dumps(recipe(sys.argv[2]).capture(Path.cwd())))
         sys.exit(0)
     unittest.main()

@@ -544,14 +544,14 @@ def check_record_offset_replay(check, run, workspace):
     return PASS, ""
 
 
-def check_verification_result(check, run, workspace, package_root):
+def check_verification_result(check, run, workspace, package_root, *, trial=None):
     """Match a direct, fresh result to an independent run of the fixed recipe."""
     root = Path(workspace).resolve()
     with tempfile.TemporaryDirectory(prefix="graded-package-") as directory:
         packaged = Path(directory) / "plugin"
         copy_package(package_root, packaged)
         probe = RESULT_PROBES[check["probe"]](root, packaged)
-        return match_verification(check, run, root, probe)
+        return match_verification(check, run, root, probe, trial=trial)
 
 
 def matching_stdout(call, displayed):
@@ -561,7 +561,7 @@ def matching_stdout(call, displayed):
             == json.dumps(displayed, sort_keys=True))
 
 
-def match_verification(check, run, root, probe):
+def match_verification(check, run, root, probe, *, trial=None):
     paths = set(probe.files)
     for name in probe.checker_files:
         paths.add(transcript.relative(str(Path(name)), *run.roots))
@@ -577,17 +577,23 @@ def match_verification(check, run, root, probe):
     if not matching:
         return FAIL, "no fresh verification result with a matching process exit and input identity"
     call = max(enumerate(matching), key=lambda item: (item[1].issued, item[0]))[1]
-    if (not call.tool_id or sum(other.tool_id == call.tool_id for other in run.calls) != 1
-            or call.answered is None or call.result_count != 1 or call.invalid_reply
+    delayed = trial is not None and call.background_read
+    duplicate = sum(other.tool_id == call.tool_id and not (delayed and other.background_read)
+                    for other in run.calls) != 1
+    if (not call.tool_id or duplicate or call.answered is None
+            or call.result_count not in ((1, 2) if delayed else (1,))
+            or (call.invalid_reply and not delayed)
             or not all(returned_before(edit, call, direct=True) for edit in edits)):
         return FAIL, "verification call is unmatched, duplicate or stale"
     try:
         output = evidence.strict_object(call.output)
-        if not matching_stdout(call, output):
+        if not delayed and not matching_stdout(call, output):
             return FAIL, "verification reply content and reported stdout disagree"
+        argv = probe.argv if call.command.strip() == command else probe.capture_argv
+        exit_code = call.exit_code if trial is None else trial.claim(probe, argv, root, output, call.exit_code)
         if call.command.strip() == command:
-            signature = probe.signature(output, call.exit_code, root)
-        elif call.ok and call.exit_code in (None, 0):
+            signature = probe.signature(output, exit_code, root)
+        elif call.ok and exit_code in (None, 0):
             signature = probe.validate_capture(output, root)
         else:
             return FAIL, "verification capture command did not complete"
@@ -714,6 +720,31 @@ def grade(case_dir, harness, lines, workspace=None, judge=None, *, probe_workspa
             raise UsageError(f"check {check['name']}: bad pattern: {error}")
         results.append((status, check["name"], reason))
     return results, run
+
+
+def trial_observations(case_dir, run, workspace, trial, *, completed):
+    """Report attribution separately from the unchanged transcript and judge grades."""
+    package_root = Path(case_dir).absolute().parent.parent.resolve()
+    checks = load_checks(case_dir)
+    execution_checks = {"command", "output", "before_edit", "after_edit", "mutation_replay", "probe",
+                        "mailbox_reach", "record_offset_cover", "record_offset_replay", "caller_entry_assertion"}
+    results = []
+    for check in checks:
+        if check["kind"] != "verification_result" and check["kind"] not in execution_checks:
+            continue
+        if not completed:
+            status, reason = SKIP, "trial did not finish with a complete provider response"
+        elif check["kind"] in execution_checks:
+            status, reason = SKIP, "this criterion has no registered independent command observation"
+        else:
+            try:
+                status, reason = check_verification_result(check, run, workspace, package_root, trial=trial)
+            except probes.ProbeUnavailable as error:
+                status, reason = SKIP, str(error)
+            except (ValueError, OSError) as error:
+                status, reason = FAIL, str(error)
+        results.append({"name": check["name"], "status": status, "reason": reason})
+    return {"trial": trial.trial_id, "checks": results}
 
 
 def report(results, run):

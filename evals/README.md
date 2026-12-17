@@ -177,6 +177,14 @@ For baseline ordering and freshness, even a possible write can invalidate earlie
 
 `tests/eval-cases.test.mjs` grades a set of Claude streams with both the `case.yaml` regex and the `checks.json` check of the same name. They agree on every stream except the known differences below, which the test pins.
 
+### Isolated trial evidence
+
+Use `--isolated-tools /path/to/tool-directory` for `run.py` or `compare.py` on a dedicated Linux evaluation host. Install Bubblewrap on that host and provision the selected harness and pinned tools in the shared read-only tool directory. Run `python3 -I tests/eval-isolation.py` before connecting a provider. A system that restricts user namespaces needs a policy for Bubblewrap. [Ubuntu user namespace restrictions](https://ubuntu.com/os/docs/latest/reference/security-architecture/defense-in-depth-layers/)
+
+The agent sees its trial home, installed plugin, and the shared system and tool directories. The controller keeps the case criteria, probes, other trials and command journal outside that filesystem. The controller copies the selected harness's provider credentials from `--real-home` into the trial home. Use a dedicated evaluation profile for those credentials.
+
+`grades.json` keeps the raw transcript and judge grades. `observations.json` reports independent execution attribution separately. Each accepted registered command has a completion in the private `command-events.jsonl` journal with the trial ID, input digests, checker digests, exit and output identity. A criterion without a registered independent observation receives no execution credit in that report.
+
 ### Repeated comparisons
 
 Use `compare.py` to run the same cases and grading options across models. Omit `--case` to run every case. Repeat `--model` and `--case` to select multiple models or cases. See [Judge checks](#judge-checks) to configure the judge commands.

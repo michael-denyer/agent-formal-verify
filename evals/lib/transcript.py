@@ -48,6 +48,7 @@ class Call:
     result_count: int = 0
     invalid_reply: bool = False
     reported_stdout: str | None = None
+    background_read: bool = False
 
 
 @dataclass(frozen=True)
@@ -192,6 +193,7 @@ def read_claude(lines, workspace=None):
     finished = {}  # output file of a background run that has ended -> its shell call
     exited = {}  # issue position of a main-session shell call -> whether it ran in the foreground and exited 0
     background = set()  # tool use ids of shell runs in the background
+    background_launches = set()
     stream_cwd, working = None, []
     for position, event in enumerate(events(lines)):
         kind = event.get("type")
@@ -203,7 +205,7 @@ def read_claude(lines, workspace=None):
             call = _reply(pending, replies, event.get("tool_use_id"))
             if call is not None and call["kind"] == "shell":
                 call.update(ok=event.get("status") == "completed", answered=position)
-                finished[event["output_file"]] = call
+                finished[event["output_file"]] = call, event.get("status")
         elif kind == "result" and isinstance(event.get("usage"), dict):
             results.append(event["usage"])
         elif kind == "assistant":
@@ -235,6 +237,9 @@ def read_claude(lines, workspace=None):
                 if call is not None:
                     if call["kind"] == "shell" and isinstance(report, dict) and report.get("backgroundTaskId"):
                         background.add(ident)
+                        if (tool_id(report["backgroundTaskId"]) and report.get("interrupted", False) is False
+                                and block.get("is_error", False) is False):
+                            background_launches.add(ident)
                     if ("is_error" in block and type(block["is_error"]) is not bool
                             or call["kind"] == "shell" and (ident in background or not _typed_foreground_reply(report))):
                         call["invalid_reply"] = True
@@ -250,7 +255,10 @@ def read_claude(lines, workspace=None):
                         # The Read numbers each line, and Claude Code ends the file with the run's exit line.
                         text = re.sub(r"(?m)^ *\d+\t", "", call["output"])
                         text = re.sub(r"\n*\[exited with code -?\d+\]\n*\Z", "\n", text)
-                        entries.append({**owner, "output": text, "answered": position})
+                        original, outcome = owner
+                        entries.append({**original, "output": text, "answered": position,
+                                        "background_read": outcome in ("completed", "failed")
+                                        and original["tool_id"] in background_launches})
     usages = results or list(fallback.values())
     tokens_in = sum(u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0) for u in usages)
     tokens_out = sum(u.get("output_tokens", 0) for u in usages)

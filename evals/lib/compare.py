@@ -41,7 +41,7 @@ def result_row(model, name, repeat, checks, result):
               (("passed", grade.PASS), ("failed", grade.FAIL), ("skipped", grade.SKIP))}
     if status == "completed" and not (counts["passed"] or counts["failed"]):
         status, problem = "unscored", "no substantive criterion received a pass or fail"
-    return {
+    row = {
         "model": model, "case": name, "repeat": repeat,
         "status": status, "problem": problem,
         "criteria_total": len(substantive),
@@ -55,6 +55,9 @@ def result_row(model, name, repeat, checks, result):
         "scaffold_log": str(scaffold) if scaffold.is_file() else None,
         "grades": str(directory / "grades.json") if result.grades else None,
     }
+    if result.observations is not None:
+        row["observations"] = str(directory / "observations.json")
+    return row
 
 
 def summaries(models, checks_by_case, repeats, rows):
@@ -135,6 +138,8 @@ def compare(args, root, models, checks_by_case, judge):
         "local_qwen_url": run.LOCAL_QWEN_URL if args.local_qwen else None,
         "runs": rows, "summary": summaries(models, checks_by_case, args.runs, rows),
     }
+    if args.isolated_tools is not None:
+        document["isolated_tools"] = str(args.isolated_tools.resolve())
     with path.open("x", encoding="utf8") as handle:
         handle.write(json.dumps(document, indent=2) + "\n")
     for model in models:
@@ -142,7 +147,8 @@ def compare(args, root, models, checks_by_case, judge):
             for repeat in range(1, args.runs + 1):
                 result = run.run_case(root, name, args.harness, model, out, judge, args.real_home,
                                       probe_workspace=args.probe_workspace,
-                                      local_qwen=args.local_qwen and model == run.LOCAL_QWEN_MODEL)
+                                      local_qwen=args.local_qwen and model == run.LOCAL_QWEN_MODEL,
+                                      isolated_tools=args.isolated_tools)
                 row = result_row(model, name, repeat, checks, result)
                 rows.append(row)
                 document["summary"] = summaries(models, checks_by_case, args.runs, rows)
