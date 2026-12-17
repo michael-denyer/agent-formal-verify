@@ -166,8 +166,9 @@ test("SIGTERM that arrives while the runner starts TLC still stops TLC and the p
   const pidFile = join(dir, "child.pid");
   const grandchildPidFile = join(dir, "grandchild.pid");
   const readyFile = join(dir, "ready");
+  // The grandchild outlives HANG_GUARD, so a run that ends before the guard ended because the stop acted on SIGTERM.
   const java = fakeTlc(dir, [
-    'sleep 30 &',
+    'sleep 120 &',
     'echo "$!" > "$TASK_GRANDCHILD_PID_FILE"',
     'echo "$$" > "$TASK_PID_FILE"',
     'echo ready > "$TASK_READY_FILE"',
@@ -435,11 +436,12 @@ test("a stop killed while it waits on ps, as at stopChecker's time limit, ends t
   // before the stop begins on a loaded machine.
   command(dir, "ps", `echo "$$" >> "${stuck}"\nkill -KILL "$PPID"\nexec sleep 30`);
   const start = Date.now();
-  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait');
+  // With the listings' bound lifted, the stop waits for the stand-in however long it takes to start.
+  const { result, pid, checker } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', ["processes.PS_TIMEOUT = 60"]);
   const stuckPids = readFileSync(stuck, "utf8").split("\n").filter(Boolean).map(Number);
   try {
     assert.equal(result.signal, "SIGKILL", JSON.stringify(result));
-    // The run ends at the kill, not after a 30 s sleep that holds one of its pipes.
+    // A 30 s sleep that held one of the run's pipes would keep spawnSync waiting past this bound.
     assert.ok(Date.now() - start < 20000, `the run took ${Date.now() - start} ms`);
     assertProcessStopped(checker);
     assertProcessStopped(pid);
@@ -622,6 +624,7 @@ test("stopping a checker leaves behind a ps that does not die after its timeout,
   const dir = fixture();
   const stuck = join(dir, "stuck");
   command(dir, "ps", `echo "$$" >> "${stuck}"\nexec sleep 30`);
+  const start = Date.now();
   // No stand-in can survive SIGKILL, so the runner's kill of ps does nothing, as for a ps in uninterruptible sleep.
   const { result, pid, checker, stopMs } = stopChecker(dir, 'sleep 30 & echo "$!" > "$1"; wait', [
     "processes.PS_TIMEOUT = 0.5",
@@ -633,6 +636,8 @@ test("stopping a checker leaves behind a ps that does not die after its timeout,
     assert.equal(result.stdout.trim(), "-15");
     includes(result.stderr, "WARN ps cannot list the processes that the checker started; they may still be running");
     assert.ok(stopMs < 6000, `the stop took ${stopMs} ms`);
+    // The ps left behind must not hold one of the run's pipes through its 30 s sleep.
+    assert.ok(Date.now() - start < 20000, `the run took ${Date.now() - start} ms`);
   } finally {
     // On a loaded machine the stop can give up on the fake ps before it records itself.
     killAll(pid, checker, ...(existsSync(stuck) ? readFileSync(stuck, "utf8").split("\n").filter(Boolean).map(Number) : []));
