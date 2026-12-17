@@ -179,6 +179,8 @@ def compare(args, report):
         try:
             import comparison_tla
 
+            if any(not callable(getattr(comparison_tla, name, None)) for name in ('snapshot_inputs', 'check_snapshot', 'compare')):
+                raise ValueError('installed TLA comparison helper is incomplete')
             tla_snapshot = comparison_tla.snapshot_inputs(args.tla)
         except (ImportError, FileNotFoundError) as error:
             tla_error = (3, str(error))
@@ -249,7 +251,15 @@ def compare(args, report):
                         status = comparison_tla.compare(args.tla, data, all_rows['code'], report['tla'],
                                                         initial=tla_snapshot)
                         comparison_tla.check_snapshot(tla_snapshot)
-                    except ValueError as error:
+                        expected = {0: 'agree', 1: 'different', 3: 'inconclusive', 4: 'inconclusive'}
+                        tla = report['tla']
+                        if type(status) is not int or status not in expected or expected[status] != tla.get('status'):
+                            raise ValueError('TLA comparison helper returned no complete verdict')
+                        if status == 1:
+                            first = tla.get('first_difference')
+                            if not isinstance(first, dict) or not isinstance(first.get('id'), str) or not first['id']:
+                                raise ValueError('TLA comparison helper did not attribute its discrepancy')
+                    except (AttributeError, TypeError, ValueError) as error:
                         report['tla'] = {'status': 'inconclusive', 'reason': str(error)}
                         status = 4
             finally:
@@ -265,7 +275,7 @@ def compare(args, report):
                     raise
             report['status'] = report['tla']['status']
             if status in (3, 4):
-                report['reason'] = report['tla']['reason']
+                report['reason'] = report['tla'].get('reason') or 'TLA comparison did not establish a verdict'
             elif status == 1:
                 report['reason'] = 'TLA projection differs at ' + report['tla']['first_difference']['id']
             return status
