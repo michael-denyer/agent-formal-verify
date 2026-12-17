@@ -1,0 +1,13 @@
+Use case: Operational reference diagram for docs/reference.md.
+Asset type: a finished 16:9 landscape architecture diagram (1344 x 756 px), opaque dark background.
+Style references: formal-verify-header.png and formal-verify-overview-v4.png (exact midnight-navy ink canvas, faint local grid, chamfered electric-blue outer perimeter frame, translucent navy panels, luminous cyan arrows, glowing cyan check circles, and restrained warm-amber highlight border).
+Composition: Three equal vertical chamfered zones connected left to right by single-headed luminous cyan arrows labeled "setup once" and "verify locally", with a centered footer line below.
+Text, verbatim:
+Title: "Hosts, shared local tools, and your repository"
+Zone 1: "Coding agent host" | Pills: "Claude Code", "Codex", "Pi", "OpenCode", "Antigravity" | "Loads read-only skills: setup and formal-verify" | Highlight strip: "No MCP servers • No hooks • No telemetry"
+Arrow 1: "setup once"
+Zone 2: "Shared local tools" | "JDK + pinned tla2tools.jar (or everystate)", "elan + pinned Lean toolchains", "Rust + pinned Kani verifier" | "Shared across repos; survives plugin updates"
+Arrow 2: "verify locally"
+Zone 3: "Your repository" | "tla/ specs, matrices, mutations", "lean/ Lake project, proofs, statements", "src/ #[cfg(kani)] harnesses, mutations", "Optional CI running pinned helpers" | "Scratch builds stay in TMPDIR"
+Footer: "Verification runs locally; only selected source excerpts and results go to your AI model provider"
+Constraints: Render only the supplied words and described symbols. Keep generous safe margins inside the outer border. No extra slogans, watermarks, or padlocks.

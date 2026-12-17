@@ -1,0 +1,12 @@
+Use case: Technical documentation diagram for docs/how-it-works.md.
+Asset type: a finished 16:9 landscape technical comparison diagram (1344 x 756 px), opaque dark background.
+Style references: formal-verify-header.png and formal-verify-overview-v4.png (exact midnight-navy ink canvas, faint local grid, chamfered electric-blue outer perimeter frame with small dot accents, translucent navy panels, luminous cyan wires, hollow glowing cyan check marks, and restrained warm-amber accents).
+Composition: Three equal vertical chamfered navy column cards echoing the header's three tool motifs: 4-node directed state graph with one amber node (TLA+ / TLC), crisp white sigma with tidy proof lines (Lean 4), and steel-navy gear framing warm-amber curly braces (Kani). Two luminous cyan wires connect the left and center columns down into a full-width chamfered bar at the bottom, followed by a subtle footer line.
+Text, verbatim:
+Title: "Verification engines and scope"
+Column 1: "TLA+ / TLC" | "Java TLC or everystate" | CHECKS: "Thread interleavings", "Shutdown and ownership", "Multi-process protocols" | SCOPE: "All orderings at configured sizes" | ALSO: "Recorded trace conformance"
+Column 2: "Lean 4" | "Proofs and kernel replay" | CHECKS: "Bounds and arithmetic", "Encoders and round trips", "Sequential state rules" | SCOPE: "Every valid input under hypotheses" | AUDIT: "No sorry, witnesses, approximations"
+Column 3: "Kani" | "Production Rust code" | CHECKS: "Overflow and slicing", "Panics and unsafe code", "Lifted fuzz assertions" | SCOPE: "Every input within unwind bounds" | AUDIT: "Satisfied cover conditions"
+Bottom bar: "Protocol + arithmetic  |  Use TLA+ for interleavings and Lean 4 for the math"
+Footer: "These tools do not check weak memory ordering below a mutex; keep race detectors"
+Constraints: Render only the supplied words and described symbols. Keep generous safe margins inside the outer border. No extra slogans, watermarks, or padlocks.

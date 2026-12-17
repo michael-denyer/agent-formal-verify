@@ -7,9 +7,46 @@
 <a href="https://github.com/michael-denyer/agent-formal-verify/actions/workflows/ci.yml"><img src="https://github.com/michael-denyer/agent-formal-verify/actions/workflows/ci.yml/badge.svg" alt="CI" width="8.91%"><img src="assets/badge-gap.svg" alt="" width="0.75%"></a><a href="CHANGES.md"><img src="https://img.shields.io/github/package-json/v/michael-denyer/agent-formal-verify?color=0969DA" alt="Version" width="9.5%"><img src="assets/badge-gap.svg" alt="" width="0.75%"></a><a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-6B7280" alt="License: GPL-3.0-only" width="12.87%"><img src="assets/badge-gap.svg" alt="" width="0.75%"></a><a href="#claude-code"><img src="https://img.shields.io/badge/Claude%20Code-plugin-D97757" alt="Claude Code plugin" width="12.07%"><img src="assets/badge-gap.svg" alt="" width="0.75%"></a><a href="#codex"><img src="https://img.shields.io/badge/Codex-plugin-10A37F" alt="Codex plugin" width="8.71%"><img src="assets/badge-gap.svg" alt="" width="0.75%"></a><a href="#pi"><img src="https://img.shields.io/badge/Pi-package-7C3AED" alt="Pi package" width="7.33%"><img src="assets/badge-gap.svg" alt="" width="0.75%"></a><a href="#opencode"><img src="https://img.shields.io/badge/OpenCode-plugin-211E1E" alt="OpenCode plugin" width="10.89%"><img src="assets/badge-gap.svg" alt="" width="0.75%"></a><a href="https://github.com/tlaplus/tlaplus"><img src="https://img.shields.io/badge/TLA%2B-TLC-2E6DB4" alt="TLA+ and TLC" width="6.93%"><img src="assets/badge-gap.svg" alt="" width="0.75%"></a><a href="https://lean-lang.org"><img src="https://img.shields.io/badge/Lean%204-proofs-0F9D9A" alt="Lean 4" width="9.11%"><img src="assets/badge-gap.svg" alt="" width="0.75%"></a><a href="https://github.com/model-checking/kani"><img src="https://img.shields.io/badge/Kani-Rust-B7410E" alt="Kani" width="6.93%"></a>
 </p>
 
-A skill for Claude Code, Codex, Pi, OpenCode and Antigravity that implements the targeted formal-verification method [recently promoted by Boris Cherny](https://x.com/bcherny/status/2102543349102338309). The agent models selected parts of your code, checks their properties, maps counter-examples to source lines, and helps reproduce and fix reachable bugs.
+Agent formal verify is a coding-agent skill for Claude Code, Codex, Pi, OpenCode and Antigravity. It runs local verification tools on risky parts of your codebase to find bugs that unit tests miss and prove that critical code rules hold. It implements the targeted formal-verification method [promoted by Boris Cherny](https://x.com/bcherny/status/2102543349102338309).
 
-It uses TLA+ and TLC for thread interleavings, shutdown and resource ownership, and Lean 4 for arithmetic, bounds and sequential state transitions. A protocol that depends on arithmetic can use both. For Rust functions with bounded inputs and loops, Kani checks the production code for overflow, invalid memory access, panics and broken invariants. The agent can also check whether a run recorded from the implementation is one that a TLA+ model allows.
+You do not need to know formal verification tools to use it. The agent reads your code, picks the right local checker, explains every finding in your code's own terms and gives you commands to run the checks again.
+
+## What it does
+
+![What agent-formal-verify does: find hidden bugs, prove critical rules, test fixes safely and add lasting checks, returning exact file and line locations, a reproducible bug test, repeatable recheck commands and listed assumptions.](assets/formal-verify-what-it-does.png)
+
+- **Find bugs that unit tests miss.** The agent checks for deadlocks, lost wakeups, shutdown races, double-frees, off-by-one errors, integer overflows, panics and broken parsers or state machines. In Rust crates, it can also turn existing fuzz and property tests into exhaustive bounded checks that reach branches behind magic headers or checksums.
+- **Prove that critical rules hold.** The agent checks every thread ordering at small sizes, checks every input up to a size limit on compiled Rust code or proves an arithmetic or state rule for every valid input. It plants deliberate bugs and replays past bug fixes from Git history to confirm each check catches mistakes.
+- **Trace failures and test fixes on a copy.** When a check fails, the agent maps each step to source lines, checks whether shipped settings can reach the bug and tries to reproduce it. It tests any proposed fix on a temporary copy. For Lean and Rust, it also checks that the fix keeps the same output on valid inputs outside the bug. It edits production code only when you ask.
+- **Add lasting tests, checks and optional CI.** Each run leaves runnable verification files and bug-regression checks in your repository. When you request a fix, the agent adds a reproducing test and keeps the code and model in sync. It updates existing testing docs and adds CI jobs on request or where CI already runs models. On later runs, it reads Git commits to keep existing checks aligned with changed code.
+
+## What kinds of code it checks
+
+| Problem in your code | What the agent checks | Tool used |
+| --- | --- | --- |
+| Concurrent code, locks, queues, shutdown, retries, leases or multi-process messaging | Every ordering of steps at configured small sizes for deadlocks, lost wakeups and resource ownership bugs | TLA+ with TLC or everystate |
+| Tricky arithmetic, window bounds, offsets, encoders or sequential state transitions in any language | A mathematical proof that the rule holds for every valid input under stated hypotheses | Lean 4 |
+| Rust functions with overflow risk, slicing, panics, `unsafe` blocks or fuzz targets | Compiled production Rust code for every input within stated input and loop limits | Kani |
+| A real run recorded from your program | Whether your protocol model permits the exact sequence of operations your program produced | TLA+ trace check |
+
+Code that combines concurrency with non-trivial arithmetic can use TLA+ for the thread orderings and Lean 4 for the arithmetic.
+
+## How a run works
+
+![Workflow overview: recheck existing models against source changes, choose targets and tools across TLA+, Lean 4 and Kani, rerun checks and mutations, compare recorded guarantees, trace failures to source, reproduce reachable bugs, fix on request and output recheck commands and optional model CI.](assets/formal-verify-overview-v4.png)
+
+1. **Pick what to check.** If the repository already has models or Rust proofs, the agent reads the Git commits since the last check and records what those checks guarantee before editing anything. For new areas, it scans your codebase for hand-written protocols, risky arithmetic and bounded Rust functions.
+2. **Check the code and test the checks.** The agent writes or updates the checks and reruns every checker itself. It plants deliberate bugs to confirm each property catches mistakes and compares the result against recorded guarantees. You can also opt in to a separate reviewer agent that reads the code without the modelling report and looks for bugs that still pass.
+3. **Follow failures back to the code.** For any failure, the agent reports the exact `file:line` sequence, checks whether shipped settings can reach the bug and tries to reproduce it. It checks proposed fixes on a temporary copy and leaves production code untouched unless you ask for fixes.
+4. **Report in plain terms and leave rerun commands.** The agent writes every report for a developer who knows the codebase and has never used TLA+, Lean or Kani. It leads with what goes wrong in the code, states what a pass proves, lists all sizes, assumptions and unchecked areas and ends with commands to rerun the checks.
+
+### What it does not do
+
+- It does not prove an entire program bug-free. A passing check establishes only its stated properties under the reported sizes and assumptions.
+- It does not check weak memory ordering below a mutex. Keep ThreadSanitizer or your language's race detector alongside these checks.
+- It does not edit production code, commit changes or open pull requests unless you ask.
+
+For the technical architecture, integrity gates, evidence audits and trust boundaries, see [How it works](docs/how-it-works.md).
 
 ## Install
 
@@ -39,17 +76,17 @@ Run in your terminal:
 pi install npm:agent-formal-verify
 ```
 
-To install from Git instead, use `pi install git:github.com/michael-denyer/agent-formal-verify`.
+To install from Git instead, run `pi install git:github.com/michael-denyer/agent-formal-verify`.
 
 ### OpenCode
 
-OpenCode 2.2 or later. Run in your terminal:
+OpenCode requires version 2.2 or later. Run in your terminal:
 
 ```shell
 opencode plugin add agent-formal-verify
 ```
 
-To install from Git instead, use `opencode plugin add 'git+https://github.com/michael-denyer/agent-formal-verify.git'`.
+To install from Git instead, run `opencode plugin add 'git+https://github.com/michael-denyer/agent-formal-verify.git'`.
 
 ### Antigravity
 
@@ -59,54 +96,40 @@ Clone or check out the repository, then run in your terminal:
 agy plugin install /absolute/path/to/agent-formal-verify
 ```
 
-Run `setup` once to prepare the shared Java, Python, TLC, elan, Lean, Rust and Kani tools. In Claude Code, use `/agent-formal-verify:setup`. In Codex, request the plugin's `setup` skill. In Pi, use `/skill:setup`. In OpenCode or Antigravity, request the `setup` skill. It reuses installed prerequisites and needs no target repository.
+### One-time tool setup
 
-For local checkouts and skills-only installs, see [shared installation](docs/reference.md#shared-installation).
+Run `setup` once to prepare Java, Python, TLC, elan, Lean, Rust and Kani. In Claude Code, run `/agent-formal-verify:setup`. In Codex, request the plugin's `setup` skill. In Pi, run `/skill:setup`. In OpenCode or Antigravity, request the `setup` skill. Setup reuses installed prerequisites and needs no target repository.
 
-## Getting started
+For local checkouts, skills-only installations and plugin updates, see [the reference guide](docs/reference.md#shared-installation).
 
-After [installation](#install) and tool setup, try the bundled bounded queue in
-a scratch project. The [first-run walkthrough](docs/reference.md#first-run)
-shows where to copy the example and how to run it without an agent.
+## Try it
 
-```text
-Use formal-verify to check whether Claim in tla/BoundedQueue.tla can admit
-one too many pending items. Exercise the checks and mutations and tell me
-which configurations you checked and how to run them again.
-```
+Invoke `formal-verify` in any repository. In Claude Code, run `/agent-formal-verify:formal-verify`. In Codex, type `$formal-verify` or request the plugin's `formal-verify` skill. In Pi, run `/skill:formal-verify`. In OpenCode or Antigravity, request the `formal-verify` skill.
 
-In Claude Code, use `/agent-formal-verify:formal-verify`. In Codex, type `$formal-verify` or request the plugin's `formal-verify` skill. In Pi, use `/skill:formal-verify`. In OpenCode or Antigravity, request the `formal-verify` skill.
+Example requests on your own codebase:
 
-The example gives you `tla/BoundedQueue.tla`, `tla/BoundedQueue.matrix` and
-`tla/BoundedQueue.mutations`. The check reports `DETECTED claim one item past
-the window: InWindow fails in run 'window=1 items=3 workers=1'` when it tries the
-deliberate bug. The original model passed its matrix and detected all 14
-mutations. The [deliverables](skills/formal-verify/references/first-run.md#what-you-receive)
-show what stays in your project and what you can save from the report.
+- "Use formal-verify to check our worker queue shutdown for deadlocks or lost wakeups."
+- "Use formal-verify to check this Rust frame decoder for panics, overflows and out-of-bounds slices."
+- "Use formal-verify to recheck our existing models against commits since the last run."
 
-## How it works
+To try the bundled bounded queue in a scratch directory before running on your own code, follow the [first-run walkthrough](skills/formal-verify/references/first-run.md). It walks through checking a queue claim guard, confirming that deliberate bugs fail, testing a missing tool and inspecting the [deliverables](skills/formal-verify/references/first-run.md#what-you-receive) that stay in your project.
 
-![Recheck existing models against source changes. Use TLA+ and TLC for thread protocols, Lean 4 for arithmetic and state invariants, and Kani for bounded Rust functions. Rerun checks and mutations, compare recorded guarantees, and trace failures back to code. Report assumptions, bounds and recheck commands. Production fixes are by request and model CI is optional.](assets/formal-verify-overview-v4.png)
+## Privacy and local execution
 
-1. **Choose what to check.** If the repository already has models, the agent reads the source changes since each model was last checked, reruns its checks and mutations, and records what it promises before editing it. For new targets, it builds a TLA+ or Lean model or writes a Kani harness that calls the production Rust function.
-2. **Test the guarantees.** The agent reruns the checks itself, tests each property against deliberate mistakes, and compares existing guarantees with the record. Past bug fixes supply mutations where practical. You can also request an independent review of the properties against the code.
-3. **Follow failures back to the code.** The agent maps each counter-example to source lines, checks whether shipped settings can reach it, and tries to reproduce it. It checks a proposed fix on a temporary copy of the model or crate, reports the fix with that verdict, and changes production code only if you ask. For Kani and Lean it also checks that the fix returns the same results as the old code on every input outside the counter-example's condition, so a fix that also refuses valid inputs fails that check. It gives you commands to rerun the checks and adds them to CI if you request it or the repository already runs models there.
+All verification runs locally on your machine. The plugin configures no MCP servers or automatic hooks, requires no credentials and collects no telemetry. The coding agent sends selected source excerpts, models and check results to your configured model provider. See [data handling](docs/reference.md#data-handling) and [tool setup](skills/formal-verify/references/setup.md) for how setup verifies and caches each tool.
 
-A passing check establishes its stated properties under its assumptions and bounds. Reports must identify omitted constraints and unfinished proofs. See [scope and evidence](docs/reference.md#scope-and-evidence).
+## Documentation
 
-## Details
-
-- [Skills and slash commands](docs/reference.md#skills-and-slash-commands)
-- [Shared installation](docs/reference.md#shared-installation)
-- [Runtime setup and tool pins](docs/reference.md#runtime-setup-and-tool-pins)
-- [Plugin updates](docs/reference.md#plugin-updates)
-- [Verification workflow](skills/formal-verify/SKILL.md)
-- [Release history](CHANGES.md)
-- [Agent instructions](AGENTS.md)
-
-## Data handling
-
-The plugin configures no MCP servers or hooks, requires no credentials and has no telemetry. Its OpenCode entry point, `opencode.mjs`, reads and registers the bundled skills without running commands or making network requests. The agent sends selected source excerpts, models and results to its model provider. Verification runs locally. Setup verifies a TLC JAR you obtain from the pinned TLA+ release and uses elan to install a missing Lean toolchain. The Kani helpers use the pinned installation you prepare through Cargo. See [tool setup](skills/formal-verify/references/setup.md).
+| Document | What it covers |
+| --- | --- |
+| [How it works](docs/how-it-works.md) | Verification engines, integrity gates, mutation and baseline checks, Lean audits, counter-examples, fix equivalence and trust boundaries |
+| [Reference](docs/reference.md) | Host commands, local and skills-only installs, updates, tool pins, helper exit codes, data handling and CI |
+| [First-run walkthrough](skills/formal-verify/references/first-run.md) | Hands-on bounded-queue example, direct helper commands and project deliverables |
+| [Glossary](GLOSSARY.md) | Definitions of verification and plugin terms |
+| [Verification workflow](skills/formal-verify/SKILL.md) | Operational instructions the agent follows |
+| [Release history](CHANGES.md) | Version changelog |
+| [Contributing](CONTRIBUTING.md) | Local development checks, test suites and pull request rules |
+| [Agent instructions](AGENTS.md) | Automated commands and release rules for coding agents |
 
 ## Contributing
 

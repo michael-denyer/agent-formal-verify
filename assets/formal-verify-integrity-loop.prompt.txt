@@ -1,0 +1,13 @@
+Use case: Technical documentation diagram for docs/how-it-works.md.
+Asset type: a finished 16:9 landscape technical pipeline diagram (1344 x 756 px), opaque dark background.
+Style references: formal-verify-header.png and formal-verify-overview-v4.png (exact midnight-navy ink canvas, faint local grid, chamfered electric-blue outer perimeter frame, translucent navy panels, luminous cyan arrows, glowing cyan check circle, and restrained warm-amber feedback highlights).
+Composition: Four equal chamfered navy stage cards arranged left to right and connected by single-headed luminous cyan arrows. A warm-amber feedback curve loops from Stage 3 back to Stage 2 beneath the cards. Three compact chamfered status pills sit centered along the bottom.
+Text, verbatim:
+Title: "Integrity gates before reporting a pass"
+Card 1: "1. Sync and lock" | "Read commits since last check", "Record baseline guarantees", "Record caller contract" | "sync.py • baseline.py • contract.py"
+Card 2: "2. Model and check" | "One agent per target", "Edits own files only", "Lead reruns every checker" | "tlc-matrix.sh • lean-check.sh • kani-check.sh"
+Card 3: "3. Test the checks" | "Plant deliberate mutations", "Replay past bug fixes", "Diff baseline and optional review" | "mutate.py • baseline.py compare"
+Card 4: "4. Completion gate" | "Checker and witnesses pass", "Every property catches a bug", "Baseline and contract match" | "complete.py"
+Feedback label: "Missed bug or unsupported edit: revise and rerun"
+Bottom pills: "Exit 0 • COMPLETE" | "Exit 1 • INCOMPLETE" | "Exit 3 • UNAVAILABLE (not checked)"
+Constraints: Render only the supplied words and described symbols. Keep generous safe margins inside the outer border. No extra slogans, watermarks, or padlocks.
