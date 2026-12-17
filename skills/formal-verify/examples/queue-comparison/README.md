@@ -170,8 +170,9 @@ unavailable even if they appear later; the two drivers may still establish
 their separate result. A complete two-way discrepancy skips the third stage
 and retains exit 1, including when the requested TLA+ inputs are unavailable.
 
-The installed adapter must also match its independently pinned digest; changing
-both the supplied and installed copies does not establish a new trusted mapping.
+The installed adapter and its Python projection helper must match their pinned
+digests. A changed or incomplete copy cannot supply a new operation mapping or
+trace validator.
 The comparison CLI uses Python isolation with site initialization disabled and
 loads its helpers from this installation. All local Python imports use a fresh
 bytecode prefix with bytecode writes disabled. The staged modules, generated vectors and matrix

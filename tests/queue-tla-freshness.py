@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/formal-verify/scripts'))
@@ -150,16 +151,21 @@ class FreshnessTests(unittest.TestCase):
             directory.mkdir(parents=True)
             helper = directory / 'projection.py'
             source = (scripts.parent / 'examples/queue-comparison/projection.py').read_text()
-            helper.write_text(source + '\nvalue = 1\n')
+            original_return = "return rows[len(trace.steps) - 1]['input']['id']"
+            self.assertIn(original_return, source)
+            helper.write_text(source.replace(original_return, 'return None'.ljust(len(original_return))))
             stat = helper.stat()
             cache = Path(py_compile.compile(str(helper), doraise=True))
-            helper.write_text(source + '\nvalue = 0\n')
+            helper.write_text(source)
             os.utime(helper, ns=(stat.st_atime_ns, stat.st_mtime_ns))
             self.assertEqual(helper.stat().st_size, stat.st_size)
             before = cache.read_bytes()
             with patch.object(comparison_tla, '__file__', str(skill / 'scripts/comparison_tla.py')):
                 loaded = comparison_tla.queue_projection()
-            self.assertEqual(loaded.value, 0)
+            trace = SimpleNamespace(lasso=False, steps=[SimpleNamespace(number=1, values=[('cursor', '1'),
+                                                                                         ('next', '0'), ('consumed', '0')])])
+            row = {'input': {'id': 'first', 'pre': [0, 0]}}
+            self.assertEqual(loaded.trace_rows(trace, [row], complete=True), 'first')
             self.assertEqual(loaded.source_sha256, hashlib.sha256(helper.read_bytes()).hexdigest())
             self.assertEqual(cache.read_bytes(), before)
 
@@ -259,12 +265,15 @@ class FreshnessTests(unittest.TestCase):
             checker = installed / 'comparison_tla.py'
             before_compare = checker.read_text().split('\ndef compare(', 1)[0]
             without_difference = '\ndef compare(module, data, rows, report, **kwargs):\n    report["status"] = "different"\n    return 1\n'
+            projection = queue / 'projection.py'
+            without_trace_return = projection.read_text().split('    return rows[len(trace.steps)', 1)[0]
             command = [sys.executable, '-B', installed / 'compare-steps.py', cases,
                        '--code', root / 'code.py', '--model', root / 'model.py',
                        '--tla', queue / 'QueueProjection.tla', '--json']
             for path, source, reason in (
                 (installed / 'comparison_tla.py', 'def broken(', 'comparison_tla.py'),
-                (queue / 'projection.py', '# truncated', 'projection helper is incomplete'),
+                (projection, '# truncated', 'projection helper differs from the trusted source'),
+                (projection, without_trace_return, 'projection helper differs from the trusted source'),
                 (checker, '# valid but incomplete', 'TLA comparison helper is incomplete'),
                 (checker, before_compare, 'TLA comparison helper is incomplete'),
                 (checker, before_compare + '\ndef compare(*args, **kwargs): pass\n', 'returned no complete verdict'),
