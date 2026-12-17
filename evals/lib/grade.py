@@ -86,11 +86,8 @@ def load_checks(case_dir, *, strict=False):
         missing = [key for key in KINDS[check["kind"]] if key not in check]
         if missing:
             raise UsageError(f"{path}: check {check['name']} lacks {', '.join(missing)}")
-        if strict and (not evidence.nonempty(check["name"]) or any(
-                not evidence.nonempty(check[key]) for key in KINDS[check["kind"]] if key not in {"paths", "fresh_after"})):
-            raise UsageError(f"{path}: check {check['name']} needs nonempty text fields")
-        if strict and check["kind"] == "judge" and not valid_judge_focus(check["focus"], require_path=True):
-            raise UsageError(f"{path}: check {check['name']} needs a reply or file:<path> focus")
+        if strict:
+            validate_check_shape(path, check)
         if check["kind"] == "before_edit" and "(?P<file>" not in check["output"]:
             raise UsageError(f"{path}: check {check['name']} needs a (?P<file>...) group in its output pattern")
         if check["kind"] == "probe" and (not isinstance(check["probe"], str) or check["probe"] not in probes.INPUTS):
@@ -123,6 +120,32 @@ def load_checks(case_dir, *, strict=False):
         if "fresh_after" in check and check["kind"] not in ("output", "mutation_replay"):
             raise UsageError(f"{path}: check {check['name']}: fresh_after applies only to an output check or a mutation_replay check")
     return checks
+
+
+def validate_check_shape(path, check):
+    label = f"{path}: check {check['name']}"
+    if not evidence.nonempty(check["name"]) or any(
+            not evidence.nonempty(check[key]) for key in KINDS[check["kind"]] if key not in {"paths", "fresh_after"}):
+        raise UsageError(f"{label} needs nonempty text fields")
+    if check["kind"] == "judge" and not valid_judge_focus(check["focus"], require_path=True):
+        raise UsageError(f"{label} needs a reply or file:<path> focus")
+    for field in {"paths", "fresh_after"} & check.keys():
+        values = check[field]
+        if (not isinstance(values, list) or not values or not all(valid_relative_path(value) for value in values)
+                or len(set(values)) != len(values)):
+            raise UsageError(f"{label} needs unique workspace-relative paths in {field}")
+    for field in {"path", "model", "output_file"} & check.keys():
+        if not valid_relative_path(check[field]):
+            raise UsageError(f"{label} needs a normalized workspace-relative {field}")
+    if "ok" in check and type(check["ok"]) is not bool:
+        raise UsageError(f"{label} needs a boolean ok field")
+    for field in {"command", "pattern", "output"} & check.keys():
+        if not evidence.nonempty(check[field]):
+            raise UsageError(f"{label} needs a nonempty {field} pattern")
+        try:
+            re.compile(check[field])
+        except re.error as error:
+            raise UsageError(f"{label} has an invalid {field} pattern: {error}") from error
 
 
 def matches(pattern, text):
@@ -701,9 +724,12 @@ def valid_judge_focus(focus, *, require_path=False):
         return True
     if not isinstance(focus, str) or not focus.startswith("file:"):
         return False
-    if not require_path:
-        return True
-    value = focus[5:]
+    return not require_path or valid_relative_path(focus[5:])
+
+
+def valid_relative_path(value):
+    if not isinstance(value, str):
+        return False
     path = Path(value)
     return (bool(value) and value == value.strip() == path.as_posix() and "\\" not in value
             and bool(path.name) and not path.is_absolute() and ".." not in path.parts

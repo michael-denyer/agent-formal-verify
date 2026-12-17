@@ -97,18 +97,38 @@ def claude_terminal_status(events):
     finished = False
     initialized = False
     session = None
+    pending, seen = set(), set()
     for event in events:
         kind = event.get("type")
         if kind == "error":
             return "failed", "Claude Code reported an error event"
         if finished and kind in ("assistant", "user", "stream_event", "result"):
             return "unscored", "Claude Code emitted trial activity after the terminal result"
-        if kind == "system" and event.get("subtype") == "init":
-            ident = event.get("session_id")
-            if initialized or ident is not None and (not isinstance(ident, str) or not ident):
-                return "unscored", "Claude Code reported an invalid or repeated session identity"
-            initialized = True
+        if "session_id" in event:
+            ident = event["session_id"]
+            if not isinstance(ident, str) or not ident or session is not None and ident != session:
+                return "unscored", "Claude Code activity has a missing or conflicting session identity"
             session = ident
+        if kind == "system" and event.get("subtype") == "init":
+            if initialized:
+                return "unscored", "Claude Code reported a repeated session start"
+            initialized = True
+        if kind in ("assistant", "user"):
+            content = (event.get("message") or {}).get("content")
+            if isinstance(content, list):
+                for block in content:
+                    block_kind = block.get("type")
+                    if kind == "assistant" and block_kind == "tool_use":
+                        ident = tool_id(block.get("id"))
+                        if ident is None or ident in seen:
+                            return "unscored", "Claude Code tool request has no unique identity"
+                        pending.add(ident)
+                        seen.add(ident)
+                    if kind == "user" and block_kind == "tool_result":
+                        ident = tool_id(block.get("tool_use_id"))
+                        if ident not in pending:
+                            return "unscored", "Claude Code tool result lacks an unanswered request"
+                        pending.remove(ident)
         if kind != "result":
             continue
         subtype = event.get("subtype")
@@ -116,6 +136,8 @@ def claude_terminal_status(events):
             return "failed", "Claude Code reported a failed terminal result"
         if session is not None and event.get("session_id") != session:
             return "unscored", "Claude Code terminal result belongs to a different session"
+        if pending:
+            return "unscored", "Claude Code terminal result left an unanswered tool request"
         if subtype != "success" or event.get("is_error") is not False or event.get("stop_reason") not in (None, "end_turn"):
             return "unscored", "Claude Code did not report a complete successful terminal result"
         finished = True

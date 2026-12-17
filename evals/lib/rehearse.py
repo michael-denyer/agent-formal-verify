@@ -221,6 +221,32 @@ def yaml_text_value(value):
             and re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|0[xob][0-9a-fA-F]+)", plain) is None)
 
 
+def yaml_inline_list(value, label, pattern):
+    sequence = re.fullmatch(r"\[([^\n]*)\](?:\s+#.*)?", value)
+    if sequence is None:
+        raise ValueError(f"{label} needs an inline list")
+    tokens = []
+    for token in sequence[1].split(",") if sequence[1].strip() else ():
+        match = re.fullmatch(rf"(['\"]?)({pattern})\1", token.strip())
+        if not match or match[2] in tokens:
+            raise ValueError(f"{label} has an invalid or duplicate value")
+        tokens.append(match[2])
+    return tokens
+
+
+def yaml_scope(value):
+    if re.fullmatch(r"(['\"]?)(?:trace|last_message|reply)\1", value):
+        return True
+    flow = re.fullmatch(r"\{\s*(.*?)\s*\}", value)
+    if flow is None:
+        return False
+    fields = yaml_fields([segment.strip() for segment in flow[1].split(",")], 0)
+    if set(fields) != {"source", "path"} or not re.fullmatch(r"(['\"]?)file\1", fields["source"]):
+        return False
+    target = re.fullmatch(r"(['\"]?)([^'\"]+)\1", fields["path"])
+    return target is not None and grade.valid_relative_path(target[2])
+
+
 def case_metadata(case, checks):
     data = (case / "case.yaml").read_text(encoding="utf8")
     if len(data) > evidence.SOURCE_LIMIT or any("\t" in row[:len(row) - len(row.lstrip())] for row in data.splitlines()):
@@ -234,6 +260,8 @@ def case_metadata(case, checks):
     if (timeout < 1 or execution.get("timeout_seconds") != str(timeout) or not run.case_prompt(data).strip()
             or not re.fullmatch(r"[1-9][0-9]*", execution.get("max_turns", ""))):
         raise ValueError(f"invalid execution timeout or prompt for {case.name}")
+    for key in ("allowed_tools", "disallowed_tools"):
+        yaml_inline_list(execution.get(key, ""), f"{case.name} {key}", r"[A-Za-z][a-zA-Z0-9_:-]*")
     context = yaml_fields(yaml_section(lines, "context"), 2)
     if context.get("scaffold_script", "").strip("'\"") != "scaffold.sh" or not (case / "scaffold.sh").is_file():
         raise ValueError(f"unsupported scaffold for {case.name}")
@@ -258,25 +286,14 @@ def case_metadata(case, checks):
             raise ValueError(f"invalid native grader type or required field for {case.name}")
         native_judges += kind == "llm"
         for key in ("target", "focus"):
-            value = fields.get(key, "")
-            if value.startswith("{"):
-                flow = re.fullmatch(r"\{\s*(.*?)\s*\}", value)
-                if flow is None:
-                    raise ValueError(f"invalid inline grader field in {case.name}")
-                segments = [segment.strip() for segment in flow[1].split(",")]
-                yaml_fields(segments, 0)
+            if key in fields and not yaml_scope(fields[key]):
+                raise ValueError(f"invalid native grader {key} in {case.name}")
     if names != [check["name"] for check in checks] or len(names) != len(set(names)):
         raise ValueError(f"native and portable grading criteria differ for {case.name}")
-    tags = re.fullmatch(r"\[([^\n]+)\](?:\s+#.*)?", top.get("tags", ""))
-    if tags is None:
+    tags = yaml_inline_list(top.get("tags", ""), f"{case.name} tags", r"[a-z0-9]+(?:-[a-z0-9]+)*")
+    if not tags:
         raise ValueError(f"case {case.name} needs declared tool tags")
-    tokens = []
-    for token in tags[1].split(","):
-        match = re.fullmatch(r"(['\"]?)([a-z0-9]+(?:-[a-z0-9]+)*)\1", token.strip())
-        if not match or match[2] in tokens:
-            raise ValueError(f"invalid or duplicate case tag for {case.name}")
-        tokens.append(match[2])
-    return timeout, tokens, native_judges
+    return timeout, tags, native_judges
 
 
 def select_cases(shared, requested, additions, renewals):

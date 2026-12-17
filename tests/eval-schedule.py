@@ -43,7 +43,8 @@ def schedule(case_inventory=None):
     )
 
 
-def observed_process(attempt, row, *, terminal="success", terminal_session="mock-session"):
+def observed_process(attempt, row, *, terminal="success", terminal_session="mock-session", body_session="mock-session",
+                     initialized=True, unfinished=False):
     workspace = attempt.directory / "workspace"
     workspace.mkdir()
     workspace = workspace.resolve()
@@ -57,12 +58,16 @@ def observed_process(attempt, row, *, terminal="success", terminal_session="mock
     with TrialEvidence(workspace, attempt.directory, trial_id=attempt.trial) as trial:
         result = trial.execute(recipe, argv)
         events = [
-            {"type": "system", "subtype": "init", "cwd": str(workspace), "session_id": "mock-session"},
-            {"type": "assistant", "message": {"content": [
+            {"type": "assistant", "session_id": body_session, "message": {"content": [
                 {"type": "tool_use", "name": "Bash", "input": {"command": shlex.join(argv)}, "id": tool}]}},
-            {"type": "user", "message": {"content": [
+            {"type": "user", "session_id": body_session, "message": {"content": [
                 {"type": "tool_result", "tool_use_id": tool, "content": result.stdout, "is_error": False}]}},
         ]
+        if initialized:
+            events.insert(0, {"type": "system", "subtype": "init", "cwd": str(workspace), "session_id": "mock-session"})
+        if unfinished:
+            events.append({"type": "assistant", "session_id": body_session, "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": "true"}, "id": "unanswered"}]}})
         if terminal is not None:
             events.append({"type": "result", "subtype": terminal, "is_error": terminal != "success",
                            "session_id": terminal_session})
@@ -179,6 +184,10 @@ class Schedule(unittest.TestCase):
                 (original.replace("    criteria: >", "    criteria: [not, a, scalar]", 1), "native grader"),
                 (original.replace("    criteria: >", "    criteria: false # scalar, wrong type", 1), "native grader"),
                 (original.replace("  max_turns: 40", "  max_turns: []", 1), "execution timeout"),
+                (original.replace("    target: trace", "    target: false", 1), "native grader target"),
+                (original.replace("    type: llm", "    type: llm\n    focus: []", 1), "native grader focus"),
+                (original.replace("  allowed_tools: [Read, Glob, Grep, Skill, TodoWrite, Bash]",
+                                  "  allowed_tools: null", 1), "allowed_tools.*inline list"),
             )
             for malformed, reason in controls:
                 spec.write_text(malformed)
@@ -200,6 +209,24 @@ class Schedule(unittest.TestCase):
             checks.write_text(json.dumps(malformed_checks))
             with self.assertRaisesRegex(rehearse.grade.UsageError, "file:<path> focus"):
                 rehearse.select_cases(shared, [], [], [])
+
+    def test_strict_preflight_rejects_invalid_portable_paths_and_regex(self):
+        root = Path(__file__).resolve().parents[1] / "evals"
+        with tempfile.TemporaryDirectory() as temp:
+            shared = Path(temp)
+            (shared / "lib").mkdir()
+            (shared / "lib/fixture.py").write_text("known shared bytes\n")
+            case = shared / "tla-mailbox-close"
+            shutil.copytree(root / case.name, case)
+            checks = case / "checks.json"
+            original = checks.read_text()
+            for kind, field, value in (("before_edit", "paths", None), ("file", "path", "../checks.json"),
+                                       ("command", "pattern", "[")):
+                modified = json.loads(original)
+                next(check for check in modified if check["kind"] == kind)[field] = value
+                checks.write_text(json.dumps(modified))
+                with self.subTest(kind=kind), self.assertRaisesRegex(rehearse.grade.UsageError, "path|invalid pattern"):
+                    rehearse.select_cases(shared, [], [], [])
 
     def test_sibling_fixture_history_changes_both_window_fingerprints(self):
         checked_in = Path(__file__).resolve().parents[1] / "evals"
@@ -402,14 +429,22 @@ class Schedule(unittest.TestCase):
         manifest = schedule(cases()[-1:])
         row = manifest["rows"][0]
         grades = {"checked": "PASS", "explained": "PASS"}
-        budget = matched.Budget(3, 0, 100, 0)
+        controls = (
+            ({"terminal": None}, "terminal result"),
+            ({"terminal": "error_max_turns"}, "terminal result"),
+            ({"terminal_session": "other-session"}, "session identity"),
+            ({"body_session": "other-session"}, "session identity"),
+            ({"body_session": "other-session", "initialized": False}, "session identity"),
+            ({"unfinished": True}, "unanswered tool request"),
+        )
+        budget = matched.Budget(len(controls), 0, 100, 0)
         charge = matched.Charge(1, 0, 10, 0)
         with tempfile.TemporaryDirectory() as temp, matched.Ledger(Path(temp) / "wave", manifest, budget) as ledger:
-            for terminal, session in ((None, "mock-session"), ("error_max_turns", "mock-session"), ("success", "other-session")):
-                reason = None if terminal is None else "retry terminal error control"
+            for index, (events, failure) in enumerate(controls):
+                reason = None if index == 0 else "retry terminal error control"
                 attempt = ledger.reserve(row["id"], charge, reason=reason)
-                observations = observed_process(attempt, row, terminal=terminal, terminal_session=session)
-                with self.subTest(terminal=terminal), self.assertRaisesRegex(ValueError, "terminal result"):
+                observations = observed_process(attempt, row, **events)
+                with self.subTest(events=events), self.assertRaisesRegex(ValueError, failure):
                     ledger.complete(attempt, "completed", native=grades, portable=grades, observations=observations)
                 ledger.complete(attempt, "unscored", native=grades, portable=grades, observations=observations)
                 self.assertTrue((attempt.directory / "raw-evidence.json").is_file())
