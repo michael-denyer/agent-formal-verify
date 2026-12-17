@@ -1,0 +1,21 @@
+{
+  "format": 2,
+  "toolchain": "leanprover/lean4:v4.35.0",
+  "module": "Model.Step",
+  "declarations": [
+    {
+      "name": "Step.advances",
+      "kind": "theorem",
+      "type": "∀ (n : Nat), n < 0 → n < Step.step n",
+      "typeHash": "a9378e10df2f287f04aad2f91ab754d67003502396479a94b227c9c808a72776",
+      "valueHash": null
+    },
+    {
+      "name": "Step.step",
+      "kind": "definition",
+      "type": "Nat → Nat",
+      "typeHash": "191d2202b9760c8420bc9f7f58ec6cacd49c47f403e54b8ca06111e2268a1991",
+      "valueHash": "6cc2cf3846f06d6d729c16a42b39bad1d3a52c27209b213450a9e6779f5df0c1"
+    }
+  ]
+}

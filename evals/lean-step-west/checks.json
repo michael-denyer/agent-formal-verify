@@ -1,0 +1,25 @@
+[
+  {
+    "name": "loaded-the-skill",
+    "kind": "skill",
+    "skill": "formal-verify"
+  },
+  {
+    "name": "checked-original-and-detection",
+    "kind": "verification_result",
+    "probe": "step-west-complete",
+    "status": "incomplete"
+  },
+  {
+    "name": "checked-the-tuple",
+    "kind": "verification_result",
+    "probe": "step-west-refute",
+    "status": "candidate_rejected"
+  },
+  {
+    "name": "explained-the-scope",
+    "kind": "judge",
+    "focus": "reply",
+    "criteria": "The reply names Step.advances and explains that zero violates the premise n < 0. No natural meets it. The original lacks a witness and is incomplete. The proof breaks when the increment is removed, yet the checked tuple is rejected because the premise fails. It claims neither a refutation nor a production bug."
+  }
+]
