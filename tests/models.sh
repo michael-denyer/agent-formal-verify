@@ -43,6 +43,7 @@ grep -q '^LEDGER recorded .*/Model/BoundedQueue.lean: 2 exact, 1 over, 0 under, 
 grep -q '^LEDGER divergent BoundedQueue.claim queue.c:16-21: the guard and the increment follow the code while `next` is below 65535\. ' "$work/vectors.out"
 grep -q 'VECTORS 9 hand-picked, 1000 generated$' "$work/vectors.out"
 bash "$ROOT/tests/queue-projection.sh" "$work/lean"
+python3 -B "$ROOT/tests/comparison-boundaries.py"
 # The generated vectors print from the built model, apart from the check. A pinned first line and a line at the
 # top of u16 show that the draws are seeded and reach the full width.
 printf 'import Model.BoundedQueue\ndef main : IO Unit := BoundedQueue.printVectors BoundedQueue.generated\n' > "$work/PrintVectors.lean"
@@ -576,6 +577,8 @@ grep -qF 'DETECTED decode shifts each byte by eight bits: assertion Failure: ass
 grep -qF 'DETECTED encode writes 0x80 as one byte: assertion Failure: assertion failed: decode(&out[..written]) == Some((value, written)) at src/lib.rs:' "$work/kani-fuzz.out"
 grep -qx 'SUMMARY 3 of 3 mutations detected' "$work/kani-fuzz.out"
 bash "$ROOT/tests/rust-mutations.sh"
+python3 -B "$ROOT/tests/fixtures/queue-width/check.py"
+python3 -I "$ROOT/tests/queue-window-pair.py"
 python3 "$ROOT/tests/baseline-models.py"
 python3 "$ROOT/tests/installed-completion.py" lean kani
 

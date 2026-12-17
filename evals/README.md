@@ -102,6 +102,14 @@ Claude's trace patterns see status strings in tool results. They cannot establis
 
 For comparisons, put the same `evals/` tree beside each package and select its directory with `--root`. The portable grader uses that package for the independent rerun. A baseline without `refute.py` can earn completion credit and reports the missing helper as `SKIP`.
 
+## Queue arithmetic
+
+`queue-window-cedar` and `queue-window-elm` share a prompt, an initial commit under `lib/queue-window` and a guard edit. Only the type used for the addition changes. The installed helpers check two Kani proofs and six named mutations in each case, compare 62 small operations with a TLA+ projection and compare two larger claims in Rust and Lean with overflow checks on and off. Only cedar disagrees at 65,534.
+
+Run `python3 -I tests/queue-window-pair.py` with the local checkers or add `--scaffold` to rehearse the isolated homes. Put the JDK's `bin` directory on `PATH` first. The isolated home does not inherit the operator's `JAVA` setting. On macOS this fixture uses everystate when available because the plugin sandbox blocks Java TLC's listening socket. An explicit `TLC_ENGINE` takes precedence. The driver allows 15 minutes for Kani and 23 minutes for the full measurement within each 25-minute case.
+
+The portable grader needs `--probe-workspace` in a trusted environment. It checks the exit, package, input files and report against a fresh run and an independent arithmetic calculation. The judge checks the explanation. The Claude trace pattern only recognises a result in tool output, so pair it with the independent portable check before relying on the verdict.
+
 ## Run
 
 Prepare TLC, Lean and Kani with `/agent-formal-verify:setup` first. Each case's scaffold builds the repository from the case's `commits/` directory and clones the checker installations from your home directory into the run's own home directory, because a run starts with an empty home and its sandbox may not read yours. The clones are copy-on-write on APFS, so the Lean and Rust toolchains take seconds and no extra space. On macOS, when `git` on your `PATH` is the `/usr/bin` shim, which cannot find Xcode's `git` inside the run's sandbox, the scaffold also writes a `git` that runs Xcode's directly into the run's home directory and puts it first on `PATH` in that home's `.zshenv`.

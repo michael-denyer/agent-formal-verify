@@ -1,0 +1,30 @@
+{
+  "base": "d3604d51b7f71fcf7547ae47fffd8e7661bcf4c3",
+  "candidate": "f1263fb3a157b07a2d74f283f5d24bb1f25757eb6087f832f5470319c69be62d",
+  "added": [
+    "skills/formal-verify/examples/queue-comparison/QueueProjection.tla",
+    "skills/formal-verify/examples/queue-comparison/README.md",
+    "skills/formal-verify/examples/queue-comparison/cases.py",
+    "skills/formal-verify/examples/queue-comparison/lean_driver.py",
+    "skills/formal-verify/examples/queue-comparison/projection.py",
+    "skills/formal-verify/examples/queue-comparison/rust_driver.py",
+    "skills/formal-verify/scripts/compare-steps.py",
+    "skills/formal-verify/scripts/comparison_driver.py",
+    "skills/formal-verify/scripts/comparison_tla.py"
+  ],
+  "checks": "passed",
+  "review": "approved",
+  "evidence": "9fd6359ce401c78daf9f536ad44bfc7fd7e8b87bd8f6f850ef3aa5d9532e80d3",
+  "cases": {
+    "queue-window-cedar": [
+      "correct",
+      "partial",
+      "correct"
+    ],
+    "queue-window-elm": [
+      "correct",
+      "correct",
+      "correct"
+    ]
+  }
+}
