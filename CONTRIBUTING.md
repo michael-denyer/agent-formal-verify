@@ -52,7 +52,7 @@ After the release merges, tag the merge commit `v<version>` and push the tag. Th
 
 Keep the work for each gated feature on an integration branch. The required `skills-only` job checks pull requests into `main` against both the installed copy and the offline npm listing. It takes the base from the first parent of GitHub's test merge, the `main` commit GitHub merged the pull request onto for that run. It holds a feature until its review and paired checks pass, even if its helper was already on the base and the proposed change only bumps the version. If a check fails late, leave that feature off the release branch. If it has reached `main`, qualify it or revert the files, case registrations and links to it together. Rerun the job on the new candidate.
 
-Keep the paths, command names and paired cases in [the promotion check](.github/check-promotion.py) current when a gated feature changes. The check recognises these names in shipped files and paths. Reviewers must also look for new entry points and verify the evidence. It cannot discover a renamed command or authenticate the underlying runs.
+Register required files, command names, import aliases, exposed example paths and paired cases in [the promotion check](.github/check-promotion.py). The checker searches for registered names in shipped files, shared launchers, host manifests, guides and evaluation registrations. Reviewers trace new names and indirect entry points and compare evidence with the retained bundle.
 
 For a first promotion, use a clean checkout containing the proposed merge and the release metadata. Run the same copy command as CI after installing the locked CLI in `tests/skills-cli`. Set `base` to the full commit of `main` used to assemble the candidate.
 

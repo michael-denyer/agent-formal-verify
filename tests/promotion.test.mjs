@@ -17,20 +17,6 @@ const search = skill + "scripts/search-lean.py";
 const oldTemplate = skill + "examples/lean-template/claim.json";
 const approvalPath = (name) => ".github/promotions/" + name + ".json";
 
-const searchRegistry = `
-import runpy
-import sys
-
-checker, base = sys.argv[1:]
-module = runpy.run_path(checker)
-module["FEATURES"]["lean-search"] = (
-    ("scripts/search-lean.py",),
-    ("search-lean.py", "lean_search_certified"),
-    ("search-pine", "search-birch"),
-)
-module["check"](base)
-`;
-
 function release() {
   const cwd = join(fixture(), "clean checkout");
   const options = { cwd, encoding: "utf8", env: gitEnv };
@@ -55,12 +41,11 @@ function release() {
   version("0.4.33");
   const base = commit();
   const installed = join(cwd, ".agents/skills");
-  const check = (parent = base, afterCopy = () => {}, withSearch = false) => {
+  const check = (parent = base, afterCopy = () => {}) => {
     rmSync(installed, { recursive: true, force: true });
     cpSync(join(cwd, "skills"), installed, { recursive: true });
     afterCopy(installed);
-    const harness = withSearch ? ["-c", searchRegistry] : [];
-    return spawnSync("python3", ["-I", ...harness, join(root, ".github/check-promotion.py"), parent], options);
+    return spawnSync("python3", ["-I", join(root, ".github/check-promotion.py"), parent], options);
   };
   const stagedTree = () => {
     git("add", ".");
@@ -284,21 +269,34 @@ function jointDigest(repo, excluded, group) {
   return hash.digest("hex");
 }
 
+function seedCases(repo, cases) {
+  for (const name of cases) {
+    repo.write("evals/" + name + "/case.yaml", "fixture\n");
+    repo.write("evals/" + name + "/checks.json", "{}\n");
+  }
+}
+
+function issueApprovalGroup(repo, parent, added, features, { extraExclusions = [], changes = {} } = {}) {
+  const group = Object.keys(features).map(approvalPath).sort();
+  const candidate = jointDigest(repo, [...group, ...extraExclusions], group);
+  for (const [feature, details] of Object.entries(features)) {
+    repo.write(approvalPath(feature), JSON.stringify({
+      base: parent, candidate, added, group, feature, version: 2, status: "active",
+      evidence: "d".repeat(64), checks: "passed", review: "approved", ...details, ...changes[feature],
+    }));
+  }
+  return repo.commit();
+}
+
 function qualifiedSearch() {
   const repo = candidate({ keepTemplate: true });
   const legacy = repo.issue();
   const shared = skill + "scripts/lean.py";
   const comparison = skill + "scripts/compare-steps.py";
-  const seedCases = (cases) => {
-    for (const name of cases) {
-      repo.write("evals/" + name + "/case.yaml", "fixture\n");
-      repo.write("evals/" + name + "/checks.json", "{}\n");
-    }
-  };
   // A legacy approval that is neither renewed nor excluded from the joint hash.
   repo.write(comparison, "# command\n");
   const comparisonCases = ["queue-window-cedar", "queue-window-elm"];
-  seedCases(comparisonCases);
+  seedCases(repo, comparisonCases);
   repo.write(approvalPath("comparison"), JSON.stringify({
     ...repo.record, base: legacy, added: [comparison], cases: outcomes(comparisonCases), candidate: repo.digest(),
   }));
@@ -306,23 +304,13 @@ function qualifiedSearch() {
 
   const searchCases = ["search-pine", "search-birch"];
   const prepare = () => {
-    seedCases(searchCases);
+    seedCases(repo, searchCases);
     repo.write(search, "# Invoke refute.py on a candidate\n");
   };
   const renewal = { owned: [oldTemplate, lean], protected: [oldTemplate, shared, lean], cases: repo.record.cases };
   const addition = { owned: [search], protected: [lean, search], cases: outcomes(searchCases) };
 
-  const issueGroup = (parent, added, features, { extraExclusions = [], changes = {} } = {}) => {
-    const group = Object.keys(features).map(approvalPath).sort();
-    const candidate = jointDigest(repo, [...group, ...extraExclusions], group);
-    for (const [feature, details] of Object.entries(features)) {
-      repo.write(approvalPath(feature), JSON.stringify({
-        base: parent, candidate, added, group, feature, version: 2, status: "active",
-        evidence: "d".repeat(64), checks: "passed", review: "approved", ...details, ...changes[feature],
-      }));
-    }
-    return repo.commit();
-  };
+  const issueGroup = (...args) => issueApprovalGroup(repo, ...args);
   const promote = (options, parent = base) => {
     prepare();
     return issueGroup(parent, [search], { lean: renewal, "lean-search": addition }, options);
@@ -344,9 +332,8 @@ function qualifiedSearch() {
       ...(survivors.length ? { lean: renewal } : {}), "lean-search": retired,
     }, { changes });
   };
-  const check = (parent, afterCopy) => repo.check(parent, afterCopy, true);
   return {
-    ...repo, base, prepare, shared, renewal, addition, issueGroup, promote, rollback, remove, check,
+    ...repo, base, prepare, shared, renewal, addition, issueGroup, promote, rollback, remove,
   };
 }
 
@@ -548,4 +535,121 @@ test("rollback checks links to owned inventory even without an entry-point marke
   repo.write("docs/example.md", `[Example](../${oldTemplate.replace("claim", "%63laim")})\n`);
   repo.commit();
   assert.match(repo.check(retired).stderr, /retired.*docs\/example\.md/);
+});
+
+const deferred = {
+  "lean-search": [["scripts/search-lean.py"], ["search-pine", "search-birch"]],
+  "lean-extraction": [["scripts/extract-lean.py"], ["extract-ash", "extract-elm"]],
+  "caller-inventory": [["scripts/caller-inventory.py"], ["sites-maple", "sites-willow"]],
+  "multi-call": [["examples/kani-reservations/Cargo.toml"], ["reserve-coral", "reserve-pearl"]],
+  "driver-generation": [["scripts/generate-drivers.py"], ["binding-lake", "binding-pond"]],
+  "protocol-induction": [["examples/lean-fifo/lean-toolchain"], ["fifo-dawn", "fifo-dusk"]],
+  "history-order": [["scripts/check-history.py"], ["order-river", "order-brook"]],
+  "crash-recovery": [["examples/durable-register/check.py"], ["durable-hill", "durable-valley"]],
+  "rc11-publication": [["scripts/check-rc11.py"], ["publish-sand", "publish-stone"]],
+};
+
+function stageDeferred(repo, feature) {
+  const [files, cases] = deferred[feature];
+  const paths = files.map((file) => skill + file);
+  for (const path of paths) repo.write(path, "# independent fixture\n");
+  seedCases(repo, cases);
+  return { owned: paths, protected: paths, cases: outcomes(cases) };
+}
+
+for (const feature of Object.keys(deferred)) {
+  test(`registration holds and qualifies ${feature} independently`, () => {
+    const repo = release();
+    const details = stageDeferred(repo, feature);
+    repo.commit();
+    const held = repo.check();
+    assert.equal(held.status, 1, held.stderr);
+    assert.match(held.stderr, new RegExp("held " + feature + " feature"));
+
+    repo.git("reset", "--soft", repo.base);
+    issueApprovalGroup(repo, repo.base, details.owned, { [feature]: details });
+    const approved = repo.check();
+    assert.equal(approved.status, 0, approved.stderr);
+  });
+}
+
+const indirectExposure = [
+  ["nested import", "lean-search", skill + "scripts/core/dispatch.py", "import search_lean\n"],
+  ["template alias", "driver-generation", skill + "templates/driver.txt", "generate_drivers\n"],
+  ["shared launcher", "history-order", "opencode.mjs", 'export const command = "check-history";\n'],
+  ["host marketplace", "rc11-publication", ".agents/plugins/marketplace.json", '{"name":"check_rc11"}\n'],
+  ["host manifest", "multi-call", ".codex-plugin/plugin.json", '{"command":"multi-call"}\n'],
+  ["glossary link", "protocol-induction", "GLOSSARY.md", "[Example](skills/formal-verify/examples/lean-fifo/)\n"],
+  ["registry entry", "lean-extraction", "evals/registry.json", '["extract-elm"]\n'],
+];
+
+for (const [route, feature, path, contents] of indirectExposure) {
+  test(`registration holds ${feature} exposed through a ${route}`, () => {
+    const repo = release();
+    repo.write(path, contents);
+    repo.commit();
+    const result = repo.check();
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, new RegExp("held " + feature + " feature"));
+    assert.ok(result.stderr.includes(path), result.stderr);
+  });
+}
+
+test("registration holds a paired case with no command or explicit registry entry", () => {
+  const repo = release();
+  repo.write("evals/durable-valley/fixtures/form.json", "{}\n");
+  repo.commit();
+  assert.match(repo.check().stderr, /held crash-recovery case durable-valley/);
+});
+
+test("an unrelated version bump cannot carry a previously exposed deferred route", () => {
+  const repo = release();
+  repo.write("docs/callers.md", "[Example](../skills/formal-verify/examples/kani-reservations/)\n");
+  const exposed = repo.commit();
+  repo.version("0.4.34");
+  repo.commit();
+  assert.match(repo.check(exposed).stderr, /held multi-call feature in docs\/callers\.md/);
+});
+
+test("a version bump rejects a registered approval deleted by an earlier merge", () => {
+  const repo = release();
+  const feature = "driver-generation";
+  const details = stageDeferred(repo, feature);
+  issueApprovalGroup(repo, repo.base, details.owned, { [feature]: details });
+  repo.git("switch", "-qc", "delete-record");
+  repo.git("rm", approvalPath(feature));
+  repo.commit();
+  repo.git("switch", "-q", "main");
+  repo.git("merge", "--no-ff", "-qm", "Merge a deleted record", "delete-record");
+  const deleted = repo.git("rev-parse", "HEAD");
+  repo.version("0.4.34");
+  repo.commit();
+  assert.match(repo.check(deleted).stderr, /removed promotion record.*driver-generation\.json/);
+});
+
+test("a new registration rejects a wrong candidate digest", () => {
+  const repo = release();
+  const feature = "caller-inventory";
+  const details = stageDeferred(repo, feature);
+  issueApprovalGroup(repo, repo.base, details.owned, { [feature]: details }, {
+    changes: { [feature]: { candidate: "b".repeat(64) } },
+  });
+  assert.match(repo.check().stderr, /stale promotion.*candidate/);
+});
+
+test("a new registration binds approval to the actual test merge's first parent", () => {
+  const repo = release();
+  repo.git("switch", "-qc", "feature");
+  const feature = "lean-extraction";
+  const details = stageDeferred(repo, feature);
+  issueApprovalGroup(repo, repo.base, details.owned, { [feature]: details });
+  const assembled = repo.check();
+  assert.equal(assembled.status, 0, assembled.stderr);
+
+  repo.git("switch", "-q", "main");
+  repo.write("README.md", "independent work on main\n");
+  const advanced = repo.commit();
+  repo.git("merge", "--no-ff", "-qm", "GitHub test merge", "feature");
+  assert.equal(repo.git("rev-parse", "HEAD^1"), advanced);
+  assert.match(repo.check(advanced).stderr, /stale promotion.*base/);
 });

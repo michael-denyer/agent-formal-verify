@@ -34,6 +34,51 @@ FEATURES = {
         ("compare-steps.py", "comparison_driver", "queue-comparison"),
         ("queue-window-cedar", "queue-window-elm"),
     ),
+    "lean-search": (
+        ("scripts/search-lean.py",),
+        ("lean-search", "search-lean", "search_lean", "lean_search_certified"),
+        ("search-pine", "search-birch"),
+    ),
+    "lean-extraction": (
+        ("scripts/extract-lean.py",),
+        ("lean-extraction", "extract-lean", "extract_lean"),
+        ("extract-ash", "extract-elm"),
+    ),
+    "caller-inventory": (
+        ("scripts/caller-inventory.py",),
+        ("caller-inventory", "caller_inventory"),
+        ("sites-maple", "sites-willow"),
+    ),
+    "multi-call": (
+        ("examples/kani-reservations/Cargo.toml",),
+        ("multi-call", "kani-reservations", "kani_reservations"),
+        ("reserve-coral", "reserve-pearl"),
+    ),
+    "driver-generation": (
+        ("scripts/generate-drivers.py",),
+        ("driver-generation", "generate-drivers", "generate_drivers"),
+        ("binding-lake", "binding-pond"),
+    ),
+    "protocol-induction": (
+        ("examples/lean-fifo/lean-toolchain",),
+        ("protocol-induction", "lean-fifo", "lean_fifo"),
+        ("fifo-dawn", "fifo-dusk"),
+    ),
+    "history-order": (
+        ("scripts/check-history.py",),
+        ("history-order", "check-history", "check_history"),
+        ("order-river", "order-brook"),
+    ),
+    "crash-recovery": (
+        ("examples/durable-register/check.py",),
+        ("crash-recovery", "durable-register", "durable_register"),
+        ("durable-hill", "durable-valley"),
+    ),
+    "rc11-publication": (
+        ("scripts/check-rc11.py",),
+        ("rc11-publication", "check-rc11", "check_rc11"),
+        ("publish-sand", "publish-stone"),
+    ),
 }
 
 
@@ -251,9 +296,12 @@ def check_active(name, record, tracked):
                 raise SystemExit(f"{path}: missing {case}/{file}")
 
 
-def exposure(name, head):
+def route_names(name):
     _, markers, pair = FEATURES[name]
-    markers = (*markers, *pair)
+    return (*markers, *pair)
+
+
+def exposure(head, markers):
     for path in tree_at(head):
         if any(marker in path for marker in markers) and any(
             path.startswith(route) if route.endswith("/") else path == route for route in GIT_ROUTES
@@ -263,9 +311,20 @@ def exposure(name, head):
 
 
 @cache
-def previous_approval(base, path):
+def require_history():
     if git("rev-parse", "--is-shallow-repository").strip() == b"true":
         raise SystemExit("need complete history to verify a previous promotion")
+
+
+def historical_records(base):
+    require_history()
+    return set(names(git("log", "--first-parent", "--diff-merges=first-parent", "--format=",
+                         "--name-only", "-z", base, "--", PROMOTIONS)))
+
+
+@cache
+def previous_approval(base, path):
+    require_history()
     return git("log", "--first-parent", "-1", "--format=%H", base, "--", path).decode().strip()
 
 
@@ -286,7 +345,7 @@ def verify_record(name, head, base):
 
 
 def check_retirement_absence(name, head, removed):
-    if remnant := exposure(name, head):
+    if remnant := exposure(head, route_names(name)):
         raise SystemExit(f"retired {name} feature in {remnant}")
     if remnants := removed & tree_at(head).keys():
         raise SystemExit(f"retired {name} inventory in {sorted(remnants)}")
@@ -433,6 +492,13 @@ def check(base):
     records = {path: read_record(head, path) for path in sorted(known & tracked.keys())}
     modern = any("version" in records[path] for path in group)
     files = inventory(tracked, archive=any(record.get("status") == "retired" for record in records.values()))
+    held = {name for name in FEATURES if approval_path(name) not in records}
+    historical = historical_records(base) if held else set()
+    routed = held - LEGACY_FEATURES
+    route_markers = sorted({marker for name in routed for marker in route_names(name)})
+    # Scan the tree once on unrelated PRs. Identify the specific held feature
+    # only when some registered route is present.
+    held_route = route_markers and exposure(head, route_markers)
     if modern:
         verify_group(base, head)
     for name, feature in FEATURES.items():
@@ -449,7 +515,7 @@ def check(base):
             if not modern:
                 verify_unchanged(name, base, head)
             continue
-        if previous_approval(base, path):
+        if path in historical:
             raise SystemExit(f"removed promotion record {path}")
         for file, data in sorted(files.items()):
             if any(marker in file or marker.encode() in data for marker in markers):
@@ -457,7 +523,7 @@ def check(base):
         for case in pair:
             if any(file.startswith(f"evals/{case}/") for file in tracked):
                 raise SystemExit(f"held {name} case {case}")
-        if name not in LEGACY_FEATURES and (route := exposure(name, head)):
+        if held_route and name in routed and (route := exposure(head, route_names(name))):
             raise SystemExit(f"held {name} feature in {route}")
 
 
