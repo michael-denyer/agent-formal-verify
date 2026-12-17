@@ -50,14 +50,15 @@ After the release merges, tag the merge commit `v<version>` and push the tag. Th
 
 ### Promoting a gated feature
 
-Keep the work for each gated feature on an integration branch. The required `skills-only` job checks pull requests into `main` against both the installed copy and the offline npm listing. It takes the base from the first parent of GitHub's test merge, the `main` commit GitHub merged the pull request onto for that run. It holds a feature until its review and paired checks pass, even if its helper was already on the base and the proposed change only bumps the version. If a check fails late, leave that feature off the release branch. If it has reached `main`, qualify it or revert the files, case registrations and links to it together. Rerun the job on the new candidate.
+Keep the work for each gated feature on an integration branch. The required `skills-only` job compares the copied skills, offline npm listing and extracted npm archive with the committed files. It takes the base from the first parent of GitHub's test merge, the `main` commit GitHub merged the pull request onto for that run. It holds a feature until its review and paired checks pass, even if its helper was already on the base and the proposed change only bumps the version. If a check fails late, leave that feature off the release branch. If it has reached `main`, qualify it or revert the files, case registrations and links to it together. Rerun the job on the new candidate.
 
 Register required files, command names, import aliases, exposed example paths and paired cases in [the promotion check](.github/check-promotion.py). The checker searches for registered names in shipped files, shared launchers, host manifests, guides and evaluation registrations. Reviewers trace new names and indirect entry points and compare evidence with the retained bundle.
 
-For a first promotion, use a clean checkout containing the proposed merge and the release metadata. Run the same copy command as CI after installing the locked CLI in `tests/skills-cli`. Set `base` to the full commit of `main` used to assemble the candidate.
+For a first promotion, use a clean checkout containing the proposed merge and the release metadata. Run the same installation rehearsal as CI after installing the locked CLI in `tests/skills-cli`. Set `base` to the full commit of `main` used to assemble the candidate.
 
 ```shell
-tests/skills-cli/node_modules/.bin/skills add ./skills --skill '*' --agent codex --yes --copy
+npm ci --ignore-scripts --prefix tests/skills-cli
+bash .github/rehearse-release-inventories.sh
 python3 -I .github/check-promotion.py "$base"
 ```
 

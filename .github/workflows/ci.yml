@@ -40,8 +40,8 @@ jobs:
           fetch-depth: 0 # compare installed features with their last approved trees on main
       - run: npm ci --ignore-scripts
         working-directory: tests/skills-cli
-      - run: tests/skills-cli/node_modules/.bin/skills add ./skills --skill '*' --agent codex --yes --copy
-      - run: diff -qr skills .agents/skills
+      - name: Rehearse release inventories
+        run: bash .github/rehearse-release-inventories.sh
       - name: Check release eligibility
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
         # The checked-out test merge's first parent is the main the change merges onto.
