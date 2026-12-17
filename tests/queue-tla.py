@@ -165,9 +165,16 @@ with tempfile.TemporaryDirectory(prefix='queue tla ') as temp:
         os.chdir(before)
     if checker is tlc_engines.Tlc:
         for option in ('JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS'):
-            with patch.dict(os.environ, {option: f'-DTLA-Library="{ambient}"'}):
+            previous_option = os.environ.get(option)
+            os.environ.update({option: f'-DTLA-Library="{ambient}"'})
+            try:
                 result = check('ambient library option ' + option, 4)
                 assert not any(Path(name).name == 'Rules.tla' for name in result['inputs']), result
+            finally:
+                if previous_option is None:
+                    os.environ.pop(option, None)
+                else:
+                    os.environ.update({option: previous_option})
 
     # Keep the native engine's version checks and real watched-process timeout,
     # but substitute a sleeping executable for searches. A huge finite domain

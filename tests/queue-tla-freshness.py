@@ -259,6 +259,9 @@ class FreshnessTests(unittest.TestCase):
             checker = installed / 'comparison_tla.py'
             before_compare = checker.read_text().split('\ndef compare(', 1)[0]
             without_difference = '\ndef compare(module, data, rows, report, **kwargs):\n    report["status"] = "different"\n    return 1\n'
+            command = [sys.executable, '-B', installed / 'compare-steps.py', cases,
+                       '--code', root / 'code.py', '--model', root / 'model.py',
+                       '--tla', queue / 'QueueProjection.tla', '--json']
             for path, source, reason in (
                 (installed / 'comparison_tla.py', 'def broken(', 'comparison_tla.py'),
                 (queue / 'projection.py', '# truncated', 'projection helper is incomplete'),
@@ -271,10 +274,7 @@ class FreshnessTests(unittest.TestCase):
                     original = path.read_bytes()
                     try:
                         path.write_text(source)
-                        result = subprocess.run([sys.executable, '-B', installed / 'compare-steps.py', cases,
-                                                 '--code', root / 'code.py', '--model', root / 'model.py',
-                                                 '--tla', queue / 'QueueProjection.tla', '--json'],
-                                                capture_output=True, text=True, timeout=30, check=False)
+                        result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
                         self.assertEqual(result.returncode, 4, result.stderr + result.stdout)
                         report = json.loads(result.stdout)
                         self.assertEqual(report['status'], 'inconclusive', report)
@@ -282,6 +282,23 @@ class FreshnessTests(unittest.TestCase):
                         self.assertIn(reason, report['tla']['reason'])
                     finally:
                         path.write_bytes(original)
+            backup = root / 'second-installation'
+            backup.mkdir()
+            for missing, reason in ((checker, 'installed TLA comparison helper is missing'),
+                                    (installed / 'tlc_tasks.py', "No module named 'tlc_tasks'")):
+                with self.subTest(missing=missing):
+                    replacement = backup / missing.name
+                    missing.rename(replacement)
+                    try:
+                        result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False,
+                                                env={**os.environ, 'PYTHONPATH': str(backup)})
+                        self.assertEqual(result.returncode, 3, result.stderr + result.stdout)
+                        report = json.loads(result.stdout)
+                        self.assertEqual(report['status'], 'inconclusive', report)
+                        self.assertEqual(report['two_way']['status'], 'agree', report)
+                        self.assertIn(reason, report['tla']['reason'])
+                    finally:
+                        replacement.rename(missing)
 
 
 if __name__ == '__main__':

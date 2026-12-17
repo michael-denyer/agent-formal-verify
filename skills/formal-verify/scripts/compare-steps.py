@@ -1,12 +1,17 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Compare complete deterministic observations from two trusted local Python drivers."""
+import os
+import sys
+
+if __name__ == '__main__' and not (sys.flags.isolated and sys.flags.no_site):
+    os.execv(sys.executable, [sys.executable, '-I', '-S', '-B', os.path.abspath(__file__), *sys.argv[1:]])
+
 import argparse
 import hashlib
 import json
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import uuid
@@ -14,6 +19,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.pycache_prefix = str(Path(tempfile.gettempdir()) / ('comparison-imports-' + uuid.uuid4().hex))
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 import processes
 import storage
 from contract import read_object, render
@@ -177,8 +184,16 @@ def compare(args, report):
     tla_snapshot, tla_error = None, None
     if args.tla is not None:
         try:
+            installed = Path(__file__).resolve().with_name('comparison_tla.py')
+            if not installed.is_file():
+                raise FileNotFoundError(f'installed TLA comparison helper is missing: {installed}')
+            if installed.resolve() != installed:
+                raise ValueError('installed TLA comparison helper must be a local file')
             import comparison_tla
 
+            location = getattr(getattr(comparison_tla, '__spec__', None), 'origin', None)
+            if not isinstance(location, str) or Path(location).resolve() != installed:
+                raise ValueError('TLA comparison helper was not loaded from this installation')
             if any(not callable(getattr(comparison_tla, name, None)) for name in ('snapshot_inputs', 'check_snapshot', 'compare')):
                 raise ValueError('installed TLA comparison helper is incomplete')
             tla_snapshot = comparison_tla.snapshot_inputs(args.tla)

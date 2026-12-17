@@ -134,8 +134,9 @@ and retains exit 1, including when the requested TLA+ inputs are unavailable.
 
 The installed adapter must also match its independently pinned digest; changing
 both the supplied and installed copies does not establish a new trusted mapping.
-All local Python imports in the comparison process use a fresh bytecode prefix,
-with bytecode writes disabled. The staged modules, generated vectors and matrix
+The comparison CLI uses Python isolation with site initialization disabled and
+loads its helpers from this installation. All local Python imports use a fresh
+bytecode prefix with bytecode writes disabled. The staged modules, generated vectors and matrix
 must retain their expected bytes and directory membership through the engine runs.
 The checker also verifies the private modules and configuration consumed by the
 invariant, reach and isolated-row replay tasks. Native searches run from their
