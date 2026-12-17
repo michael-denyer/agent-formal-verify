@@ -498,6 +498,30 @@ test("malformed mutation matrix checks fail before running a model", () => {
   }
 });
 
+// Gives the unmutated model's checks an hour. TLC_TIMEOUT bounds every TLC run, so on a loaded machine a limit of one
+// second can stop the quick unmutated run before the mutant's run it is meant for.
+function runWithPatientOriginals(dir, args, extra) {
+  const program = [
+    "import sys",
+    `sys.path.insert(0, ${JSON.stringify(scripts)})`,
+    "import mutate, runner",
+    "check_originals = mutate.check_originals",
+    "def patient(plan, checker, *rest):",
+    "    limit, checker.timeout_seconds = checker.timeout_seconds, 3600",
+    "    try:",
+    "        check_originals(plan, checker, *rest)",
+    "    finally:",
+    "        checker.timeout_seconds = limit",
+    "mutate.check_originals = patient",
+    `sys.argv = ${JSON.stringify(["mutate.py", ...args])}`,
+    "runner.run(mutate.main)",
+  ].join("\n");
+  return spawnSync("python3", ["-B", "-c", program], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: join(dir, "bin") + ":" + process.env.PATH, TASK_TRACE: join(dir, "calls"), ...extra },
+  });
+}
+
 test("timed-out reach and ordinary mutations never count as detected, and timed-out baselines stop", () => {
   const reachResult = (() => {
     const dir = fixture();
@@ -505,14 +529,14 @@ test("timed-out reach and ordinary mutations never count as detected, and timed-
     writeFileSync(join(dir, "One.matrix"), "spec One.tla\nreach Full | n=4\nrun n=4 | N=4\n");
     writeFileSync(join(dir, "One.mutations"), "mutation hang\ndetects reach:Full\n- x + 1\n+ x \\* BUG\n");
     writeFileSync(join(dir, "tools.jar"), "user supplied");
-    return run(dir, "mutate.py", [join(dir, "One.mutations")], {
+    return runWithPatientOriginals(dir, [join(dir, "One.mutations")], {
       JAVA: fakeTlc(dir, [
         'for last; do :; done',
         'if ! grep -q BUG "$(dirname "$last")/One.tla"; then',
         '  invariant=$(sed -n "s/^INVARIANT //p" "$(dirname "$last")/MC.cfg")',
         '  echo "Error: Invariant $invariant is violated by the initial state:"; exit 12',
         'fi',
-        'sleep 3',
+        'sleep 60',
         tlcSuccess(),
       ].join("\n")),
       TLC_JAR: join(dir, "tools.jar"),
@@ -530,22 +554,24 @@ test("timed-out reach and ordinary mutations never count as detected, and timed-
     writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small\nrun n=4 | N=4\n");
     writeFileSync(join(dir, "One.mutations"), "mutation hang\ndetects Small\n- x + 1\n+ x \\* BUG\n");
     writeFileSync(join(dir, "tools.jar"), "user supplied");
-    const result = run(dir, "mutate.py", [join(dir, "One.mutations")], {
+    const args = [join(dir, "One.mutations")];
+    const extra = {
       JAVA: fakeTlc(dir, hangOriginal ? [
-        'sleep 3',
+        'sleep 60',
         tlcSuccess(),
       ].join("\n") : [
         'for last; do :; done',
         'if ! grep -q BUG "$(dirname "$last")/One.tla"; then',
         `  ${tlcSuccess()}; exit 0`,
         'fi',
-        'sleep 3',
+        'sleep 60',
         'cat "$TLC_LOG"; exit 12',
       ].join("\n")),
       TLC_JAR: join(dir, "tools.jar"),
       TLC_LOG: join(logs, "tlc-invariant.log"),
       TLC_TIMEOUT: "1s",
-    });
+    };
+    const result = hangOriginal ? run(dir, "mutate.py", args, extra) : runWithPatientOriginals(dir, args, extra);
     assert.equal(result.status, 1);
     includes(result.stdout, hangOriginal ? "FAIL unmutated model did not pass Small" : "did not reach a verdict");
     includes(result.stdout, "TLC timed out after 1s");
