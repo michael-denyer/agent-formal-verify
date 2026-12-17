@@ -1,6 +1,6 @@
 # Agent formal verify
 
-![Agent formal verify: model protocols with TLA+ and TLC, prove invariants with Lean 4, and check bounded Rust with Kani.](assets/formal-verify-header.png)
+![Agent formal verify: find hidden bugs, prove critical rules and add lasting checks.](assets/formal-verify-header.png)
 
 <!-- Proportional badge widths use 93.25%; nine equal gaps fill the remaining 6.75%. Keep the row contiguous to avoid extra whitespace. -->
 <p>
