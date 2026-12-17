@@ -10,7 +10,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tarfile
@@ -81,12 +80,12 @@ CHECKER_INVENTORY = """
 import hashlib, json, shutil, subprocess, sys, time
 from pathlib import Path
 
-config, harness, deadline = json.loads(sys.argv[1]), sys.argv[2], float(sys.argv[3])
+config, harness, deadline, checker_path = json.loads(sys.argv[1]), sys.argv[2], float(sys.argv[3]), sys.argv[4]
 scripts = Path('../plugin/skills/formal-verify/scripts').resolve(strict=True)
 sys.path.insert(0, str(scripts))
 
-def fingerprint(executable, args=None):
-    chosen = shutil.which(str(executable))
+def fingerprint(executable, args=None, path=None):
+    chosen = shutil.which(str(executable), path=path)
     if not chosen:
         raise RuntimeError(f'required evaluation tool is unavailable: {executable}')
     with Path(chosen).open('rb') as stream:
@@ -98,7 +97,8 @@ def fingerprint(executable, args=None):
     return identity
 
 tools = {name: fingerprint(name, ['--version']) for name in (harness, 'bash', 'git', 'node', 'npm')}
-tools['python3'] = fingerprint('/usr/bin/python3', ['--version'])
+tools['recorder-python3'] = fingerprint('/usr/bin/python3', ['--version'])
+tools['checker-python3'] = fingerprint('python3', ['--version'], path=checker_path)
 if config['tla']:
     from tlc_engines import Tlc
     checker = Tlc()
@@ -176,31 +176,14 @@ def archive(repository, revision, destination, deadline):
         tar_path.unlink(missing_ok=True)
 
 
-def inventory(directory, *, ignored=()):
-    entries = []
-    for parent, dirs, files in os.walk(directory):
-        dirs[:] = sorted(name for name in dirs if name not in ignored)
-        for name in sorted([*dirs, *(name for name in files if name not in ignored)]):
-            path = Path(parent) / name
-            relative = path.relative_to(directory)
-            if path.is_symlink() or not (path.is_file() or path.is_dir()):
-                raise ValueError(f"unexpected installed entry {relative}")
-            if path.is_file():
-                entries.append({"path": relative.as_posix(), "sha256": matched.bytes_digest(path),
-                                "executable": bool(path.stat().st_mode & stat.S_IXUSR)})
-    if not entries:
-        raise ValueError(f"empty file inventory in {directory}")
-    return sorted(entries, key=lambda entry: entry["path"])
-
-
 def confirm_controller(shared, candidate, active=None):
     root = Path(__file__).resolve().parents[2] if active is None else active
     dependencies = {"evaluations": (root / "evals", shared),
                     "scripts": (root / "skills/formal-verify/scripts", candidate / "skills/formal-verify/scripts")}
     expected = {}
     for name, (running, staged) in dependencies.items():
-        expected[name] = inventory(staged, ignored=("__pycache__", "results"))
-        if inventory(running, ignored=("__pycache__", "results")) != expected[name]:
+        expected[name] = evidence.inventory(staged, ignored=("__pycache__", "results"))
+        if evidence.inventory(running, ignored=("__pycache__", "results")) != expected[name]:
             raise ValueError(f"executing controller differs from the candidate evaluation harness ({name})")
     return matched.digest(expected)
 
@@ -239,7 +222,8 @@ def case_metadata(case, checks):
         raise ValueError(f"unsupported schema version or case name for {case.name}")
     execution = yaml_fields(run.execution_block(data), 2)
     timeout = run.case_timeout(data)
-    if timeout < 1 or execution.get("timeout_seconds") != str(timeout) or not run.case_prompt(data).strip():
+    if (timeout < 1 or execution.get("timeout_seconds") != str(timeout) or not run.case_prompt(data).strip()
+            or not re.fullmatch(r"[1-9][0-9]*", execution.get("max_turns", ""))):
         raise ValueError(f"invalid execution timeout or prompt for {case.name}")
     context = yaml_fields(yaml_section(lines, "context"), 2)
     if context.get("scaffold_script", "").strip("'\"") != "scaffold.sh" or not (case / "scaffold.sh").is_file():
@@ -247,9 +231,20 @@ def case_metadata(case, checks):
     graders = yaml_section(lines, "graders")
     starts = [i for i, row in enumerate(graders) if row.startswith("  - ")]
     names = []
+    native_judges = 0
     for first, last in zip(starts, (*starts[1:], len(graders))):
-        fields = yaml_fields(["    " + graders[first][4:], *graders[first + 1:last]], 4)
+        block = ["    " + graders[first][4:], *graders[first + 1:last]]
+        fields = yaml_fields(block, 4)
         names.append(fields.get("name", "").strip("'\""))
+        kind = fields.get("type", "").strip("'\"")
+        required = {"llm": "criteria", "regex": "pattern", "tool_used": "tool"}.get(kind)
+        value = fields.get(required, "")
+        if value in (">", "|", ">-", "|-", ">+", "|+"):
+            marker = next(i for i, row in enumerate(block) if row.startswith(f"    {required}:"))
+            value = block[marker + 1].strip() if marker + 1 < len(block) and block[marker + 1].startswith("      ") else ""
+        if required is None or value.strip("'\"") in ("", "[]", "{}", "null", "~"):
+            raise ValueError(f"invalid native grader type or required field for {case.name}")
+        native_judges += kind == "llm"
         for key in ("target", "focus"):
             value = fields.get(key, "")
             if value.startswith("{"):
@@ -269,7 +264,7 @@ def case_metadata(case, checks):
         if not match or match[2] in tokens:
             raise ValueError(f"invalid or duplicate case tag for {case.name}")
         tokens.append(match[2])
-    return timeout, tokens
+    return timeout, tokens, native_judges
 
 
 def select_cases(shared, requested, additions, renewals):
@@ -282,21 +277,21 @@ def select_cases(shared, requested, additions, renewals):
         raise ValueError("each scheduled, new or renewed case must exist in the selected registry")
     if set(additions) & set(renewals):
         raise ValueError("a new case cannot renew an existing approval")
-    common = inventory(shared / "lib", ignored=("__pycache__",))
+    common = evidence.inventory(shared / "lib", ignored=("__pycache__",))
     uncovered = {}
     cases = []
     for name in sorted(selected):
         case = shared / name
         checks = grade.load_checks(case, strict=True)
-        timeout, _ = case_metadata(case, checks)
+        timeout, _, native_judges = case_metadata(case, checks)
         blocked = [check["name"] for check in checks
                    if check["kind"] in grade.TRIAL_CHECKS and check["kind"] != "verification_result"]
         if blocked:
             uncovered[name] = blocked
-        cases.append(matched.Case(name, matched.digest({"case": inventory(case), "shared": common}),
+        cases.append(matched.Case(name, evidence.case_sha256(case, common),
                                   3 if name in additions or name in renewals else 1,
                                   sum(check["kind"] == "judge" for check in checks),
-                                  timeout, matched.digest(checks)))
+                                  native_judges, timeout, matched.digest(checks)))
     return cases, uncovered
 
 
@@ -305,12 +300,18 @@ def required_checkers(shared, cases):
     pins = set()
     for case in cases:
         directory = shared / case.name
-        _, declared = case_metadata(directory, grade.load_checks(directory, strict=True))
+        _, declared, _ = case_metadata(directory, grade.load_checks(directory, strict=True))
         tags.update(declared)
+        scaffold = (directory / "scaffold.sh").read_text(encoding="utf8")
+        for invocation in re.findall(r"(?m)^\s*provide_tools +((?:(?:lean|rust|tla)\b[ \t]*)+)\s*$", scaffold):
+            tags.update(invocation.split())
         pins.update(path.read_text(encoding="utf8").strip() for path in directory.rglob("lean-toolchain"))
+        history = evidence.fixture_history(directory)
+        if history is not None:
+            pins.update(path.read_text(encoding="utf8").strip() for path in history.rglob("lean-toolchain"))
     if any(case.name.startswith("queue-window-") for case in cases):
         pins.update(path.read_text(encoding="utf8").strip() for path in (shared / "lib/queue-window").rglob("lean-toolchain"))
-    return {"tla": "tla" in tags, "rust": bool({"rust", "kani"} & tags), "lean": "lean" in tags,
+    return {"tla": "tla" in tags, "rust": bool({"rust", "kani"} & tags), "lean": bool(pins) or "lean" in tags,
             "lean_pins": sorted(pins)}
 
 
@@ -366,9 +367,9 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
     workspace.mkdir(parents=True)
     (home / ".local/bin").mkdir(parents=True)
     stage_package(source, plugin, harness, workspace, deadline)
-    installed = inventory(plugin)
+    installed = evidence.inventory(plugin)
     env = run.agent_env(home)
-    env.update({"PATH": str(tools / "bin") + ":/usr/local/bin:/usr/bin:/bin", "TMPDIR": "/tmp",
+    env.update({"PATH": isolated_trial.tool_search_path(tools), "TMPDIR": "/tmp",
                 "OPENCODE_DISABLE_AUTOUPDATE": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
     command(["bash", str(case / "scaffold.sh")], cwd=workspace, env=env, deadline=deadline)
     hidden = (case / "case.yaml", case / "checks.json")
@@ -380,14 +381,16 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
     sandbox = isolated_trial.Sandbox(home, tools, private_roots)
     confirmed = confirm_package(harness, sandbox, tools, workspace, plugin, env, deadline)
     recipes = run.trial_recipes(case, workspace, plugin)
-    checks = [check for check in grade.load_checks(case) if check["kind"] == "verification_result"]
+    case_checks = grade.load_checks(case, strict=True)
+    checks = [check for check in case_checks if check["kind"] == "verification_result"]
     if len(checks) != 1 or len(recipes) != 1:
         raise Unavailable("the rehearsal fixture requires its one registered observer")
     check, = checks
     recipe, = recipes
     with isolated_trial.start_trial(home, tools, recipes, env, deadline,
                                     (*private_roots, *hidden), agent_network=False) as (trial, wrap, finish):
-        required = ["/usr/bin/python3", "-I", "-c", CHECKER_INVENTORY, json.dumps(checkers), harness, str(deadline)]
+        required = ["/usr/bin/python3", "-I", "-c", CHECKER_INVENTORY, json.dumps(checkers), harness, str(deadline),
+                    isolated_trial.tool_search_path(tools)]
         runtime = evidence.strict_object(command(wrap(required), cwd=workspace, env=env, deadline=deadline,
                                                  error_type=Unavailable))
         mock = ["/usr/bin/python3", "-I", "-c", MOCK_AGENT, harness, str(deadline), *map(str, hidden)]
@@ -405,11 +408,12 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
         observation = {"name": check["name"], "status": status, "reason": reason}
         event_path = scratch / "events.jsonl"
         event_path.write_text(events, encoding="utf8")
-        observations = {"trial": trial.trial_id, "checks": [observation]}
+        identity = trial_evidence.observation_identity(case, case_checks, harness, plugin)
+        observations = {"trial": trial.trial_id, "checks": [observation], **identity}
         trial.seal(event_path, observations)
         journal = scratch / "command-events.jsonl"
         trial_evidence.verify_journal(journal, trial.trial_id, event_path, matched.bytes_digest(event_path),
-                                      observations, harness)
+                                      observations, identity)
     return {"package_inventory": matched.digest(installed), "skills": confirmed, "observations": [observation],
             "tools": runtime,
             "private_criteria": "readable by controller, denied to mock agent", "agent_network": "disabled"}

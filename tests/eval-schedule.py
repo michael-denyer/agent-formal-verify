@@ -31,8 +31,8 @@ CHECKS = [{"name": "checked", "kind": "verification_result", "probe": "window-no
 def cases():
     legacy = [f"legacy-{index:02}" for index in range(12)]
     check_digest = matched.digest(CHECKS)
-    return [matched.Case(name, FIXTURE, 3 if name in legacy[:2] else 1, 1, 10, check_digest) for name in legacy] + [
-        matched.Case(name, FIXTURE, 3, 1, 10, check_digest) for name in ("search-birch", "search-pine")
+    return [matched.Case(name, FIXTURE, 3 if name in legacy[:2] else 1, 1, 1, 10, check_digest) for name in legacy] + [
+        matched.Case(name, FIXTURE, 3, 1, 1, 10, check_digest) for name in ("search-birch", "search-pine")
     ]
 
 
@@ -43,7 +43,7 @@ def schedule(case_inventory=None):
     )
 
 
-def observed_process(attempt):
+def observed_process(attempt, row):
     workspace = attempt.directory / "workspace"
     workspace.mkdir()
     workspace = workspace.resolve()
@@ -66,7 +66,8 @@ def observed_process(attempt):
         path.write_text("\n".join(map(json.dumps, events)) + "\n")
         invocation, _ = trial.match(recipe, argv, workspace, json.loads(result.stdout), result.returncode)
         trial.consume(invocation, criterion="checked", tool=tool)
-        observations = {"row": attempt.row, "trial": attempt.trial,
+        identity = {key: row[key] for key in ("case", "case_digest", "checks_digest", "harness", "package_digest")}
+        observations = {"row": attempt.row, "trial": attempt.trial, **identity,
                         "checks": [{"name": "checked", "status": "PASS", "reason": ""}]}
         trial.seal(path, observations)
     return observations
@@ -78,15 +79,15 @@ class Schedule(unittest.TestCase):
             root = Path(temp)
             binary = root / "checker"
             binary.write_bytes(b"one")
-            ordinary = matched.digest(rehearse.inventory(root))
+            ordinary = matched.digest(rehearse.evidence.inventory(root))
             binary.chmod(0o700)
-            executable = matched.digest(rehearse.inventory(root))
+            executable = matched.digest(rehearse.evidence.inventory(root))
             self.assertNotEqual(executable, ordinary)
             binary.write_bytes(b"two")
-            self.assertNotEqual(matched.digest(rehearse.inventory(root)), executable)
+            self.assertNotEqual(matched.digest(rehearse.evidence.inventory(root)), executable)
             (root / "alias").symlink_to(binary)
             with self.assertRaisesRegex(ValueError, "unexpected installed entry"):
-                rehearse.inventory(root)
+                rehearse.evidence.inventory(root)
 
     def test_controller_must_execute_the_candidate_harness_bytes(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -137,7 +138,7 @@ class Schedule(unittest.TestCase):
         self.assertEqual(manifest, schedule(reversed(cases())))
         rows = manifest["rows"]
         self.assertEqual(len(rows), 88)
-        self.assertEqual(manifest["counts"], {"agent_sessions": 88, "judge_criteria": 88})
+        self.assertEqual(manifest["counts"], {"agent_sessions": 88, "portable_judge_criteria": 88, "native_judge_criteria": 44})
         self.assertEqual(len({row["id"] for row in rows}), len(rows))
         fields = ("harness", "model", "case", "repeat")
         for index in range(0, len(rows), 2):
@@ -162,12 +163,17 @@ class Schedule(unittest.TestCase):
             spec.write_text(original)
             selected, _ = rehearse.select_cases(shared, [], [], [])
             self.assertTrue(rehearse.required_checkers(shared, selected)["lean"])
+            spec.write_text(original.replace('"lean"', '"other"', 1))
+            self.assertTrue(rehearse.required_checkers(shared, selected)["lean"])
             controls = (
                 (original.replace('"1.1"', '"9.0"', 1), "schema version"),
                 (original.replace("  prompt: |", "  message: |", 1), "execution.prompt"),
                 (original.replace("  timeout_seconds: 1200", "  timeout_seconds: 10\n  timeout_seconds: 1200", 1),
                  "duplicate case field"),
                 (original.replace("    type: tool_used", "    type: tool_used\n    type: regex", 1), "duplicate case field"),
+                (original.replace("    type: tool_used\n", "", 1), "native grader"),
+                (original.replace("    type: llm", "    type: []", 1), "native grader"),
+                (original.replace("  max_turns: 40", "  max_turns: []", 1), "execution timeout"),
             )
             for malformed, reason in controls:
                 spec.write_text(malformed)
@@ -175,9 +181,29 @@ class Schedule(unittest.TestCase):
                     rehearse.select_cases(shared, [], [], [])
             spec.write_text(original)
             checks = case / "checks.json"
-            checks.write_text(checks.read_text().replace('"kind": "skill"', '"kind": "reply", "kind": "skill"', 1))
+            original_checks = checks.read_text()
+            checks.write_text(original_checks.replace('"kind": "skill"', '"kind": "reply", "kind": "skill"', 1))
             with self.assertRaisesRegex(rehearse.grade.UsageError, "duplicate JSON fields"):
                 rehearse.select_cases(shared, [], [], [])
+            malformed_checks = json.loads(original_checks)
+            next(check for check in malformed_checks if check["kind"] == "judge")["criteria"] = []
+            checks.write_text(json.dumps(malformed_checks))
+            with self.assertRaisesRegex(rehearse.grade.UsageError, "nonempty text fields"):
+                rehearse.select_cases(shared, [], [], [])
+
+    def test_sibling_fixture_history_changes_both_window_fingerprints(self):
+        checked_in = Path(__file__).resolve().parents[1] / "evals"
+        with tempfile.TemporaryDirectory() as temp:
+            shared = Path(temp)
+            for name in ("lib", "lean-receive-window", "window-base-north", "window-base-south"):
+                shutil.copytree(checked_in / name, shared / name)
+            names = ["window-base-north", "window-base-south"]
+            before, _ = rehearse.select_cases(shared, names, [], [])
+            path = shared / "lean-receive-window/commits/5-name-last-sequence-number/window.py"
+            path.write_text(path.read_text() + "\n# fixture change\n")
+            after, _ = rehearse.select_cases(shared, names, [], [])
+            self.assertEqual([case.name for case in before], [case.name for case in after])
+            self.assertTrue(all(old.digest != new.digest for old, new in zip(before, after)))
 
     def test_resume_preserves_the_first_attempt_and_only_reserves_missing_rows(self):
         manifest = schedule(cases()[-1:])
@@ -307,17 +333,29 @@ class Schedule(unittest.TestCase):
         charge = matched.Charge(1, 1, 10, 50)
         with tempfile.TemporaryDirectory() as temp, matched.Ledger(Path(temp) / "wave", manifest, budget) as ledger:
             original = ledger.reserve(row["id"], charge)
-            original_observation = observed_process(original)
+            original_observation = observed_process(original, row)
             ledger.complete(original, "completed", native=portable, portable=portable, observations=original_observation)
             self.assertTrue(ledger.reconcile(original, CHECKS)["eligible"])
             attempt = ledger.reserve(row["id"], charge, reason="independent diagnostic repeat")
             transcript = attempt.directory / "events.jsonl"
             transcript.write_text("{}\n")
-            bogus = {"row": row["id"], "trial": attempt.trial,
+            identity = {key: row[key] for key in ("case", "case_digest", "checks_digest", "harness", "package_digest")}
+            bogus = {"row": row["id"], "trial": attempt.trial, **identity,
                      "checks": [{"name": "checked", "status": "PASS", "reason": ""}]}
             with self.assertRaisesRegex(ValueError, "original command journal"):
                 ledger.complete(attempt, "completed", native=portable, portable=portable, observations=bogus)
-            observed = observed_process(attempt)
+            observed = observed_process(attempt, row)
+            other = {**observed, "checks_digest": "d" * 64}
+            with self.assertRaisesRegex(ValueError, "scheduled case, checks and package"):
+                ledger.complete(attempt, "completed", native=native, portable=portable, observations=other)
+            journal = attempt.directory / "command-events.jsonl"
+            preserved_journal = journal.read_bytes()
+            tampered = [json.loads(line) for line in preserved_journal.splitlines()]
+            next(event for event in tampered if event["phase"] == "exit").update(exit=4, stdout_sha256="f" * 64)
+            journal.write_text("\n".join(map(json.dumps, tampered)) + "\n")
+            with self.assertRaisesRegex(ValueError, "recorded events"):
+                ledger.complete(attempt, "completed", native=native, portable=portable, observations=observed)
+            journal.write_bytes(preserved_journal)
             ledger.complete(attempt, "completed", native=native, portable=portable, observations=observed)
             review = matched.Decision(row["id"], "checked", "Astra", "verified original command and exit",
                                       matched.bytes_digest(transcript), matched.digest(observed), "PASS")
@@ -341,6 +379,10 @@ class Schedule(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "raw attempt evidence differs"):
                 ledger.reconcile(attempt, CHECKS)
             raw.write_bytes(preserved)
+            wrong_case = ledger.reserve(row["id"], charge, reason="mismatched case control")
+            other_observation = observed_process(wrong_case, {**row, "case": "another-fixture"})
+            with self.assertRaisesRegex(ValueError, "scheduled case, checks and package"):
+                ledger.complete(wrong_case, "completed", native=portable, portable=portable, observations=other_observation)
             transcript.write_text("tampered\n")
             with self.assertRaisesRegex(ValueError, "original transcript"):
                 ledger.reconcile(attempt, CHECKS)

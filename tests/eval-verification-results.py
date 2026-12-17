@@ -346,8 +346,11 @@ class Grader(unittest.TestCase):
         runner = importlib.import_module("run")
         trial_module = importlib.import_module("trial_evidence")
         spec = recipe("comparison")
-        out = self.work / "runs"
+        out = self.package.parent / "runs"
         out.mkdir()
+        shared = self.work.parent / "lib"
+        shared.mkdir()
+        (shared / "fixture.txt").write_text("common evaluator input\n")
         (self.work / "case.yaml").write_text("execution:\n  timeout_seconds: 10\n  prompt: |\n    Run the check.\n")
         (self.work / "scaffold.sh").write_text(shlex.join(("cp", *(str(self.work / name) for name in FILES), ".")))
         (self.work / "checks.json").write_text(json.dumps([
@@ -356,6 +359,7 @@ class Grader(unittest.TestCase):
 
         def stage(_root, plugin):
             plugin.mkdir()
+            (plugin / "installed.txt").write_text("installed checker package\n")
 
         @contextmanager
         def start_trial(home, _tools, _recipes, _env, _deadline, _private, *, trial_id=None):
@@ -392,6 +396,8 @@ class Grader(unittest.TestCase):
                                      probe_workspace=True, local_qwen=True, isolated_tools=self.work, trial_id="d" * 32)
         self.assertEqual(result.status, "completed", result.problem)
         self.assertEqual(result.observations["trial"], "d" * 32)
+        self.assertEqual(result.observations["case"], "fixture")
+        self.assertRegex(result.observations["case_digest"], "^[a-f0-9]{64}$")
         self.assertEqual(result.observations["checks"], [{"name": "executed", "status": "PASS", "reason": ""}])
         self.assertEqual(result.grades["checks"][0]["status"], "FAIL")
         events = (result.directory / "events.jsonl").read_text().splitlines()

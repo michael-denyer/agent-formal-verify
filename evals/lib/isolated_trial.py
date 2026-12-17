@@ -21,6 +21,10 @@ SYSTEM_PATHS = ("/usr", "/bin", "/lib", "/lib64", "/etc/ssl", "/etc/resolv.conf"
 CAPTURE_CLIENT = Path(__file__).with_name("agent_capture.py")
 
 
+def tool_search_path(tools):
+    return f"{tools / 'bin'}:/usr/local/bin:/usr/bin:/bin"
+
+
 class Sandbox:
     def __init__(self, home, tools, runner_roots, frozen=()):
         binary = shutil.which("bwrap")
@@ -115,7 +119,7 @@ def start_trial(home, tools, recipes, env, deadline, private_roots, *, agent_net
     private = (*[Path(path).resolve(strict=True) for path in private_roots],
                home.parent.parent, Path(__file__).resolve().parents[2])
     sandbox = Sandbox(home, tools, private, (*sorted(paths), client))
-    clean_path = f"{tools / 'bin'}:/usr/local/bin:/usr/bin:/bin"
+    clean_path = tool_search_path(tools)
     env.update(HOME=str(home), TMPDIR="/tmp")
     for variable, subdirectory in (("ELAN_HOME", "elan"), ("RUSTUP_HOME", "rustup"),
                                    ("KANI_HOME", "kani"), ("TLC_CACHE", "tlc")):

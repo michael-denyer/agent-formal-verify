@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import fcntl
-import hashlib
 import json
 import os
 import re
@@ -27,15 +26,15 @@ VERDICTS = {grade.PASS, grade.FAIL, grade.SKIP}
 
 
 def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode()
+    return evidence.canonical_json(value)
 
 
 def digest(value):
-    return hashlib.sha256(canonical(value)).hexdigest()
+    return evidence.json_sha256(value)
 
 
 def bytes_digest(path):
-    return trial_evidence.file_sha256(path)
+    return evidence.file_sha256(path)
 
 
 def hex_digest(value, length):
@@ -47,7 +46,8 @@ class Case:
     name: str
     digest: str
     repeats: int
-    judge_criteria: int
+    portable_judge_criteria: int
+    native_judge_criteria: int
     timeout_seconds: int
     checks_digest: str
 
@@ -56,7 +56,8 @@ class Case:
             raise ValueError("invalid evaluation case name")
         if not hex_digest(self.digest, 64) or not hex_digest(self.checks_digest, 64):
             raise ValueError(f"invalid case digest for {self.name}")
-        for value, minimum in ((self.repeats, 1), (self.judge_criteria, 0), (self.timeout_seconds, 1)):
+        for value, minimum in ((self.repeats, 1), (self.portable_judge_criteria, 0), (self.native_judge_criteria, 0),
+                               (self.timeout_seconds, 1)):
             if type(value) is not int or value < minimum:
                 raise ValueError(f"invalid repeat, judge or deadline count for {self.name}")
 
@@ -90,13 +91,14 @@ def build_schedule(revisions, inventories, harness_models, tools, cases):
                        "repeat": repeat, "revision": revision, "commit": revisions[revision],
                        "package_digest": inventories[harness][revision], "case_digest": case.digest,
                        "checks_digest": case.checks_digest,
-                       "tools_digest": tools[harness], "judge_criteria": case.judge_criteria,
+                       "tools_digest": tools[harness], "portable_judge_criteria": case.portable_judge_criteria,
+                       "native_judge_criteria": case.native_judge_criteria if harness == "claude" else 0,
                        "timeout_seconds": case.timeout_seconds}
                 rows.append({"id": digest(row), **row})
     inputs = {"revisions": revisions, "inventories": inventories, "harness_models": harness_models,
               "tools": tools, "cases": [asdict(case) for case in cases]}
-    return {"version": 1, "inputs": inputs, "rows": rows,
-            "counts": {"agent_sessions": len(rows), "judge_criteria": sum(row["judge_criteria"] for row in rows)}}
+    counts = {kind: sum(row[kind] for row in rows) for kind in ("portable_judge_criteria", "native_judge_criteria")}
+    return {"version": 1, "inputs": inputs, "rows": rows, "counts": {"agent_sessions": len(rows), **counts}}
 
 
 def validated_manifest(manifest):
@@ -323,7 +325,7 @@ class Ledger:
         if observations is not None and any(item["status"] == grade.PASS for item in observations["checks"]):
             path = attempt.directory / "command-events.jsonl"
             trial_evidence.verify_journal(path, attempt.trial, attempt.directory / "events.jsonl", transcript,
-                                          observations, self.rows[attempt.row]["harness"])
+                                          observations, self.rows[attempt.row])
             journal = bytes_digest(path)
         raw = {"row": attempt.row, "number": attempt.number, "trial": attempt.trial, "transcript": transcript,
                "native_grades": native, "portable_grades": portable, "observations": observations, "journal": journal}
@@ -354,7 +356,7 @@ class Ledger:
         if raw["journal"] is not None:
             journal = attempt.directory / "command-events.jsonl"
             trial_evidence.verify_journal(journal, attempt.trial, attempt.directory / "events.jsonl", record["transcript"],
-                                          raw["observations"], row["harness"])
+                                          raw["observations"], row)
             if bytes_digest(journal) != raw["journal"]:
                 raise ValueError("command journal differs from the completed attempt")
         result = reconcile_attempt(row, attempt, checks, raw["native_grades"], raw["portable_grades"],

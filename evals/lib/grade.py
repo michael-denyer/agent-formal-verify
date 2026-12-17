@@ -24,6 +24,7 @@ import lean_step_probe
 import probes
 import queue_window_probe
 import transcript
+import trial_evidence
 import window_case_probe
 from eval_package import copy_package
 from judging import FAIL, PASS, SKIP
@@ -85,6 +86,9 @@ def load_checks(case_dir, *, strict=False):
         missing = [key for key in KINDS[check["kind"]] if key not in check]
         if missing:
             raise UsageError(f"{path}: check {check['name']} lacks {', '.join(missing)}")
+        if strict and (not evidence.nonempty(check["name"]) or any(
+                not evidence.nonempty(check[key]) for key in KINDS[check["kind"]] if key not in {"paths", "fresh_after"})):
+            raise UsageError(f"{path}: check {check['name']} needs nonempty text fields")
         if check["kind"] == "before_edit" and "(?P<file>" not in check["output"]:
             raise UsageError(f"{path}: check {check['name']} needs a (?P<file>...) group in its output pattern")
         if check["kind"] == "probe" and (not isinstance(check["probe"], str) or check["probe"] not in probes.INPUTS):
@@ -764,10 +768,10 @@ def grade(case_dir, harness, lines, workspace=None, judge=None, *,
     return results, run
 
 
-def trial_observations(case_dir, run, workspace, trial, *, completed):
+def trial_observations(case_dir, run, workspace, trial, *, completed, harness=None):
     """Report attribution separately from the unchanged transcript and judge grades."""
     package_root = Path(case_dir).absolute().parent.parent.resolve()
-    checks = load_checks(case_dir)
+    checks = load_checks(case_dir, strict=harness is not None)
     results = []
     for check in checks:
         if check["kind"] not in TRIAL_CHECKS:
@@ -784,7 +788,10 @@ def trial_observations(case_dir, run, workspace, trial, *, completed):
             except (ValueError, OSError) as error:
                 status, reason = FAIL, str(error)
         results.append({"name": check["name"], "status": status, "reason": reason})
-    return {"trial": trial.trial_id, "checks": results}
+    identity = {} if harness is None else trial_evidence.observation_identity(
+        Path(case_dir), checks, harness, Path(workspace).parent / "plugin",
+    )
+    return {"trial": trial.trial_id, "checks": results, **identity}
 
 
 def report(results, run):

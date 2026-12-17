@@ -492,6 +492,7 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
                         parsed = transcript.READERS[harness](handle, str(workspace))
                     observations = grade.trial_observations(
                         case_dir, parsed, workspace, trial, completed=status == "completed",
+                        harness=harness if trial_id is not None else None,
                     )
                     trial.seal(events, observations)
                     checks = observations["checks"]

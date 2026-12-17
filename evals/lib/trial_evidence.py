@@ -18,18 +18,13 @@ import processes
 import transcript
 
 
-def file_sha256(path):
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def observation_digest(observations):
-    claimed = {key: observations[key] for key in ("trial", "checks")}
-    encoded = json.dumps(claimed, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode()
-    return hashlib.sha256(encoded).hexdigest()
+    return evidence.json_sha256({key: value for key, value in observations.items() if key != "row"})
+
+
+def observation_identity(case, checks, harness, installed):
+    return {"case": case.name, "case_digest": evidence.case_sha256(case), "checks_digest": evidence.json_sha256(checks),
+            "harness": harness, "package_digest": evidence.json_sha256(evidence.inventory(installed, ignored=("__pycache__",)))}
 
 
 def hex_identity(value, length):
@@ -41,12 +36,20 @@ def digest_map(value):
             and all(isinstance(name, str) and name and hex_identity(digest, 64) for name, digest in value.items()))
 
 
-def verify_journal(path, trial, events_path, events_digest, observations, harness):
+def verify_journal(path, trial, events_path, events_digest, observations, expected):
     """Accept passing observations only when the private journal ends with their seal."""
     if path.is_symlink() or not path.is_file():
         raise ValueError("independent execution requires the original command journal")
-    with path.open(encoding="utf8") as source:
-        events = [evidence.strict_object(line) for line in source]
+    if any(observations.get(name) != expected[name]
+           for name in ("case", "case_digest", "checks_digest", "harness", "package_digest")):
+        raise ValueError("independent observations do not bind the scheduled case, checks and package")
+    events, previous = [], b""
+    prefix = hashlib.sha256()
+    with path.open("rb") as source:
+        for line in source:
+            prefix.update(previous)
+            events.append(evidence.strict_object(line.decode("utf8")))
+            previous = line
     times = [row.get("time_ns") for row in events]
     if (len(events) < 2 or events[0].get("phase") != "trial" or events[-1].get("phase") != "sealed"
             or any(row.get("trial") != trial or type(row.get("version")) is not int or row["version"] != 1
@@ -54,16 +57,17 @@ def verify_journal(path, trial, events_path, events_digest, observations, harnes
             or times != sorted(times)):
         raise ValueError("command journal does not belong to the reserved trial")
     seal = events[-1]
-    if seal.get("transcript") != events_digest or seal.get("observations") != observation_digest(observations):
-        raise ValueError("command journal does not bind these observations and transcript")
+    if (seal.get("transcript") != events_digest or seal.get("observations") != observation_digest(observations)
+            or seal.get("journal_prefix") != prefix.hexdigest()):
+        raise ValueError("command journal does not bind these observations, transcript and recorded events")
     workspace = events[0].get("workspace")
     if not isinstance(workspace, str) or not Path(workspace).is_absolute():
         raise ValueError("command journal has no trial workspace")
     with events_path.open(encoding="utf8") as source:
-        if harness == "opencode":
+        if expected["harness"] == "opencode":
             parsed = transcript.read_opencode(source, workspace, isolated=True)
         else:
-            parsed = transcript.READERS[harness](source, workspace)
+            parsed = transcript.READERS[expected["harness"]](source, workspace)
     started, finished, claimable, claimed = {}, set(), set(), set()
     for event in events[1:-1]:
         invocation, phase = event.get("invocation"), event.get("phase")
@@ -79,6 +83,7 @@ def verify_journal(path, trial, events_path, events_digest, observations, harnes
         elif phase in ("exit", "incomplete") and invocation in started and invocation not in finished:
             finished.add(invocation)
             if (phase == "exit" and event.get("unchanged") is True and type(event.get("exit")) is int
+                    and event["exit"] >= 0 and event["exit"] not in (3, 4)
                     and hex_identity(event.get("stdout_sha256"), 64)):
                 claimable.add(invocation)
         elif phase == "claimed" and invocation in claimable and isinstance(event.get("criterion"), str):
@@ -129,6 +134,7 @@ class TrialEvidence:
         self._starts = Counter()
         self._used = set()
         self._journal = None
+        self._journal_hash = hashlib.sha256()
         self._sealed = False
 
     def __enter__(self):
@@ -142,17 +148,20 @@ class TrialEvidence:
     def _write(self, phase, **fields):
         if self._sealed:
             raise ValueError("the trial command journal is already sealed")
-        self._journal.write(json.dumps({
+        line = json.dumps({
             "version": 1, "trial": self.trial_id, "phase": phase,
             "time_ns": time.monotonic_ns(), **fields,
-        }, allow_nan=False) + "\n")
+        }, allow_nan=False) + "\n"
+        self._journal.write(line)
         self._journal.flush()
+        self._journal_hash.update(line.encode("utf8"))
 
     def seal(self, transcript, observations):
         if observations["trial"] != self.trial_id:
             raise ValueError("the trial can only seal its own observations")
         with self._lock:
-            self._write("sealed", transcript=file_sha256(transcript), observations=observation_digest(observations))
+            self._write("sealed", transcript=evidence.file_sha256(transcript), observations=observation_digest(observations),
+                        journal_prefix=self._journal_hash.hexdigest())
             self._sealed = True
 
     def execute(self, probe, argv, *, wrap=None, env=None, timeout=None):

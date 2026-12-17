@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
+import os
 import re
+import stat
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -429,6 +432,57 @@ def unique_fields(pairs):
     if len(result) != len(pairs):
         raise ValueError("duplicate JSON fields in completion report")
     return result
+
+
+def canonical_json(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode()
+
+
+def json_sha256(value):
+    return hashlib.sha256(canonical_json(value)).hexdigest()
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def inventory(directory, *, ignored=()):
+    """Hash reviewed files and their executable modes without following links."""
+    entries = []
+    for parent, dirs, files in os.walk(directory):
+        dirs[:] = sorted(name for name in dirs if name not in ignored)
+        for name in sorted([*dirs, *(name for name in files if name not in ignored)]):
+            path = Path(parent) / name
+            relative = path.relative_to(directory)
+            if path.is_symlink() or not (path.is_file() or path.is_dir()):
+                raise ValueError(f"unexpected installed entry {relative}")
+            if path.is_file():
+                entries.append({"path": relative.as_posix(), "sha256": file_sha256(path),
+                                "executable": bool(path.stat().st_mode & stat.S_IXUSR)})
+    if not entries:
+        raise ValueError(f"empty file inventory in {directory}")
+    return sorted(entries, key=lambda entry: entry["path"])
+
+
+def fixture_history(case):
+    if case.name in ("window-base-north", "window-base-south"):
+        return case.parent / "lean-receive-window/commits"
+    return None
+
+
+def case_sha256(case, shared=None):
+    """Include the common fixture drivers and the reviewed history they share."""
+    if shared is None:
+        shared = inventory(case.parent / "lib", ignored=("__pycache__",))
+    source = {"case": inventory(case, ignored=("__pycache__",)), "shared": shared}
+    history = fixture_history(case)
+    if history is not None:
+        source["history"] = inventory(history, ignored=("__pycache__",))
+    return json_sha256(source)
 
 
 def strict_json(output):
