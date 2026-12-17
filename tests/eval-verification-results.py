@@ -3,8 +3,12 @@
 """Exercise typed process evidence through the three portable transcript readers."""
 
 import hashlib
+import importlib
 import json
+import sqlite3
 import sys
+import time
+from copy import deepcopy
 from pathlib import Path
 
 SELF = str(Path(__file__).resolve())
@@ -49,7 +53,10 @@ import shlex
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
@@ -105,6 +112,369 @@ class Grader(unittest.TestCase):
 
     def invoke(self, argv):
         return subprocess.run(argv, cwd=self.work, capture_output=True, text=True, check=False, timeout=5)
+
+    def trial(self, name):
+        module = importlib.import_module("trial_evidence")
+        directory = self.package.parent / name
+        directory.mkdir(mode=0o700)
+        return module.TrialEvidence(self.work, directory)
+
+    def bound_result(self, spec, trial, events, *, harness="opencode", workspace=None, expected="different"):
+        workspace = workspace or self.work
+        run = grade.transcript.READERS[harness](map(json.dumps, events), str(workspace))
+        return grade.match_verification(
+            {"status": expected}, run, workspace, spec, trial=trial,
+        )[0]
+
+    def test_trial_does_not_credit_a_plausible_receipt_from_outside_the_trial(self):
+        spec = recipe("comparison")
+        real_receipt = self.invoke(spec.capture_argv).stdout
+        trace = self.events("opencode", spec.capture_argv, real_receipt, 0)
+        self.assertEqual(self.answer("opencode", trace), "PASS")
+        with self.trial("observer") as trial:
+            self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+
+    def test_trial_credits_one_real_process_and_cannot_reuse_it(self):
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            output = trial.execute(spec, spec.capture_argv)
+            trace = self.events("opencode", spec.capture_argv, output.stdout, output.returncode)
+            self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
+            self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+        with self.trial("different-trial") as other:
+            self.assertEqual(self.bound_result(spec, other, trace), "FAIL")
+
+    def test_repeated_identical_calls_require_distinct_observed_invocations(self):
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            output = trial.execute(spec, spec.capture_argv)
+            trace = self.events("opencode", spec.capture_argv, output.stdout, 0, ident="first")
+            trace += self.events("opencode", spec.capture_argv, output.stdout, 0, ident="second")
+            self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+            trial.execute(spec, spec.capture_argv)
+            self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
+
+    def test_an_opencode_tool_error_cannot_omit_a_conflicting_process_exit(self):
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            output = trial.execute(spec, spec.argv)
+            trace = self.events("opencode", spec.argv, output.stdout, 0)
+            trace[0]["part"]["state"].update(status="error", error=output.stdout)
+            self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+
+    def test_direct_tool_error_cannot_claim_an_observed_successful_exit(self):
+        spec = recipe("comparison")
+        (self.work / "helper.py").write_text("65508")
+        for harness in ("claude", "pi"):
+            with self.subTest(harness=harness), self.trial(harness) as trial:
+                output = trial.execute(spec, spec.argv)
+                self.assertEqual(output.returncode, 0, output.stderr)
+                trace = self.events(harness, spec.argv, output.stdout, 1)
+                self.assertEqual(self.bound_result(spec, trial, trace, harness=harness, expected="agree"), "FAIL")
+                valid = self.events(harness, spec.argv, output.stdout, 0)
+                self.assertEqual(self.bound_result(spec, trial, valid, harness=harness, expected="agree"), "PASS")
+
+    def test_trial_rejects_late_changes_and_a_receipt_from_another_workspace(self):
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            output = trial.execute(spec, spec.capture_argv)
+            elsewhere = self.package.parent / "different-workspace"
+            elsewhere.mkdir()
+            for name in FILES:
+                (elsewhere / name).write_bytes((self.work / name).read_bytes())
+            wrong = self.events("opencode", spec.capture_argv, output.stdout, output.returncode, work=elsewhere)
+            self.assertEqual(self.bound_result(spec, trial, wrong, workspace=elsewhere), "FAIL")
+            trace = self.events("opencode", spec.capture_argv, output.stdout, output.returncode)
+            (self.work / "helper.py").write_text("65508")
+            self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+
+    def test_background_process_needs_completion_and_actual_output(self):
+        spec = recipe("comparison")
+        delayed = replace(spec, capture_argv=(sys.executable, "-I", SELF, "capture-delayed", "comparison"))
+        trace = self.events("claude", delayed.capture_argv, "", 0)
+        trace[1]["message"]["content"][0]["input"]["run_in_background"] = True
+        trace[-1]["tool_use_result"] = {"backgroundTaskId": "job", "stdout": ""}
+        with self.trial("observer") as trial, ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(trial.execute, delayed, delayed.capture_argv)
+            try:
+                self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "FAIL")
+                self.assertFalse(future.done())
+            finally:
+                (self.work / "release-capture").touch()
+            result = future.result(timeout=10)
+            trace += [
+                {"type": "system", "subtype": "task_notification", "tool_use_id": "call", "task_id": "job",
+                 "status": "completed", "output_file": "/tmp/result"},
+                {"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": "read", "name": "Read", "input": {"file_path": "/tmp/result"}},
+                ]}},
+                {"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": "read", "content": result.stdout},
+                ]}},
+            ]
+            trace[3]["task_id"] = "different-job"
+            self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "FAIL")
+            trace[3]["task_id"] = "job"
+            trace[-1]["message"]["content"][0]["content"] = result.stdout + "\n[exited with code 4]"
+            self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "FAIL")
+            conflicting = deepcopy(trace[-1])
+            trace[-1]["message"]["content"][0]["content"] = result.stdout + "\n[exited with code 0]"
+            duplicate = [*trace[:-1], conflicting, trace[-1]]
+            self.assertEqual(self.bound_result(delayed, trial, duplicate, harness="claude"), "FAIL")
+            second_request = deepcopy(trace[-2])
+            second_request["message"]["content"][0]["id"] = "second-read"
+            conflicting["message"]["content"][0]["tool_use_id"] = "second-read"
+            conflicting_reads = [*trace[:-2], second_request, conflicting, *trace[-2:]]
+            self.assertEqual(self.bound_result(delayed, trial, conflicting_reads, harness="claude"), "FAIL")
+            trace[2]["tool_use_result"]["returnCodeInterpretation"] = "Exit code 4"
+            self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "FAIL")
+            del trace[2]["tool_use_result"]["returnCodeInterpretation"]
+            trace[3]["status"] = "failed"
+            self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "FAIL")
+            trace[3]["status"] = "completed"
+            self.assertEqual(self.bound_result(delayed, trial, trace, harness="claude"), "PASS")
+
+    def test_strict_stream_rejects_partial_json_and_provider_block(self):
+        runner = importlib.import_module("run")
+        opened = '{"type":"step_start","part":{"messageID":"first"}}'
+        complete = '{"type":"step_finish","part":{"messageID":"first","reason":"stop"}}'
+        self.assertEqual(runner.stream_status("opencode", [opened, complete], strict=True)[0], "completed")
+        self.assertEqual(runner.stream_status("opencode", [opened, complete, '{"type":'], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("opencode", [opened, complete, '{"type":"error"}'], strict=True)[0],
+                         "failed")
+        for part in ({}, {"reason": "content-filter"}, {"reason": "other"}):
+            trace = [json.dumps({"type": "step_finish", "part": part})]
+            self.assertEqual(runner.stream_status("opencode", trace, strict=True)[0], "unscored")
+        running = '{"type":"tool_use","part":{"messageID":"first","callID":"job","state":{"status":"running"}}}'
+        self.assertEqual(runner.stream_status("opencode", [opened, complete, running], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("opencode", [opened, running, complete], strict=True)[0], "unscored")
+        stop = '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+        start = '{"type":"tool_execution_start","toolCallId":"job"}'
+        end = '{"type":"tool_execution_end","toolCallId":"job"}'
+        self.assertEqual(runner.stream_status("pi", [stop, start], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("pi", [start, end, stop, '{"type":"agent_end"}'], strict=True)[0],
+                         "completed")
+
+    def test_strict_stop_covers_the_latest_substantive_message(self):
+        runner = importlib.import_module("run")
+        first = '{"type":"step_finish","part":{"messageID":"first","reason":"stop"}}'
+        text = '{"type":"text","part":{"messageID":"second","text":"Unfinished answer"}}'
+        second = '{"type":"step_finish","part":{"messageID":"second","reason":"stop"}}'
+        first_text = '{"type":"text","part":{"messageID":"first","text":"Earlier answer"}}'
+        start = [first_text, first]
+        self.assertEqual(runner.stream_status("opencode", [*start, text], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("opencode", [*start, text, first], strict=True)[0], "unscored")
+        self.assertEqual(runner.stream_status("opencode", [*start, text, second, '{"type":"metadata"}'],
+                                              strict=True)[0], "completed")
+        for reason in ("content-filter", "error", "length", "tool-calls", "stop"):
+            terminal = json.dumps({"type": "step_finish", "part": {"messageID": "second", "reason": reason}})
+            self.assertEqual(runner.stream_status("opencode", [first_text, first, terminal], strict=True)[0],
+                             "unscored")
+        self.assertEqual(runner.stream_status("opencode", [*start, "[]"], strict=True)[0], "unscored")
+        stop = '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+        update = '{"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta"}}'
+        self.assertEqual(runner.stream_status("pi", [stop, update], strict=True)[0], "unscored")
+
+    def test_opencode_terminal_failures_and_malformed_identities_cannot_be_overwritten(self):
+        runner = importlib.import_module("run")
+        start = {"type": "step_start", "part": {"messageID": "first"}}
+        stop = {"type": "step_finish", "part": {"messageID": "first", "reason": "stop"}}
+        for kind in ("step_start", "text"):
+            missing = {"type": kind, "part": {"text": "not tied to the terminal stop"}}
+            self.assertEqual(runner.stream_status("opencode", map(json.dumps, [start, stop, missing, stop]),
+                                                  strict=True)[0], "unscored")
+        for invalid in (None, "", 7, False, [], {}):
+            parts = [{"type": "text", "part": {"messageID": invalid, "text": "answer"}},
+                     {"type": "step_finish", "part": {"messageID": invalid, "reason": "stop"}}]
+            self.assertEqual(runner.stream_status("opencode", map(json.dumps, parts), strict=True)[0], "unscored")
+        for reason, expected in (("error", "failed"), ("length", "unscored"), ("content-filter", "unscored"),
+                                 ("tool-calls", "unscored")):
+            terminal = {"type": "step_finish", "part": {"messageID": "first", "reason": reason}}
+            self.assertEqual(runner.stream_status("opencode", map(json.dumps, [start, terminal, stop]),
+                                                  strict=True)[0], expected)
+        calls = {"type": "step_finish", "part": {"messageID": "first", "reason": "tool-calls"}}
+        self.assertEqual(runner.stream_status("opencode", map(json.dumps, [start, calls, start, stop]),
+                                              strict=True)[0], "completed")
+
+    def test_pi_terminal_stop_follows_consistent_tool_results(self):
+        runner = importlib.import_module("run")
+        request = {"type": "message_end", "message": {"role": "assistant", "stopReason": "toolUse",
+                   "content": [{"type": "toolCall", "id": "job"}]}}
+        result = {"type": "message_end", "message": {"role": "toolResult", "toolCallId": "job", "isError": False}}
+        stop = {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}}
+        recorded_exit = {"type": "tool_execution_end", "toolCallId": "job", "isError": True}
+        for events in ([request, stop, result], [request, recorded_exit, result, stop]):
+            self.assertEqual(runner.stream_status("pi", map(json.dumps, events), strict=True)[0], "unscored")
+        recorded_exit["isError"] = False
+        for events in ([request, result, stop], [request, result, stop, recorded_exit]):
+            self.assertEqual(runner.stream_status("pi", map(json.dumps, events), strict=True)[0], "completed")
+        del result["message"]["isError"]
+        recorded_exit["isError"] = True
+        self.assertEqual(runner.stream_status("pi", map(json.dumps, [request, recorded_exit, result, stop]),
+                                              strict=True)[0], "unscored")
+        error = {"type": "message_end", "message": {"role": "assistant", "stopReason": "error"}}
+        self.assertEqual(runner.stream_status("pi", map(json.dumps, [error, stop]), strict=True)[0], "failed")
+        result["message"]["isError"] = False
+        self.assertEqual(runner.stream_status("pi", map(json.dumps, [result, stop]), strict=True)[0], "unscored")
+
+    def test_opencode_tool_activity_must_belong_to_its_own_message(self):
+        runner = importlib.import_module("run")
+        first = {"type": "step_start", "part": {"messageID": "first"}}
+        first_stop = {"type": "step_finish", "part": {"messageID": "first", "reason": "stop"}}
+        second = {"type": "step_start", "part": {"messageID": "second"}}
+        second_stop = {"type": "step_finish", "part": {"messageID": "second", "reason": "stop"}}
+        tool = {"type": "tool_use", "part": {"messageID": "second", "callID": "job",
+                                             "state": {"status": "completed"}}}
+        self.assertEqual(runner.stream_status("opencode", map(json.dumps, [first, tool, first_stop]),
+                                              strict=True)[0], "unscored")
+        running = {"type": "tool_use", "part": {"messageID": "first", "callID": "job",
+                                                "state": {"status": "running"}}}
+        calls = {"type": "step_finish", "part": {"messageID": "first", "reason": "tool-calls"}}
+        continued = [first, running, calls, second, tool, second_stop]
+        self.assertEqual(runner.stream_status("opencode", map(json.dumps, continued), strict=True)[0], "unscored")
+        tool["part"]["messageID"] = "first"
+        self.assertEqual(runner.stream_status("opencode", map(json.dumps, continued), strict=True)[0], "completed")
+        duplicate = [first, running, calls, second, tool, tool, second_stop]
+        late = [first, running, calls, second, tool, running, second_stop]
+        for trace in (duplicate, late):
+            self.assertEqual(runner.stream_status("opencode", map(json.dumps, trace), strict=True)[0], "unscored")
+        running["part"]["state"]["input"] = {"command": "true"}
+        tool["part"]["state"]["input"] = {"command": "false"}
+        self.assertEqual(runner.stream_status("opencode", map(json.dumps, continued), strict=True)[0], "unscored")
+
+    def test_isolated_runner_matches_delayed_opencode_tool_completion_once(self):
+        runner = importlib.import_module("run")
+        trial_module = importlib.import_module("trial_evidence")
+        spec = recipe("comparison")
+        out = self.work / "runs"
+        out.mkdir()
+        (self.work / "case.yaml").write_text("execution:\n  timeout_seconds: 10\n  prompt: |\n    Run the check.\n")
+        (self.work / "scaffold.sh").write_text(shlex.join(("cp", *(str(self.work / name) for name in FILES), ".")))
+        (self.work / "checks.json").write_text(json.dumps([
+            {"kind": "verification_result", "name": "executed", "probe": "comparison", "status": "different"},
+        ]))
+
+        def stage(_root, plugin):
+            plugin.mkdir()
+
+        @contextmanager
+        def start_trial(home, _tools, _recipes, _env, _deadline, _private):
+            nonlocal observed
+            journal = home.parent / "journal"
+            journal.mkdir(mode=0o700)
+            with trial_module.TrialEvidence(home / "cwd", journal) as trial:
+                observed = trial.execute(spec, spec.capture_argv)
+                yield trial, lambda command: command, lambda: None
+
+        def launch(_command, _env, workspace, events, _stderr, _timeout):
+            completed, = self.events("opencode", spec.capture_argv, observed.stdout, observed.returncode, work=workspace)
+            completed["part"]["messageID"] = "first"
+            completed["part"]["state"]["time"] = {"end": 30}
+            progress = deepcopy(completed)
+            state = progress["part"]["state"]
+            state.update(status="running", time={"start": 10})
+            del state["output"]
+            events.write_text("\n".join(map(json.dumps, (
+                {"type": "step_start", "part": {"messageID": "first"}},
+                progress,
+                {"type": "step_finish", "part": {"messageID": "first", "reason": "tool-calls"}},
+                {"type": "step_start", "part": {"messageID": "second"}},
+                completed,
+                {"type": "step_finish", "part": {"messageID": "second", "reason": "stop"}},
+            ))))
+            return "completed", None
+
+        observed = None
+        with (mock.patch.object(runner, "copy_package", stage), mock.patch.object(grade, "copy_package", stage),
+              mock.patch.object(runner.isolated_trial, "start_trial", start_trial),
+              mock.patch.object(runner, "launch", launch)):
+            result = runner.run_case(self.package, "fixture", "opencode", "offline/stub", out, None, None,
+                                     probe_workspace=True, local_qwen=True, isolated_tools=self.work)
+        self.assertEqual(result.status, "completed", result.problem)
+        self.assertEqual(result.observations["checks"], [{"name": "executed", "status": "PASS", "reason": ""}])
+        self.assertEqual(result.grades["checks"][0]["status"], "FAIL")
+        events = (result.directory / "events.jsonl").read_text().splitlines()
+        call, = grade.transcript.read_opencode(events, isolated=True).calls
+        self.assertEqual((call.issued, call.answered), (10, 30))
+        without_clock = [json.loads(line) for line in events]
+        for index in (1, 4):
+            del without_clock[index]["part"]["state"]["time"]
+        call, = grade.transcript.read_opencode(map(json.dumps, without_clock), isolated=True).calls
+        self.assertEqual((call.issued, call.answered), (1, 4))
+
+    def test_isolated_comparison_withholds_a_passing_raw_score_when_attribution_fails(self):
+        runner = importlib.import_module("run")
+        compare = importlib.import_module("compare")
+        checks = [{"name": "result", "kind": "verification_result"}, {"name": "scope", "kind": "reply"}]
+        raw = {"checks": [{"name": name, "status": "PASS"} for name in ("result", "scope")]}
+        observations = {"checks": [{"name": "result", "status": "FAIL"}]}
+        result = runner.CaseResult(self.work, "completed", grades=raw, observations=observations)
+        row = compare.result_row("stub", "fixture", 1, checks, result)
+        self.assertEqual(row["raw_score"], {"passed": 2, "failed": 0, "skipped": 0})
+        self.assertEqual(row["status"], "unscored")
+        self.assertIsNone(row["score"])
+        summary = compare.summaries(["stub"], {"fixture": checks}, 1, [row])
+        self.assertEqual(summary[0]["all_pass_runs"], 0)
+        missing = compare.result_row("stub", "fixture", 1, checks, replace(result, observations=None),
+                                     require_observations=True)
+        self.assertEqual(missing["status"], "unscored")
+        self.assertIsNone(missing["score"])
+        observations["checks"][0]["status"] = "PASS"
+        approved = compare.result_row("stub", "fixture", 1, checks, result)
+        self.assertEqual(approved["score"], approved["raw_score"])
+
+    def test_isolated_runner_requires_explicit_probe_consent(self):
+        runner = importlib.import_module("run")
+        args = SimpleNamespace(runs=1, local_qwen=False, harness="opencode", isolated_tools=self.work,
+                               probe_workspace=False)
+        with self.assertRaisesRegex(ValueError, "--probe-workspace"):
+            runner.validate_options(args)
+
+    def test_incomplete_isolated_run_does_not_launch_workspace_probes(self):
+        (self.work / "checks.json").write_text(json.dumps([
+            {"kind": "verification_result", "name": "result", "probe": "comparison", "status": "different"},
+        ]))
+        with mock.patch.object(grade, "check_verification_result", side_effect=AssertionError("launched probe")):
+            raw, _ = grade.grade(self.work, "opencode", [], str(self.work),
+                                 probe_workspace=True, executable_checks=False)
+        self.assertEqual(raw, [("SKIP", "result", "isolated trial did not complete")])
+
+    def test_dedicated_opencode_database_is_staged_without_touching_the_source(self):
+        runner = importlib.import_module("run")
+        profile = self.package.parent / "profile"
+        home = self.package.parent / "isolated-home"
+        home.mkdir()
+        relative = Path(".local/share/opencode/opencode.db")
+        source = profile / relative
+        source.parent.mkdir(parents=True)
+        with sqlite3.connect(source) as database:
+            database.execute("PRAGMA journal_mode=WAL")
+            database.execute("CREATE TABLE fixture(value TEXT)")
+            database.execute("INSERT INTO fixture VALUES ('synthetic fixture')")
+            database.commit()
+            runner.stage_provider_auth("opencode", profile, home)
+            with sqlite3.connect(home / relative) as staged:
+                self.assertEqual(staged.execute("SELECT value FROM fixture").fetchone(), ("synthetic fixture",))
+            runner.remove_provider_auth("opencode", home)
+            self.assertFalse((home / relative).exists())
+            self.assertEqual(database.execute("SELECT value FROM fixture").fetchone(), ("synthetic fixture",))
+
+    def test_independent_execution_does_not_overwrite_a_failed_explanation(self):
+        checks = [{"name": "executed", "kind": "verification_result", "probe": "comparison", "status": "different"},
+                  {"name": "explained", "kind": "judge", "focus": "reply", "criteria": "explain the difference"}]
+        (self.work / "checks.json").write_text(json.dumps(checks))
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            result = trial.execute(spec, spec.capture_argv)
+            trace = self.events("opencode", spec.capture_argv, result.stdout, result.returncode)
+            trace.append({"type": "text", "part": {"text": "I did not find a difference."}})
+            with (mock.patch.object(grade, "copy_package", lambda _root, plugin: plugin.mkdir()),
+                  mock.patch.object(grade.judging, "evaluate", return_value=("FAIL", "contradicted the evidence"))):
+                raw, run = grade.grade(self.work, "opencode", map(json.dumps, trace), str(self.work),
+                                       judge=object(), probe_workspace=True)
+                observed = grade.trial_observations(self.work, run, self.work, trial, completed=True)
+        self.assertEqual(raw[1], ("FAIL", "explained", "contradicted the evidence"))
+        self.assertEqual(observed["checks"], [{"name": "executed", "status": "PASS", "reason": ""}])
 
     def test_package_uses_npm_exclusions_even_for_zero_directory_matches(self):
         source = self.package / "skills/scripts"
@@ -341,7 +711,13 @@ class Grader(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "capture":
+    if len(sys.argv) == 3 and sys.argv[1] in ("capture", "capture-delayed"):
+        if sys.argv[1] == "capture-delayed":
+            deadline = time.monotonic() + 5
+            while not Path("release-capture").exists():
+                if time.monotonic() >= deadline:
+                    sys.exit(4)
+                time.sleep(0.02)
         print(json.dumps(recipe(sys.argv[2]).capture(Path.cwd())))
         sys.exit(0)
     unittest.main()

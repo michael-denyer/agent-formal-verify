@@ -48,6 +48,10 @@ class Call:
     result_count: int = 0
     invalid_reply: bool = False
     reported_stdout: str | None = None
+    background_read: bool = False
+    background_exit: int | None = None
+    background_reader: str | None = None
+    background_notice: int | None = None
 
 
 @dataclass(frozen=True)
@@ -192,6 +196,7 @@ def read_claude(lines, workspace=None):
     finished = {}  # output file of a background run that has ended -> its shell call
     exited = {}  # issue position of a main-session shell call -> whether it ran in the foreground and exited 0
     background = set()  # tool use ids of shell runs in the background
+    background_launches = {}
     stream_cwd, working = None, []
     for position, event in enumerate(events(lines)):
         kind = event.get("type")
@@ -203,7 +208,7 @@ def read_claude(lines, workspace=None):
             call = _reply(pending, replies, event.get("tool_use_id"))
             if call is not None and call["kind"] == "shell":
                 call.update(ok=event.get("status") == "completed", answered=position)
-                finished[event["output_file"]] = call
+                finished[event["output_file"]] = call, event.get("status"), tool_id(event.get("task_id")), position
         elif kind == "result" and isinstance(event.get("usage"), dict):
             results.append(event["usage"])
         elif kind == "assistant":
@@ -235,6 +240,10 @@ def read_claude(lines, workspace=None):
                 if call is not None:
                     if call["kind"] == "shell" and isinstance(report, dict) and report.get("backgroundTaskId"):
                         background.add(ident)
+                        if (tool_id(report["backgroundTaskId"]) and report.get("interrupted", False) is False
+                                and report.get("returnCodeInterpretation", "") == ""
+                                and block.get("is_error", False) is False):
+                            background_launches[ident] = report["backgroundTaskId"]
                     if ("is_error" in block and type(block["is_error"]) is not bool
                             or call["kind"] == "shell" and (ident in background or not _typed_foreground_reply(report))):
                         call["invalid_reply"] = True
@@ -249,8 +258,15 @@ def read_claude(lines, workspace=None):
                     if owner is not None:
                         # The Read numbers each line, and Claude Code ends the file with the run's exit line.
                         text = re.sub(r"(?m)^ *\d+\t", "", call["output"])
-                        text = re.sub(r"\n*\[exited with code -?\d+\]\n*\Z", "\n", text)
-                        entries.append({**owner, "output": text, "answered": position})
+                        exit_line = re.search(r"\n*\[exited with code (-?\d+)\]\n*\Z", text)
+                        if exit_line:
+                            text = text[:exit_line.start()] + "\n"
+                        original, outcome, task_id, notice = owner
+                        entries.append({**original, "output": text, "answered": position,
+                                        "background_exit": int(exit_line[1]) if exit_line else None,
+                                        "background_reader": ident, "background_notice": notice,
+                                        "background_read": task_id is not None and outcome in ("completed", "failed")
+                                        and task_id == background_launches.get(original["tool_id"])})
     usages = results or list(fallback.values())
     tokens_in = sum(u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0) for u in usages)
     tokens_out = sum(u.get("output_tokens", 0) for u in usages)
@@ -317,15 +333,17 @@ def _claude_call(block):
 OPENCODE_EDITS = {"edit", "write", "multiedit", "patch", "apply_patch"}
 
 
-def read_opencode(lines, workspace=None):
+def read_opencode(lines, workspace=None, *, isolated=False):
     """Read `opencode run --format json`. Events carry no cwd, so the workspace is passed in.
 
     A tool part arrives when its tool has finished, so its start and end times order the calls. If any part lacks
-    them, every call takes its place in the order of the parts instead.
+    them, every call uses the order of the parts instead. For isolated attribution, the runner validates progress
+    updates by call ID. Use the completion as one call and retain the first activity for its issue order.
     """
-    entries, texts = [], []
+    entries, texts, positions = [], [], []
+    tool_positions, tool_starts = {}, {}
     requests = tokens_in = tokens_out = 0
-    for event in events(lines):
+    for position, event in enumerate(events(lines)):
         part = event.get("part") or {}
         if event.get("type") == "text":
             texts.append(part.get("text", ""))
@@ -336,10 +354,24 @@ def read_opencode(lines, workspace=None):
             tokens_in += counts.get("input", 0) + cache.get("read", 0) + cache.get("write", 0)
             tokens_out += counts.get("output", 0) + counts.get("reasoning", 0)
         elif event.get("type") == "tool_use":
-            entries.extend(_opencode_calls(part))
+            issued = position
+            if isolated:
+                state = part.get("state") or {}
+                ident = part.get("callID")
+                issued = tool_positions.setdefault(ident, position)
+                start = (state.get("time") or {}).get("start")
+                if isinstance(start, (int, float)):
+                    tool_starts.setdefault(ident, start)
+                if state.get("status") not in ("completed", "error"):
+                    continue
+            for entry in _opencode_calls(part):
+                if isolated and ident in tool_starts:
+                    entry["issued"] = tool_starts[ident]
+                entries.append(entry)
+                positions.append((issued, position))
     if not all(isinstance(e["issued"], (int, float)) and isinstance(e["answered"], (int, float)) for e in entries):
-        for index, entry in enumerate(entries):
-            entry["issued"] = entry["answered"] = index
+        for index, (entry, (issued, answered)) in enumerate(zip(entries, positions)):
+            entry["issued"], entry["answered"] = (issued, answered) if isolated else (index, index)
     return _run((workspace,), entries, texts, Usage(requests, tokens_in, tokens_out))
 
 
@@ -376,7 +408,7 @@ def _opencode_call(part):
         call = _entry("shell", name, command=args.get("command", ""), output=output, ok=not failed and exit_code in (None, 0))
         return {**call, "cwd": workdir if isinstance(workdir, str) else None,
                 "exit_code": exit_code if not failed and type(exit_code) is int else None,
-                "invalid_reply": malformed or "exit" in metadata and type(exit_code) is not int}
+                "invalid_reply": failed or malformed or "exit" in metadata and type(exit_code) is not int}
     if name in OPENCODE_EDITS:
         return _entry("edit", name, path=path, output=output, ok=not failed)
     if name == "read":

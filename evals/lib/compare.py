@@ -15,7 +15,7 @@ import judging
 import run
 
 
-def result_row(model, name, repeat, checks, result):
+def result_row(model, name, repeat, checks, result, *, require_observations=False):
     directory = result.directory
     events = directory / "events.jsonl"
     stderr = directory / "stderr.txt"
@@ -41,7 +41,7 @@ def result_row(model, name, repeat, checks, result):
               (("passed", grade.PASS), ("failed", grade.FAIL), ("skipped", grade.SKIP))}
     if status == "completed" and not (counts["passed"] or counts["failed"]):
         status, problem = "unscored", "no substantive criterion received a pass or fail"
-    return {
+    row = {
         "model": model, "case": name, "repeat": repeat,
         "status": status, "problem": problem,
         "criteria_total": len(substantive),
@@ -55,6 +55,16 @@ def result_row(model, name, repeat, checks, result):
         "scaffold_log": str(scaffold) if scaffold.is_file() else None,
         "grades": str(directory / "grades.json") if result.grades else None,
     }
+    if result.observations is not None:
+        row["observations"] = str(directory / "observations.json")
+    if require_observations or result.observations is not None:
+        row["raw_score"] = row["score"]
+        observed = (result.observations or {}).get("checks", [])
+        required = [check["name"] for check in checks if check["kind"] in grade.TRIAL_CHECKS]
+        if status == "completed" and (not required or [check["name"] for check in observed] != required
+                                      or any(check["status"] != grade.PASS for check in observed)):
+            row.update(status="unscored", problem="independent execution attribution did not pass", score=None)
+    return row
 
 
 def summaries(models, checks_by_case, repeats, rows):
@@ -135,6 +145,8 @@ def compare(args, root, models, checks_by_case, judge):
         "local_qwen_url": run.LOCAL_QWEN_URL if args.local_qwen else None,
         "runs": rows, "summary": summaries(models, checks_by_case, args.runs, rows),
     }
+    if args.isolated_tools is not None:
+        document["isolated_tools"] = str(args.isolated_tools.resolve())
     with path.open("x", encoding="utf8") as handle:
         handle.write(json.dumps(document, indent=2) + "\n")
     for model in models:
@@ -142,8 +154,10 @@ def compare(args, root, models, checks_by_case, judge):
             for repeat in range(1, args.runs + 1):
                 result = run.run_case(root, name, args.harness, model, out, judge, args.real_home,
                                       probe_workspace=args.probe_workspace,
-                                      local_qwen=args.local_qwen and model == run.LOCAL_QWEN_MODEL)
-                row = result_row(model, name, repeat, checks, result)
+                                      local_qwen=args.local_qwen and model == run.LOCAL_QWEN_MODEL,
+                                      isolated_tools=args.isolated_tools)
+                row = result_row(model, name, repeat, checks, result,
+                                 require_observations=args.isolated_tools is not None)
                 rows.append(row)
                 document["summary"] = summaries(models, checks_by_case, args.runs, rows)
                 write_report(path, document)
