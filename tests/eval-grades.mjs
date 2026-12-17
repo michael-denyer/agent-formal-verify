@@ -19,8 +19,14 @@ function writeCase(dir, checks) {
 
 export function gradeChecks(dir, checks, stream, { harness = "claude", args = [] } = {}) {
   const caseDir = writeCase(dir, checks);
-  writeFileSync(join(dir, "events.jsonl"), stream);
-  const done = python([join(lib, "grade.py"), caseDir, harness, join(dir, "events.jsonl"), ...args]);
+  return gradeTrace(dir, caseDir, stream, harness, args);
+}
+
+export function gradeTrace(dir, caseDir, stream, harness, args) {
+  const events = join(dir, "events.jsonl");
+  writeFileSync(events, stream);
+  const done = python([join(lib, "grade.py"), caseDir, harness, events, ...args]);
+  assert.ifError(done.error);
   assert.equal(done.status, 0, done.stderr);
   return Object.assign(verdicts(done.stdout), { stdout: done.stdout });
 }

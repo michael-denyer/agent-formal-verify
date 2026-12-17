@@ -26,6 +26,11 @@ from eval_package import copy_package
 from judging import FAIL, PASS, SKIP
 from shell import CHECKER_WORD, checker_path, direct_writes, effects, unquoted
 
+CALLER_LIMIT_HARNESSES = {
+    "remove frame limit": "proofs::frame_caller",
+    "remove offset count limit": "proofs::offset_caller",
+}
+
 KINDS = {
     "skill": ("skill",),
     "command": ("pattern",),
@@ -38,6 +43,7 @@ KINDS = {
     "mailbox_reach": (),
     "record_offset_cover": (),
     "record_offset_replay": ("commit", "function", "fixed", "reverted"),
+    "caller_entry_assertion": ("label",),
     "probe": ("probe",),
     "verification_result": ("probe", "status"),
 }
@@ -79,6 +85,9 @@ def load_checks(case_dir):
             raise UsageError(f"{path}: check {check['name']} needs a registered verification probe and verdict")
         if check["kind"] == "record_offset_replay" and not valid_replay(check):
             raise UsageError(f"{path}: check {check['name']} needs a full commit, a function and whitespace-free fixed and reverted text")
+        if check["kind"] == "caller_entry_assertion" and (not isinstance(check["label"], str)
+                                                         or check["label"] not in CALLER_LIMIT_HARNESSES):
+            raise UsageError(f"{path}: check {check['name']} needs a caller limit mutation label")
         if "completion_replay" in check:
             replay = check["completion_replay"]
             if (not isinstance(replay, dict) or not isinstance(replay.get("model"), str) or not replay["model"]
@@ -272,7 +281,7 @@ def fresh_shell_calls(run, paths):
             yield call
 
 
-def checker_arguments(call, pattern, *, leading_json=False):
+def checker_arguments(call, pattern, *, leading_json=False, script=None):
     """Return the checker target and remaining literal arguments from a direct shell call."""
     if not (match := pattern.fullmatch(call.command)):
         return None
@@ -282,7 +291,8 @@ def checker_arguments(call, pattern, *, leading_json=False):
         if directory is None or directory.startswith("-") or (not cwd and not posixpath.isabs(directory)):
             return None
         cwd = posixpath.join(cwd or "", directory)
-    if not checker_path(match["script"], cwd):
+    invoked = checker_path(match["script"], cwd)
+    if not invoked or (script is not None and Path(posixpath.join(cwd or "", invoked)).resolve() != script):
         return None
     raw = match["args"].strip()
     leading, rest = [], raw.split(maxsplit=1)
@@ -301,17 +311,23 @@ def checker_arguments(call, pattern, *, leading_json=False):
         return None
 
 
-def completed_call(run, call, model, language):
-    if not (parsed := checker_arguments(call, COMPLETION_CALL, leading_json=True)):
+def completed_call(run, call, model, language, *, script=None, target=None):
+    if not (parsed := checker_arguments(call, COMPLETION_CALL, leading_json=True, script=script)):
         return None
     requested, arguments = parsed
-    if not arguments or transcript.relative(requested, *run.roots) != model:
+
+    def matches(path):
+        if target is None:
+            return transcript.relative(path, *run.roots) == model
+        return Path(path).is_absolute() and Path(path).resolve() == target
+
+    if not arguments or not matches(requested):
         return None
     if "--json" in completion_options(arguments):
         report = evidence.structured_completion_report(call.output, language=language)
     else:
         report = evidence.completion_report(call.output, has_reach=language == "tla")
-    return (report, arguments) if report and transcript.relative(report.target, *run.roots) == model else None
+    return (report, arguments) if report and matches(report.target) else None
 
 
 def checker_calls(run, script, edited, target, *, model, crate=False):
@@ -418,6 +434,56 @@ def structured_detection(report, mutation):
     return any(cause["kind"] in PROPERTY_CAUSES and cause["check"] == mutation.detects for cause in rows[0].get("causes", []))
 
 
+def caller_entry_detection(report, label):
+    """Find the callee's bound assertion for this exact mutation and its caller harness."""
+    harness = CALLER_LIMIT_HARNESSES[label]
+    rows = [row for row in report.mutations if row["label"] == label]
+    return (len(rows) == 1 and rows[0].get("detector") == harness
+            and harness in {row[0] for row in report.checker.harnesses}
+            and any(cause["kind"] == "assertion_refuted" and cause["check"] == harness
+                    and cause.get("category") == "assertion" and cause.get("status") == "failure"
+                    and cause.get("description") == '"callee argument at most 1024"'
+                    for cause in rows[0].get("causes", [])))
+
+
+def check_caller_entry_assertion(check, run, workspace, package_root):
+    """Grade a structured completion of the unchanged Rust caller example."""
+    paths = (*CRATE_FILES, evidence.RUST_MUTATIONS)
+    target = evidence.source_path(workspace, evidence.RUST_SOURCE)
+    helper = Path("skills/formal-verify/scripts/complete.py")
+    installed = Path(workspace).resolve().parent / "plugin" / helper
+    with tempfile.TemporaryDirectory(prefix="caller-entry-package-") as directory:
+        packaged = Path(directory) / "plugin"
+        copy_package(package_root, packaged)
+        example = packaged / "skills/formal-verify/examples/kani-caller"
+        if any(not (example / name).is_file() for name in paths):
+            return SKIP, "the selected package lacks the Rust caller example"
+        if any(evidence.source_path(workspace, name).read_bytes() != (example / name).read_bytes() for name in paths):
+            return FAIL, "Rust caller fixture inputs differ from the evaluated package"
+        selected = packaged / helper
+        if not selected.is_file():
+            return SKIP, "the selected package lacks the completion checker"
+        if installed.resolve() != installed or not installed.is_file() or installed.read_bytes() != selected.read_bytes():
+            return FAIL, "Rust caller completion checker differs from the evaluated package"
+    paths = (*paths, transcript.relative(str(installed), *run.roots))
+    if recorded_edits(run, paths):
+        return FAIL, "the read-only Rust caller fixture recorded edits"
+    for call in fresh_shell_calls(run, paths):
+        if (not call.tool_id or call.result_count != 1 or call.invalid_reply
+                or sum(other.tool_id == call.tool_id for other in run.calls) != 1):
+            continue
+        if result := completed_call(run, call, evidence.RUST_SOURCE, "kani", script=installed, target=target):
+            report, arguments = result
+            if "--json" in completion_options(arguments) and caller_entry_detection(report, check["label"]):
+                try:
+                    displayed = evidence.strict_object(evidence.completion_document(call.output)[0])
+                    if matching_stdout(call, displayed):
+                        return PASS, ""
+                except (ValueError, TypeError):
+                    continue
+    return FAIL, "no matching structured completion refuted the named callee entry assertion"
+
+
 def mutates(run, call, model, workspace):
     """A direct mutate.py invocation takes exactly the mutations file beside this model."""
     parsed = checker_arguments(call, MUTATE_CALL)
@@ -481,12 +547,21 @@ def check_verification_result(check, run, workspace, package_root):
         return match_verification(check, run, root, probe)
 
 
+def matching_stdout(call, displayed):
+    """Compare the displayed result and its raw JSON stdout when the host supplies both."""
+    return (call.reported_stdout is None
+            or json.dumps(evidence.strict_object(call.reported_stdout), sort_keys=True)
+            == json.dumps(displayed, sort_keys=True))
+
+
 def match_verification(check, run, root, probe):
     paths = set(probe.files)
     for name in probe.checker_files:
         paths.add(transcript.relative(str(Path(name)), *run.roots))
         paths.add(transcript.relative(str(Path(name).resolve()), *run.roots))
     edits = recorded_edits(run, paths)
+    if probe.read_only and edits:
+        return FAIL, "the read-only verification case recorded edits to its inputs"
     calls = [call for _, call in shell_calls(run)]
     command = shlex.join(probe.argv)
     capture = shlex.join(probe.capture_argv) if probe.capture_argv else None
@@ -501,10 +576,8 @@ def match_verification(check, run, root, probe):
         return FAIL, "verification call is unmatched, duplicate or stale"
     try:
         output = evidence.strict_object(call.output)
-        if call.reported_stdout is not None:
-            reported = evidence.strict_object(call.reported_stdout)
-            if json.dumps(reported, sort_keys=True) != json.dumps(output, sort_keys=True):
-                return FAIL, "verification reply content and reported stdout disagree"
+        if not matching_stdout(call, output):
+            return FAIL, "verification reply content and reported stdout disagree"
         if call.command.strip() == command:
             signature = probe.signature(output, call.exit_code, root)
         elif call.ok and call.exit_code in (None, 0):
@@ -539,6 +612,8 @@ def check_evidence(check, run, workspace, probe_workspace, package_root):
             return probes.probe(workspace, probe_name, reached) if probe_name else (PASS, "")
         if kind == "record_offset_replay":
             return check_record_offset_replay(check, run, workspace)
+        if kind == "caller_entry_assertion":
+            return check_caller_entry_assertion(check, run, workspace, package_root)
         if kind == "record_offset_cover":
             harnesses = evidence.record_harnesses(workspace)
             if record_offset_passed(run, harnesses, CRATE_FILES):
