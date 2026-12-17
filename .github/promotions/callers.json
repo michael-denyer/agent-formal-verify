@@ -1,0 +1,28 @@
+{
+  "base": "6502ee576aa48d12aa9d1c193c3de8174ab1ae8d",
+  "candidate": "a3ca46472e776dfb56ec453d268b348d20955ed31e6d0eb18f05af313accfd32",
+  "added": [
+    "skills/formal-verify/examples/kani-caller/Cargo.lock",
+    "skills/formal-verify/examples/kani-caller/Cargo.toml",
+    "skills/formal-verify/examples/kani-caller/README.md",
+    "skills/formal-verify/examples/kani-caller/src/lib.mutations",
+    "skills/formal-verify/examples/kani-caller/src/lib.rs",
+    "skills/formal-verify/examples/receive-window-contract/observed-cases.json",
+    "skills/formal-verify/examples/receive-window-contract/observed-probe.py"
+  ],
+  "checks": "passed",
+  "review": "approved",
+  "evidence": "76d7c581d5ad7e0b525111620b59f4bf4a3bd208b0939c8c93685a1af7890544",
+  "cases": {
+    "window-base-north": [
+      "correct",
+      "correct",
+      "correct"
+    ],
+    "window-base-south": [
+      "correct",
+      "correct",
+      "correct"
+    ]
+  }
+}
