@@ -82,18 +82,26 @@ def events(lines):
             yield event
 
 
-def relative(path, *workspaces, preserve_parents=False):
+def relative(path, *workspaces):
     """Return path relative to the first workspace that holds it, else path without a leading ./.
 
     A relative path starts from the first workspace, as the harness's tools take it from their working directory.
-    For file resolution in a relocated workspace, keep parent components until after following directory links.
     """
+    return _relative(path, workspaces, posixpath.normpath)
+
+
+def relative_keeping_parents(path, *workspaces):
+    """Like relative(), but keep .. components so they resolve after following directory links."""
+    return _relative(path, workspaces, lambda absolute: str(PurePosixPath(absolute)))
+
+
+def _relative(path, workspaces, normalize):
     path = path or ""
     first = next((workspace for workspace in workspaces if workspace), None)
     if path and first and not path.startswith("/"):
         path = posixpath.join(os.path.abspath(first), path)
     if path.startswith("/"):
-        path = str(PurePosixPath(path)) if preserve_parents else posixpath.normpath(path)
+        path = normalize(path)
         for workspace in workspaces:
             if not workspace:
                 continue
