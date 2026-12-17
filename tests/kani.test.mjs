@@ -852,3 +852,18 @@ test("Kani metadata discovery preserves the standard-harness filter", () => {
   includes(result.stdout, "SUMMARY 1 of 1 harnesses passed");
   excludes(calls(dir), "--harness contract");
 });
+
+test("installed caller checks remain unavailable without Kani", () => {
+  const dir = fixture();
+  mkdirSync(join(dir, "src"));
+  const example = new URL("../skills/formal-verify/examples/kani-caller/", import.meta.url);
+  for (const file of ["Cargo.toml", "src/lib.rs", "src/lib.mutations"]) {
+    writeFileSync(join(dir, file), readFileSync(new URL(file, example)));
+  }
+  for (const [script, target] of [["kani-check.sh", dir], ["mutate.py", join(dir, "src/lib.mutations")]]) {
+    const result = run(dir, script, [target], { KANI_HOME: join(dir, "absent-kani") });
+    assert.equal(result.status, 3, result.stdout + result.stderr);
+    excludes(result.stdout, "DETECTED");
+    excludes(result.stdout, "PASS proofs::");
+  }
+});
