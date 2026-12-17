@@ -228,7 +228,7 @@ class CompletionReport:
 
 
 def resolves_to_itself(file):
-    """Whether no link redirects file, a path joined onto a resolved workspace root. The file need not exist."""
+    """Whether no link or .. component redirects file, a path joined onto a resolved workspace root. It need not exist."""
     return file.resolve() == file
 
 
