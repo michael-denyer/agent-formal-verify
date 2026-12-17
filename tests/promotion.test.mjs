@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, linkSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, linkSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, gitEnv, removeFixtures, root } from "./helpers.mjs";
@@ -73,7 +73,7 @@ function release() {
     });
   };
   const digest = () => sha256(stagedTree());
-  return { write, version, commit, check, rehearse, prepare, env, base, digest, git, cwd, stagedTree };
+  return { write, version, commit, check, rehearse, prepareInstall: prepare, env, base, digest, git, cwd, stagedTree };
 }
 
 test("a version bump cannot ship a deferred helper already present on the base", () => {
@@ -334,7 +334,7 @@ test("the release step checks a test merge against the main it was built on, not
   const run = (head) => {
     repo.git("switch", "-C", "test-merge", promoted);
     repo.git("merge", "--no-ff", "-m", "Test merge", head);
-    repo.prepare();
+    repo.prepareInstall();
     return spawnSync("bash", ["-e", "-c", step.run], { cwd: repo.cwd, encoding: "utf8", env });
   };
   const passed = run(unrelated);
@@ -462,6 +462,97 @@ function qualifiedSearch() {
   };
 }
 
+function tagPreflight(repo, revision, main = revision, { tag = "v0.4.34", afterCopy, customize } = {}) {
+  const names = [
+    "Check the tag points at a commit on main",
+    "Check the tag matches the package version",
+    "Check release eligibility",
+    "Pack tarball",
+  ];
+  repo.git("update-ref", "refs/remotes/origin/main", main);
+  repo.git("checkout", "-q", "--detach", revision);
+  repo.write(".git/info/exclude", "/.github/check-promotion.py\n/tests/skills-cli/node_modules/\n");
+  repo.write(".github/check-promotion.py", readFileSync(join(root, ".github/check-promotion.py")));
+  const installer = "tests/skills-cli/node_modules/.bin/skills";
+  repo.write(installer, "#!/bin/bash\ntest -d .agents/skills\n");
+  chmodSync(join(repo.cwd, installer), 0o755);
+  repo.prepareInstall(afterCopy, customize);
+  const dir = fixture();
+  const output = join(dir, "github-output");
+  writeFileSync(output, "");
+  const env = { ...repo.env, TAG: tag, GITHUB_SHA: revision, RUNNER_TEMP: dir, GITHUB_OUTPUT: output };
+  let stdout = "";
+  for (const name of names) {
+    const step = jobStep("publish.yml", "verify", name);
+    const result = spawnSync("bash", ["-euo", "pipefail", "-c", step.run], { cwd: repo.cwd, env, encoding: "utf8" });
+    stdout += result.stdout;
+    if (result.status !== 0) return { ...result, step: name, stdout, outputs: readFileSync(output, "utf8") };
+  }
+  return { status: 0, stdout, outputs: readFileSync(output, "utf8") };
+}
+
+for (const method of ["merge", "squash"]) {
+  test(`publish verifies the exact ${method} release after main advances and after rollback`, () => {
+    const repo = qualifiedSearch();
+    const promoted = repo.promote();
+    repo.git("switch", "-qc", "unrelated");
+    repo.write("README.md", "An unrelated edit to the package readme.\n");
+    repo.commit();
+    repo.git("switch", "-q", "main");
+    repo.git("merge", "--no-ff", "-qm", "Merge unrelated", "unrelated");
+    const advanced = repo.git("rev-parse", "HEAD");
+    const active = tagPreflight(repo, promoted, advanced);
+    assert.equal(active.status, 0, active.stdout + (active.stderr ?? ""));
+    assert.match(active.stdout, new RegExp(`lean-search\\.json against base ${repo.base}`));
+
+    repo.git("switch", "-q", "main");
+    const retired = repo.rollback(advanced);
+    assert.equal(repo.git("show", `${retired}:${lean}`), repo.git("show", `${promoted}:${lean}`));
+    repo.git("switch", "-qc", "release");
+    repo.version("0.4.35");
+    repo.commit();
+    repo.git("switch", "-q", "main");
+    if (method === "merge") repo.git("merge", "--no-ff", "-qm", "Merge release", "release");
+    else {
+      repo.git("merge", "--squash", "release");
+      repo.git("commit", "-qm", "Squash release");
+    }
+    const released = repo.git("rev-parse", "HEAD");
+    repo.write("docs/later.md", "A later unrelated edit.\n");
+    const later = repo.commit();
+    const clean = tagPreflight(repo, released, later, { tag: "v0.4.35" });
+    assert.equal(clean.status, 0, clean.stdout + (clean.stderr ?? ""));
+    assert.match(clean.stdout, new RegExp(`lean\\.json against base ${retired}`));
+    assert.match(clean.outputs, /filename=fixture-release\.tgz\nsha256=[a-f0-9]{64}/);
+
+    if (method === "merge") {
+      const stray = tagPreflight(repo, promoted, later, { customize: (pack) => {
+        pack.archive.push({ path: "stray.py", mode: 0o644, content: "extra package file\n" });
+      } });
+      assert.equal(stray.step, "Pack tarball");
+      assert.match(stray.stderr, /npm archive inventory differs.*stray\.py/);
+      assert.doesNotMatch(stray.outputs, /filename=|sha256=/);
+      const damage = ["truncated trailer", "invalid CRC", "truncated stream",
+        "reserved gzip flag", "invalid header CRC", "extra gzip member", "invalid tar terminator"];
+      const damaged = damage.map((mode) =>
+        tagPreflight(repo, promoted, later, { customize: (pack) => { pack.archive_damage = mode; } }));
+      assert.deepEqual(damaged.map((result) => result.step), damage.map(() => "Pack tarball"));
+      for (const result of damaged) {
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, /could not verify npm archive/);
+        assert.doesNotMatch(result.stderr, /Traceback/);
+        assert.doesNotMatch(result.outputs, /filename=|sha256=/);
+      }
+      repo.git("switch", "-q", "main");
+      repo.write(lean, "# changed without renewal\n");
+      const stale = repo.commit();
+      const rejected = tagPreflight(repo, stale, stale, { tag: "v0.4.35" });
+      assert.equal(rejected.step, "Check release eligibility");
+      assert.match(rejected.stderr, /stale approval.*refute\.py/);
+    }
+  });
+}
+
 test("joint promotion renews the older approval and survives a later unrelated merge", () => {
   const repo = qualifiedSearch();
   const head = repo.promote();
@@ -568,8 +659,10 @@ test("rollback retires only search, renews Lean, and keeps retirement enforceabl
   repo.commit();
   assert.equal(repo.check(retired).status, 0);
   repo.write("GLOSSARY.md", "[Search](skills/formal-verify/scripts/search-lean.py)\n");
-  repo.commit();
-  assert.match(repo.check(retired).stderr, /retired.*GLOSSARY\.md/);
+  const reintroduced = repo.commit();
+  const denied = tagPreflight(repo, reintroduced, reintroduced, { tag: "v0.4.35" });
+  assert.equal(denied.step, "Check release eligibility");
+  assert.match(denied.stderr, /retired.*GLOSSARY\.md/);
 });
 
 const partialRollback = [
@@ -592,9 +685,10 @@ for (const [name, options, expected] of partialRollback) {
   test("rollback rejects " + name, () => {
     const repo = qualifiedSearch();
     const promoted = repo.promote();
-    repo.rollback(promoted, options);
-    const result = repo.check(promoted);
+    const retired = repo.rollback(promoted, options);
+    const result = tagPreflight(repo, retired);
     assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.step, "Check release eligibility");
     assert.match(result.stderr, expected);
   });
 }
@@ -603,7 +697,10 @@ test("retirement rejects copying a leftover script and deleting the record", () 
   const repo = qualifiedSearch();
   const promoted = repo.promote();
   const retired = repo.rollback(promoted);
-  const leftover = repo.check(promoted, (copy) => writeFileSync(join(copy, "formal-verify/scripts/search-lean.py"), ""));
+  const leftover = tagPreflight(repo, retired, retired, {
+    afterCopy: (copy) => writeFileSync(join(copy, "formal-verify/scripts/search-lean.py"), ""),
+  });
+  assert.equal(leftover.step, "Check release eligibility");
   assert.match(leftover.stderr, /installed.*search-lean\.py/);
   repo.remove(approvalPath("lean-search"));
   repo.commit();

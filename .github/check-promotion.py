@@ -12,9 +12,12 @@ from posixpath import basename, dirname, join, normpath
 from shutil import copyfileobj
 from stat import S_ISREG
 from subprocess import check_output, run
+from tarfile import BLOCKSIZE, TarError
 from tarfile import open as open_tar
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from urllib.parse import unquote
+from zlib import decompressobj
+from zlib import error as ZlibError
 
 # The required paths and other names that expose each command or example
 # through an existing page, driver or entry point.
@@ -170,28 +173,53 @@ def npm_inventory(work, expected, *args):
     return package
 
 
-def archive_inventory(work, package, expected):
-    filename = package["filename"]
-    if not re.fullmatch(r"[^/\\]+\.tgz", filename):
-        raise SystemExit("npm returned an invalid archive name")
-    root = work / "unpacked"
-    with open_tar(work / filename) as tar:
-        members = {}
-        for member in tar:
-            name = member.name.removeprefix("package/")
-            if member.name == name or name in members or not member.isfile():
-                raise SystemExit(f"npm archive member is not a unique regular file: {member.name}")
-            members[name] = member
-        require_paths("npm archive", members, expected)
-        for name, member in members.items():
-            if member.mode & EXECUTE_BITS != expected[name][0]:
-                raise SystemExit(f"npm archive executable mode differs: {name}")
-            path = root / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tar.extractfile(member) as source, path.open("xb") as extracted:
-                copyfileobj(source, extracted)
-            path.chmod(0o644 | expected[name][0])
-            checked_bytes(path, "npm archive", expected[name])
+def expand_gzip(archive, payload):
+    # Use the same gzip header and trailer validation as npm, and require the
+    # single complete member written by npm pack.
+    decoder = decompressobj(wbits=31)
+    with archive.open("rb") as compressed:
+        for chunk in iter(lambda: compressed.read(65536), b""):
+            if decoder.eof:
+                raise ZlibError("data follows the gzip member")
+            payload.write(decoder.decompress(chunk))
+            if decoder.unused_data:
+                raise ZlibError("data follows the gzip member")
+    if not decoder.eof:
+        raise EOFError("gzip archive ended before its trailer")
+
+
+def archive_inventory(archive, expected):
+    try:
+        with TemporaryDirectory() as directory, TemporaryFile(dir=directory) as payload:
+            expand_gzip(archive, payload)
+            payload.seek(0)
+            root = Path(directory)
+            with open_tar(fileobj=payload, mode="r:") as tar:
+                members = {}
+                for member in tar:
+                    name = member.name.removeprefix("package/")
+                    if member.name == name or name in members or not member.isfile():
+                        raise SystemExit(f"npm archive member is not a unique regular file: {member.name}")
+                    members[name] = member
+                require_paths("npm archive", members, expected)
+                # npm's tar reader treats a single zero block as padding and
+                # keeps reading. Require the complete tar end record here.
+                payload.seek(tar.offset)
+                end = b"\0" * (2 * BLOCKSIZE)
+                if payload.read(len(end)) != end or any(
+                        chunk.strip(b"\0") for chunk in iter(lambda: payload.read(65536), b"")):
+                    raise TarError("missing tar terminator or nonzero data follows the terminator")
+                for name, member in members.items():
+                    if member.mode & EXECUTE_BITS != expected[name][0]:
+                        raise SystemExit(f"npm archive executable mode differs: {name}")
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with tar.extractfile(member) as source, path.open("xb") as extracted:
+                        copyfileobj(source, extracted)
+                    path.chmod(0o644 | expected[name][0])
+                    checked_bytes(path, "npm archive", expected[name])
+    except (EOFError, OSError, TarError, ZlibError) as error:
+        raise SystemExit(f"could not verify npm archive {archive.name}: {error}") from None
 
 
 def inventory(tracked, archive=False):
@@ -203,7 +231,10 @@ def inventory(tracked, archive=False):
         npm_inventory(work, expected, "--dry-run")
         if archive:
             package = npm_inventory(work, expected, "--pack-destination", str(work))
-            archive_inventory(work, package, expected)
+            filename = package["filename"]
+            if not re.fullmatch(r"[^/\\]+\.tgz", filename):
+                raise SystemExit("npm returned an invalid archive name")
+            archive_inventory(work / filename, expected)
     return files
 
 
@@ -608,5 +639,11 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--rehearse-inventories"]:
         files = inventory(tree_at("HEAD"), archive=True)
         print(f"Verified copied and packed inventories for {sum(name.startswith('skills/') for name in files)} skill files")
-    else:
+    elif len(sys.argv) == 3 and sys.argv[1] == "--verify-archive":
+        archive = Path(sys.argv[2])
+        archive_inventory(archive, tracked_package(tree_at("HEAD")))
+        print(f"Verified npm archive {archive.name} against the checked-out tree")
+    elif len(sys.argv) == 2:
         check(sys.argv[1])
+    else:
+        raise SystemExit("provide a full base commit, --rehearse-inventories, or --verify-archive PATH")

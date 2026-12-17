@@ -34,12 +34,18 @@ jobs:
           package-manager-cache: false
       - name: Check the tag points at a commit on main
         run: |
+          set -eo pipefail
           if ! main_sha="$(git show-ref --verify --hash refs/remotes/origin/main)"; then
             echo "::error::refs/remotes/origin/main is missing; cannot verify tag ancestry"
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" "$main_sha"; then
-            echo "::error::$GITHUB_SHA is not on main; publish only tags of merged releases"
+          release_sha="$(git rev-parse --verify --end-of-options "$GITHUB_SHA^{commit}")"
+          if [ "$(git rev-parse --verify HEAD)" != "$release_sha" ]; then
+            echo "::error::The checkout does not match the tagged commit $release_sha"
+            exit 1
+          fi
+          if ! git rev-list --first-parent "$main_sha" | grep -Fx "$release_sha" > /dev/null; then
+            echo "::error::$release_sha is not on main's first-parent history"
             exit 1
           fi
       - name: Check the tag matches the package version
@@ -55,6 +61,13 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Test the plugin metadata
         run: node --test tests/plugin.test.mjs
+      - name: Install the locked skills CLI
+        run: npm ci --ignore-scripts
+        working-directory: tests/skills-cli
+      - name: Check release eligibility
+        run: |
+          tests/skills-cli/node_modules/.bin/skills add ./skills --skill '*' --agent codex --yes --copy
+          python3 -I .github/check-promotion.py "$(git rev-parse --verify HEAD^1)"
       - name: Skip a version that is already published
         id: published
         env:
@@ -71,7 +84,7 @@ jobs:
         run: |
           set -eo pipefail
           mkdir -p "$RUNNER_TEMP/dist"
-          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/dist"
+          npm pack --offline --ignore-scripts --json --pack-destination "$RUNNER_TEMP/dist"
           shopt -s nullglob
           tarballs=("$RUNNER_TEMP"/dist/*.tgz)
           if [ "${#tarballs[@]}" -ne 1 ]; then
@@ -79,6 +92,7 @@ jobs:
             exit 1
           fi
           tarball="${tarballs[0]}"
+          python3 -I .github/check-promotion.py --verify-archive "$tarball"
           filename="$(basename "$tarball")"
           sum="$(node -e 'const fs = require("node:fs"), crypto = require("node:crypto"); console.log(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$tarball")"
           {
