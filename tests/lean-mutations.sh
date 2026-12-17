@@ -602,4 +602,7 @@ cat "$work/result"
 grep -Fqx "AXIOMS 'usesAxiom' depends on axioms: #[Axioms._unused]" "$work/result"
 
 bash "$ROOT/tests/lean-refutation.sh" "$@"
+if [ "$#" -eq 0 ]; then
+  python3 -I "$ROOT/tests/lean-step-pair.py"
+fi
 echo 'ok: declaration audit, qualified coverage and proof-sensitivity reporting checked with real Lean'

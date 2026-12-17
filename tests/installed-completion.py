@@ -223,20 +223,21 @@ def refutation(skill, project):
     for suffix in ("lean", "mutations", "statements"):
         name = "Model/BoundedQueue." + suffix
         shutil.copyfile(template / name, project / name)
-    request = {"version": 1, "mutation": "claim one item past the window",
-               "theorem": "BoundedQueue.claim_keeps_invariant", "inputs": [1, [1, 0], [2, 0]]}
-    candidate = project / "candidate.json"
+    candidate = project / "claim.json"
+    shutil.copyfile(template / candidate.name, candidate)
+    request = json.loads(candidate.read_bytes())
+    assert request["theorem"] == "BoundedQueue.claim_keeps_invariant" and request["inputs"] == [1, [1, 0], [2, 0]]
     modes = {path: path.stat().st_mode for path in (skill, *skill.rglob("*"))}
     try:
         for path, mode in modes.items():
             path.chmod(mode & ~0o222)
         for inputs, code, status in ((request["inputs"], 0, "counterexample_checked"),
                                      ([1, [0, 0], [1, 0]], 1, "candidate_rejected")):
-            request["inputs"] = inputs
-            candidate.write_text(json.dumps(request))
+            if code:
+                candidate.write_text(json.dumps({**request, "inputs": inputs}))
             before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
                       for path in project.rglob("*") if path.is_file()}
-            done = run(skill, project, "refute.py", "Model/BoundedQueue.mutations", "candidate.json", "--json", code=code)
+            done = run(skill, project, "refute.py", "Model/BoundedQueue.mutations", candidate.name, "--json", code=code)
             report = json.loads(done.stdout)
             assert (report["kind"], report["version"], report["status"]) == ("lean_refutation", 1, status), report
             for label in ("original_opposite", "mutant"):
