@@ -408,6 +408,12 @@ const invalidGroup = [
   ["missing ownership", (repo) => repo.promote({
     changes: { "lean-search": { owned: [] } },
   }), /ownership|owned/],
+  ["another feature claiming the required command", (repo) => repo.promote({
+    changes: {
+      lean: { owned: [...repo.renewal.owned, search], protected: [...repo.renewal.protected, search] },
+      "lean-search": { owned: [], protected: [search] },
+    },
+  }), /required.*owned/],
   ["omitted dependency", (repo) => repo.promote({
     changes: { "lean-search": { protected: [search] } },
   }), /missing protected dependency.*refute\.py/],
@@ -459,6 +465,9 @@ const partialRollback = [
   ["orphaned case", { orphan: (repo) => repo.write("evals/search-pine/case.yaml", "fixture\n") }, /retired.*search-pine/],
   ["orphaned guide", { orphan: (repo) => repo.write("docs/search.md", "Run search-lean.py.\n") }, /retired.*docs\/search\.md/],
   ["host alias", { orphan: (repo) => repo.write(".codex-plugin/plugin.json", '{"command":"search-lean.py"}') }, /retired.*plugin\.json/],
+  ["Codex marketplace alias", {
+    orphan: (repo) => repo.write(".agents/plugins/marketplace.json", '{"interface":{"displayName":"Use search-lean.py"}}'),
+  }, /retired.*marketplace\.json/],
   ["missing dependency", { orphan: (repo) => repo.remove(lean) }, /missing.*refute\.py/],
   ["wrong previous approval", {
     changes: { "lean-search": { rollback: {
@@ -509,7 +518,7 @@ test("changing a helper renews the feature that calls it", () => {
 test("rollback checks links to owned inventory even without an entry-point marker", () => {
   const repo = qualifiedSearch();
   const guide = skill + "examples/lean-template/README.md";
-  repo.write(guide, "[Example](./claim.json)\n");
+  repo.write(guide, "[Example](../lean-template/./claim.json)\n");
   const beforeRetirement = repo.commit();
   const cases = ["lean-step-east", "lean-step-west"];
   const removeLean = () => {
@@ -536,7 +545,7 @@ test("rollback checks links to owned inventory even without an entry-point marke
   const retired = repo.issueGroup(beforeRetirement, [], { lean: retirement });
   const clean = repo.check(beforeRetirement);
   assert.equal(clean.status, 0, clean.stderr);
-  repo.write("docs/example.md", `[Example](../${oldTemplate})\n`);
+  repo.write("docs/example.md", `[Example](../${oldTemplate.replace("claim", "%63laim")})\n`);
   repo.commit();
   assert.match(repo.check(retired).stderr, /retired.*docs\/example\.md/);
 });

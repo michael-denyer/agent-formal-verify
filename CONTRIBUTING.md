@@ -68,7 +68,7 @@ Identify each approval affected by changed files, dependencies, case registratio
 | `version`, `feature`, `status` | Integer `2`, the registered feature ID from the filename, and `active` |
 | `base`, `group`, `candidate` | First parent, sorted changed record paths, and the version 2 tree digest defined below |
 | `added` | Sorted list of all new paths under `skills/` relative to the repository root, counting a rename as a removal and addition |
-| `owned`, `protected` | Sorted paths exclusively owned by the feature, and sorted paths the approval protects, including its own files, required files and named shared dependencies. A renewal carries forward prior ownership and protection. Each added skill path must have one owner in the group. |
+| `owned`, `protected` | Sorted paths exclusively owned by the feature, including its registered required files, and sorted paths the approval protects, including its own files and named shared dependencies. A renewal carries forward prior ownership and protection. Each added skill path must have one owner in the group. |
 | `evidence` | SHA-256 of the retained evidence bundle that the reviewer checked |
 | `checks`, `review` | `passed` for the deterministic checks and regression comparison, and `approved` for the review |
 | `cases` | Object mapping each paired case name to its three scored outcomes. At least two per case must be `correct`. A `partial` result requires complete mandatory checks and no incorrect claim. A skipped check, unsupported claim or unresolved regression blocks promotion. |

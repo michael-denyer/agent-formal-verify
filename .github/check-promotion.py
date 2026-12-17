@@ -8,7 +8,7 @@ import re
 import sys
 from functools import cache
 from pathlib import Path
-from posixpath import basename, dirname, relpath
+from posixpath import basename, dirname, join, normpath
 from subprocess import check_output, run
 from tarfile import open as open_tar
 from tempfile import TemporaryDirectory
@@ -42,7 +42,7 @@ LEGACY_FEATURES = frozenset({"lean", "callers", "comparison"})
 COMMON_FIELDS = {"base", "candidate", "added", "checks", "review", "evidence"}
 ROUTES = ("skills/", "opencode.mjs", "package.json", "README.md", "CHANGES.md")
 GIT_ROUTES = (*ROUTES, "evals/", "docs/", "GLOSSARY.md", "LICENSE", ".claude-plugin/",
-              ".codex-plugin/", ".antigravity-plugin/")
+              ".codex-plugin/", ".antigravity-plugin/", ".agents/plugins/")
 
 
 def git(*args):
@@ -294,12 +294,15 @@ def check_retirement_absence(name, head, removed):
     # conflate unrelated files such as README.md or case.yaml.
     basenames = {basename(path) for path in removed}
     for route in matching_paths(head, sorted(basenames | {"%"}), GIT_ROUTES):
-        text = unquote(git("show", f"{head}:{route}").decode(errors="replace"))
-        for path in sorted(removed):
-            relative = re.escape(relpath(path, dirname(route) or "."))
-            rooted = re.escape(path)
-            if re.search(rf"(?:(?<![\w.\-/])(?:\./)?{relative}|(?<![\w.\-]){rooted})(?![\w.\-/])", text):
-                raise SystemExit(f"retired {name} inventory linked from {route}: {path}")
+        text = git("show", f"{head}:{route}").decode(errors="replace")
+        for token in re.findall(r"[\w./%~@+-]+", text):
+            path = normpath(unquote(token))
+            if basename(path) not in basenames:
+                continue
+            local = normpath(join(dirname(route), path))
+            hosted = path.startswith("//") and any(path.endswith("/" + file) for file in removed)
+            if path.lstrip("/") in removed or local in removed or hosted:
+                raise SystemExit(f"retired {name} inventory linked from {route}: {token}")
 
 
 def verify_unchanged(name, base, head, extended=False):
@@ -399,9 +402,10 @@ def verify_group(base, head):
         if not owned_paths <= protected_paths or group_owned & owned_paths:
             raise SystemExit(f"{path}: invalid or overlapping ownership")
         required = {"skills/formal-verify/" + file for file in FEATURES[name][0]}
-        if (not required <= protected_paths or not protected_paths <= tracked.keys()
-                or any(file.startswith(PROMOTIONS) for file in protected_paths)):
-            raise SystemExit(f"{path}: required or named protected paths differ from the tree")
+        if missing := required - owned_paths:
+            raise SystemExit(f"{path}: required paths must be owned by their feature: {sorted(missing)}")
+        if not protected_paths <= tracked.keys() or any(file.startswith(PROMOTIONS) for file in protected_paths):
+            raise SystemExit(f"{path}: named protected paths differ from the tree")
         check_dependencies(name, head, protected_paths, owned_paths)
         group_owned.update(owned_paths)
     if unowned := set(added) - group_owned:
