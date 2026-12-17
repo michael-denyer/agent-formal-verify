@@ -262,6 +262,24 @@ def yaml_scope(value):
     return target is not None and grade.valid_relative_path(target[2])
 
 
+def yaml_grader_blocks(lines):
+    """Read every item of the native block sequence, including a bare dash."""
+    blocks = []
+    for line in lines:
+        marker = re.fullmatch(r"  -(?: +(.+))?", line.rstrip())
+        if marker:
+            initial = marker[1]
+            blocks.append([] if not initial or initial.startswith("#") else ["    " + initial])
+        elif not line.strip() or line.lstrip().startswith("#"):
+            if blocks:
+                blocks[-1].append(line)
+        elif blocks and line.startswith("    "):
+            blocks[-1].append(line)
+        else:
+            raise ValueError("unsupported native grader list layout")
+    return blocks
+
+
 def case_metadata(case, checks):
     data = (case / "case.yaml").read_text(encoding="utf8")
     if len(data) > evidence.SOURCE_LIMIT or any("\t" in row[:len(row) - len(row.lstrip())] for row in data.splitlines()):
@@ -287,12 +305,9 @@ def case_metadata(case, checks):
     context = yaml_fields(yaml_section(lines, "context"), 2)
     if context.get("scaffold_script", "").strip("'\"") != "scaffold.sh" or not (case / "scaffold.sh").is_file():
         raise ValueError(f"unsupported scaffold for {case.name}")
-    graders = yaml_section(lines, "graders")
-    starts = [i for i, row in enumerate(graders) if row.startswith("  - ")]
     names = []
     native_judges = 0
-    for first, last in zip(starts, (*starts[1:], len(graders))):
-        block = ["    " + graders[first][4:], *graders[first + 1:last]]
+    for block in yaml_grader_blocks(yaml_section(lines, "graders")):
         fields = yaml_fields(block, 4)
         names.append(fields.get("name", "").strip("'\""))
         kind = fields.get("type", "").strip("'\"")

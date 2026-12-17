@@ -256,6 +256,30 @@ class Schedule(unittest.TestCase):
                         rehearse.grade.UsageError, "path|invalid pattern|nonempty call"):
                     rehearse.select_cases(shared, [], [], [])
 
+    def test_native_grader_list_accounts_for_standalone_markers(self):
+        root = Path(__file__).resolve().parents[1] / "evals"
+        with tempfile.TemporaryDirectory() as temp:
+            shared = Path(temp)
+            (shared / "lib").mkdir()
+            (shared / "lib/fixture.py").write_text("known shared bytes\n")
+            case = shared / "lean-step-east"
+            shutil.copytree(root / case.name, case)
+            spec = case / "case.yaml"
+            original = spec.read_text()
+            for marker in ("  -", "  - # comment after marker"):
+                unwanted = marker + "\n    name: extra-judge\n    type: llm\n    criteria: Explain in detail.\n"
+                for changed in (original.replace("graders:\n", "graders:\n" + unwanted, 1), original + unwanted):
+                    spec.write_text(changed)
+                    with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "native and portable"):
+                        rehearse.select_cases(shared, [], [], [])
+            spec.write_text(original.replace("graders:\n", "graders:\n   - no supported layout\n", 1))
+            with self.assertRaisesRegex(ValueError, "native grader list"):
+                rehearse.select_cases(shared, [], [], [])
+            spec.write_text(original.replace("  - name: loaded-the-skill", "  -\n    name: loaded-the-skill", 1))
+            expected, _ = rehearse.select_cases(root, [case.name], [], [])
+            selected, _ = rehearse.select_cases(shared, [], [], [])
+            self.assertEqual(selected[0].native_judge_criteria, expected[0].native_judge_criteria)
+
     def test_sibling_fixture_history_changes_both_window_fingerprints(self):
         checked_in = Path(__file__).resolve().parents[1] / "evals"
         with tempfile.TemporaryDirectory() as temp:
