@@ -1,7 +1,10 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Run independent probes on explicitly trusted workspace files."""
+from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
 import signal
@@ -9,13 +12,15 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from dataclasses import replace
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import evidence
 import kani
+import processes
 import runner
 import tlc_engines
 import tlc_tasks
@@ -38,6 +43,109 @@ MAILBOX_CLOSE_ENCODINGS = (
 
 class ProbeUnavailable(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class ResultProbe:
+    """A case-owned command and input set. None of these come from a transcript."""
+
+    argv: tuple
+    files: tuple
+    kind: str
+    statuses: dict
+    target: str
+    target_field: str
+    fields: tuple
+    oracle_argv: tuple
+    capture_argv: tuple = ()
+    input_digests: Callable | None = None
+    checker_digests: Callable | None = None
+    checker_files: tuple = ()
+    timeout: int = 60
+
+    def snapshot(self, workspace):
+        root = Path(workspace).resolve()
+        files = {name: evidence.source_path(root, name) for name in self.files}
+        if (len(files) != len(self.files) or self.target not in files
+                or any(file.relative_to(root).as_posix() != name for name, file in files.items())):
+            raise ValueError("verification inputs must be unique workspace-relative paths including the target")
+        return {name: hashlib.sha256(file.read_bytes()).hexdigest() for name, file in files.items()}
+
+    def checkers(self):
+        if not self.checker_files:
+            raise ValueError("verification probe must identify the checker files")
+        return {str(Path(name).resolve(strict=True)): hashlib.sha256(Path(name).read_bytes()).hexdigest()
+                for name in self.checker_files}
+
+    def capture(self, workspace, *, env=None):
+        """Run the fixed checker, capturing its real exit and parsed stdout together."""
+        root = Path(workspace).resolve()
+        before = self.snapshot(root)
+        checkers = self.checkers()
+        try:
+            done = processes.run_captured(self.argv, cwd=root, env=env, timeout=self.timeout, stdin=subprocess.DEVNULL,
+                                          encoding="utf-8", errors="strict")
+        except subprocess.TimeoutExpired as error:
+            raise ProbeUnavailable("verification recheck timed out") from error
+        except FileNotFoundError as error:
+            raise ProbeUnavailable("verification recheck executable is unavailable") from error
+        if self.snapshot(root) != before or self.checkers() != checkers:
+            raise ValueError("verification inputs changed during capture")
+        if done.returncode in (3, 4):
+            raise ProbeUnavailable("verification recheck is unavailable or inconclusive")
+        return {"kind": "verification-process", "version": 1, "exit": done.returncode,
+                "argv": list(self.argv), "workspace": str(root), "inputs": before, "checkers": checkers,
+                "report": evidence.strict_object(done.stdout)}
+
+    def validate_capture(self, receipt, workspace):
+        expected = {"kind": "verification-process", "version": 1, "argv": list(self.argv),
+                    "workspace": str(Path(workspace).resolve()), "inputs": self.snapshot(workspace),
+                    "checkers": self.checkers()}
+        if (set(receipt) != {*expected, "exit", "report"} or type(receipt.get("version")) is not int
+                or any(receipt.get(key) != value for key, value in expected.items())):
+            raise ValueError("verification capture does not match the reviewed command and inputs")
+        return self.signature(receipt["report"], receipt["exit"], workspace, captured=True)
+
+    def signature(self, report, exit_code, workspace, *, captured=False):
+        status = evidence.verification_report(report, self.kind, exit_code, self.statuses)
+        target = evidence.source_path(workspace, self.target)
+        expected = self.snapshot(workspace)
+        digests = self.input_digests(report, workspace) if self.input_digests else report.get("input_digests")
+        if report.get(self.target_field) != str(target) or digests != expected:
+            raise ValueError("verification report does not match the target and current declared inputs")
+        checkers = self.checker_digests(report) if self.checker_digests else report.get("checker_digests")
+        if (not captured or checkers is not None or "checker_digests" in report) and checkers != self.checkers():
+            raise ValueError("verification report does not match the checker bytes")
+        if any(field not in report for field in self.fields):
+            raise ValueError("verification report lacks case evidence")
+        return status, json.dumps([report[field] for field in self.fields], sort_keys=True, allow_nan=False)
+
+    def recheck(self, workspace):
+        """Run the case's independent reference command in a fresh root."""
+        if not self.oracle_argv or self.oracle_argv == self.argv:
+            raise ValueError("verification probe needs a separate reference command")
+        oracle = replace(self, argv=self.oracle_argv)
+        expected = self.snapshot(workspace)
+        with tempfile.TemporaryDirectory(prefix="verification-result-") as directory:
+            work = Path(directory).resolve()
+            for name in self.files:
+                path = work / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(evidence.source_path(workspace, name), path)
+            if self.snapshot(work) != expected:
+                raise ValueError("verification inputs changed during staging")
+            env = probe_env(work)
+            elan_home = os.environ.get("ELAN_HOME") or Path.home() / ".elan"
+            env["ELAN_HOME"] = str(Path(elan_home).expanduser().resolve())
+            receipt = oracle.capture(work, env=env)
+            answer = oracle.validate_capture(receipt, work)
+        if self.snapshot(workspace) != expected:
+            raise ValueError("verification inputs changed during recheck")
+        return answer
+
+
+# Paired cases register a factory for each trusted checker invocation as they land.
+RESULT_PROBES = {}
 
 
 def probe_env(work):
