@@ -54,6 +54,7 @@ import subprocess
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest import mock
@@ -333,6 +334,73 @@ class Grader(unittest.TestCase):
         self.assertEqual(runner.stream_status("opencode", map(json.dumps, continued), strict=True)[0], "unscored")
         tool["part"]["messageID"] = "first"
         self.assertEqual(runner.stream_status("opencode", map(json.dumps, continued), strict=True)[0], "completed")
+        duplicate = [first, running, calls, second, tool, tool, second_stop]
+        late = [first, running, calls, second, tool, running, second_stop]
+        for trace in (duplicate, late):
+            self.assertEqual(runner.stream_status("opencode", map(json.dumps, trace), strict=True)[0], "unscored")
+        running["part"]["state"]["input"] = {"command": "true"}
+        tool["part"]["state"]["input"] = {"command": "false"}
+        self.assertEqual(runner.stream_status("opencode", map(json.dumps, continued), strict=True)[0], "unscored")
+
+    def test_isolated_runner_matches_delayed_opencode_tool_completion_once(self):
+        runner = importlib.import_module("run")
+        trial_module = importlib.import_module("trial_evidence")
+        spec = recipe("comparison")
+        out = self.work / "runs"
+        out.mkdir()
+        (self.work / "case.yaml").write_text("execution:\n  timeout_seconds: 10\n  prompt: |\n    Run the check.\n")
+        (self.work / "scaffold.sh").write_text(shlex.join(("cp", *(str(self.work / name) for name in FILES), ".")))
+        (self.work / "checks.json").write_text(json.dumps([
+            {"kind": "verification_result", "name": "executed", "probe": "comparison", "status": "different"},
+        ]))
+
+        def stage(_root, plugin):
+            plugin.mkdir()
+
+        @contextmanager
+        def start_trial(home, _tools, _recipes, _env, _deadline, _private):
+            nonlocal observed
+            journal = home.parent / "journal"
+            journal.mkdir(mode=0o700)
+            with trial_module.TrialEvidence(home / "cwd", journal) as trial:
+                observed = trial.execute(spec, spec.capture_argv)
+                yield trial, lambda command: command, lambda: None
+
+        def launch(_command, _env, workspace, events, _stderr, _timeout):
+            completed, = self.events("opencode", spec.capture_argv, observed.stdout, observed.returncode, work=workspace)
+            completed["part"]["messageID"] = "first"
+            completed["part"]["state"]["time"] = {"end": 30}
+            progress = deepcopy(completed)
+            state = progress["part"]["state"]
+            state.update(status="running", time={"start": 10})
+            del state["output"]
+            events.write_text("\n".join(map(json.dumps, (
+                {"type": "step_start", "part": {"messageID": "first"}},
+                progress,
+                {"type": "step_finish", "part": {"messageID": "first", "reason": "tool-calls"}},
+                {"type": "step_start", "part": {"messageID": "second"}},
+                completed,
+                {"type": "step_finish", "part": {"messageID": "second", "reason": "stop"}},
+            ))))
+            return "completed", None
+
+        observed = None
+        with (mock.patch.object(runner, "copy_package", stage), mock.patch.object(grade, "copy_package", stage),
+              mock.patch.object(runner.isolated_trial, "start_trial", start_trial),
+              mock.patch.object(runner, "launch", launch)):
+            result = runner.run_case(self.package, "fixture", "opencode", "offline/stub", out, None, None,
+                                     probe_workspace=True, local_qwen=True, isolated_tools=self.work)
+        self.assertEqual(result.status, "completed", result.problem)
+        self.assertEqual(result.observations["checks"], [{"name": "executed", "status": "PASS", "reason": ""}])
+        self.assertEqual(result.grades["checks"][0]["status"], "FAIL")
+        events = (result.directory / "events.jsonl").read_text().splitlines()
+        call, = grade.transcript.read_opencode(events, isolated=True).calls
+        self.assertEqual((call.issued, call.answered), (10, 30))
+        without_clock = [json.loads(line) for line in events]
+        for index in (1, 4):
+            del without_clock[index]["part"]["state"]["time"]
+        call, = grade.transcript.read_opencode(map(json.dumps, without_clock), isolated=True).calls
+        self.assertEqual((call.issued, call.answered), (1, 4))
 
     def test_isolated_comparison_withholds_a_passing_raw_score_when_attribution_fails(self):
         runner = importlib.import_module("run")

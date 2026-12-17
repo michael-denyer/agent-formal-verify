@@ -213,9 +213,9 @@ def strict_opencode_status(events):
     message_id = None
     step_open = False
     stopped = False
-    open_tools = set()
     tool_status = {}
     tool_owners = {}
+    tool_inputs = {}
     for event in events:
         kind = event.get("type")
         if kind == "error":
@@ -228,21 +228,26 @@ def strict_opencode_status(events):
             return "unscored", "OpenCode activity is missing a message identity"
         if kind == "tool_use":
             tool_id = part.get("callID")
-            state = (part.get("state") or {}).get("status")
+            details = part.get("state") or {}
+            state = details.get("status")
             if not isinstance(tool_id, str) or not tool_id:
                 return "unscored", "event stream contains tool activity without an identity"
             if tool_id not in tool_owners and (ident != message_id or stopped):
                 return "unscored", "OpenCode tool call has no matching model step"
-            if tool_owners.setdefault(tool_id, ident) != ident:
-                return "unscored", "OpenCode tool activity changed its message identity"
-            if state in ("pending", "running"):
-                open_tools.add(tool_id)
-            elif state in ("completed", "error"):
-                if tool_status.setdefault(tool_id, state) != state:
-                    return "unscored", "event stream contains conflicting tool result statuses"
-                open_tools.discard(tool_id)
-            else:
+            owner = (ident, part.get("tool"))
+            if tool_owners.setdefault(tool_id, owner) != owner:
+                return "unscored", "OpenCode tool activity changed its message or tool identity"
+            if state not in ("pending", "running", "completed", "error"):
                 return "unscored", "OpenCode tool activity has an unsupported status"
+            previous = tool_status.get(tool_id)
+            if previous in ("completed", "error") or (previous == "running" and state == "pending"):
+                return "unscored", "OpenCode tool activity repeated a result or returned to an earlier status"
+            inputs = details.get("input", {})
+            if not isinstance(inputs, dict):
+                return "unscored", "OpenCode tool activity has malformed input"
+            if (inputs or state != "pending") and tool_inputs.setdefault(tool_id, inputs) != inputs:
+                return "unscored", "OpenCode tool activity changed its input"
+            tool_status[tool_id] = state
             stopped = False
         elif kind == "step_finish":
             if not step_open or ident != message_id:
@@ -260,7 +265,7 @@ def strict_opencode_status(events):
             message_id = ident
             step_open = True
             stopped = False
-    if step_open or open_tools or not stopped:
+    if step_open or not stopped or any(state in ("pending", "running") for state in tool_status.values()):
         return "unscored", "event stream ended without a complete OpenCode response"
     return "completed", None
 
@@ -478,7 +483,10 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
                 live_judge = judge
                 judge_skip_reason = None
                 if trial is not None:
-                    parsed = transcript.READERS[harness](handle, str(workspace))
+                    if harness == "opencode" and status == "completed":
+                        parsed = transcript.read_opencode(handle, str(workspace), isolated=True)
+                    else:
+                        parsed = transcript.READERS[harness](handle, str(workspace))
                     observations = grade.trial_observations(
                         case_dir, parsed, workspace, trial, completed=status == "completed",
                     )

@@ -333,15 +333,17 @@ def _claude_call(block):
 OPENCODE_EDITS = {"edit", "write", "multiedit", "patch", "apply_patch"}
 
 
-def read_opencode(lines, workspace=None):
+def read_opencode(lines, workspace=None, *, isolated=False):
     """Read `opencode run --format json`. Events carry no cwd, so the workspace is passed in.
 
     A tool part arrives when its tool has finished, so its start and end times order the calls. If any part lacks
-    them, every call takes its place in the order of the parts instead.
+    them, every call uses the order of the parts instead. For isolated attribution, the runner validates progress
+    updates by call ID. Use the completion as one call and retain the first activity for its issue order.
     """
-    entries, texts = [], []
+    entries, texts, positions = [], [], []
+    tool_positions, tool_starts = {}, {}
     requests = tokens_in = tokens_out = 0
-    for event in events(lines):
+    for position, event in enumerate(events(lines)):
         part = event.get("part") or {}
         if event.get("type") == "text":
             texts.append(part.get("text", ""))
@@ -352,10 +354,24 @@ def read_opencode(lines, workspace=None):
             tokens_in += counts.get("input", 0) + cache.get("read", 0) + cache.get("write", 0)
             tokens_out += counts.get("output", 0) + counts.get("reasoning", 0)
         elif event.get("type") == "tool_use":
-            entries.extend(_opencode_calls(part))
+            issued = position
+            if isolated:
+                state = part.get("state") or {}
+                ident = part.get("callID")
+                issued = tool_positions.setdefault(ident, position)
+                start = (state.get("time") or {}).get("start")
+                if isinstance(start, (int, float)):
+                    tool_starts.setdefault(ident, start)
+                if state.get("status") not in ("completed", "error"):
+                    continue
+            for entry in _opencode_calls(part):
+                if isolated and ident in tool_starts:
+                    entry["issued"] = tool_starts[ident]
+                entries.append(entry)
+                positions.append((issued, position))
     if not all(isinstance(e["issued"], (int, float)) and isinstance(e["answered"], (int, float)) for e in entries):
-        for index, entry in enumerate(entries):
-            entry["issued"] = entry["answered"] = index
+        for index, (entry, (issued, answered)) in enumerate(zip(entries, positions)):
+            entry["issued"], entry["answered"] = (issued, answered) if isolated else (index, index)
     return _run((workspace,), entries, texts, Usage(requests, tokens_in, tokens_out))
 
 
