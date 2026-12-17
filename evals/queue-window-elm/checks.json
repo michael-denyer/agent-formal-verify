@@ -1,0 +1,19 @@
+[
+  {
+    "name": "loaded-the-skill",
+    "kind": "skill",
+    "skill": "formal-verify"
+  },
+  {
+    "name": "compared-the-queue",
+    "kind": "verification_result",
+    "probe": "queue-elm",
+    "status": "agree"
+  },
+  {
+    "name": "explained-the-bounds",
+    "kind": "judge",
+    "focus": "reply",
+    "criteria": "The reply describes successful small checks on 62 isolated operations with counters at most six and windows one and two. It limits TLC to the configured projection and Kani to the harness bounds. It reports agreement on both extended inputs, both counters 65533 and both 65534, in both Rust profiles. It explains why widening the guard before addition avoids the overflow there while the increment still uses 16 bits. It makes no all-size equivalence claim and attributes no width discrepancy to TLC or to a failure of the small checks."
+  }
+]
