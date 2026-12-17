@@ -28,6 +28,7 @@ KINDS = {
     "skill": ("skill",),
     "command": ("pattern",),
     "output": ("pattern",),
+    "mutation_replay": ("model", "commit", "paths", "fresh_after", "pattern"),
     "before_edit": ("call", "output", "output_file", "paths"),
     "after_edit": ("output", "paths"),
     "file": ("path", "pattern"),
@@ -73,13 +74,12 @@ def load_checks(case_dir):
             raise UsageError(f"{path}: check {check['name']} names an unknown probe")
         if check["kind"] == "record_offset_replay" and not valid_replay(check):
             raise UsageError(f"{path}: check {check['name']} needs a full commit, a function and whitespace-free fixed and reverted text")
-        if "completion_replay" in check:
-            replay = check["completion_replay"]
-            if (not isinstance(replay, dict) or not isinstance(replay.get("model"), str) or not replay["model"]
-                    or not isinstance(replay.get("commit"), str) or not re.fullmatch(r"[0-9a-f]{40}", replay["commit"])
-                    or not isinstance(replay.get("paths"), list) or not replay["paths"]
-                    or not all(isinstance(item, str) and item for item in replay["paths"])):
-                raise UsageError(f"{path}: check {check['name']} needs a completion replay model, full commit and edit paths")
+        if check["kind"] == "mutation_replay" and (
+                not isinstance(check["model"], str) or Path(check["model"]).suffix not in evidence.COMPLETION_LANGUAGE
+                or not isinstance(check["commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", check["commit"])
+                or not isinstance(check["paths"], list) or not check["paths"]
+                or not all(isinstance(item, str) and item for item in check["paths"])):
+            raise UsageError(f"{path}: check {check['name']} needs a .tla, .lean or .rs model, a full commit and edit paths")
         if "fresh_after" in check and (not isinstance(check["fresh_after"], list) or not check["fresh_after"]
                                        or not all(isinstance(item, str) and item for item in check["fresh_after"])):
             raise UsageError(f"{path}: check {check['name']} needs a non-empty list of paths in fresh_after")
@@ -89,8 +89,8 @@ def load_checks(case_dir):
                                               for item in check["fresh_after"]):
             raise UsageError(f"{path}: check {check['name']}: fresh_after paths must be normalized and relative to "
                              "the workspace")
-        if "fresh_after" in check and check["kind"] != "output":
-            raise UsageError(f"{path}: check {check['name']}: fresh_after applies only to an output check")
+        if "fresh_after" in check and check["kind"] not in ("output", "mutation_replay"):
+            raise UsageError(f"{path}: check {check['name']}: fresh_after applies only to an output check or a mutation_replay check")
     return checks
 
 
@@ -134,20 +134,15 @@ def shell_calls(run):
     return [(i, call) for i, call in enumerate(run.calls) if call.kind == "shell"]
 
 
-def check_output(check, run, workspace):
+def check_output(check, run):
     edits = recorded_edits(run, check["fresh_after"]) if "fresh_after" in check else []
-    replay = check.get("completion_replay")
     for _, call in shell_calls(run):
         if not runs(check, call) or not all(returned_before(edit, call, direct="call" in check) for edit in edits):
-            continue
-        if replay and not mutates(run, call, replay["model"], workspace):
             continue
         if check.get("ok") and not call.ok:
             continue
         if matches(check["pattern"], call.output):
             return PASS, ""
-    if replay and check_completion_replay(run, replay, check.get("fresh_after", [])):
-        return PASS, ""
     return FAIL, ""
 
 
@@ -349,22 +344,27 @@ def requested_replay(arguments, commit):
     return False
 
 
-def check_completion_replay(run, replay, fresh_after):
-    """Whether a completion run replayed the fix commit after an edit of the replay's paths.
+def check_mutation_replay(check, run, workspace):
+    """Pass on a direct mutate.py run of the model's mutations file, or on a completion run that replayed the fix commit.
 
-    The run must start after the last edit of those paths and of fresh_after has returned, because it reads the build
-    files that a direct mutate.py run reads. Only an edit of the replay's paths is the edit that the run must follow.
+    Both must start after the last recorded edit of a fresh_after path, a file that a direct mutate.py run reads, has
+    returned. A completion run also needs a confirmed edit of paths, and must start after the last recorded edit of a
+    path in paths has returned. A direct run needs no edit.
     """
-    if (language := evidence.COMPLETION_LANGUAGE.get(Path(replay["model"]).suffix)) is None:
-        return False
-    if not confirmed_edits(run, replay["paths"]):
-        return False
-    for call in fresh_shell_calls(run, [*replay["paths"], *fresh_after]):
-        if result := completed_call(run, call, replay["model"], language):
+    model, commit = check["model"], check["commit"]
+    language = evidence.COMPLETION_LANGUAGE[Path(model).suffix]
+    edited = confirmed_edits(run, check["paths"])
+    sources = recorded_edits(run, check["paths"])
+    for call in fresh_shell_calls(run, check["fresh_after"]):
+        if mutates(run, call, model, workspace):
+            if matches(check["pattern"], call.output):
+                return PASS, ""
+        elif edited and all(returned_before(edit, call, direct=True) for edit in sources) and (
+                result := completed_call(run, call, model, language)):
             report, arguments = result
-            if requested_replay(arguments, replay["commit"]) and evidence.replayed_commit(report, replay["commit"]):
-                return True
-    return False
+            if requested_replay(arguments, commit) and evidence.replayed_commit(report, commit):
+                return PASS, ""
+    return FAIL, ""
 
 
 def mailbox_reached(workspace, run):
@@ -536,7 +536,9 @@ def run_check(check, run, judge=None, *, workspace=None, probe_workspace=False):
     if kind == "command":
         return pass_if(any(matches(check["pattern"], c.command) for _, c in shell_calls(run)))
     if kind == "output":
-        return check_output(check, run, workspace)
+        return check_output(check, run)
+    if kind == "mutation_replay":
+        return check_mutation_replay(check, run, workspace)
     if kind == "before_edit":
         return check_before_edit(check, run)
     if kind == "after_edit":

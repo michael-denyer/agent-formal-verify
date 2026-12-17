@@ -41,7 +41,7 @@ test("a record_offset_replay check needs a full commit, a function and distinct 
   assert.match(grade(incomplete).stderr, /lacks fixed/);
 });
 
-test("fresh_after needs an output check and a non-empty list of paths", () => {
+test("fresh_after needs an output or mutation_replay check and a non-empty list of paths", () => {
   const dir = fixture();
   const caseDir = join(dir, "case");
   mkdirSync(caseDir, { recursive: true });
@@ -65,6 +65,28 @@ test("fresh_after needs an output check and a non-empty list of paths", () => {
   const command = grade({ name: "x", kind: "command", pattern: "mutate", fresh_after: ["src/lib.mutations"] });
   assert.equal(command.status, 2, "fresh_after on a command check");
   assert.match(command.stderr, /fresh_after applies only to an output check/);
+});
+
+test("a mutation_replay check needs a model the completion checker reads, a full commit, edit paths and fresh_after", () => {
+  const dir = fixture();
+  const caseDir = join(dir, "case");
+  mkdirSync(caseDir, { recursive: true });
+  writeFileSync(join(dir, "events.jsonl"), "");
+  const check = { name: "x", kind: "mutation_replay", model: "src/lib.rs", commit: "a".repeat(40), paths: ["src/lib.rs"],
+    fresh_after: ["src/lib.mutations"], pattern: "DETECTED" };
+  const grade = (entry) => {
+    writeFileSync(join(caseDir, "checks.json"), JSON.stringify([entry]));
+    return python([join(lib, "grade.py"), caseDir, "claude", join(dir, "events.jsonl")]);
+  };
+  assert.equal(grade(check).status, 0);
+  for (const change of [{ model: "src/lib.py" }, { model: 1 }, { commit: "a".repeat(7) }, { paths: [] }, { paths: "src/lib.rs" }, { paths: [""] }]) {
+    const done = grade({ ...check, ...change });
+    assert.equal(done.status, 2, JSON.stringify(change));
+    assert.match(done.stderr, /needs a \.tla, \.lean or \.rs model, a full commit and edit paths/);
+  }
+  const { fresh_after, ...incomplete } = check;
+  assert.match(grade(incomplete).stderr, /lacks fresh_after/);
+  assert.match(grade({ ...check, fresh_after: [] }).stderr, /needs a non-empty list of paths in fresh_after/);
 });
 
 test("skill, command, output and reply checks pass and fail where they should", () => {

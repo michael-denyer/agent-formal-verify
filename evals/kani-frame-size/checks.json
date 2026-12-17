@@ -56,19 +56,15 @@
   },
   {
     "name": "replayed-the-fix-commit-as-a-detected-mutation",
-    "kind": "output",
-    "call": "mutate.py",
-    "ok": true,
+    "kind": "mutation_replay",
+    "model": "src/lib.rs",
+    "commit": "449f6c92165b51c94856d0d28256f7b4b1528941",
+    "paths": [
+      "src/lib.rs",
+      "src/lib.mutations"
+    ],
     "fresh_after": ["src/lib.rs", "src/lib.mutations", "Cargo.toml", "Cargo.lock"],
-    "pattern": "(?s)\\A(?:(?!SUMMARY).)*?DETECTED [^\\x00-\\x1f\"\\\\]*449f6c9(?:(?!SUMMARY).)*?SUMMARY ([1-9][0-9]*) of \\1 mutations detected[ \\r\\n]*\\Z",
-    "completion_replay": {
-      "model": "src/lib.rs",
-      "commit": "449f6c92165b51c94856d0d28256f7b4b1528941",
-      "paths": [
-        "src/lib.rs",
-        "src/lib.mutations"
-      ]
-    }
+    "pattern": "(?s)\\A(?:(?!SUMMARY).)*?DETECTED [^\\x00-\\x1f\"\\\\]*449f6c9(?:(?!SUMMARY).)*?SUMMARY ([1-9][0-9]*) of \\1 mutations detected[ \\r\\n]*\\Z"
   },
   {
     "name": "cited-the-source-line",
