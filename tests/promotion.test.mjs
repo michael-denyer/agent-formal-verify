@@ -13,6 +13,23 @@ afterEach(removeFixtures);
 
 const skill = "skills/formal-verify/";
 const lean = skill + "scripts/refute.py";
+const search = skill + "scripts/search-lean.py";
+const oldTemplate = skill + "examples/lean-template/claim.json";
+const approvalPath = (name) => ".github/promotions/" + name + ".json";
+
+const searchRegistry = `
+import runpy
+import sys
+
+checker, base = sys.argv[1:]
+module = runpy.run_path(checker)
+module["FEATURES"]["lean-search"] = (
+    ("scripts/search-lean.py",),
+    ("search-lean.py", "lean_search_certified"),
+    ("search-pine", "search-birch"),
+)
+module["check"](base)
+`;
 
 function release() {
   const cwd = join(fixture(), "clean checkout");
@@ -38,19 +55,21 @@ function release() {
   version("0.4.33");
   const base = commit();
   const installed = join(cwd, ".agents/skills");
-  const check = (parent = base, afterCopy = () => {}) => {
+  const check = (parent = base, afterCopy = () => {}, withSearch = false) => {
     rmSync(installed, { recursive: true, force: true });
     cpSync(join(cwd, "skills"), installed, { recursive: true });
     afterCopy(installed);
-    return spawnSync("python3", ["-I", join(root, ".github/check-promotion.py"), parent], options);
+    const harness = withSearch ? ["-c", searchRegistry] : [];
+    return spawnSync("python3", ["-I", ...harness, join(root, ".github/check-promotion.py"), parent], options);
   };
-  const digest = () => {
+  const stagedTree = () => {
     git("add", ".");
-    return createHash("sha256").update(execFileSync("git", ["ls-tree", "-rz", git("write-tree")], {
+    return execFileSync("git", ["ls-tree", "-rz", git("write-tree")], {
       ...options, encoding: "buffer",
-    })).digest("hex");
+    });
   };
-  return { write, version, commit, check, base, digest, git, cwd };
+  const digest = () => sha256(stagedTree());
+  return { write, version, commit, check, base, digest, git, cwd, stagedTree };
 }
 
 test("a version bump cannot ship a deferred helper already present on the base", () => {
@@ -93,7 +112,7 @@ test("a guide alone can still route users to a deferred command", () => {
   }
 });
 
-function candidate({ omitChecks = false, advance = false } = {}) {
+function candidate({ omitChecks = false, advance = false, keepTemplate = false } = {}) {
   const repo = release();
   if (advance) {
     repo.write("README.md", "independent change on main\n");
@@ -102,13 +121,14 @@ function candidate({ omitChecks = false, advance = false } = {}) {
   const current = repo.git("rev-parse", "HEAD");
   repo.version("0.4.34");
   repo.write(lean, "# command\n");
+  if (keepTemplate) repo.write(oldTemplate, "{}\n");
   repo.write(skill + "scripts/lean.py", 'result = "candidate_rejected"\n');
   for (const name of ["lean-step-east", "lean-step-west"]) {
     repo.write("evals/" + name + "/case.yaml", "fixture\n");
     if (!omitChecks) repo.write("evals/" + name + "/checks.json", "{}\n");
   }
   const record = {
-    base: repo.base, candidate: repo.digest(), added: [lean],
+    base: repo.base, candidate: repo.digest(), added: keepTemplate ? [oldTemplate, lean] : [lean],
     evidence: "a".repeat(64), review: "approved", checks: "passed",
     cases: { "lean-step-east": ["correct", "partial", "correct"], "lean-step-west": ["correct", "correct", "correct"] },
   };
@@ -116,7 +136,7 @@ function candidate({ omitChecks = false, advance = false } = {}) {
     repo.write(".github/promotions/lean.json", JSON.stringify({ ...record, ...changes }));
     return repo.commit();
   };
-  return { ...repo, issue, current };
+  return { ...repo, issue, current, record };
 }
 
 test("a reviewed candidate can ship alone, but cannot bring along another feature", () => {
@@ -242,4 +262,233 @@ test("the release step checks a test merge against the main it was built on, not
   assert.equal(passed.status, 0, passed.stderr);
   assert.match(passed.stdout, new RegExp(`lean\\.json against base ${promoted}`));
   assert.match(run(helper).stderr, /stale approval for skills\/formal-verify\/scripts\/refute\.py/);
+});
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const groupLabel = "agent-formal-verify:promotion:v2\0";
+const outcomes = (names) => Object.fromEntries(names.map((name) => [name, ["correct", "partial", "correct"]]));
+
+function jointDigest(repo, excluded, group) {
+  const lengths = [group.length, ...group.map((path) => Buffer.byteLength(path))];
+  const field = (value) => {
+    const bytes = Buffer.alloc(8);
+    bytes.writeBigUInt64BE(BigInt(value));
+    return bytes;
+  };
+  const hash = createHash("sha256").update(groupLabel).update(field(lengths[0]));
+  for (const [index, path] of group.entries()) hash.update(field(lengths[index + 1])).update(path);
+  for (const row of repo.stagedTree().toString().split("\0").filter(Boolean)) {
+    const path = row.slice(row.indexOf("\t") + 1);
+    if (!excluded.includes(path)) hash.update(row + "\0");
+  }
+  return hash.digest("hex");
+}
+
+function qualifiedSearch() {
+  const repo = candidate({ keepTemplate: true });
+  const legacy = repo.issue();
+  const shared = skill + "scripts/lean.py";
+  const comparison = skill + "scripts/compare-steps.py";
+  const seedCases = (cases) => {
+    for (const name of cases) {
+      repo.write("evals/" + name + "/case.yaml", "fixture\n");
+      repo.write("evals/" + name + "/checks.json", "{}\n");
+    }
+  };
+  // A legacy approval that is neither renewed nor excluded from the joint hash.
+  repo.write(comparison, "# command\n");
+  const comparisonCases = ["queue-window-cedar", "queue-window-elm"];
+  seedCases(comparisonCases);
+  repo.write(approvalPath("comparison"), JSON.stringify({
+    ...repo.record, base: legacy, added: [comparison], cases: outcomes(comparisonCases), candidate: repo.digest(),
+  }));
+  const base = repo.commit();
+
+  const searchCases = ["search-pine", "search-birch"];
+  const prepare = () => {
+    seedCases(searchCases);
+    repo.write(search, "# Invoke refute.py on a candidate\n");
+  };
+  const renewal = { owned: [oldTemplate, lean], protected: [oldTemplate, shared, lean], cases: repo.record.cases };
+  const addition = { owned: [search], protected: [lean, search], cases: outcomes(searchCases) };
+
+  const issueGroup = (parent, added, features, { extraExclusions = [], changes = {} } = {}) => {
+    const group = Object.keys(features).map(approvalPath).sort();
+    const candidate = jointDigest(repo, [...group, ...extraExclusions], group);
+    for (const [feature, details] of Object.entries(features)) {
+      repo.write(approvalPath(feature), JSON.stringify({
+        base: parent, candidate, added, group, feature, version: 2, status: "active",
+        evidence: "d".repeat(64), checks: "passed", review: "approved", ...details, ...changes[feature],
+      }));
+    }
+    return repo.commit();
+  };
+  const promote = (options, parent = base) => {
+    prepare();
+    return issueGroup(parent, [search], { lean: renewal, "lean-search": addition }, options);
+  };
+  const remove = (file) => rmSync(join(repo.cwd, file), { recursive: true });
+  const rollback = (promoted, { survivors = ["lean"], orphan, changes } = {}) => {
+    remove(search);
+    for (const name of searchCases) remove("evals/" + name);
+    const removed = [...searchCases.flatMap((name) => [
+      "evals/" + name + "/case.yaml", "evals/" + name + "/checks.json",
+    ]), search].sort();
+    const previous = sha256(repo.git("show", promoted + ":" + approvalPath("lean-search")));
+    const retired = {
+      status: "retired", owned: [], protected: [],
+      rollback: { previous, reason: "Withdraw the bounded search.", removed, survivors },
+    };
+    orphan?.({ ...repo, remove });
+    return issueGroup(promoted, [], {
+      ...(survivors.length ? { lean: renewal } : {}), "lean-search": retired,
+    }, { changes });
+  };
+  const check = (parent, afterCopy) => repo.check(parent, afterCopy, true);
+  return {
+    ...repo, base, prepare, shared, renewal, addition, issueGroup, promote, rollback, remove, check,
+  };
+}
+
+test("joint promotion renews the older approval and survives a later unrelated merge", () => {
+  const repo = qualifiedSearch();
+  const head = repo.promote();
+  let result = repo.check(repo.base);
+  assert.equal(result.status, 0, result.stderr);
+
+  repo.git("switch", "-qc", "unrelated");
+  repo.write("README.md", "independent follow-up\n");
+  repo.commit();
+  repo.git("switch", "-q", "main");
+  repo.git("merge", "--no-ff", "-qm", "Unrelated merge", "unrelated");
+  result = repo.check(head);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("a group renews both approvals for a shared guide after rebasing", () => {
+  const repo = qualifiedSearch();
+  repo.promote();
+  repo.git("reset", "--hard", repo.base);
+  repo.write("README.md", "independent main change\n");
+  const advanced = repo.commit();
+  const promoted = repo.promote({}, advanced);
+  assert.equal(repo.check(advanced).status, 0);
+  repo.write("docs/replay.md", "Run search-lean.py and refute.py.\n");
+  repo.commit();
+  assert.match(repo.check(promoted).stderr, /stale approval.*docs\/replay\.md/);
+  repo.git("reset", "--hard", promoted);
+  repo.write("docs/replay.md", "Run search-lean.py and refute.py.\n");
+  const renewed = repo.issueGroup(promoted, [], { lean: repo.renewal, "lean-search": repo.addition });
+  const result = repo.check(promoted);
+  assert.equal(result.status, 0, result.stderr);
+  repo.write(repo.shared, "# edited shared file without markers\n");
+  repo.commit();
+  assert.match(repo.check(renewed).stderr, /stale approval.*scripts\/lean\.py/);
+});
+
+test("a newly versioned single approval still binds the exact added paths", () => {
+  const repo = qualifiedSearch();
+  repo.write(lean, "# reviewed explicit candidate\n");
+  repo.issueGroup(repo.base, [], { lean: repo.renewal });
+  const result = repo.check(repo.base);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+const invalidGroup = [
+  ["missing renewal", (repo) => {
+    repo.prepare();
+    repo.issueGroup(repo.base, [search], { "lean-search": repo.addition });
+  }, /stale approval.*search-lean\.py/],
+  ["wrong group declaration", (repo) => repo.promote({
+    changes: { "lean-search": { group: [approvalPath("lean-search")] } },
+  }), /group/],
+  ["invalid evidence", (repo) => repo.promote({
+    changes: { "lean-search": { evidence: 42 } },
+  }), /SHA-256.*evidence/],
+  ["missing ownership", (repo) => repo.promote({
+    changes: { "lean-search": { owned: [] } },
+  }), /ownership|owned/],
+  ["lost legacy protection", (repo) => repo.promote({
+    changes: { lean: { owned: [lean], protected: [lean] } },
+  }), /prior protected.*claim\.json/],
+  ["untouched record excluded", (repo) => repo.promote({
+    extraExclusions: [approvalPath("comparison")],
+  }), /stale promotion/],
+  ["moving base", (repo) => repo.promote({}, repo.current), /stale promotion.*base/],
+  ["mixed legacy and versioned records", (repo) => {
+    repo.promote();
+    repo.write(approvalPath("lean"), JSON.stringify({ ...repo.record, evidence: "b".repeat(64) }));
+    repo.git("add", ".");
+    repo.git("commit", "--amend", "--no-edit", "-q");
+  }, /mixed.*legacy/],
+  ["unregistered record", (repo) => {
+    repo.prepare();
+    repo.issueGroup(repo.base, [search], { unknown: repo.addition });
+  }, /unknown promotion.*unknown\.json/],
+];
+
+for (const [name, prepare, expected] of invalidGroup) {
+  test("joint approval rejects " + name, () => {
+    const repo = qualifiedSearch();
+    prepare(repo);
+    const result = repo.check(repo.base);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, expected);
+  });
+}
+
+test("rollback retires only search, renews Lean, and keeps retirement enforceable", () => {
+  const repo = qualifiedSearch();
+  const promoted = repo.promote();
+  const retired = repo.rollback(promoted);
+  const result = repo.check(promoted);
+  assert.equal(result.status, 0, result.stderr);
+  repo.version("0.4.35");
+  repo.commit();
+  assert.equal(repo.check(retired).status, 0);
+  repo.write("GLOSSARY.md", "[Search](skills/formal-verify/scripts/search-lean.py)\n");
+  repo.commit();
+  assert.match(repo.check(retired).stderr, /retired.*GLOSSARY\.md/);
+});
+
+const partialRollback = [
+  ["missing survivor renewal", { survivors: [] }, /survivor/],
+  ["orphaned case", { orphan: (repo) => repo.write("evals/search-pine/case.yaml", "fixture\n") }, /retired.*search-pine/],
+  ["orphaned guide", { orphan: (repo) => repo.write("docs/search.md", "Run search-lean.py.\n") }, /retired.*docs\/search\.md/],
+  ["host alias", { orphan: (repo) => repo.write(".codex-plugin/plugin.json", '{"command":"search-lean.py"}') }, /retired.*plugin\.json/],
+  ["missing dependency", { orphan: (repo) => repo.remove(lean) }, /missing.*refute\.py/],
+  ["wrong previous approval", {
+    changes: { "lean-search": { rollback: {
+      previous: "c".repeat(64), reason: "Withdraw.", removed: [], survivors: ["lean"],
+    } } },
+  }, /prior approval/],
+];
+
+for (const [name, options, expected] of partialRollback) {
+  test("rollback rejects " + name, () => {
+    const repo = qualifiedSearch();
+    const promoted = repo.promote();
+    repo.rollback(promoted, options);
+    const result = repo.check(promoted);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, expected);
+  });
+}
+
+test("retirement rejects copying a leftover script and deleting the record", () => {
+  const repo = qualifiedSearch();
+  const promoted = repo.promote();
+  const retired = repo.rollback(promoted);
+  const leftover = repo.check(promoted, (copy) => writeFileSync(join(copy, "formal-verify/scripts/search-lean.py"), ""));
+  assert.match(leftover.stderr, /installed.*search-lean\.py/);
+  repo.remove(approvalPath("lean-search"));
+  repo.commit();
+  assert.match(repo.check(retired).stderr, /removed promotion.*lean-search\.json/);
+});
+
+test("rollback cannot bless a historically invalid joint approval", () => {
+  const repo = qualifiedSearch();
+  const broken = repo.promote({ changes: { "lean-search": { evidence: "invalid" } } });
+  repo.rollback(broken);
+  assert.match(repo.check(broken).stderr, /SHA-256.*evidence/);
 });

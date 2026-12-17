@@ -61,19 +61,25 @@ tests/skills-cli/node_modules/.bin/skills add ./skills --skill '*' --agent codex
 python3 -I .github/check-promotion.py "$base"
 ```
 
-The hold reports the candidate digest. After independent review, add one `.github/promotions/<feature>.json` record using the feature name in the check. Keep the supporting evidence separately. Supply the following fields.
+Identify each approval affected by changed files, dependencies, case registrations and entry points. Review the full candidate and add a version 2 record at `.github/promotions/<feature>.json` for each affected feature. All records written together bind the same base, group and candidate. The group consists of the changed registered record paths in the first-parent diff, sorted in path order. A single-feature approval uses a one-member group. Existing legacy records keep their original tree digest until renewed.
 
 | Field | Required value |
 | --- | --- |
-| `base`, `candidate` | Base commit and SHA-256 of the candidate's recursive, NUL-delimited Git tree listing, excluding this record |
+| `version`, `feature`, `status` | Integer `2`, the registered feature ID from the filename, and `active` |
+| `base`, `group`, `candidate` | First parent, sorted changed record paths, and the version 2 tree digest defined below |
 | `added` | Sorted list of all new paths under `skills/` relative to the repository root, counting a rename as a removal and addition |
+| `owned`, `protected` | Sorted paths exclusively owned by the feature, and sorted paths the approval protects, including its own files, required files and named shared dependencies. A renewal carries forward prior ownership and protection. Each added skill path must have one owner in the group. |
 | `evidence` | SHA-256 of the retained evidence bundle that the reviewer checked |
 | `checks`, `review` | `passed` for the deterministic checks and regression comparison, and `approved` for the review |
 | `cases` | Object mapping each paired case name to its three scored outcomes. At least two per case must be `correct`. A `partial` result requires complete mandatory checks and no incorrect claim. A skipped check, unsupported claim or unresolved regression blocks promotion. |
 
-Commit the record, then run the check again. A changed base or candidate needs fresh verification. Check the base is still current before merging. Use a merge commit or squash the promotion so its first parent is the reviewed base on `main`. Replaying the commits individually would put a preparation commit in that position and invalidate the record.
+Compute the candidate SHA-256 over the UTF-8 label `agent-formal-verify:promotion:v2` followed by a NUL, the group count as an unsigned eight-byte big-endian integer, and each UTF-8 path prefixed by its byte length in the same integer format. Append the bytes of `git ls-tree -rz` for the reviewed tree, in Git order, omitting only those exact group paths. The checker exposes `group_digest(tree_at(commit), group)` for this calculation before writing the records. Keep every unchanged approval record in the tree listing.
+
+Commit the group, then rerun the check. Have an independent reviewer compare each evidence digest with the retained bundle and record the comparison before merge. CI checks the digest's format and the approval's tree binding. Check the base is still current and compare the merge tree with the reviewed tree. Use a merge commit or squash the promotion so its first parent is the reviewed base on `main`. Replaying the commits individually would put a preparation commit in that position and invalidate the record.
 
 A previous approval stays valid for unrelated changes. The check uses the full history of `main` to compare the feature files, paired cases and lines that name registered entry points with the tree that introduced the approval. If one changes, repeat the review and replace the record for the new candidate.
+
+Use a separately reviewed rollback PR to retire an active feature. Keep its record path and write `status: retired` with empty `owned` and `protected` lists. Replace `cases` with a `rollback` object containing the SHA-256 of the prior record's exact bytes in `previous`, a `reason`, the sorted inverse inventory in `removed` and sorted affected survivor IDs in `survivors`. The inverse inventory includes the owned skill files and all files in its paired case directories. Remove its entry points and links from the Git tree, including host manifests, docs and the glossary. Review the copied installation and the actual npm archive and retain their inventories with the rollback evidence. Renew affected survivors in the same group and verify their named dependencies and copied commands still work. A historical note can describe the withdrawal in prose. Restoring a retired entry point requires a fresh full promotion.
 
 ### Claude directory validation
 
