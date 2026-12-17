@@ -78,8 +78,8 @@ grader rejects both with the direct-call check and independent replay.
 
 Run `python3 -I tests/eval-window-assumptions.py` for the deterministic controls. They cover the partial boundary fix,
 a caller that refuses every receive, a stale bytecode cache, missing and substituted observers, and the distinction
-between a Kani entry assertion failure and lost cover. Run `node --test tests/eval-harness.test.mjs` and
-`bun test tests/eval-harness.test.mjs` to exercise both graders with the same real caller receipts.
+between a Kani entry assertion failure and lost cover. Run `node --test tests/eval-cases.test.mjs` and
+`bun test tests/eval-cases.test.mjs` to exercise both graders with the same real caller receipts.
 These tests execute no agent sessions.
 
 The Rust grader fixture reads a structured Kani completion from the staged package for the unchanged caller

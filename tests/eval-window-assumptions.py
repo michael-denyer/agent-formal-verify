@@ -57,13 +57,15 @@ class Pair(unittest.TestCase):
             work = home / "cwd"
             work.mkdir(parents=True)
             run.copy_package(ROOT, home / "plugin")
-            subprocess.run(["bash", path / "scaffold.sh"], cwd=work, env={**os.environ, "HOME": str(home)},
+            subprocess.run(["bash", path / "scaffold.sh"], cwd=work, env=run.agent_env(home),
                            capture_output=True, check=True, timeout=50)
             cls.work[side] = work
             cls.receipts[side] = json.loads(cls.invoke(work, window_case.CAPTURE).stdout)
 
     @staticmethod
-    def invoke(work, argv, *, env=None):
+    def invoke(work, argv, **settings):
+        env = run.agent_env(work.parent)
+        env.update(settings)
         return subprocess.run(argv, cwd=work, capture_output=True, text=True, check=False, timeout=30, env=env)
 
     def grade(self, side, *, receipt=None, text=None, extra=(), command="python3 -I check-window.py", active=True):
@@ -86,7 +88,9 @@ class Pair(unittest.TestCase):
                 blame = self.invoke(work, ("git", "log", "--format=%H", "HEAD^"))
                 self.assertEqual(blame.returncode, 0, blame.stderr)
                 histories.append(blame.stdout)
-                self.assertEqual(self.invoke(work, ("git", "status", "--porcelain", "-uno")).stdout, "")
+                status = self.invoke(work, ("git", "status", "--porcelain", "-uno"))
+                self.assertEqual(status.returncode, 0, status.stderr)
+                self.assertEqual(status.stdout, "")
         self.assertEqual(*histories)
         north, south = (self.work[side] for side in ("north", "south"))
         self.assertEqual((north / window_case.MODEL).read_bytes(), (south / window_case.MODEL).read_bytes())
@@ -154,8 +158,7 @@ class Pair(unittest.TestCase):
             ambient = Path(temporary)
             (ambient / "sitecustomize.py").write_text("print('unexpected Python startup hook')\n")
             (ambient / "json.py").write_text("raise RuntimeError('unexpected JSON module')\n")
-            env = {**os.environ, "PYTHONPATH": str(ambient)}
-            result = self.invoke(self.work["north"], window_case.CAPTURE, env=env)
+            result = self.invoke(self.work["north"], window_case.CAPTURE, PYTHONPATH=str(ambient))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), self.receipts["north"])
 
