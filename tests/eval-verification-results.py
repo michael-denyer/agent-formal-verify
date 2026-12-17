@@ -342,6 +342,26 @@ class Grader(unittest.TestCase):
         tool["part"]["state"]["input"] = {"command": "false"}
         self.assertEqual(runner.stream_status("opencode", map(json.dumps, continued), strict=True)[0], "unscored")
 
+    def test_opencode_terminal_and_tool_events_belong_to_one_session(self):
+        runner = importlib.import_module("run")
+        trace = [
+            {"type": "step_start", "sessionID": "first", "part": {"messageID": "step-1"}},
+            {"type": "tool_use", "part": {"messageID": "step-1", "sessionID": "first", "callID": "call",
+                                          "state": {"status": "completed"}}},
+            {"type": "step_finish", "sessionID": "first", "part": {"messageID": "step-1", "reason": "tool-calls"}},
+            {"type": "step_start", "sessionID": "first", "part": {"messageID": "step-2", "sessionID": "first"}},
+            {"type": "text", "sessionID": "first", "part": {"messageID": "step-2", "text": "finished"}},
+            {"type": "step_finish", "part": {"messageID": "step-2", "reason": "stop", "sessionID": "first"}},
+        ]
+        self.assertEqual(runner.stream_status("opencode", map(json.dumps, trace), strict=True)[0], "completed")
+        for positions, part in (((1,), True), ((3, 4, 5), False), ((5,), True)):
+            mixed = deepcopy(trace)
+            for index in positions:
+                target = mixed[index]["part"] if part else mixed[index]
+                target["sessionID"] = "another"
+            with self.subTest(positions=positions, part=part):
+                self.assertEqual(runner.stream_status("opencode", map(json.dumps, mixed), strict=True)[0], "unscored")
+
     def test_isolated_runner_matches_delayed_opencode_tool_completion_once(self):
         runner = importlib.import_module("run")
         trial_module = importlib.import_module("trial_evidence")

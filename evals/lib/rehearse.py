@@ -61,11 +61,12 @@ if harness == 'claude':
     )
 else:
     events = (
-        {'type': 'step_start', 'part': {'messageID': 'fixture'}},
-        {'type': 'tool_use', 'part': {'messageID': 'fixture', 'tool': 'shell', 'callID': ident, 'state': {
+        {'type': 'step_start', 'sessionID': 'offline-fixture', 'part': {'messageID': 'fixture'}},
+        {'type': 'tool_use', 'part': {'sessionID': 'offline-fixture', 'messageID': 'fixture',
+                                     'tool': 'shell', 'callID': ident, 'state': {
             'status': 'completed', 'input': {'command': command, 'workdir': cwd}, 'output': check.stdout,
             'metadata': {'metadata': {'exit': check.returncode}}}}},
-        {'type': 'step_finish', 'part': {'messageID': 'fixture', 'reason': 'stop'}},
+        {'type': 'step_finish', 'sessionID': 'offline-fixture', 'part': {'messageID': 'fixture', 'reason': 'stop'}},
     )
 for event in events:
     print(json.dumps(event))
@@ -213,10 +214,10 @@ def yaml_section(lines, key):
 
 
 def yaml_text_value(value):
-    if re.fullmatch(r"'(?:[^']|'')+'|\"(?:[^\"\\]|\\.)+\"", value):
+    if re.fullmatch(r"(?:'(?:[^']|'')+'|\"(?:[^\"\\]|\\.)+\")(?:\s+#.*)?", value):
         return True
     plain = re.split(r"\s+#", value, maxsplit=1)[0].rstrip()
-    return (bool(plain) and plain[0] not in "[{&*!|>@`'\"" and not re.search(r":(?:\s|$)", plain)
+    return (bool(plain) and plain[0] not in "#[{&*!|>@`'\"" and not re.search(r":(?:\s|$)", plain)
             and plain.lower() not in {"null", "~", "true", "false", "yes", "no", "on", "off", ".inf", ".nan"}
             and re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|0[xob][0-9a-fA-F]+)", plain) is None)
 
@@ -227,8 +228,9 @@ def yaml_inline_list(value, label, pattern):
         raise ValueError(f"{label} needs an inline list")
     tokens = []
     for token in sequence[1].split(",") if sequence[1].strip() else ():
-        match = re.fullmatch(rf"(['\"]?)({pattern})\1", token.strip())
-        if not match or match[2] in tokens:
+        value = token.strip()
+        match = re.fullmatch(rf"(['\"]?)({pattern})\1", value)
+        if not match or not yaml_text_value(value) or match[2] in tokens:
             raise ValueError(f"{label} has an invalid or duplicate value")
         tokens.append(match[2])
     return tokens

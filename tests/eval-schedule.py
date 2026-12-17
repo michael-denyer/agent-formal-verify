@@ -171,6 +171,8 @@ class Schedule(unittest.TestCase):
             spec.write_text(original)
             selected, _ = rehearse.select_cases(shared, [], [], [])
             self.assertTrue(rehearse.required_checkers(shared, selected)["lean"])
+            spec.write_text(original.replace("allowed_tools: [Read", 'allowed_tools: ["Read"', 1))
+            rehearse.select_cases(shared, [], [], [])
             spec.write_text(original.replace('"lean"', '"other"', 1))
             self.assertTrue(rehearse.required_checkers(shared, selected)["lean"])
             controls = (
@@ -183,11 +185,15 @@ class Schedule(unittest.TestCase):
                 (original.replace("    type: llm", "    type: []", 1), "native grader"),
                 (original.replace("    criteria: >", "    criteria: [not, a, scalar]", 1), "native grader"),
                 (original.replace("    criteria: >", "    criteria: false # scalar, wrong type", 1), "native grader"),
+                (original.replace("    criteria: >", "    criteria: # missing text", 1), "native grader"),
+                (original.replace("    tool: Skill", "    tool: # missing tool", 1), "native grader"),
                 (original.replace("  max_turns: 40", "  max_turns: []", 1), "execution timeout"),
                 (original.replace("    target: trace", "    target: false", 1), "native grader target"),
                 (original.replace("    type: llm", "    type: llm\n    focus: []", 1), "native grader focus"),
                 (original.replace("  allowed_tools: [Read, Glob, Grep, Skill, TodoWrite, Bash]",
                                   "  allowed_tools: null", 1), "allowed_tools.*inline list"),
+                (original.replace("  allowed_tools: [Read, Glob, Grep, Skill, TodoWrite, Bash]",
+                                  "  allowed_tools: [false]", 1), "allowed_tools.*invalid"),
             )
             for malformed, reason in controls:
                 spec.write_text(malformed)

@@ -215,6 +215,7 @@ def strict_opencode_status(events):
     message_id = None
     step_open = False
     stopped = False
+    session_id = None
     tool_status = {}
     tool_owners = {}
     tool_inputs = {}
@@ -222,9 +223,15 @@ def strict_opencode_status(events):
         kind = event.get("type")
         if kind == "error":
             return "failed", "OpenCode reported an error event"
+        part = event.get("part") or {}
+        for source in (event, part):
+            if "sessionID" in source:
+                reported = source["sessionID"]
+                if not isinstance(reported, str) or not reported or session_id is not None and reported != session_id:
+                    return "unscored", "OpenCode activity has a missing or conflicting session identity"
+                session_id = reported
         if kind not in ("step_start", "text", "reasoning", "tool_use", "step_finish"):
             continue
-        part = event.get("part") or {}
         ident = part.get("messageID")
         if not isinstance(ident, str) or not ident:
             return "unscored", "OpenCode activity is missing a message identity"
