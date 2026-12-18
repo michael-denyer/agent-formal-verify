@@ -663,7 +663,8 @@ def match_verification(check, run, root, probe, *, trial=None):
             signature = probe.validate_capture(output, root)
         else:
             return FAIL, "verification capture command did not complete"
-        independent = probe.recheck(root)
+        reference = getattr(trial, "reference", None)
+        independent = probe.recheck(root) if reference is None else probe.recheck(root, reference=reference)
         if independent[0] != check["status"] or signature != independent:
             return FAIL, "recorded verification verdict or evidence disagrees with the independent recheck"
         if trial is not None:

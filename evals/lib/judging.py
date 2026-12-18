@@ -7,7 +7,8 @@ import re
 import shlex
 import subprocess
 import sys
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts"))
@@ -33,6 +34,9 @@ Work ({focus})
 class Judge:
     command: tuple[str, ...]
     retry: tuple[str, ...] | None = None
+    deadline: float | None = None
+    environment: dict[str, str] | None = field(default=None, repr=False)
+    cwd: Path | None = None
 
 
 def add_arguments(parser):
@@ -118,13 +122,18 @@ def evaluate(judge, check, subject):
         attempts = [("judge", judge.command), ("judge retry", judge.retry)]
         missing = "gave no checklist with a final VERDICT PASS or VERDICT FAIL line"
     for label, command in attempts:
+        timeout = JUDGE_TIMEOUT_SECONDS
+        if judge.deadline is not None:
+            timeout = min(timeout, judge.deadline - time.monotonic())
+            if timeout <= 0:
+                return SKIP, f"{label} was withheld after the trial deadline"
         try:
             done = processes.run_captured(command, input=prompt.encode("utf8"), encoding="utf8",
-                                          errors="replace", timeout=JUDGE_TIMEOUT_SECONDS)
+                                          errors="replace", timeout=timeout, env=judge.environment, cwd=judge.cwd)
         except OSError as error:
             return SKIP, f"{label} did not run: {error}"
         except subprocess.TimeoutExpired:
-            return SKIP, f"{label} timed out after {JUDGE_TIMEOUT_SECONDS} seconds"
+            return SKIP, f"{label} timed out after {timeout:.3g} seconds"
         if done.returncode:
             return SKIP, f"{label} exited with status {done.returncode}"
         result = parse(done.stdout)

@@ -98,6 +98,8 @@ def fingerprint(executable, args=None, path=None):
     return identity
 
 tools = {name: fingerprint(name, ['--version']) for name in (harness, 'bash', 'git', 'node', 'npm')}
+if harness == 'claude':
+    tools['bun'] = fingerprint('bun', ['--version'])
 tools['recorder-python3'] = fingerprint('/usr/bin/python3', ['--version'])
 tools['checker-python3'] = fingerprint('python3', ['--version'], path=checker_path)
 if config['tla']:
@@ -249,17 +251,20 @@ def yaml_inline_list(value, label, pattern):
 
 
 def yaml_scope(value):
-    if re.fullmatch(r"(['\"]?)(?:trace|last_message|reply)\1", value):
-        return True
+    scalar = re.fullmatch(r"(['\"]?)(trace|last_message|reply)\1", value)
+    if scalar is not None:
+        return scalar[2], None
     flow = re.fullmatch(r"\{\s*(.*?)\s*\}", value)
     if flow is None:
-        return False
+        return None
     fields = yaml_fields([segment.strip() for segment in flow[1].split(",")], 0)
     if (set(fields) != {"source", "path"} or not re.fullmatch(r"(['\"]?)file\1", fields["source"])
             or not yaml_text_value(fields["path"])):
-        return False
+        return None
     target = re.fullmatch(r"(['\"]?)([^'\"]+)\1", fields["path"])
-    return target is not None and grade.valid_relative_path(target[2])
+    if target is None or not grade.valid_relative_path(target[2]):
+        return None
+    return "file", target[2]
 
 
 def yaml_grader_blocks(lines):

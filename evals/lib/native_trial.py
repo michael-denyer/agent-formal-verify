@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -25,6 +26,11 @@ import rehearse
 import run
 import transcript
 import trial_evidence
+
+
+def dollars(micros):
+    whole, fraction = divmod(micros, 1_000_000)
+    return f"{whole}.{fraction:06d}"
 
 
 def command(binary, plugin, case_text, model, *, spend_micros=None):
@@ -60,8 +66,7 @@ def command(binary, plugin, case_text, model, *, spend_micros=None):
     if spend_micros is not None:
         if type(spend_micros) is not int or spend_micros < 1:
             raise ValueError("native execution needs a positive agent spend limit")
-        whole, fraction = divmod(spend_micros, 1_000_000)
-        args.extend(("--max-budget-usd", f"{whole}.{fraction:06d}"))
+        args.extend(("--max-budget-usd", dollars(spend_micros)))
     return [*args, "--", rehearse.run.case_prompt(case_text).rstrip("\n")]
 
 
@@ -104,14 +109,14 @@ def scalar(raw, lines, field):
 
 
 def target(fields, field, trace, reply, workspace):
-    scope = fields.get(field, "last_message").strip("'\"")
+    parsed = rehearse.yaml_scope(fields.get(field, "last_message"))
+    if parsed is None:
+        raise ValueError("unsupported native grader target")
+    scope, path = parsed
     if scope == "trace":
         return "trace", trace
     if scope in {"reply", "last_message"}:
         return "reply", reply or None
-    if not rehearse.yaml_scope(scope):
-        raise ValueError("unsupported native grader target")
-    path = re.search(r"path:\s*(['\"]?)([^'\"}]+)\1\s*}", scope)[2].strip()
     try:
         file = evidence.source_path(workspace, path)
         return f"file:{path}", file.read_text(encoding="utf8")
@@ -172,6 +177,34 @@ def confirm_loaded(events, plugin, model):
         )
 
 
+def terminal_reply(events):
+    results = [event for event in events if event.get("type") == "result"]
+    if (
+        len(results) != 1
+        or not isinstance(results[0].get("result"), str)
+        or not results[0]["result"].strip()
+    ):
+        raise ValueError("native stream needs a terminal explanation text")
+    return results[0]["result"]
+
+
+def confirm_model(events, model):
+    for event in events:
+        if event.get("type") == "assistant":
+            message = event.get("message")
+            if not isinstance(message, dict):
+                raise ValueError("native assistant message is malformed")
+            actual = message.get("model")
+            if actual not in (None, model, "<synthetic>"):
+                raise ValueError("native response used an unscheduled model")
+        if event.get("type") == "result" and "modelUsage" in event:
+            usage = event["modelUsage"]
+            if not isinstance(usage, dict) or set(usage) - {model}:
+                raise ValueError(
+                    "native terminal usage identifies an unscheduled model"
+                )
+
+
 def score(
     case_text,
     checks,
@@ -182,7 +215,8 @@ def score(
     observation,
     judge,
     *,
-    node,
+    regex_runtime,
+    rationale=None,
 ):
     """Retain native transcript grades and gate all native explanation calls on evidence."""
     trace = events_path.read_text(encoding="utf8")
@@ -191,8 +225,7 @@ def score(
     if terminal != "completed":
         return {name: grade.SKIP for name, _, _, _ in native_graders(case_text)}
     events = [evidence.strict_object(line) for line in lines]
-    (last,) = [event for event in events if event.get("type") == "result"]
-    reply = last.get("result")
+    reply = terminal_reply(events)
     tools = {
         block.get("name")
         for event in events
@@ -232,7 +265,8 @@ def score(
             "([name, [pattern, subject]]) => [name, new RegExp(pattern).test(subject)]))));"
         )
         done = processes.run_captured(
-            [node, "-e", program],
+            [regex_runtime, "-e", program],
+            env={},
             input=json.dumps(regexes).encode("utf8"),
             encoding="utf8",
             timeout=15,
@@ -249,11 +283,14 @@ def score(
         row, checks, observation, events_path, journal_path
     )
     for name, (focus, subject, criterion) in explanations.items():
-        results[name] = (
-            judging.evaluate(judge, {"criteria": criterion, "focus": focus}, subject)[0]
+        verdict, reason = (
+            judging.evaluate(judge, {"criteria": criterion, "focus": focus}, subject)
             if may_judge and subject
-            else grade.SKIP
+            else (grade.SKIP, "no judge, evidence or text for this explanation")
         )
+        results[name] = verdict
+        if rationale is not None:
+            rationale[name] = {"status": verdict, "reason": reason}
     return results
 
 
@@ -340,18 +377,23 @@ def execute(reservation, attempt, checkout, tools, provider_env, *, spend_micros
         if status == "completed":
             status, reason = run.stream_status("claude", lines, strict=True)
         if status == "completed":
-            confirm_loaded(
-                [evidence.strict_object(line) for line in lines], plugin, row["model"]
-            )
+            stream = [evidence.strict_object(line) for line in lines]
+            try:
+                confirm_loaded(stream, plugin, row["model"])
+                confirm_model(stream, row["model"])
+                terminal_reply(stream)
+            except (ValueError, TypeError, KeyError) as error:
+                status, reason = "unscored", str(error)
         parsed = transcript.read_claude(lines, str(workspace))
-        observations = grade.trial_observations(
-            case,
-            parsed,
-            workspace,
-            trial,
-            completed=status == "completed",
-            harness="claude",
-        )
+        with processes.deadline_until(deadline):
+            observations = grade.trial_observations(
+                case,
+                parsed,
+                workspace,
+                trial,
+                completed=status == "completed",
+                harness="claude",
+            )
         trial.seal(events_path, observations)
     observations["row"] = row["id"]
     return status, reason, observations
@@ -375,23 +417,15 @@ print(json.dumps(grade.document("claude", grades, run)))
 """
 
 
-def portable_grades(case, checkout, tools, events, workspace, status, judge, deadline):
+def portable_grades(case, checkout, tools, events, workspace, status, deadline):
     """Grade workspace code in a network-disabled jail and judge only from its completed stream."""
     home = workspace.parent
     sandbox = isolated_trial.Sandbox(home, tools, (checkout.parent, events.parent))
     env = {
         "HOME": str(home),
         "TMPDIR": "/tmp",
-        "PATH": isolated_trial.tool_search_path(tools),
+        **isolated_trial.tool_environment(tools),
     }
-    for variable, relative in (
-        ("ELAN_HOME", "elan"),
-        ("RUSTUP_HOME", "rustup"),
-        ("KANI_HOME", "kani"),
-        ("TLC_CACHE", "tlc"),
-    ):
-        if (tools / relative).is_dir():
-            env[variable] = str(tools / relative)
     command = [
         *sandbox.prefix,
         "--ro-bind",
@@ -415,7 +449,10 @@ def portable_grades(case, checkout, tools, events, workspace, status, judge, dea
         "yes" if status == "completed" else "no",
     ]
     output = rehearse.command(command, cwd=workspace, env=env, deadline=deadline)
-    grades = evidence.strict_object(output)
+    return evidence.strict_object(output)
+
+
+def judge_portable(case, events, workspace, grades, judge):
     if judge is not None:
         with events.open(encoding="utf8") as stream:
             parsed = transcript.read_claude(stream, str(workspace))
@@ -432,6 +469,99 @@ def portable_grades(case, checkout, tools, events, workspace, status, judge, dea
     return grades
 
 
+def validate_charge(row, charge, agent_micros, judges):
+    criteria = row["native_judge_criteria"] + row["portable_judge_criteria"]
+    if (
+        type(agent_micros) is not int
+        or agent_micros < 1
+        or charge["agent_sessions"] != 1
+        or criteria * len(judges) > charge["judge_calls"]
+        or agent_micros + criteria * sum(judge["usd_micros"] for judge in judges)
+        > charge["usd_micros"]
+    ):
+        raise ValueError(
+            "reservation must cover the agent and every possible judge retry"
+        )
+
+
+def judge_configuration(options):
+    pairs = (
+        (options.judge_model, options.judge_spend_micros),
+        (options.judge_retry_model, options.judge_retry_spend_micros),
+    )
+    judges = []
+    for model, micros in pairs:
+        if model is None and micros is None:
+            continue
+        if (
+            not model
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", model)
+            or not micros
+            or micros < 1
+        ):
+            raise ValueError(
+                "each judge model needs a positive per-attempt spend limit"
+            )
+        judges.append({"model": model, "usd_micros": micros})
+    if judges and options.judge_model is None:
+        raise ValueError("a judge retry requires a primary judge")
+    return judges
+
+
+def bound_judge(attempt, tools, provider, judges, deadline):
+    if not judges:
+        return None
+    home = attempt.directory / "judge-home"
+    home.mkdir(mode=0o700)
+    commands = [
+        (
+            str(tools / "bin/claude"),
+            "--print",
+            "--output-format",
+            "text",
+            "--model",
+            spec["model"],
+            "--tools",
+            "",
+            "--max-turns",
+            "1",
+            "--no-session-persistence",
+            "--setting-sources",
+            "",
+            "--max-budget-usd",
+            dollars(spec["usd_micros"]),
+        )
+        for spec in judges
+    ]
+    environment = {**run.agent_env(home), **provider, "CLAUDE_CODE_MAX_RETRIES": "0"}
+    return judging.Judge(
+        commands[0],
+        commands[1] if len(commands) == 2 else None,
+        deadline=deadline,
+        environment=environment,
+        cwd=home,
+    )
+
+
+def bind_configuration(ledger, provider, judges):
+    settings = {
+        "endpoint": matched.digest(
+            provider.get("ANTHROPIC_BASE_URL", "anthropic-default")
+        ),
+        "judges": judges,
+    }
+    path = ledger.root / "native-configuration.json"
+    if path.is_symlink():
+        raise ValueError("native campaign configuration must be a private regular file")
+    if path.exists():
+        if matched.read_document(path) != settings:
+            raise ValueError(
+                "native campaign judge or endpoint settings changed on resume"
+            )
+    else:
+        matched.save_document(path, settings)
+
+
 def run_reserved(
     reservation,
     attempt,
@@ -440,22 +570,12 @@ def run_reserved(
     provider_env,
     *,
     spend_micros,
-    native_judge=None,
-    portable_judge=None,
+    judges=(),
 ):
     """Execute, attribute and then grade a reserved native row."""
     record = reservation.record_for(attempt)
     row = reservation.rows[attempt.row]
-    planned = sum(
-        row[criteria] * (1 + int(judge.retry is not None))
-        for criteria, judge in (
-            ("native_judge_criteria", native_judge),
-            ("portable_judge_criteria", portable_judge),
-        )
-        if judge is not None
-    )
-    if planned > record["charge"]["judge_calls"]:
-        raise ValueError("native trial does not reserve all possible judge invocations")
+    validate_charge(row, record["charge"], spend_micros, judges)
     try:
         status, reason, observations = execute(
             reservation,
@@ -474,10 +594,13 @@ def run_reserved(
     ) as error:
         reservation.complete(attempt, "failed")
         return "failed", str(error)
-    node = shutil.which("node", path=isolated_trial.tool_search_path(tools))
-    if node is None:
+    regex_runtime = shutil.which("bun", path=isolated_trial.tool_search_path(tools))
+    if regex_runtime is None:
         reservation.complete(attempt, "unscored", observations=observations)
-        return "unscored", "native grading requires the rehearsed Node executable"
+        return (
+            "unscored",
+            "native grading requires the rehearsed JavaScriptCore runtime",
+        )
     case = checkout / "evals" / row["case"]
     text = (case / "case.yaml").read_text(encoding="utf8")
     checks = grade.load_checks(case, strict=True)
@@ -489,17 +612,19 @@ def run_reserved(
             row, checks, observations, events, journal
         )
         deadline = attempt_deadline(record)
+        judge = (
+            bound_judge(attempt, tools, provider_env, judges, deadline)
+            if verified
+            else None
+        )
+        rationale = {}
         with processes.deadline_until(deadline):
             portable = portable_grades(
-                case,
-                checkout,
-                tools,
-                events,
-                workspace,
-                status,
-                portable_judge if verified else None,
-                deadline,
+                case, checkout, tools, events, workspace, status, deadline
             )
+            matched.save_document(attempt.directory / "portable-grades.json", portable)
+            portable = judge_portable(case, events, workspace, portable, judge)
+            matched.save_document(attempt.directory / "portable-grades.json", portable)
             native = score(
                 text,
                 checks,
@@ -508,11 +633,14 @@ def run_reserved(
                 journal,
                 row,
                 observations,
-                native_judge if verified else None,
-                node=node,
+                judge,
+                regex_runtime=regex_runtime,
+                rationale=rationale,
             )
         matched.save_document(attempt.directory / "native-grades.json", native)
-        matched.save_document(attempt.directory / "portable-grades.json", portable)
+        matched.save_document(
+            attempt.directory / "native-judge-evidence.json", rationale
+        )
         reservation.complete(
             attempt,
             status,
@@ -558,7 +686,10 @@ def main():
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--retry-row")
     parser.add_argument("--reason")
-    judging.add_arguments(parser)
+    parser.add_argument("--judge-model")
+    parser.add_argument("--judge-spend-micros", type=int)
+    parser.add_argument("--judge-retry-model")
+    parser.add_argument("--judge-retry-spend-micros", type=int)
     options = parser.parse_args()
     try:
         manifest = matched.validated_manifest(matched.read_document(options.manifest))
@@ -573,7 +704,7 @@ def main():
             )
         budget = matched.Budget(**matched.read_document(options.budget))
         charge = matched.Charge(**matched.read_document(options.charge))
-        judge = judging.from_args(options)
+        judges = judge_configuration(options)
         configured = {
             "ANTHROPIC_BASE_URL": os.environ.get("ANTHROPIC_BASE_URL"),
             "ANTHROPIC_API_KEY": os.environ.get("ANTHROPIC_API_KEY"),
@@ -615,6 +746,8 @@ def main():
                     raise ValueError(
                         "the selected scheduled row does not use the native harness"
                     )
+                validate_charge(row, asdict(charge), options.agent_spend_micros, judges)
+                bind_configuration(ledger, provider, judges)
                 attempt = ledger.reserve(row_id, charge, reason=options.reason)
                 status, reason = run_reserved(
                     ledger,
@@ -623,8 +756,7 @@ def main():
                     options.tools.resolve(strict=True),
                     provider,
                     spend_micros=options.agent_spend_micros,
-                    native_judge=judge,
-                    portable_judge=judge,
+                    judges=judges,
                 )
         print(
             json.dumps(

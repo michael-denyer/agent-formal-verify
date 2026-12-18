@@ -7,12 +7,17 @@ import shlex
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
+import grade
+import isolated_trial
+import judging
 import matched
 import native_trial
 import probes
@@ -107,18 +112,60 @@ class Schedule(unittest.TestCase):
                 journal = attempt.directory / "command-events.jsonl"
                 args = (case_text, CHECKS, attempt.directory / "workspace", events, journal, row)
                 with mock.patch.object(native_trial.judging, "evaluate", return_value=("PASS", "fixture")) as judge:
-                    self.assertEqual(native_trial.score(*args, {**observations, "checks": []}, object(), node=shutil.which("node")),
+                    self.assertEqual(native_trial.score(*args, {**observations, "checks": []}, object(), regex_runtime=shutil.which("node")),
                                      {"checked": "PASS", "explained": "SKIP", "matching-text": "PASS"})
                     judge.assert_not_called()
-                    self.assertEqual(native_trial.score(*args, observations, object(), node=shutil.which("node")),
+                    self.assertEqual(native_trial.score(*args, observations, object(), regex_runtime=shutil.which("node")),
                                      {"checked": "PASS", "explained": "PASS", "matching-text": "PASS"})
                     judge.assert_called_once()
                     self.assertEqual(judge.call_args.args[-1], "The observed result is 42.")
                     lines = events.read_text(encoding="utf8").splitlines()
                     events.write_text("\n".join(lines[:-1]) + "\n", encoding="utf8")
-                    self.assertEqual(native_trial.score(*args, observations, object(), node=shutil.which("node")),
+                    self.assertEqual(native_trial.score(*args, observations, object(), regex_runtime=shutil.which("node")),
                                      {"checked": "SKIP", "explained": "SKIP", "matching-text": "SKIP"})
                     judge.assert_called_once()
+
+    def test_native_spend_reserves_the_agent_and_both_sets_of_judge_attempts(self):
+        row = {"native_judge_criteria": 1, "portable_judge_criteria": 2}
+        judges = [{"model": "judge", "usd_micros": 20}, {"model": "retry", "usd_micros": 40}]
+        reservation = {"agent_sessions": 1, "judge_calls": 6, "usd_micros": 280}
+        native_trial.validate_charge(row, reservation, 100, judges)
+        with self.assertRaisesRegex(ValueError, "every possible judge retry"):
+            native_trial.validate_charge(row, {**reservation, "usd_micros": 279}, 100, judges)
+        with self.assertRaisesRegex(ValueError, "every possible judge retry"):
+            native_trial.validate_charge(row, {**reservation, "judge_calls": 5}, 100, judges)
+
+    def test_judge_retry_cannot_launch_after_deadline(self):
+        judge = judging.Judge(("primary",), ("retry",), deadline=10)
+        check = {"criteria": "Reports the observation", "focus": "reply"}
+        with (mock.patch.object(judging.time, "monotonic", side_effect=[8, 10]),
+              mock.patch.object(judging.processes, "run_captured",
+                                return_value=SimpleNamespace(returncode=0, stdout="Incomplete")) as process):
+            status, reason = judging.evaluate(judge, check, "The observation was 42.")
+        self.assertEqual(status, grade.SKIP)
+        self.assertIn("retry was withheld", reason)
+        process.assert_called_once()
+
+    def test_native_model_reply_and_file_scope_are_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory).resolve()
+            (workspace / "answer.txt").write_text("bound reply", encoding="utf8")
+            self.assertEqual(native_trial.target({"focus": "{ path: answer.txt, source: file }"},
+                                                 "focus", "", "", workspace),
+                             ("file:answer.txt", "bound reply"))
+        with self.assertRaisesRegex(ValueError, "terminal explanation text"):
+            native_trial.terminal_reply([{"type": "result", "result": {"hidden": "value"}}])
+        with self.assertRaisesRegex(ValueError, "unscheduled model"):
+            native_trial.confirm_model([{"type": "assistant", "message": {"model": "other"}}], "scheduled")
+        with self.assertRaisesRegex(ValueError, "unscheduled model"):
+            native_trial.confirm_model([{"type": "result", "modelUsage": {"other": {}}}], "scheduled")
+
+    def test_expired_trial_cannot_start_its_reference(self):
+        sandbox = object.__new__(isolated_trial.Sandbox)
+        oracle = mock.Mock()
+        with self.assertRaisesRegex(probes.ProbeUnavailable, "trial deadline"):
+            sandbox.reference(oracle, Path("/fixture"), Path("/fixture-tools"), time.monotonic() - 1)
+        oracle.capture.assert_not_called()
 
     def test_native_command_preserves_case_scope_and_agent_spend_limit(self):
         case = Path(__file__).resolve().parents[1] / "evals/window-base-north/case.yaml"
