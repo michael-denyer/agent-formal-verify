@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Run checkers so that a signal or an error stops each one and every process it started."""
+
 import os
 import signal
 import subprocess
@@ -19,7 +20,11 @@ MAX_LISTINGS = 50
 # How long each ps call may take that checks which of the signalled processes still run.
 SURVIVOR_PS_TIMEOUT = 5
 # The termination signals that signal_cleanup converts and that a stop holds back until it finishes.
-HANDLED = (signal.SIGINT, signal.SIGTERM, *((signal.SIGHUP,) if hasattr(signal, "SIGHUP") else ()))
+HANDLED = (
+    signal.SIGINT,
+    signal.SIGTERM,
+    *((signal.SIGHUP,) if hasattr(signal, "SIGHUP") else ()),
+)
 # A labelled command reports its elapsed time on stderr after this many seconds, then at this interval, as TLC runs do.
 PROGRESS_DELAY = 15.0
 PROGRESS_INTERVAL = 30.0
@@ -77,8 +82,12 @@ def signal_cleanup():
 def _listing(columns, timeout):
     """Return each process's fields for the ps columns, in one snapshot, or None when ps fails or takes too long."""
     try:
-        process = subprocess.Popen(["ps", "-A", "-o", columns], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                   text=True)
+        process = subprocess.Popen(
+            ["ps", "-A", "-o", columns],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
     except OSError:
         return None
     try:
@@ -196,9 +205,15 @@ def _stop(process, *, own_session=False):
         if process.returncode is not None:
             return
         for _ in range(MAX_LISTINGS):
-            listed = _descendants(process.pid, max(0, listing_deadline - time.monotonic()), own_session=own_session)
+            listed = _descendants(
+                process.pid,
+                max(0, listing_deadline - time.monotonic()),
+                own_session=own_session,
+            )
             if listed is None:
-                sys.stderr.write("WARN ps cannot list the processes that the checker started; they may still be running\n")
+                sys.stderr.write(
+                    "WARN ps cannot list the processes that the checker started; they may still be running\n"
+                )
                 break
             descendants, reparented = listed
             new = [pid for pid in descendants if pid not in frozen]
@@ -213,8 +228,10 @@ def _stop(process, *, own_session=False):
             for pid in new_reparented:
                 _signal_session_member(pid, process.pid, signal.SIGSTOP)
         else:
-            sys.stderr.write(f"WARN the checker kept starting processes through {MAX_LISTINGS} ps listings; "
-                             "processes it started later may still be running\n")
+            sys.stderr.write(
+                f"WARN the checker kept starting processes through {MAX_LISTINGS} ps listings; "
+                "processes it started later may still be running\n"
+            )
     finally:
         # An error in the listings, such as a warning that cannot be written, must not leave the frozen tree suspended.
         # send_signal reaps a checker that exited since poll and signals nothing; its pid is then free for reuse.
@@ -256,8 +273,11 @@ def _running(pids):
     listing = _listing("pid=,stat=", SURVIVOR_PS_TIMEOUT)
     if listing is None:
         return [pid for pid in pids if _exists(pid)]
-    running = {int(fields[0]) for fields in listing
-               if len(fields) == 2 and fields[0].isdigit() and not fields[1].startswith("Z")}
+    running = {
+        int(fields[0])
+        for fields in listing
+        if len(fields) == 2 and fields[0].isdigit() and not fields[1].startswith("Z")
+    }
     return [pid for pid in pids if pid in running]
 
 
@@ -279,8 +299,11 @@ def guarded(command, body, *, own_session=False, **kwargs):
     global _deferred
     _deferred = deferred = []
     try:
-        process = (_SessionProcess(command, start_new_session=True, **kwargs) if own_session
-                   else subprocess.Popen(command, **kwargs))
+        process = (
+            _SessionProcess(command, start_new_session=True, **kwargs)
+            if own_session
+            else subprocess.Popen(command, **kwargs)
+        )
     except BaseException:
         _deferred = None
         if not deferred:
@@ -308,7 +331,13 @@ def report_progress(line):
         if stream is sys.__stderr__:
             # Keep progress out of stderr's buffer: a failed flush there retries at shutdown and sets exit status 120.
             stream.flush()
-            with open(stream.fileno(), "w", closefd=False, encoding=stream.encoding, errors=stream.errors) as progress:
+            with open(
+                stream.fileno(),
+                "w",
+                closefd=False,
+                encoding=stream.encoding,
+                errors=stream.errors,
+            ) as progress:
                 progress.write(line + "\n")
         else:
             print(line, file=stream, flush=True)
@@ -337,18 +366,35 @@ def communicate(process, label=None, *, timeout=None):
                 next_report = now + PROGRESS_INTERVAL
 
 
-def run_captured(command, *, label=None, timeout=None, input=None, text=True, stderr=subprocess.PIPE, **kwargs):
+def run_captured(
+    command,
+    *,
+    label=None,
+    timeout=None,
+    input=None,
+    text=True,
+    stderr=subprocess.PIPE,
+    **kwargs,
+):
     """Capture a command's output and stop it and its descendants on interruption or timeout.
 
     With a label, report elapsed time on stderr. input is bytes for stdin, and text=False captures bytes.
     """
+
     def collect(process):
         stdout, errors = communicate(process, label, timeout=timeout)
         return subprocess.CompletedProcess(command, process.returncode, stdout, errors)
 
     def capture(**options):
-        return guarded(command, collect, own_session=timeout is not None,
-                       stdout=subprocess.PIPE, stderr=stderr, text=text, **options)
+        return guarded(
+            command,
+            collect,
+            own_session=timeout is not None,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            text=text,
+            **options,
+        )
 
     if input is None:
         return capture(**kwargs)

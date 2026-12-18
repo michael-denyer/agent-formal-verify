@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Attribute Lean mutation failures to the original model's frozen theorems and anonymous checks."""
+
 import json
 import os
 import subprocess
@@ -31,11 +32,15 @@ def _checked_record(model, project, original):
     """Check the original once with the same frozen declaration audit as lean-check."""
     path = model.with_suffix(".statements")
     if not path.is_file():
-        raise AnalysisError(f"FAIL {path} is missing; freeze the model with lean-check.sh --freeze before checking its mutations")
+        raise AnalysisError(
+            f"FAIL {path} is missing; freeze the model with lean-check.sh --freeze before checking its mutations"
+        )
     try:
         record = read_record(path)
     except (OSError, ValueError, KeyError, TypeError) as error:
-        raise AnalysisError(f"FAIL invalid statements record {path}: {error}") from error
+        raise AnalysisError(
+            f"FAIL invalid statements record {path}: {error}"
+        ) from error
     if original is not None:
         if original != lean.Original.capture(project, model):
             raise AnalysisError(f"FAIL {model}: Lean inputs changed since verification")
@@ -52,23 +57,49 @@ def _analyze(model, project, toolchain, label, limit, timeout):
 
     While Lean runs, report the elapsed time on stderr as '[lean] <label>: <N>s elapsed'.
     """
-    command = ["elan", "run", toolchain, "lake", "--dir", str(project), "env",
-               *lean.analysis(toolchain), "analyze", str(model)]
+    command = [
+        "elan",
+        "run",
+        toolchain,
+        "lake",
+        "--dir",
+        str(project),
+        "env",
+        *lean.analysis(toolchain),
+        "analyze",
+        str(model),
+    ]
     try:
-        done = processes.run_captured(command, label=f"[lean] {label}", timeout=timeout, encoding="utf-8", errors="replace")
+        done = processes.run_captured(
+            command,
+            label=f"[lean] {label}",
+            timeout=timeout,
+            encoding="utf-8",
+            errors="replace",
+        )
     except subprocess.TimeoutExpired as error:
-        raise AnalysisTimeout(f"Lean declaration analysis timed out after {limit}; set LEAN_MUTATION_TIMEOUT to change the limit") from error
+        raise AnalysisTimeout(
+            f"Lean declaration analysis timed out after {limit}; set LEAN_MUTATION_TIMEOUT to change the limit"
+        ) from error
     output = done.stdout + done.stderr
-    records = [line.removeprefix("AFV_LEAN ") for line in done.stdout.splitlines() if line.startswith("AFV_LEAN ")]
+    records = [
+        line.removeprefix("AFV_LEAN ")
+        for line in done.stdout.splitlines()
+        if line.startswith("AFV_LEAN ")
+    ]
     if done.returncode != 0 or len(records) != 1:
-        raise AnalysisError(f"FAIL Lean declaration analysis did not complete:\n{output.strip()}")
+        raise AnalysisError(
+            f"FAIL Lean declaration analysis did not complete:\n{output.strip()}"
+        )
     try:
         analysis = json.loads(records[0])
         for field in ("declarations", "commands", "errors"):
             if not isinstance(analysis[field], list):
                 raise TypeError(f"{field} must be a list")
     except (ValueError, KeyError, TypeError) as error:
-        raise AnalysisError(f"FAIL invalid Lean declaration analysis: {error}") from error
+        raise AnalysisError(
+            f"FAIL invalid Lean declaration analysis: {error}"
+        ) from error
     return analysis
 
 
@@ -93,7 +124,10 @@ def _command_sites(source, commands, edit_start, edit_end):
     for cmd in commands:
         if not cmd["property"]:
             continue
-        first, last = (line_starts[line - 1] + column for line, column in (cmd["start"], cmd["end"]))
+        first, last = (
+            line_starts[line - 1] + column
+            for line, column in (cmd["start"], cmd["end"])
+        )
         if last <= edit_start:
             site = ("before", first)
         elif first >= edit_end:
@@ -108,7 +142,9 @@ def _compare_commands(model, before, mutation, source, after):
     start = mutation.start
     end = start + len(mutation.new)
     originals = {}
-    for site, cmd, _ in _command_sites(mutation.original, before, start, start + len(mutation.old)):
+    for site, cmd, _ in _command_sites(
+        mutation.original, before, start, start + len(mutation.old)
+    ):
         originals.setdefault(site, []).append(cmd["statement"])
     commands = list(_command_sites(source, after, start, end))
     counts = Counter(site for site, _, _ in commands)
@@ -127,12 +163,21 @@ def _compare_commands(model, before, mutation, source, after):
             location = f"{edit_line} (mutation replacement)"
         else:
             location = str(line + line_shift if offset >= end else line)
-        yield _Check(cmd["start"], cmd["end"], f"{cmd['property']} at {model}:{location}", reason, cmd["property"])
+        yield _Check(
+            cmd["start"],
+            cmd["end"],
+            f"{cmd['property']} at {model}:{location}",
+            reason,
+            cmd["property"],
+        )
 
 
 def _position(source, offset):
     """Return the [line, column] that Lean reports for a character offset into source."""
-    return [source.count("\n", 0, offset) + 1, offset - source.rfind("\n", 0, offset) - 1]
+    return [
+        source.count("\n", 0, offset) + 1,
+        offset - source.rfind("\n", 0, offset) - 1,
+    ]
 
 
 def _is_witness(name, theorem_names):
@@ -146,22 +191,39 @@ class OriginalChecks:
     def __init__(self, path, frozen, original, *, require_frozen_properties=False):
         self._path = path
         if original["errors"]:
-            raise AnalysisError(f"FAIL unmutated Lean model does not elaborate: {original['errors'][0]['data']}")
+            raise AnalysisError(
+                f"FAIL unmutated Lean model does not elaborate: {original['errors'][0]['data']}"
+            )
         theorems = [decl for decl in original["declarations"] if decl["theorem"]]
         names = {decl["name"] for decl in theorems}
-        properties = {decl["name"] for decl in theorems if not decl["private"] and not _is_witness(decl["name"], names)}
+        properties = {
+            decl["name"]
+            for decl in theorems
+            if not decl["private"] and not _is_witness(decl["name"], names)
+        }
         if require_frozen_properties and (unfrozen := sorted(properties - frozen)):
-            raise AnalysisError(f"FAIL {path}: public properties missing from the frozen statements: {', '.join(unfrozen)}")
+            raise AnalysisError(
+                f"FAIL {path}: public properties missing from the frozen statements: {', '.join(unfrozen)}"
+            )
         self.targets = {"theorem " + name for name in properties & frozen}
         self._theorems = {(decl["name"], decl["type"]) for decl in theorems}
-        self._theorem_spans = [(decl["start"], decl["end"], decl["name"]) for decl in theorems]
+        self._theorem_spans = [
+            (decl["start"], decl["end"], decl["name"]) for decl in theorems
+        ]
         self._commands = original["commands"]
 
     def _edited_theorem(self, mutation):
         """Return the name of an original theorem whose text the mutation edits, or None."""
         edit_start = _position(mutation.original, mutation.start)
         edit_end = _position(mutation.original, mutation.start + len(mutation.old))
-        return next((name for start, end, name in self._theorem_spans if start <= edit_end and edit_start <= end), None)
+        return next(
+            (
+                name
+                for start, end, name in self._theorem_spans
+                if start <= edit_end and edit_start <= end
+            ),
+            None,
+        )
 
     def _theorem_checks(self, declarations, mutation, source):
         edit_start = _position(source, mutation.start)
@@ -177,14 +239,27 @@ class OriginalChecks:
                 problem = "the mutation edits this theorem"
             else:
                 problem = ""
-            yield _Check(decl["start"], decl["end"], "theorem " + name, problem, "theorem", _is_witness(name, names))
+            yield _Check(
+                decl["start"],
+                decl["end"],
+                "theorem " + name,
+                problem,
+                "theorem",
+                _is_witness(name, names),
+            )
 
     def broken_checks(self, mutation, source, copy, analysis):
         """Map each failing original check label to its kind, or raise if an error cannot be attributed."""
         if not analysis["errors"]:
             return {}
-        theorems = list(self._theorem_checks(analysis["declarations"], mutation, source))
-        commands = list(_compare_commands(self._path, self._commands, mutation, source, analysis["commands"]))
+        theorems = list(
+            self._theorem_checks(analysis["declarations"], mutation, source)
+        )
+        commands = list(
+            _compare_commands(
+                self._path, self._commands, mutation, source, analysis["commands"]
+            )
+        )
         if edited := self._edited_theorem(mutation):
             # A deleted or weakened helper lemma breaks the proofs that use it while every definition stays the same.
             for check in theorems + commands:
@@ -198,7 +273,9 @@ class OriginalChecks:
                 checks = [check for check in commands if check.contains(position)]
             for check in checks:
                 if check.problem:
-                    raise ValueError(f"{check.label}: {check.problem}, so this error does not show its proof or check failing\n{where}")
+                    raise ValueError(
+                        f"{check.label}: {check.problem}, so this error does not show its proof or check failing\n{where}"
+                    )
             if error["fileName"] != str(copy) or not checks:
                 raise ValueError(where)
             for check in checks:
@@ -210,21 +287,31 @@ class OriginalChecks:
 def prepare(model, project, *, require_frozen_properties=False, original=None):
     """Elaborate the original once and return its coverage targets and a check for each mutant."""
     timeout_raw = os.environ.get("LEAN_MUTATION_TIMEOUT", "").strip() or "3600"
-    limit, timeout = runner.parse_limit("LEAN_MUTATION_TIMEOUT", timeout_raw, "mutation time limit", "sixty minutes")
+    limit, timeout = runner.parse_limit(
+        "LEAN_MUTATION_TIMEOUT", timeout_raw, "mutation time limit", "sixty minutes"
+    )
     record = _checked_record(model, project, original)
     pin = record["toolchain"]
-    frozen = {entry["name"] for entry in record["declarations"] if entry["kind"] == "theorem"}
+    frozen = {
+        entry["name"] for entry in record["declarations"] if entry["kind"] == "theorem"
+    }
     try:
         analysis = _analyze(model, project, pin, "unmutated model", limit, timeout)
     except AnalysisTimeout as error:
-        raise AnalysisError(f"FAIL unmutated model did not reach a verdict:\n{error}") from error
-    checks = OriginalChecks(model, frozen, analysis, require_frozen_properties=require_frozen_properties)
+        raise AnalysisError(
+            f"FAIL unmutated model did not reach a verdict:\n{error}"
+        ) from error
+    checks = OriginalChecks(
+        model, frozen, analysis, require_frozen_properties=require_frozen_properties
+    )
 
     def check(mutation, work):
         copy = work / model.name
         source = mutation.apply()
         copy.write_text(source, encoding="utf-8")
-        analysis = _analyze(copy, project, pin, f"mutation {mutation.label}", limit, timeout)
+        analysis = _analyze(
+            copy, project, pin, f"mutation {mutation.label}", limit, timeout
+        )
         return checks.broken_checks(mutation, source, copy, analysis)
 
     return checks.targets, check

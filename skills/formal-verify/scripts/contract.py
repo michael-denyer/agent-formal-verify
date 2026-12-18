@@ -84,7 +84,9 @@ def check(cases, command, *, evidence=None):
         return 3
 
     try:
-        probe = processes.run_captured(command, input=inputs, text=False, timeout=PROBE_TIMEOUT, stderr=None)
+        probe = processes.run_captured(
+            command, input=inputs, text=False, timeout=PROBE_TIMEOUT, stderr=None
+        )
         status, stdout = probe.returncode, probe.stdout
     except subprocess.TimeoutExpired:
         return inconclusive(f"probe timed out after {PROBE_TIMEOUT}s")
@@ -107,9 +109,17 @@ def check(cases, command, *, evidence=None):
         for name, case in cases.items()
         if name in observed and render(observed[name]) != render(case["expected"])
     ]
-    evidence.update(total=len(cases), matched=len(cases) - len(missing) - len(disagreements),
-                    missing=missing, contradictions=disagreements,
-                    outcome="contradiction" if disagreements else "missing" if missing else "matched")
+    evidence.update(
+        total=len(cases),
+        matched=len(cases) - len(missing) - len(disagreements),
+        missing=missing,
+        contradictions=disagreements,
+        outcome="contradiction"
+        if disagreements
+        else "missing"
+        if missing
+        else "matched",
+    )
     if disagreements or missing:
         evidence["reason"] = "recorded cases disagreed with the probe or were missing"
     if disagreements:

@@ -4,6 +4,7 @@
 
 Runs under Atheris in CI, or with `--smoke` locally without Atheris.
 """
+
 import atexit
 import random
 import re
@@ -13,7 +14,9 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/formal-verify/scripts"))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1] / "skills/formal-verify/scripts")
+)
 
 # Tokens that exercise cfg keyword boundaries, comments, strings, escapes, Unicode adjacency and set nesting.
 TOKENS = (
@@ -120,7 +123,10 @@ def _ensure_work():
     if _WORK is None:
         root = Path(tempfile.mkdtemp(prefix="fuzz-tlc-matrix-"))
         atexit.register(shutil.rmtree, root, True)
-        (root / "Model.tla").write_text("---- MODULE Model ----\nVARIABLE x\nSpec == x = 0 /\\ [][x' = x]_x\n====\n", encoding="utf-8")
+        (root / "Model.tla").write_text(
+            "---- MODULE Model ----\nVARIABLE x\nSpec == x = 0 /\\ [][x' = x]_x\n====\n",
+            encoding="utf-8",
+        )
         runs = root / "runs"
         runs.mkdir()
         _WORK = (root, root / "Test.matrix", runs)
@@ -137,10 +143,25 @@ class _CapturingChecker:
     def __init__(self):
         self.captured = []
 
-    def run(self, directory, module, config, reach, workers=None, progress_label="", options=()):
-        wrapper_text = (directory / f"{module}.tla").read_text(encoding="utf-8") if reach else None
+    def run(
+        self,
+        directory,
+        module,
+        config,
+        reach,
+        workers=None,
+        progress_label="",
+        options=(),
+    ):
+        wrapper_text = (
+            (directory / f"{module}.tla").read_text(encoding="utf-8") if reach else None
+        )
         self.captured.append((module, config, reach, wrapper_text))
-        return 0, "Model checking completed. No error has been found.\n1 distinct states found.\n", False
+        return (
+            0,
+            "Model checking completed. No error has been found.\n1 distinct states found.\n",
+            False,
+        )
 
 
 def _is_ascii_word(ch):
@@ -155,21 +176,27 @@ def _verify_value_independently(value, cfg_keywords):
     n = len(value)
     while i < n:
         ch = value[i]
-        assert 0x20 <= ord(ch) <= 0x7E, f"non-printable or non-ASCII char in constant value: {value!r}"
+        assert 0x20 <= ord(ch) <= 0x7E, (
+            f"non-printable or non-ASCII char in constant value: {value!r}"
+        )
         if ch == '"':
             start = i
             i += 1
             while i < n and value[i] != '"':
                 c = value[i]
-                assert 0x20 <= ord(c) <= 0x7E, f"non-printable or non-ASCII char in string: {value!r}"
+                assert 0x20 <= ord(c) <= 0x7E, (
+                    f"non-printable or non-ASCII char in string: {value!r}"
+                )
                 assert c != "\\", f"backslash inside string: {value!r}"
                 assert c != "`", f"backtick inside string: {value!r}"
-                assert value[i:i + 2] not in ("(*", "\\*"), f"comment opener in string: {value!r}"
+                assert value[i : i + 2] not in ("(*", "\\*"), (
+                    f"comment opener in string: {value!r}"
+                )
                 i += 1
             assert i < n and value[i] == '"', f"unclosed string: {value!r}"
             i += 1
             tokens.append(("str", value[start:i]))
-        elif value[i:i + 2] in ("(*", "\\*"):
+        elif value[i : i + 2] in ("(*", "\\*"):
             raise AssertionError(f"comment opener outside string: {value!r}")
         elif _is_ascii_word(ch):
             start = i
@@ -201,27 +228,39 @@ def _verify_value_independently(value, cfg_keywords):
                 if tok.isdigit():
                     assert int(tok) <= 2147483647, f"integer > 32-bit max: {value!r}"
                 else:
-                    assert IDENT_RE.fullmatch(tok) and not tok.startswith(("WF_", "SF_")), f"invalid model value {tok!r} in {value!r}"
-                    assert not (len(tok) >= 2 and tok[0].isdigit() and tok[1].isdigit()), f"multi-digit prefix in {value!r}"
+                    assert IDENT_RE.fullmatch(tok) and not tok.startswith(
+                        ("WF_", "SF_")
+                    ), f"invalid model value {tok!r} in {value!r}"
+                    assert not (
+                        len(tok) >= 2 and tok[0].isdigit() and tok[1].isdigit()
+                    ), f"multi-digit prefix in {value!r}"
                 if tok in cfg_keywords:
                     before = tokens[idx - 1][1] if idx > 0 else ""
                     after = tokens[idx + 1][1] if idx + 1 < len(tokens) else ""
                     whole = len(tokens) == 1
                     element = depth > 0 and before in ("{", ",") and after in (",", "}")
-                    assert whole or element, f"cfg keyword {tok!r} injected outside whole value or set element: {value!r}"
+                    assert whole or element, (
+                        f"cfg keyword {tok!r} injected outside whole value or set element: {value!r}"
+                    )
                 expect_value = False
                 just_opened = False
             else:
-                raise AssertionError(f"unexpected token {tok!r} in constant value: {value!r}")
+                raise AssertionError(
+                    f"unexpected token {tok!r} in constant value: {value!r}"
+                )
         else:
-            assert depth > 0, f"trailing token {tok!r} after complete constant value: {value!r}"
+            assert depth > 0, (
+                f"trailing token {tok!r} after complete constant value: {value!r}"
+            )
             if kind == "sym" and tok == "}":
                 depth -= 1
             elif kind == "sym" and tok == ",":
                 expect_value = True
                 just_opened = False
             else:
-                raise AssertionError(f"expected ',' or '}}' after value, got {tok!r} in {value!r}")
+                raise AssertionError(
+                    f"expected ',' or '}}' after value, got {tok!r} in {value!r}"
+                )
     assert depth == 0 and not expect_value, f"incomplete constant value: {value!r}"
 
 
@@ -273,23 +312,37 @@ def _parse_and_verify_cfg(matrix, module, cfg, reach, wrapper_text):
         assert wrapper_text is not None
         wrap_match = REACH_WRAPPER_RE.fullmatch(wrapper_text)
         assert wrap_match, wrapper_text
-        assert wrap_match[1] == module and wrap_match[2] == inv_match[1], (module, inv_match[1], wrapper_text)
+        assert wrap_match[1] == module and wrap_match[2] == inv_match[1], (
+            module,
+            inv_match[1],
+            wrapper_text,
+        )
         reach_operator = wrap_match[3]
         # Reach operators live in a wrapper module, not in MC.cfg, so cfg keywords like INIT are allowed while reserved words are not.
         _verify_ident(reach_operator, frozenset(), matrix.RESERVED_WORDS)
     else:
         while idx < len(lines):
             parts = lines[idx].split(" ")
-            assert "" not in parts and len(parts) >= 2 and parts[0] in matrix.CHECK_KINDS, lines[idx]
+            assert (
+                "" not in parts and len(parts) >= 2 and parts[0] in matrix.CHECK_KINDS
+            ), lines[idx]
             for op in parts[1:]:
                 _verify_ident(op, matrix.CFG_KEYWORDS, matrix.RESERVED_WORDS)
             checks.append((parts[0], tuple(parts[1:])))
             idx += 1
         # Symmetry must never coexist with PROPERTY/PROPERTIES (TLC can miss liveness violations under symmetry).
         if symmetry:
-            assert not any(kind.startswith("PROPERT") for kind, _ in checks), (symmetry, checks)
+            assert not any(kind.startswith("PROPERT") for kind, _ in checks), (
+                symmetry,
+                checks,
+            )
 
-    return {"bindings": tuple(bindings), "symmetry": symmetry, "checks": tuple(checks), "reach": reach_operator}
+    return {
+        "bindings": tuple(bindings),
+        "symmetry": symmetry,
+        "checks": tuple(checks),
+        "reach": reach_operator,
+    }
 
 
 def _run_production_matrix(tasks, payload):
@@ -305,7 +358,13 @@ def _run_production_matrix(tasks, payload):
         plan = tlc_matrix.MatrixPlan(matrix_file)
     except tlc_matrix.MatrixError as error:
         assert error.problems, "MatrixError raised with no problems"
-        return {"rejected": len(error.problems), "captured": [], "nonempty_runs": 0, "checks": 0, "reaches": 0}
+        return {
+            "rejected": len(error.problems),
+            "captured": [],
+            "nonempty_runs": 0,
+            "checks": 0,
+            "reaches": 0,
+        }
 
     checker = _CapturingChecker()
     parsed_cfgs = []
@@ -317,7 +376,9 @@ def _run_production_matrix(tasks, payload):
             before = len(checker.captured)
             tasks.run_task(checker, item, run_work)
             for module, cfg, reach, wrapper_text in checker.captured[before:]:
-                summary = _parse_and_verify_cfg(tlc_matrix, module, cfg, reach, wrapper_text)
+                summary = _parse_and_verify_cfg(
+                    tlc_matrix, module, cfg, reach, wrapper_text
+                )
                 parsed_cfgs.append(summary)
                 if reach:
                     reaches += 1
@@ -325,7 +386,13 @@ def _run_production_matrix(tasks, payload):
                     if summary["bindings"]:
                         nonempty_runs += 1
                     check_lines += len(summary["checks"])
-    return {"rejected": 0, "captured": parsed_cfgs, "nonempty_runs": nonempty_runs, "checks": check_lines, "reaches": reaches}
+    return {
+        "rejected": 0,
+        "captured": parsed_cfgs,
+        "nonempty_runs": nonempty_runs,
+        "checks": check_lines,
+        "reaches": reaches,
+    }
 
 
 def _build_skeleton_matrix(data):
@@ -349,7 +416,11 @@ def _build_skeleton_matrix(data):
             kind_bits = (check_byte >> 1) & 3
             kind = ("INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES")[kind_bits]
             has_liveness = kind.startswith("PROPERT")
-            first = BAD_CHECKS[(check_byte >> 3) % len(BAD_CHECKS)] if mutate_mode == 4 else VALID_CHECKS[(check_byte >> 3) % len(VALID_CHECKS)]
+            first = (
+                BAD_CHECKS[(check_byte >> 3) % len(BAD_CHECKS)]
+                if mutate_mode == 4
+                else VALID_CHECKS[(check_byte >> 3) % len(VALID_CHECKS)]
+            )
             second = VALID_CHECKS[(check_byte >> 5) % len(VALID_CHECKS)]
             lines.append(f"check {kind} {first} {second}")
             expected_checks.append((kind, (first, second)))
@@ -362,7 +433,11 @@ def _build_skeleton_matrix(data):
         sym_byte = data[pos]
         pos += 1
         if sym_byte & 1:
-            sym_name = BAD_NAMES[(sym_byte >> 2) % len(BAD_NAMES)] if mutate_mode == 5 else VALID_NAMES[(sym_byte >> 2) % len(VALID_NAMES)]
+            sym_name = (
+                BAD_NAMES[(sym_byte >> 2) % len(BAD_NAMES)]
+                if mutate_mode == 5
+                else VALID_NAMES[(sym_byte >> 2) % len(VALID_NAMES)]
+            )
             # When liveness checks are present, MatrixPlan refuses symmetry (dropping it rather than raising MatrixError).
             expected_symmetry = "" if has_liveness else sym_name
             if sym_byte & 2:
@@ -413,12 +488,14 @@ def _build_skeleton_matrix(data):
             pairs.append((name, val))
         if bindings:
             lines.append(f"run case{run_index} | " + " ".join(bindings))
-            expected_runs.append({
-                "bindings": tuple(pairs),
-                "symmetry": expected_symmetry,
-                "checks": tuple(expected_checks),
-                "reach": "",
-            })
+            expected_runs.append(
+                {
+                    "bindings": tuple(pairs),
+                    "symmetry": expected_symmetry,
+                    "checks": tuple(expected_checks),
+                    "reach": "",
+                }
+            )
             run_index += 1
     if not expected_runs and mutate_mode in (6, 7):
         if mutate_mode == 6:
@@ -426,16 +503,20 @@ def _build_skeleton_matrix(data):
         else:
             lines.append(f"run case0 | N={BAD_VALUES[data[0] % len(BAD_VALUES)]}")
     if reach_op and expected_runs:
-        expected_runs.append({
-            "bindings": expected_runs[0]["bindings"],
-            "symmetry": expected_symmetry,
-            "checks": (),
-            "reach": reach_op,
-        })
+        expected_runs.append(
+            {
+                "bindings": expected_runs[0]["bindings"],
+                "symmetry": expected_symmetry,
+                "checks": (),
+                "reach": reach_op,
+            }
+        )
     if post_symmetry:
         lines.append(post_symmetry)
     # A run that sets one constant twice is rejected, so it expects no runs.
-    return "\n".join(lines) + "\n", (expected_runs if mutate_mode < 4 and not repeated else None)
+    return "\n".join(lines) + "\n", (
+        expected_runs if mutate_mode < 4 and not repeated else None
+    )
 
 
 def _build_arbitrary_matrix(data):
@@ -480,7 +561,10 @@ def check_matrix(data, *, tasks=None):
         assert s2["captured"] == expected, (skeleton_text, s2["captured"], expected)
     s3 = _run_production_matrix(tasks, _build_arbitrary_matrix(data))
     return {
-        "nonempty_runs": s1["nonempty_runs"] + s1b["nonempty_runs"] + s2["nonempty_runs"] + s3["nonempty_runs"],
+        "nonempty_runs": s1["nonempty_runs"]
+        + s1b["nonempty_runs"]
+        + s2["nonempty_runs"]
+        + s3["nonempty_runs"],
         "rejected": s1["rejected"] + s1b["rejected"] + s2["rejected"] + s3["rejected"],
         "checks": s1["checks"] + s1b["checks"] + s2["checks"] + s3["checks"],
         "reaches": s1["reaches"] + s1b["reaches"] + s2["reaches"] + s3["reaches"],
@@ -510,18 +594,24 @@ def _check_expected_seeds(tasks):
         ),
         (
             "spec Model.tla\ncheck PROPERTIES Live\nsymmetry Perm\nrun ok | N=INVARIANT\n",
-            [{
-                "bindings": (("N", "INVARIANT"),),
-                "symmetry": "",
-                "checks": (("PROPERTIES", ("Live",)),),
-                "reach": "",
-            }],
+            [
+                {
+                    "bindings": (("N", "INVARIANT"),),
+                    "symmetry": "",
+                    "checks": (("PROPERTIES", ("Live",)),),
+                    "reach": "",
+                }
+            ],
         ),
     ]
     for text, expected_cfgs in positive:
         result = _run_production_matrix(tasks, text)
         assert result["rejected"] == 0, (text, result)
-        assert result["captured"] == expected_cfgs, (text, result["captured"], expected_cfgs)
+        assert result["captured"] == expected_cfgs, (
+            text,
+            result["captured"],
+            expected_cfgs,
+        )
 
     negative = [
         "spec Model.tla\nrun bad | N=1\\*comment\n",
@@ -565,7 +655,9 @@ def run_smoke(iterations=250):
         stats = check_matrix(sample, tasks=tasks)
         for name in totals:
             totals[name] += stats[name]
-    assert totals["nonempty_runs"] >= 40, f"too few nonempty accepted bindings fuzzed: {totals}"
+    assert totals["nonempty_runs"] >= 40, (
+        f"too few nonempty accepted bindings fuzzed: {totals}"
+    )
     assert totals["rejected"] >= 50, f"too few rejected directives fuzzed: {totals}"
     assert totals["checks"] >= 20, f"too few accepted check directives fuzzed: {totals}"
     assert totals["reaches"] >= 15, f"too few reach wrappers fuzzed: {totals}"

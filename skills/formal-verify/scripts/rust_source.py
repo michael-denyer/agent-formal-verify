@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Read Rust source text: blank its comments and string contents, compact its whitespace, and find where a bracketed span
 ends."""
+
 import re
 from typing import NamedTuple
 
@@ -28,7 +29,11 @@ def rust_masks(source, *, outer_docs=None):
         if source.startswith("//", i):
             end = source.find("\n", i)
             end = len(source) if end < 0 else end
-            if outer_docs is not None and source.startswith("///", i) and not source.startswith("////", i):
+            if (
+                outer_docs is not None
+                and source.startswith("///", i)
+                and not source.startswith("////", i)
+            ):
                 outer_docs.append(i)
             blank(i, end, both=True)
             i = end
@@ -43,8 +48,11 @@ def rust_masks(source, *, outer_docs=None):
                         break
                 else:
                     i += 1
-            if (outer_docs is not None and source.startswith("/**", start)
-                    and not source.startswith(("/***", "/**/"), start)):
+            if (
+                outer_docs is not None
+                and source.startswith("/**", start)
+                and not source.startswith(("/***", "/**/"), start)
+            ):
                 outer_docs.append(start)
             blank(start, i, both=True)
         elif raw := re.compile(r'(?<!\w)[bc]?r(#*)"').match(source, i):
@@ -73,10 +81,41 @@ def rust_masks(source, *, outer_docs=None):
 # A `#` joins a word into a raw identifier or string, such as `r#x`.
 WORD = re.compile(r"[\w#]")
 # Include comment openers: removing the space in a division followed by a dereference would start a comment.
-COMPOUND = {"==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=",
-            "<<", ">>", "<<=", ">>=", "->", "=>", "::", "..", "...", "..=", "//", "/*"}
-PUNCTUATION = re.compile("|".join(re.escape(op) for op in sorted(COMPOUND, key=len, reverse=True)) + r"|[!%&*+./:<=>^|-]")
-MACRO_GROUP = re.compile(r"(?:\bmacro_rules\s*!\s*\w+\s*|\b\w+\s*!\s*)[({\[]|#\s*!?\s*\[")
+COMPOUND = {
+    "==",
+    "!=",
+    "<=",
+    ">=",
+    "&&",
+    "||",
+    "+=",
+    "-=",
+    "*=",
+    "/=",
+    "%=",
+    "^=",
+    "&=",
+    "|=",
+    "<<",
+    ">>",
+    "<<=",
+    ">>=",
+    "->",
+    "=>",
+    "::",
+    "..",
+    "...",
+    "..=",
+    "//",
+    "/*",
+}
+PUNCTUATION = re.compile(
+    "|".join(re.escape(op) for op in sorted(COMPOUND, key=len, reverse=True))
+    + r"|[!%&*+./:<=>^|-]"
+)
+MACRO_GROUP = re.compile(
+    r"(?:\bmacro_rules\s*!\s*\w+\s*|\b\w+\s*!\s*)[({\[]|#\s*!?\s*\["
+)
 
 
 def normalized(source):
@@ -92,7 +131,9 @@ def normalized(source):
     end = 0
     while match := MACRO_GROUP.search(mask, end):
         end = after_closing(mask, match.end() - 1)
-        macro_spaces.update(run.start() for run in re.compile(r"\s+").finditer(mask, match.end(), end))
+        macro_spaces.update(
+            run.start() for run in re.compile(r"\s+").finditer(mask, match.end(), end)
+        )
 
     def word(i):
         return i in inside or WORD.match(text, i)
@@ -106,7 +147,11 @@ def normalized(source):
         if word(start - 1) and word(end):
             return " "
         left = punctuation.get(start)
-        if left and (left + text[end] in COMPOUND or start in macro_spaces and PUNCTUATION.match(mask, end)):
+        if left and (
+            left + text[end] in COMPOUND
+            or start in macro_spaces
+            and PUNCTUATION.match(mask, end)
+        ):
             return " "
         return ""
 

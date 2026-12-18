@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Emit controlled frontend results for mutation-runner orchestration tests."""
+
 import json
 import sys
 from pathlib import Path
