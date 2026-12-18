@@ -105,7 +105,7 @@ def exercise(name, status, code):
             check=True,
             timeout=180,
         )
-        (probe,) = run.trial_recipes(case, workspace, plugin)
+        (probe,) = run.trial_recipes(grade.load_checks(case), workspace, plugin)
         checks = grade.load_checks(case, strict=True)
         check = checks[1]
         with TrialEvidence(workspace, directory) as trial:
@@ -174,7 +174,7 @@ def exercise(name, status, code):
             reject_other_domains(workspace, skill)
         shutil.rmtree(workspace / search.OUT)
         (skill / "scripts/search-lean.py").unlink()
-        assert not run.trial_recipes(case, workspace, plugin)
+        assert not run.trial_recipes(grade.load_checks(case), workspace, plugin)
         missing = subprocess.run(
             probe.capture_argv,
             cwd=workspace,

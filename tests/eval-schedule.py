@@ -183,7 +183,7 @@ def observed_process(
             **identity,
             "checks": [{"name": "checked", "status": "PASS", "reason": ""}],
         }
-        trial.seal(path, observations)
+        trial.publish(path, observations)
     return observations
 
 
@@ -574,9 +574,10 @@ class Schedule(unittest.TestCase):
 
     def test_checked_in_case_inventory_binds_the_historical_execution_criteria(self):
         root = Path(__file__).resolve().parents[1] / "evals"
-        selected, uncovered = rehearse.select_cases(
+        definitions, uncovered = rehearse.select_cases(
             root, [], [], ["lean-step-east", "lean-step-west"]
         )
+        selected = [item.row for item in definitions]
         self.assertEqual(
             {case.name for case in selected},
             {case.parent.name for case in root.glob("*/case.yaml")},
@@ -626,7 +627,7 @@ class Schedule(unittest.TestCase):
                 ]
                 self.assertEqual(starts[0], starts[2])
                 self.assertNotEqual(starts[0], starts[1])
-        tools = rehearse.required_checkers(root, selected)
+        tools = rehearse.required_checkers(root, definitions)
         self.assertTrue(all(tools[name] for name in ("tla", "lean", "rust")))
         self.assertIn("leanprover/lean4:v4.35.0", tools["lean_pins"])
         with self.assertRaisesRegex(ValueError, "must exist"):
@@ -684,7 +685,10 @@ class Schedule(unittest.TestCase):
                 original.replace("allowed_tools: [Read", 'allowed_tools: ["Read"', 1)
             )
             rehearse.select_cases(shared, [], [], [])
-            spec.write_text(original.replace('"lean"', '"other"', 1))
+            spec.write_text("invalid after selection")
+            self.assertEqual(
+                selected[0].row.checks_digest, matched.digest(selected[0].checks)
+            )
             self.assertTrue(rehearse.required_checkers(shared, selected)["lean"])
             controls = (
                 (original.replace('"1.1"', '"9.0"', 1), "schema version"),
@@ -921,7 +925,8 @@ class Schedule(unittest.TestCase):
             expected, _ = rehearse.select_cases(root, [case.name], [], [])
             selected, _ = rehearse.select_cases(shared, [], [], [])
             self.assertEqual(
-                selected[0].native_judge_criteria, expected[0].native_judge_criteria
+                selected[0].row.native_judge_criteria,
+                expected[0].row.native_judge_criteria,
             )
 
     def test_sibling_fixture_history_changes_both_window_fingerprints(self):
@@ -944,10 +949,10 @@ class Schedule(unittest.TestCase):
             path.write_text(path.read_text() + "\n# fixture change\n")
             after, _ = rehearse.select_cases(shared, names, [], [])
             self.assertEqual(
-                [case.name for case in before], [case.name for case in after]
+                [case.row.name for case in before], [case.row.name for case in after]
             )
             self.assertTrue(
-                all(old.digest != new.digest for old, new in zip(before, after))
+                all(old.row.digest != new.row.digest for old, new in zip(before, after))
             )
 
     def test_resume_preserves_the_first_attempt_and_only_reserves_missing_rows(self):
@@ -1125,6 +1130,130 @@ class Schedule(unittest.TestCase):
             [call.kwargs["timeout"] for call in launch.call_args_list], [5, 3]
         )
 
+    def test_legacy_ledger_with_and_without_separate_observations(self):
+        manifest = schedule(cases()[-1:])
+        row = manifest["rows"][0]
+        budget = matched.Budget(1, 1, 100, 500)
+        grades = {"checked": "PASS", "explained": "PASS"}
+        with tempfile.TemporaryDirectory() as temp:
+            wave = Path(temp) / "wave"
+            with matched.Ledger(wave, manifest, budget) as ledger:
+                attempt = ledger.reserve(row["id"], matched.Charge(1, 1, 10, 50))
+                observed = observed_process(attempt, row)
+                root = attempt.directory
+                journal = root / "command-events.jsonl"
+                prefix, last = journal.read_bytes().rstrip().rsplit(b"\n", 1)
+                seal = json.loads(last)
+                del seal["publication"]
+                journal.write_bytes(prefix + b"\n" + json.dumps(seal).encode() + b"\n")
+                (root / "observation-commit.json").unlink()
+                sidecar = root / "observations.json"
+                sidecar.unlink()
+                # Construct a ledger as written before observation publication.
+                with mock.patch.object(matched.trial_evidence, "verify_journal"):
+                    ledger.complete(
+                        attempt,
+                        "completed",
+                        native=grades,
+                        portable=grades,
+                        observations=observed,
+                    )
+            with matched.Ledger(wave, manifest, budget, resume=True) as ledger:
+                self.assertTrue(ledger.reconcile(attempt, CHECKS)["eligible"])
+                sidecar.write_text(json.dumps(observed, indent=2) + "\n")
+                self.assertTrue(ledger.reconcile(attempt, CHECKS)["eligible"])
+                sidecar.write_text("{}")
+                with self.assertRaisesRegex(ValueError, "committed observations"):
+                    ledger.reconcile(attempt, CHECKS)
+
+    def test_restart_reconciles_only_the_published_observation(self):
+        manifest = schedule(cases()[-1:])
+        row = manifest["rows"][0]
+        budget = matched.Budget(1, 1, 100, 500)
+        grades = {"checked": "PASS", "explained": "PASS"}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "wave"
+            with matched.Ledger(root, manifest, budget) as ledger:
+                attempt = ledger.reserve(row["id"], matched.Charge(1, 1, 10, 50))
+                observed_process(attempt, row)
+            with matched.Ledger(root, manifest, budget, resume=True) as ledger:
+                committed = attempt.directory / "observations.json"
+                observed = matched.read_document(committed)
+                journal = attempt.directory / "command-events.jsonl"
+                original = journal.read_bytes()
+                prefix, last = original.rstrip().rsplit(b"\n", 1)
+                seal = json.loads(last)
+                seal["time_ns"] += 1
+                journal.write_bytes(prefix + b"\n" + json.dumps(seal).encode() + b"\n")
+                with self.assertRaisesRegex(ValueError, "changed sealed journal"):
+                    ledger.complete(
+                        attempt,
+                        "completed",
+                        native=grades,
+                        portable=grades,
+                        observations=observed,
+                    )
+                journal.write_bytes(original)
+                marker = attempt.directory / "observation-commit.json"
+                saved = marker.read_bytes()
+                marker.unlink()
+                with self.assertRaisesRegex(ValueError, "missing observation commit"):
+                    ledger.complete(
+                        attempt,
+                        "completed",
+                        native=grades,
+                        portable=grades,
+                        observations=observed,
+                    )
+                marker.write_bytes(saved)
+                committed.unlink()
+                with self.assertRaisesRegex(ValueError, "committed observations"):
+                    ledger.complete(
+                        attempt,
+                        "completed",
+                        native=grades,
+                        portable=grades,
+                        observations=observed,
+                    )
+                matched.save_document(committed, observed)
+                ledger.complete(
+                    attempt,
+                    "completed",
+                    native=grades,
+                    portable=grades,
+                    observations=observed,
+                )
+            with matched.Ledger(root, manifest, budget, resume=True) as ledger:
+                self.assertTrue(ledger.reconcile(attempt, CHECKS)["eligible"])
+
+    def test_interrupted_observations_are_never_eligible(self):
+        manifest = schedule(cases()[-1:])
+        row = manifest["rows"][0]
+        for target in (
+            "trial_evidence.TrialEvidence._seal",
+            "trial_evidence.save_document",
+            "pathlib.Path.replace",
+        ):
+            with (
+                self.subTest(target=target),
+                tempfile.TemporaryDirectory() as temp,
+                matched.Ledger(
+                    Path(temp) / "wave", manifest, matched.Budget(1, 1, 100, 500)
+                ) as ledger,
+            ):
+                attempt = ledger.reserve(row["id"], matched.Charge(1, 1, 10, 50))
+                with (
+                    mock.patch(target, side_effect=InterruptedError),
+                    self.assertRaises(InterruptedError),
+                ):
+                    observed_process(attempt, row)
+                self.assertTrue(
+                    (attempt.directory / "command-events.jsonl").stat().st_size
+                )
+                self.assertFalse((attempt.directory / "observations.json").exists())
+                with self.assertRaises(ValueError):
+                    ledger.reconcile(attempt, CHECKS)
+
     def test_grade_correction_requires_exact_trial_criterion_and_evidence(self):
         manifest = schedule(cases()[-1:])
         row = manifest["rows"][0]
@@ -1146,6 +1275,18 @@ class Schedule(unittest.TestCase):
                 portable=portable,
                 observations=original_observation,
             )
+            committed = original.directory / "observations.json"
+            saved = committed.read_bytes()
+            committed.write_bytes(b"{}")
+            with self.assertRaisesRegex(ValueError, "committed observations"):
+                ledger.reconcile(original, CHECKS)
+            # The original live runner wrote indented observations.
+            committed.write_text(json.dumps(json.loads(saved), indent=2) + "\n")
+            self.assertTrue(ledger.reconcile(original, CHECKS)["eligible"])
+            committed.write_text('{"trial":"wrong",' + saved.decode()[1:])
+            with self.assertRaisesRegex(ValueError, "duplicate JSON"):
+                ledger.reconcile(original, CHECKS)
+            committed.write_bytes(saved)
             self.assertTrue(ledger.reconcile(original, CHECKS)["eligible"])
             attempt = ledger.reserve(
                 row["id"], charge, reason="independent diagnostic repeat"

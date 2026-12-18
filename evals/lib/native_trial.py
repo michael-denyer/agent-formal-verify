@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import case_definition
 import eval_json
 import evidence
 import grade
@@ -103,15 +104,15 @@ def dollars(micros):
 
 
 def command(binary, plugin, case_text, model, *, spend_micros=None):
-    fields = rehearse.yaml_fields(rehearse.run.execution_block(case_text), 2)
+    fields = case_definition.yaml_fields(case_definition.execution_block(case_text), 2)
     turns = fields.get("max_turns", "")
     if not re.fullmatch(r"[1-9][0-9]*", turns):
         raise ValueError("a native trial requires a positive max_turns")
     tool_name = r"[A-Za-z][a-zA-Z0-9_:-]*"
-    allowed = rehearse.yaml_inline_list(
+    allowed = case_definition.yaml_inline_list(
         fields.get("allowed_tools", ""), "allowed tools", tool_name
     )
-    disallowed = rehearse.yaml_inline_list(
+    disallowed = case_definition.yaml_inline_list(
         fields.get("disallowed_tools", ""), "disallowed tools", tool_name
     )
     args = [
@@ -136,14 +137,14 @@ def command(binary, plugin, case_text, model, *, spend_micros=None):
         if type(spend_micros) is not int or spend_micros < 1:
             raise ValueError("native execution needs a positive agent spend limit")
         args.extend(("--max-budget-usd", dollars(spend_micros)))
-    return [*args, "--", rehearse.run.case_prompt(case_text).rstrip("\n")]
+    return [*args, "--", case_definition.case_prompt(case_text).rstrip("\n")]
 
 
 def native_graders(case_text):
     """Read the validated native criteria for use after execution attribution."""
-    rows = rehearse.yaml_section(case_text.splitlines(), "graders")
-    for lines in rehearse.yaml_grader_blocks(rows):
-        fields = rehearse.yaml_fields(lines, 4)
+    rows = case_definition.yaml_section(case_text.splitlines(), "graders")
+    for lines in case_definition.yaml_grader_blocks(rows):
+        fields = case_definition.yaml_fields(lines, 4)
         name = fields["name"].strip("'\"")
         kind = fields["type"].strip("'\"")
         yield name, kind, fields, lines
@@ -172,13 +173,13 @@ def scalar(raw, lines, field):
         if not body or any(not line or line[0].isspace() for line in body):
             raise ValueError("unsupported wrapped native grader text")
         return (" " if raw == ">" else "\n").join(body)
-    if rehearse.yaml_text_value(raw):
+    if case_definition.yaml_text_value(raw):
         return raw
     raise ValueError("unsupported native grader scalar")
 
 
 def target(fields, field, trace, reply, workspace):
-    parsed = rehearse.yaml_scope(fields.get(field, "last_message"))
+    parsed = case_definition.yaml_scope(fields.get(field, "last_message"))
     if parsed is None:
         raise ValueError("unsupported native grader target")
     scope, path = parsed
@@ -382,10 +383,10 @@ def execute(reservation, attempt, checkout, tools, provider_env, *, spend_micros
     }:
         raise ValueError("unsupported native provider environment")
     case = checkout / "evals" / row["case"]
-    checks = grade.load_checks(case, strict=True)
-    if (
-        evidence.case_sha256(case) != row["case_digest"]
-        or matched.digest(checks) != row["checks_digest"]
+    definition = case_definition.scheduled_case(case)
+    if (definition.row.digest, definition.row.checks_digest) != (
+        row["case_digest"],
+        row["checks_digest"],
     ):
         raise ValueError("native evaluation criteria changed after scheduling")
     deadline = min(time.monotonic() + row["timeout_seconds"], attempt_deadline(record))
@@ -402,7 +403,7 @@ def execute(reservation, attempt, checkout, tools, provider_env, *, spend_micros
     rehearse.command(
         ["bash", str(case / "scaffold.sh")], cwd=workspace, env=env, deadline=deadline
     )
-    recipes = run.trial_recipes(case, workspace, plugin)
+    recipes = run.trial_recipes(definition.checks, workspace, plugin)
     events_path = attempt.directory / "events.jsonl"
     with isolated_trial.start_trial(
         home,
@@ -413,51 +414,57 @@ def execute(reservation, attempt, checkout, tools, provider_env, *, spend_micros
         (checkout, case),
         trial_id=attempt.trial,
         historical_case=row["case"],
-    ) as (trial, wrap, finish):
-        cases = [
-            matched.Case(**item) for item in reservation.manifest["inputs"]["cases"]
-        ]
-        inventory = rehearse.required_checkers(checkout / "evals", cases)
-        checkers = [
-            "/usr/bin/python3",
-            "-I",
-            "-c",
-            rehearse.CHECKER_INVENTORY,
-            json.dumps(inventory),
-            "claude",
-            str(deadline),
-            isolated_trial.tool_search_path(tools),
-        ]
-        actual = eval_json.strict_object(
-            rehearse.command(wrap(checkers), cwd=workspace, env=env, deadline=deadline)
-        )
-        if matched.digest(actual) != row["tools_digest"]:
-            raise ValueError("native checker inventory changed after scheduling")
-        args = command(
-            tools / "bin/claude",
-            plugin,
-            (case / "case.yaml").read_text(encoding="utf8"),
-            row["model"],
-            spend_micros=spend_micros,
-        )
-        timeout = rehearse.remaining(deadline)
-        matched.save_document(
-            attempt.directory / "native-agent-intent.json",
-            {
-                "model": row["model"],
-                "spend_micros": spend_micros,
-            },
-        )
+    ) as capture:
+        launched = False
         try:
-            status, reason = run.launch(
-                wrap(args),
-                {**env, **provider_env},
-                workspace,
-                events_path,
-                attempt.directory / "stderr.txt",
-                timeout,
-            )
-            finish()
+            with capture as (trial, wrap):
+                shared = checkout / "evals"
+                names = [
+                    item["name"] for item in reservation.manifest["inputs"]["cases"]
+                ]
+                definitions, _ = rehearse.select_cases(shared, names, [], [])
+                inventory = rehearse.required_checkers(shared, definitions)
+                checkers = [
+                    "/usr/bin/python3",
+                    "-I",
+                    "-c",
+                    rehearse.CHECKER_INVENTORY,
+                    json.dumps(inventory),
+                    "claude",
+                    str(deadline),
+                    isolated_trial.tool_search_path(tools),
+                ]
+                actual = eval_json.strict_object(
+                    rehearse.command(
+                        wrap(checkers), cwd=workspace, env=env, deadline=deadline
+                    )
+                )
+                if matched.digest(actual) != row["tools_digest"]:
+                    raise ValueError(
+                        "native checker inventory changed after scheduling"
+                    )
+                definition.validate_launch(case)
+                args = command(
+                    tools / "bin/claude",
+                    plugin,
+                    dict(definition.inputs)["case.yaml"].decode("utf8"),
+                    row["model"],
+                    spend_micros=spend_micros,
+                )
+                timeout = rehearse.remaining(deadline)
+                matched.save_document(
+                    attempt.directory / "native-agent-intent.json",
+                    {"model": row["model"], "spend_micros": spend_micros},
+                )
+                launched = True
+                status, reason = run.launch(
+                    wrap(args),
+                    {**env, **provider_env},
+                    workspace,
+                    events_path,
+                    attempt.directory / "stderr.txt",
+                    timeout,
+                )
             lines = events_path.read_text(encoding="utf8").splitlines()
             stream = [eval_json.strict_object(line) for line in lines if line.strip()]
             terminal = [event for event in stream if event.get("type") == "result"]
@@ -476,6 +483,8 @@ def execute(reservation, attempt, checkout, tools, provider_env, *, spend_micros
             KeyError,
             subprocess.SubprocessError,
         ) as error:
+            if not launched:
+                raise
             raise SpendReceiptError(
                 f"native agent usage could not be retained: {error}"
             ) from error
@@ -497,8 +506,10 @@ def execute(reservation, attempt, checkout, tools, provider_env, *, spend_micros
                 trial,
                 completed=status == "completed",
                 harness="claude",
+                checks=definition.checks,
+                case_digest=definition.row.digest,
             )
-        trial.seal(events_path, observations)
+        trial.publish(events_path, observations)
     observations["row"] = row["id"]
     return status, reason, observations
 
@@ -510,6 +521,7 @@ from pathlib import Path
 
 case, source, events, workspace, completed = sys.argv[1:]
 sys.path.insert(0, str(Path(source) / "evals/lib"))
+import case_definition
 import grade
 import transcript
 
@@ -518,6 +530,7 @@ with Path(events).open("rb") as lines:
 grades, run = grade.grade(
     case, "claude", stream, workspace, probe_workspace=True,
     executable_checks=completed == "yes", matched=True,
+    checks=case_definition.scheduled_case(Path(case)).checks,
 )
 print(json.dumps(grade.document("claude", grades, run)))
 """

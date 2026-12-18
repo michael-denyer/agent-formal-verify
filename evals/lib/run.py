@@ -17,7 +17,6 @@ import argparse
 import json
 import os
 import pwd
-import re
 import shutil
 import signal
 import sqlite3
@@ -25,7 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -37,6 +36,7 @@ import isolated_trial
 import judging
 import legacy_routes
 import transcript
+from case_definition import case_prompt, case_timeout, scheduled_case
 from eval_package import copy_package
 from probes import ProbeUnavailable
 
@@ -58,57 +58,6 @@ class CaseResult:
     problem: str | None = None
     grades: dict | None = None
     observations: dict | None = None
-
-
-def execution_block(yaml_text):
-    """Return the lines of the case's top-level execution: mapping."""
-    lines = yaml_text.splitlines()
-    for start, line in enumerate(lines):
-        if line.rstrip() == "execution:":
-            block = []
-            for row in lines[start + 1 :]:
-                if row.strip() and not row.startswith(" "):
-                    break
-                block.append(row)
-            return block
-    raise ValueError("case.yaml has no execution: block")
-
-
-def case_prompt(yaml_text):
-    """Return execution.prompt, a `|` block scalar, with its common indent removed and one trailing newline."""
-    block = execution_block(yaml_text)
-    key_indent = min(
-        (
-            len(row) - len(row.lstrip())
-            for row in block
-            if row.strip() and not row.lstrip().startswith("#")
-        ),
-        default=0,
-    )
-    for i, row in enumerate(block):
-        if not re.fullmatch(" " * key_indent + r"prompt: *\| *", row):
-            continue
-        body = []
-        for line in block[i + 1 :]:
-            if line.strip() and len(line) - len(line.lstrip()) <= key_indent:
-                break
-            body.append(line)
-        indents = [len(line) - len(line.lstrip()) for line in body if line.strip()]
-        if not indents:
-            break
-        width = indents[0]
-        if min(indents) != width:
-            raise ValueError("case.yaml has inconsistent execution.prompt indentation")
-        return "\n".join(line[width:] for line in body).rstrip("\n") + "\n"
-    raise ValueError("case.yaml has no execution.prompt block scalar")
-
-
-def case_timeout(yaml_text):
-    for row in execution_block(yaml_text):
-        match = re.match(r"^\s+timeout_seconds:\s*(\d+)\s*$", row)
-        if match:
-            return int(match.group(1))
-    raise ValueError("case.yaml has no execution.timeout_seconds")
 
 
 def real_home():
@@ -258,9 +207,12 @@ def stream_status(harness, lines, *, strict=False):
     return stream.status, stream.problem
 
 
-def prepare_case(root, case_dir, run_dir):
-    yaml_text = (case_dir / "case.yaml").read_text(encoding="utf8")
-    prompt, timeout = case_prompt(yaml_text).rstrip("\n"), case_timeout(yaml_text)
+def prepare_case(root, case_dir, run_dir, definition=None):
+    if definition is None:
+        yaml_text = (case_dir / "case.yaml").read_text(encoding="utf8")
+        prompt, timeout = case_prompt(yaml_text).rstrip("\n"), case_timeout(yaml_text)
+    else:
+        prompt, timeout = definition.prompt, definition.row.timeout_seconds
     home, workspace, plugin = (
         run_dir / "home",
         run_dir / "home/cwd",
@@ -272,11 +224,9 @@ def prepare_case(root, case_dir, run_dir):
     return prompt, timeout, home, workspace, plugin, agent_env(home)
 
 
-def trial_recipes(case_dir, workspace, plugin):
+def trial_recipes(checks, workspace, plugin):
     names = dict.fromkeys(
-        check["probe"]
-        for check in grade.load_checks(case_dir)
-        if check["kind"] == "verification_result"
+        check["probe"] for check in checks if check["kind"] == "verification_result"
     )
     recipes = []
     for name in names:
@@ -354,6 +304,8 @@ def run_case(
     local_qwen=False,
     isolated_tools=None,
     trial_id=None,
+    checks=None,
+    definition=None,
 ):
     """Run and grade one case, preserving the directory and any partial grades when it fails."""
     if isolated_tools is not None and not probe_workspace:
@@ -364,8 +316,16 @@ def run_case(
     run_dir = Path(tempfile.mkdtemp(prefix=f"{name}-{harness}-", dir=out_dir))
     scaffold_log = run_dir / "scaffold.log"
     try:
+        if definition is not None:
+            definition.validate_launch(case_dir)
+        elif trial_id is not None:
+            definition = scheduled_case(case_dir)
+        if definition is not None:
+            if checks is not None:
+                raise ValueError("scheduled execution cannot override its criteria")
+            checks = definition.checks
         prompt, timeout, home, workspace, plugin, env = prepare_case(
-            root, case_dir, run_dir
+            root, case_dir, run_dir, definition
         )
         with open(scaffold_log, "wb") as log:
             scaffold = subprocess.run(
@@ -382,7 +342,7 @@ def run_case(
         return CaseResult(
             run_dir, "timeout", f"scaffold.sh timed out; see {scaffold_log}"
         )
-    except (OSError, ValueError) as error:
+    except (grade.UsageError, OSError, ValueError) as error:
         return CaseResult(run_dir, "failed", f"could not prepare case: {error}")
     if scaffold.returncode != 0:
         return CaseResult(
@@ -394,8 +354,11 @@ def run_case(
     observations = None
     status, problem = None, None
     try:
+        if checks is None:
+            checks = grade.load_checks(case_dir)
+        case_digest = definition.row.digest if definition is not None else None
         with ExitStack() as stack:
-            trial = None
+            capture = nullcontext((None, None))
             source = real
             real = home if isolated_tools is not None else real or real_home()
             if harness == "opencode":
@@ -405,11 +368,11 @@ def run_case(
                 command = pi_command(model, prompt, plugin, real)
             if isolated_tools is not None:
                 deadline = time.monotonic() + timeout
-                recipes = trial_recipes(case_dir, workspace.resolve(), plugin)
+                recipes = trial_recipes(checks, workspace.resolve(), plugin)
                 historical = (
                     {"historical_case": name} if name in legacy_routes.ROUTES else {}
                 )
-                trial, wrap, finish = stack.enter_context(
+                capture = stack.enter_context(
                     isolated_trial.start_trial(
                         home,
                         isolated_tools,
@@ -429,13 +392,13 @@ def run_case(
                 stack.callback(remove_provider_auth, harness, home)
                 if not local_qwen:
                     stage_provider_auth(harness, source, home)
-                command = wrap(command)
-                timeout = max(0, deadline - time.monotonic())
-            status, problem = launch(
-                command, env, workspace, events, run_dir / "stderr.txt", timeout
-            )
-            if trial is not None:
-                finish()
+            with capture as (trial, wrap):
+                if wrap is not None:
+                    command = wrap(command)
+                    timeout = max(0, deadline - time.monotonic())
+                status, problem = launch(
+                    command, env, workspace, events, run_dir / "stderr.txt", timeout
+                )
             source = (
                 events.open("rb")
                 if trial is not None
@@ -456,12 +419,16 @@ def run_case(
                     parsed,
                     workspace,
                     trial,
+                    checks=checks,
+                    case_digest=case_digest,
                     completed=status == "completed",
                     harness=harness if trial_id is not None else None,
                 )
-                trial.seal(events, observations)
-                checks = observations["checks"]
-                if not checks or any(check["status"] != grade.PASS for check in checks):
+                trial.publish(events, observations)
+                observed = observations["checks"]
+                if not observed or any(
+                    check["status"] != grade.PASS for check in observed
+                ):
                     live_judge = None
                     if judge is not None:
                         judge_skip_reason = "judging requires passing independent execution observations"
@@ -472,6 +439,7 @@ def run_case(
                 str(workspace),
                 live_judge,
                 probe_workspace=probe_workspace,
+                checks=checks,
                 executable_checks=trial is None or status == "completed",
                 judge_skip_reason=judge_skip_reason,
                 historical_oracle=getattr(trial, "historical_oracle", None),
@@ -481,10 +449,6 @@ def run_case(
             (run_dir / "grades.json").write_text(
                 json.dumps(grades, indent=2) + "\n", encoding="utf8"
             )
-            if observations is not None:
-                (run_dir / "observations.json").write_text(
-                    json.dumps(observations, indent=2) + "\n", encoding="utf8"
-                )
     except (
         grade.UsageError,
         OSError,

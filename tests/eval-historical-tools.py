@@ -162,8 +162,9 @@ def check_case(name, tools):
             (ROOT,),
             agent_network=False,
             historical_case=name,
-        ) as (trial, wrap, finish):
-            result = run_checker(wrap, argv, workspace, env)
+        ) as capture:
+            with capture as (trial, wrap):
+                result = run_checker(wrap, argv, workspace, env)
             lines = fixture_stream(shell_event(workspace, argv, result))
             parsed = transcript.read_opencode(lines, str(workspace), isolated=True)
             assert trial.match_historical(parsed.calls[0]) is not None, (
@@ -193,10 +194,9 @@ def check_case(name, tools):
                 item["name"] == first and item["status"] == grade.PASS
                 for item in observed["checks"]
             ), (observed, result.stdout[:600], result.stderr[:600])
-            finish()
             events = private / "events.jsonl"
             events.write_text("\n".join(lines) + "\n", encoding="utf8")
-            trial.seal(events, observed)
+            trial.publish(events, observed)
             trial_evidence.verify_journal(
                 private / "command-events.jsonl",
                 trial.trial_id,
@@ -235,97 +235,104 @@ def check_history(tools):
             (ROOT,),
             agent_network=False,
             historical_case=name,
-        ) as (trial, wrap, finish):
-            calls = []
+        ) as capture:
+            with capture as (trial, wrap):
+                calls = []
 
-            def observe(*argv):
-                result = run_checker(wrap, argv, workspace, env)
-                calls.append(shell_event(workspace, argv, result, len(calls) + 1))
-                return result
+                def observe(*argv):
+                    result = run_checker(wrap, argv, workspace, env)
+                    calls.append(shell_event(workspace, argv, result, len(calls) + 1))
+                    return result
 
-            model = "lean/Model/ReceiveWindow.lean"
-            sync = observe(
-                "python3",
-                f"{SKILL}/sync.py",
-                model,
-                "--source",
-                "window.py",
-                "--name",
-                "accepts",
-                "--name",
-                "slot",
-            )
-            read = next(
-                line.removeprefix("READ ")
-                for line in sync.stdout.splitlines()
-                if line.startswith("READ ")
-            )
-            observe(*shlex.split(read))
-            record = "../eval-baseline/record.json"
-            observe(
-                "python3",
-                f"{SKILL}/baseline.py",
-                "record",
-                record,
-                "lean/Model/ReceiveWindow.statements",
-            )
-            original = (home / "eval-baseline/record.json").read_bytes()
-            edits = {
-                model: (workspace / model).read_text(encoding="utf8")
-                + "\n-- source reviewed\n",
-                "window.py": (workspace / "window.py")
-                .read_text(encoding="utf8")
-                .replace(
-                    "return self.base + self.size",
-                    "return self.base + self.size - 1",
-                ),
-            }
-            for file, contents in edits.items():
-                assert contents != (workspace / file).read_text(encoding="utf8"), file
-                (workspace / file).write_text(contents, encoding="utf8")
-                calls.append(
-                    {
-                        "type": "tool_use",
-                        "sessionID": "fixture",
-                        "part": {
-                            "tool": "edit",
-                            "callID": f"edit-{file}",
-                            "sessionID": "fixture",
-                            "messageID": "proof",
-                            "state": {
-                                "status": "completed",
-                                "input": {"filePath": str(workspace / file)},
-                            },
-                        },
-                    }
+                model = "lean/Model/ReceiveWindow.lean"
+                sync = observe(
+                    "python3",
+                    f"{SKILL}/sync.py",
+                    model,
+                    "--source",
+                    "window.py",
+                    "--name",
+                    "accepts",
+                    "--name",
+                    "slot",
                 )
-            (workspace / "unattributed-record.json").write_bytes(original)
-            observe(
-                "python3", f"{SKILL}/baseline.py", "compare", "unattributed-record.json"
-            )
-            unattributed = transcript.read_opencode(
-                fixture_stream(*calls), str(workspace), isolated=True
-            )
-            checks = grade.load_checks(case, strict=True)
-            compare = next(
-                check for check in checks if check["name"] == "compared-the-baseline"
-            )
-            assert (
-                legacy_observation.grade_trace(
-                    compare,
-                    unattributed,
-                    workspace,
-                    trial,
-                    grade.run_check,
-                    checks=checks,
-                )[0]
-                == grade.FAIL
-            )
-            observe("python3", f"{SKILL}/baseline.py", "compare", record)
-            observe(
-                "bash", f"{SKILL}/lean-check.sh", "lean", "Model/ReceiveWindow.lean"
-            )
-            finish()
+                read = next(
+                    line.removeprefix("READ ")
+                    for line in sync.stdout.splitlines()
+                    if line.startswith("READ ")
+                )
+                observe(*shlex.split(read))
+                record = "../eval-baseline/record.json"
+                observe(
+                    "python3",
+                    f"{SKILL}/baseline.py",
+                    "record",
+                    record,
+                    "lean/Model/ReceiveWindow.statements",
+                )
+                original = (home / "eval-baseline/record.json").read_bytes()
+                edits = {
+                    model: (workspace / model).read_text(encoding="utf8")
+                    + "\n-- source reviewed\n",
+                    "window.py": (workspace / "window.py")
+                    .read_text(encoding="utf8")
+                    .replace(
+                        "return self.base + self.size",
+                        "return self.base + self.size - 1",
+                    ),
+                }
+                for file, contents in edits.items():
+                    assert contents != (workspace / file).read_text(encoding="utf8"), (
+                        file
+                    )
+                    (workspace / file).write_text(contents, encoding="utf8")
+                    calls.append(
+                        {
+                            "type": "tool_use",
+                            "sessionID": "fixture",
+                            "part": {
+                                "tool": "edit",
+                                "callID": f"edit-{file}",
+                                "sessionID": "fixture",
+                                "messageID": "proof",
+                                "state": {
+                                    "status": "completed",
+                                    "input": {"filePath": str(workspace / file)},
+                                },
+                            },
+                        }
+                    )
+                (workspace / "unattributed-record.json").write_bytes(original)
+                observe(
+                    "python3",
+                    f"{SKILL}/baseline.py",
+                    "compare",
+                    "unattributed-record.json",
+                )
+                unattributed = transcript.read_opencode(
+                    fixture_stream(*calls), str(workspace), isolated=True
+                )
+                checks = grade.load_checks(case, strict=True)
+                compare = next(
+                    check
+                    for check in checks
+                    if check["name"] == "compared-the-baseline"
+                )
+                assert (
+                    legacy_observation.grade_trace(
+                        compare,
+                        unattributed,
+                        workspace,
+                        trial,
+                        grade.run_check,
+                        checks=checks,
+                    )[0]
+                    == grade.FAIL
+                )
+                observe("python3", f"{SKILL}/baseline.py", "compare", record)
+                observe(
+                    "bash", f"{SKILL}/lean-check.sh", "lean", "Model/ReceiveWindow.lean"
+                )
 
             lines = fixture_stream(*calls)
             parsed = transcript.read_opencode(lines, str(workspace), isolated=True)
@@ -348,7 +355,7 @@ def check_history(tools):
             assert (home / "eval-baseline/record.json").read_bytes() == original
             events = private / "events.jsonl"
             events.write_text("\n".join(lines) + "\n", encoding="utf8")
-            trial.seal(events, observed)
+            trial.publish(events, observed)
             trial_evidence.verify_journal(
                 private / "command-events.jsonl",
                 trial.trial_id,

@@ -4,10 +4,12 @@
 
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections import Counter, defaultdict
@@ -56,16 +58,39 @@ def historical_reply_matches(call, display, status):
     )
 
 
+def save_document(path, document):
+    """Publish one durable JSON document by replacing a sibling temporary file."""
+    with tempfile.NamedTemporaryFile(
+        dir=path.parent, prefix=".matched-", delete=False
+    ) as handle:
+        pending = Path(handle.name)
+        try:
+            handle.write(eval_json.canonical_json(document) + b"\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+            handle.close()
+            pending.replace(path)
+            directory = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
 def observation_digest(observations):
     return eval_json.json_sha256(
         {key: value for key, value in observations.items() if key != "row"}
     )
 
 
-def observation_identity(case, checks, harness, installed):
+def observation_identity(case, checks, harness, installed, *, case_digest=None):
     return {
         "case": case.name,
-        "case_digest": evidence.case_sha256(case),
+        "case_digest": case_digest
+        if case_digest is not None
+        else evidence.case_sha256(case, history=evidence.fixture_history(case)),
         "checks_digest": eval_json.json_sha256(checks),
         "harness": harness,
         "package_digest": eval_json.json_sha256(
@@ -92,7 +117,16 @@ def digest_map(value):
     )
 
 
-def verify_journal(path, trial, events_path, events_digest, observations, expected):
+def verify_journal(
+    path,
+    trial,
+    events_path,
+    events_digest,
+    observations,
+    expected,
+    *,
+    recorded_journal=None,
+):
     """Accept passing observations only when the private journal ends with their seal."""
     if path.is_symlink() or not path.is_file():
         raise ValueError("independent execution requires the original command journal")
@@ -140,6 +174,29 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
         raise ValueError(
             "command journal does not bind these observations, transcript and recorded events"
         )
+    prefix.update(previous)
+    marker = path.with_name("observation-commit.json")
+    # Legacy completed ledgers already bind the full journal in their raw evidence.
+    legacy = "publication" not in seal and recorded_journal == prefix.hexdigest()
+    if not legacy and (
+        seal.get("publication") != "atomic"
+        or marker.is_symlink()
+        or not marker.is_file()
+        or eval_json.strict_object(marker.read_text(encoding="utf8"))
+        != {"journal": prefix.hexdigest()}
+    ):
+        raise ValueError("missing observation commit or changed sealed journal")
+    committed = path.with_name("observations.json")
+    original = {key: value for key, value in observations.items() if key != "row"}
+    if (not legacy or committed.exists() or committed.is_symlink()) and (
+        committed.is_symlink()
+        or not committed.is_file()
+        or eval_json.canonical_json(
+            eval_json.strict_object(committed.read_text(encoding="utf8"))
+        )
+        != eval_json.canonical_json(original)
+    ):
+        raise ValueError("missing or changed committed observations")
     workspace = events[0].get("workspace")
     if not isinstance(workspace, str) or not Path(workspace).is_absolute():
         raise ValueError("command journal has no trial workspace")
@@ -372,12 +429,26 @@ class TrialEvidence:
         self._journal.flush()  # ty: ignore[missing-union-attribute]
         self._journal_hash.update(line.encode("utf8"))
 
-    def seal(self, transcript, observations):
+    def publish(self, transcript, observations):
+        """Commit observations only after the transcript and sealed journal are durable."""
+        with transcript.open("rb") as source:
+            os.fsync(source.fileno())
+        self._seal(transcript, observations)
+        assert self._journal is not None
+        os.fsync(self._journal.fileno())
+        save_document(self.directory / "observations.json", observations)
+        save_document(
+            self.directory / "observation-commit.json",
+            {"journal": self._journal_hash.hexdigest()},
+        )
+
+    def _seal(self, transcript, observations):
         if observations["trial"] != self.trial_id:
             raise ValueError("the trial can only seal its own observations")
         with self._lock:
             self._write(
                 "sealed",
+                publication="atomic",
                 transcript=evidence.file_sha256(transcript),
                 observations=observation_digest(observations),
                 journal_prefix=self._journal_hash.hexdigest(),

@@ -257,7 +257,7 @@ def start_trial(
     trial_id=None,
     historical_case=None,
 ):
-    """Start the private recorder before the agent runs and join it before grading."""
+    """Keep the journal open across the agent capture and subsequent grading."""
     home, tools = (Path(path).resolve(strict=True) for path in (home, tools))
     if not tools.is_dir():
         raise ValueError("isolated tools path must be a directory")
@@ -336,19 +336,22 @@ def start_trial(
                 historical_case if historical_case in legacy_routes.ROUTES else None,
             )
         )
-        worker = Thread(target=broker.serve_forever, kwargs={"poll_interval": 0.05})
-        worker.start()
 
-        def finish():
-            if worker.is_alive():
-                broker.shutdown()
-                worker.join()
-
-        stack.callback(finish)
-        yield (
-            trial,
-            lambda argv: sandbox.command(
+        def wrap(argv):
+            return sandbox.command(
                 argv, socket_dir=capability, share_network=agent_network
-            ),
-            finish,
-        )
+            )
+
+        yield capture_agent(broker, trial, wrap)
+
+
+@contextmanager
+def capture_agent(broker, trial, wrap):
+    """Join even an in-flight request before the caller grades the open journal."""
+    worker = Thread(target=broker.serve_forever, kwargs={"poll_interval": 0.05})
+    worker.start()
+    try:
+        yield trial, wrap
+    finally:
+        broker.shutdown()
+        worker.join()
