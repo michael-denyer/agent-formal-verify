@@ -71,7 +71,7 @@ KINDS = {
 }
 
 
-class UsageError(Exception):
+class UsageError(ValueError):
     pass
 
 
@@ -90,11 +90,12 @@ def valid_replay(check):
     )
 
 
-def load_checks(case_dir, *, strict=False):
+def load_checks(case_dir, *, strict=False, raw=None):
     """Read and validate <case-dir>/checks.json."""
     path = Path(case_dir) / "checks.json"
     try:
-        raw = path.read_text(encoding="utf8")
+        if raw is None:
+            raw = path.read_text(encoding="utf8")
         checks = eval_json.strict_json(raw) if strict else json.loads(raw)
     except (OSError, ValueError) as error:
         raise UsageError(f"cannot read {path}: {error}")
@@ -1073,12 +1074,16 @@ def grade(
     probe_workspace=False,
     executable_checks=True,
     judge_skip_reason=None,
+    checks=None,
     matched=False,
 ):
     """Return (results, run), results being a list of (status, name, reason)."""
     if harness not in transcript.READERS:
         raise UsageError(f"harness must be one of {', '.join(transcript.READERS)}")
-    checks = load_checks(case_dir)
+    if checks is None:
+        if matched:
+            raise UsageError("matched grading requires scheduled checks")
+        checks = load_checks(case_dir)
     # A shared evals/ symlink must not select a different revision's package.
     package_root = Path(case_dir).absolute().parent.parent.resolve()
     run = (
@@ -1120,10 +1125,21 @@ def grade(
     return results, run
 
 
-def trial_observations(case_dir, run, workspace, trial, *, completed, harness=None):
+def trial_observations(
+    case_dir,
+    run,
+    workspace,
+    trial,
+    *,
+    completed,
+    harness=None,
+    checks=None,
+    case_digest=None,
+):
     """Report attribution separately from the unchanged transcript and judge grades."""
     package_root = Path(case_dir).absolute().parent.parent.resolve()
-    checks = load_checks(case_dir, strict=harness is not None)
+    if checks is None:
+        checks = load_checks(case_dir, strict=harness is not None)
     results = []
     for check in checks:
         if check["kind"] not in TRIAL_CHECKS:
@@ -1156,6 +1172,7 @@ def trial_observations(case_dir, run, workspace, trial, *, completed, harness=No
             checks,
             harness,
             Path(workspace).parent / "plugin",
+            case_digest=case_digest,
         )
     )
     return {"trial": trial.trial_id, "checks": results, **identity}
@@ -1225,6 +1242,11 @@ def main(argv=None):
         print(f"grade.py: {error}", file=sys.stderr)
         return 2
     try:
+        checks = None
+        if args.matched:
+            from case_definition import scheduled_case
+
+            checks = scheduled_case(Path(args.case_dir)).checks
         with (
             open(args.events, "rb")
             if args.matched
@@ -1245,8 +1267,9 @@ def main(argv=None):
                 judge,
                 probe_workspace=args.probe_workspace,
                 matched=args.matched,
+                checks=checks,
             )
-    except (UsageError, OSError) as error:
+    except (ValueError, OSError) as error:
         print(f"grade.py: {error}", file=sys.stderr)
         return 2
     print("\n".join(report(results, run)))
