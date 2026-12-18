@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import eval_json
 import evidence
 import judging
 import lean_step_probe
@@ -94,7 +95,7 @@ def load_checks(case_dir, *, strict=False):
     path = Path(case_dir) / "checks.json"
     try:
         raw = path.read_text(encoding="utf8")
-        checks = evidence.strict_json(raw) if strict else json.loads(raw)
+        checks = eval_json.strict_json(raw) if strict else json.loads(raw)
     except (OSError, ValueError) as error:
         raise UsageError(f"cannot read {path}: {error}")
     if not isinstance(checks, list) or not checks:
@@ -708,7 +709,7 @@ def check_caller_entry_assertion(check, run, workspace, package_root):
                 report, check["label"]
             ):
                 try:
-                    displayed = evidence.strict_object(
+                    displayed = eval_json.strict_object(
                         evidence.completion_document(call.output)[0]
                     )
                     if matching_stdout(call, displayed):
@@ -794,7 +795,7 @@ def check_verification_result(check, run, workspace, package_root, *, trial=None
 def matching_stdout(call, displayed):
     """Compare the displayed result and its raw JSON stdout when the host supplies both."""
     return call.reported_stdout is None or same_json(
-        evidence.strict_object(call.reported_stdout), displayed
+        eval_json.strict_object(call.reported_stdout), displayed
     )
 
 
@@ -806,7 +807,7 @@ def delayed_exit(run, call):
         if copy.tool_id == call.tool_id and copy.background_reader is not None
     ]
     exits = set()
-    output = evidence.strict_object(call.output)
+    output = eval_json.strict_object(call.output)
     for copy in copies:
         readers = [read for read in run.calls if read.tool_id == copy.background_reader]
         if (
@@ -822,7 +823,7 @@ def delayed_exit(run, call):
             raise ValueError(
                 "background verification requires a unique Read after the matching notification"
             )
-        if not same_json(output, evidence.strict_object(copy.output)):
+        if not same_json(output, eval_json.strict_object(copy.output)):
             raise ValueError("Reads of the background result disagree")
         if copy.background_exit is not None:
             exits.add(copy.background_exit)
@@ -880,7 +881,7 @@ def match_verification(check, run, root, probe, *, trial=None):
     ):
         return FAIL, "verification call is unmatched, duplicate or stale"
     try:
-        output = evidence.strict_object(call.output)
+        output = eval_json.strict_object(call.output)
         if not delayed and not matching_stdout(call, output):
             return FAIL, "verification reply content and reported stdout disagree"
         argv = probe.argv if call.command.strip() == command else probe.capture_argv

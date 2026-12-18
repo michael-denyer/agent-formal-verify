@@ -16,6 +16,10 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
+)
+import eval_json
 import evidence
 import kani
 import processes
@@ -126,7 +130,7 @@ class ResultProbe:
             "workspace": str(root),
             "inputs": before,
             "checkers": checkers,
-            "report": evidence.strict_object(done.stdout),
+            "report": eval_json.strict_object(done.stdout),
         }
 
     def validate_capture(self, receipt, workspace):

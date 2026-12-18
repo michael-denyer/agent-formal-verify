@@ -32,7 +32,7 @@ from typing import Literal
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import evidence
+import eval_json
 import grade
 import isolated_trial
 import judging
@@ -256,7 +256,7 @@ def launch(command, env, workspace, events, stderr, timeout):
 def stream_status(harness, lines, *, strict=False):
     try:
         events = (
-            (evidence.strict_object(line) for line in lines if line.strip())
+            (eval_json.strict_object(line) for line in lines if line.strip())
             if strict
             else transcript.events(lines)
         )

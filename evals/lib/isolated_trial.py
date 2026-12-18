@@ -14,7 +14,7 @@ from pathlib import Path
 from threading import Thread
 from typing import cast
 
-import evidence
+import eval_json
 from trial_evidence import TrialEvidence
 
 SYSTEM_PATHS = (
@@ -142,7 +142,7 @@ class CaptureRequest(socketserver.StreamRequestHandler):
             if not data.endswith(b"\n"):
                 raise ValueError("incomplete or oversized verification request")
             result = cast(Broker, self.server).capture(
-                evidence.strict_object(data.decode("utf-8"))
+                eval_json.strict_object(data.decode("utf-8"))
             )
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             result = {

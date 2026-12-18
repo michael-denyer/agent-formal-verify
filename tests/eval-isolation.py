@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
-import evidence
+import eval_json
 import isolated_trial
 from probes import ResultProbe
 
@@ -111,7 +111,7 @@ def main():
                 probe,
                 command,
                 workspace,
-                evidence.strict_object('{"result": "observed"}'),
+                eval_json.strict_object('{"result": "observed"}'),
                 1,
             )
             assert exit_code == 1
