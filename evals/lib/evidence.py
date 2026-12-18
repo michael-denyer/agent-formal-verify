@@ -609,7 +609,7 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def inventory(directory, *, ignored=()):
+def inventory(directory, *, ignored=(), inputs=None):
     """Hash reviewed files and their executable modes without following links."""
     entries = []
     for parent, dirs, files in os.walk(directory):
@@ -623,7 +623,11 @@ def inventory(directory, *, ignored=()):
                 entries.append(
                     {
                         "path": relative.as_posix(),
-                        "sha256": file_sha256(path),
+                        "sha256": hashlib.sha256(
+                            inputs[relative.as_posix()]
+                        ).hexdigest()
+                        if inputs and relative.as_posix() in inputs
+                        else file_sha256(path),
                         "executable": bool(path.stat().st_mode & stat.S_IXUSR),
                     }
                 )
@@ -638,11 +642,14 @@ def fixture_history(case):
     return None
 
 
-def case_sha256(case, *, history, shared=None):
+def case_sha256(case, *, history, shared=None, inputs=None):
     """Include the common fixture drivers and the reviewed history they share."""
     if shared is None:
         shared = inventory(case.parent / "lib", ignored=("__pycache__",))
-    source = {"case": inventory(case, ignored=("__pycache__",)), "shared": shared}
+    source = {
+        "case": inventory(case, ignored=("__pycache__",), inputs=inputs),
+        "shared": shared,
+    }
     if history is not None:
         source["history"] = inventory(history, ignored=("__pycache__",))
     return json_sha256(source)

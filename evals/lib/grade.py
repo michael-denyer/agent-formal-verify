@@ -89,11 +89,12 @@ def valid_replay(check):
     )
 
 
-def load_checks(case_dir, *, strict=False):
+def load_checks(case_dir, *, strict=False, raw=None):
     """Read and validate <case-dir>/checks.json."""
     path = Path(case_dir) / "checks.json"
     try:
-        raw = path.read_text(encoding="utf8")
+        if raw is None:
+            raw = path.read_text(encoding="utf8")
         checks = evidence.strict_json(raw) if strict else json.loads(raw)
     except (OSError, ValueError) as error:
         raise UsageError(f"cannot read {path}: {error}")
