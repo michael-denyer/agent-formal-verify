@@ -357,6 +357,81 @@ def execute(reservation, attempt, checkout, tools, provider_env, *, spend_micros
     return status, reason, observations
 
 
+PORTABLE_GRADING = """
+import json
+import sys
+from pathlib import Path
+
+case, source, events, workspace, completed = sys.argv[1:]
+sys.path.insert(0, str(Path(source) / "evals/lib"))
+import grade
+
+with Path(events).open(encoding="utf8") as stream:
+    grades, run = grade.grade(
+        case, "claude", stream, workspace, probe_workspace=True,
+        executable_checks=completed == "yes",
+    )
+print(json.dumps(grade.document("claude", grades, run)))
+"""
+
+
+def portable_grades(case, checkout, tools, events, workspace, status, judge, deadline):
+    """Grade workspace code in a network-disabled jail and judge only from its completed stream."""
+    home = workspace.parent
+    sandbox = isolated_trial.Sandbox(home, tools, (checkout.parent, events.parent))
+    env = {
+        "HOME": str(home),
+        "TMPDIR": "/tmp",
+        "PATH": isolated_trial.tool_search_path(tools),
+    }
+    for variable, relative in (
+        ("ELAN_HOME", "elan"),
+        ("RUSTUP_HOME", "rustup"),
+        ("KANI_HOME", "kani"),
+        ("TLC_CACHE", "tlc"),
+    ):
+        if (tools / relative).is_dir():
+            env[variable] = str(tools / relative)
+    command = [
+        *sandbox.prefix,
+        "--ro-bind",
+        str(home),
+        str(home),
+        "--ro-bind",
+        str(checkout.parent),
+        str(checkout.parent),
+        "--ro-bind",
+        str(events),
+        "/trial-events",
+        "--",
+        "/usr/bin/python3",
+        "-IB",
+        "-c",
+        PORTABLE_GRADING,
+        str(case),
+        str(checkout),
+        "/trial-events",
+        str(workspace),
+        "yes" if status == "completed" else "no",
+    ]
+    output = rehearse.command(command, cwd=workspace, env=env, deadline=deadline)
+    grades = evidence.strict_object(output)
+    if judge is not None:
+        with events.open(encoding="utf8") as stream:
+            parsed = transcript.read_claude(stream, str(workspace))
+        criteria = {
+            check["name"]: check
+            for check in grade.load_checks(case, strict=True)
+            if check["kind"] == "judge"
+        }
+        for item in grades["checks"]:
+            if item["name"] in criteria:
+                item["status"], item["reason"] = grade.check_judge(
+                    criteria[item["name"]], parsed, judge
+                )
+    return grades
+
+
 def run_reserved(
     reservation,
     attempt,
@@ -413,7 +488,18 @@ def run_reserved(
         verified = status == "completed" and attributed(
             row, checks, observations, events, journal
         )
-        with processes.deadline_until(attempt_deadline(record)):
+        deadline = attempt_deadline(record)
+        with processes.deadline_until(deadline):
+            portable = portable_grades(
+                case,
+                checkout,
+                tools,
+                events,
+                workspace,
+                status,
+                portable_judge if verified else None,
+                deadline,
+            )
             native = score(
                 text,
                 checks,
@@ -425,29 +511,13 @@ def run_reserved(
                 native_judge if verified else None,
                 node=node,
             )
-            with events.open(encoding="utf8") as stream:
-                results, parsed = grade.grade(
-                    case,
-                    "claude",
-                    stream,
-                    str(workspace),
-                    portable_judge if verified else None,
-                    probe_workspace=True,
-                    executable_checks=status == "completed",
-                    judge_skip_reason=None
-                    if verified
-                    else "judging requires passing independent execution observations",
-                )
         matched.save_document(attempt.directory / "native-grades.json", native)
-        matched.save_document(
-            attempt.directory / "portable-grades.json",
-            grade.document("claude", results, parsed),
-        )
+        matched.save_document(attempt.directory / "portable-grades.json", portable)
         reservation.complete(
             attempt,
             status,
             native=native,
-            portable={name: verdict for verdict, name, _ in results},
+            portable={item["name"]: item["status"] for item in portable["checks"]},
             observations=observations,
         )
     except (
