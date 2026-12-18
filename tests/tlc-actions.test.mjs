@@ -548,8 +548,23 @@ test("a step that everystate places in its listing wrapper is one step of the sp
 
   // A spec may only extend the module that defines Spec, and its steps written in Spec stand there.
   const extending = model(oneRun, "---- MODULE One ----\nEXTENDS Lib\n====");
-  writeFileSync(join(extending, "Lib.tla"), `Spec == TRUE\n\n\n\n\n\n\\E f \\in F : Corrupt(f)\n`);
+  writeFileSync(join(extending, "Lib.tla"), "---- MODULE Lib ----\nSpec == TRUE\n\n\n\nWitness ==\n\\E f \\in F : Corrupt(f)\n====\n");
   includes(everystate(extending, written([])).stdout, `FAIL One action Action: never fired in any run (line 7 of Lib)${standInHint}`);
+});
+
+test("everystate locates Spec in parsed declarations, including Unicode definitions", () => {
+  const explore = explored([["Action", 7, "$token"]], []);
+  for (const definition of ["Spec == TRUE", "Spec ≜ TRUE"]) {
+    const dir = model(oneRun, "---- MODULE One ----\nEXTENDS Lib\n(*\nSpec == FALSE\n*)\n====\n");
+    writeFileSync(join(dir, "Lib.tla"), `---- MODULE Lib ----\n${definition}\n====\n`);
+    includes(everystate(dir, explore).stdout, "FAIL One action Action: never fired in any run (line 7 of Lib)");
+  }
+
+  const ambiguous = model(oneRun, "---- MODULE One ----\nEXTENDS Lib, Other\n====\n");
+  for (const name of ["Lib", "Other"]) {
+    writeFileSync(join(ambiguous, name + ".tla"), `---- MODULE ${name} ----\nSpec == TRUE\n====\n`);
+  }
+  includes(everystate(ambiguous, explore).stdout, "FAIL One action Action: never fired in any run (line 7)\n");
 });
 
 test("a step in everystate's wrapper is looked for in what the spec extends or instances", () => {
@@ -560,7 +575,7 @@ test("a step in everystate's wrapper is looked for in what the spec extends or i
     ["EXTENDS Naturals, \\* numbers\n  (* the model *) Lib", "Spec == TRUE"]];
   for (const [spec, lib] of layouts) {
     const dir = model(twoRuns, `---- MODULE One ----\n${spec}\n====`);
-    writeFileSync(join(dir, "Lib.tla"), `${lib}\n\n\n\n\n\n\\E f \\in F : Corrupt(f)\n`);
+    writeFileSync(join(dir, "Lib.tla"), `---- MODULE Lib ----\n${lib}\n\n\n\nWitness ==\n\\E f \\in F : Corrupt(f)\n====\n`);
     writeFileSync(join(dir, "Other.tla"), "Spec == TRUE\n");
     const result = everystate(dir, explore);
     assert.equal(result.status, 0, `${spec}: ${result.stdout}${result.stderr}`);

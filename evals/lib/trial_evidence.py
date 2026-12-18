@@ -88,8 +88,6 @@ def verify_journal(
     recorded_journal=None,
 ):
     """Accept passing observations only when the private journal ends with their seal."""
-    from run import stream_status
-
     if path.is_symlink() or not path.is_file():
         raise ValueError("independent execution requires the original command journal")
     if any(
@@ -162,15 +160,13 @@ def verify_journal(
     workspace = events[0].get("workspace")
     if not isinstance(workspace, str) or not Path(workspace).is_absolute():
         raise ValueError("command journal has no trial workspace")
-    with events_path.open(encoding="utf8") as source:
-        status, reason = stream_status(expected["harness"], source, strict=True)
-        if status != "completed":
-            raise ValueError(reason)
-        source.seek(0)
-        if expected["harness"] == "opencode":
-            parsed = transcript.read_opencode(source, workspace, isolated=True)
-        else:
-            parsed = transcript.READERS[expected["harness"]](source, workspace)
+    with events_path.open("rb") as source:
+        stream = transcript.read_stream(
+            expected["harness"], source, workspace, strict=True
+        )
+    if stream.status != "completed":
+        raise ValueError(stream.problem)
+    parsed = stream.attribution
     started, finished, claimable, claimed = {}, set(), set(), set()
     for event in events[1:-1]:
         invocation, phase = event.get("invocation"), event.get("phase")
@@ -342,7 +338,7 @@ class TrialEvidence:
 
     def execute(self, probe, argv, *, wrap=None, env=None, timeout=None):
         """Run a predeclared recipe and record the actual outer process exit."""
-        if argv not in (probe.argv, probe.capture_argv) or not argv:
+        if argv not in probe.agent_commands() or not argv:
             raise ValueError("command is not a registered verification recipe")
         identity = input_identity(probe, self.workspace)
         invocation = uuid.uuid4().hex

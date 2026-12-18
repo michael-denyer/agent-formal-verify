@@ -12,8 +12,8 @@ from probes import ProbeUnavailable, ResultProbe, packaged_helpers
 def queue_probe(side):
     def build(root, package_root):
         queue_window_reference.check_fixture(side, root)
-        installed = (root / queue_window.TOOLS).resolve()
-        reference = package_root / "skills/formal-verify"
+        installed = root.parent / queue_window.TOOLS.relative_to("..")
+        reference = package_root.resolve() / "skills/formal-verify"
         for name in (
             "scripts/compare-steps.py",
             "scripts/complete.py",
@@ -28,10 +28,12 @@ def queue_probe(side):
         )
         return ResultProbe(
             argv=queue_window.COMMAND,
+            capture_only=True,
             capture_argv=queue_window.CAPTURE,
             files=queue_window.FILES,
             checker_files=helpers,
             kind="queue_window",
+            read_only=True,
             statuses={"agree": 0, "different": 1},
             target=queue_window.TARGET,
             target_field="target",
