@@ -74,8 +74,13 @@ def nat_range(bounds):
 
 def parse_domain(document):
     if (not isinstance(document, dict) or set(document) != {"version", "mutation", "theorem", "inputs"}
-            or not isinstance(document["inputs"], list)):
+            or type(document["version"]) is not int or not isinstance(document["inputs"], list)
+            or any(not isinstance(document[key], str) for key in ("mutation", "theorem"))):
         raise refute.BadInput("expected a versioned search request with an inputs array")
+    try:
+        document["mutation"].encode("utf-8")
+    except UnicodeError as error:
+        raise refute.BadInput("mutation label must be valid Unicode") from error
     # The existing candidate schema checks the common version, label and name.
     refute.load_candidate(json.dumps({**document, "inputs": []}))
     result = []
@@ -356,7 +361,7 @@ def worker(mutations, request, work, limit, deadline):
         return incomplete("invalid_input", error.reason)
     except runner.Unavailable as error:
         return incomplete("unavailable", error)
-    except (ValueError, OSError, subprocess.TimeoutExpired, KeyError, TypeError,
+    except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired, KeyError, TypeError,
             lean.CheckError, lean_mutations.AnalysisError, lean_mutations.AnalysisTimeout) as error:
         return incomplete("inconclusive", error)
 
@@ -384,12 +389,14 @@ def publish(destination, files, report, deadline, verify_inputs):
                 created.append(path)
                 stream.write(data)
         verify_inputs()
+        evidence_files(destination, report)
         if time.monotonic() >= deadline:
             raise refute.Rejected("deadline before evidence could be saved")
         runner.atomic_write(destination / "result.json", json.dumps(report, sort_keys=True) + "\n")
     except BaseException:
         for path in created:
-            path.unlink(missing_ok=True)
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
         with suppress(OSError):
             destination.rmdir()
         raise
@@ -542,11 +549,26 @@ def verify_saved_miss(replay, filename, context, theorem, rows, certificate, com
         raise refute.Rejected("kernel-checked staged certificate changed before publication")
 
 
+def new_output(path):
+    try:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            parent = path.parent.resolve(strict=True)
+            if parent.is_dir():
+                return parent / path.name
+            raise refute.BadInput("evidence output needs an existing directory as its parent")
+        raise refute.BadInput("evidence output must be a new directory")
+    except (OSError, RuntimeError) as error:
+        raise refute.BadInput(f"cannot resolve evidence output: {error}") from error
+
+
 def launch_paths(args):
     inputs = [args.mutations.absolute(), args.domain.absolute()]
+    output = new_output(args.out.absolute())
     try:
         resolved = [path.resolve(strict=True) for path in inputs]
-        lexical = [*inputs, *resolved]
+        lexical = [*inputs, *resolved, args.out.absolute()]
         for mutation in (inputs[0], resolved[0]):
             model = mutation.with_suffix(".lean")
             lexical.extend((model, model.with_suffix(".statements")))
@@ -556,7 +578,7 @@ def launch_paths(args):
         locations = {str(path): str(path.resolve()) for path in lexical}
     except (OSError, RuntimeError) as error:
         raise refute.BadInput(f"cannot resolve search inputs: {error}") from error
-    return resolved, locations
+    return resolved, locations, output
 
 
 def verify_locations(locations):
@@ -569,7 +591,7 @@ def verify_locations(locations):
 
 
 def run_search(args, deadline):
-    (mutation_path, request_path), locations = launch_paths(args)
+    (mutation_path, request_path), locations, output = launch_paths(args)
     with tempfile.TemporaryDirectory(prefix="afv-lean-search-") as temporary:
         env = {key: value for key, value in os.environ.items() if not key.startswith(("LEAN_", "LAKE_"))}
         env["TMPDIR"] = temporary
@@ -590,7 +612,7 @@ def run_search(args, deadline):
                 except refute.BadInput as error:
                     raise refute.Rejected(f"invalid staged search evidence: {error}") from error
                 report["paths"] = locations
-                publish(args.out, files, report, deadline,
+                publish(output, files, report, deadline,
                         lambda: verify_publication_inputs(report, mutation_path, request_path, locations, env))
     return report
 
@@ -607,17 +629,15 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.max_tuples <= MAX_LIMIT or not 0 < args.timeout <= DEFAULT_TIMEOUT:
         report = incomplete("invalid_input", f"require 1 to {MAX_LIMIT} tuples and a timeout up to {DEFAULT_TIMEOUT}s")
-    elif args.out.exists() or args.out.is_symlink():
-        report = incomplete("invalid_input", "evidence output must be a new directory")
     else:
         try:
             report = run_search(args, time.monotonic() + args.timeout)
         except refute.BadInput as error:
             report = incomplete("invalid_input", error)
-        except (ValueError, OSError, KeyError, TypeError, RecursionError, subprocess.TimeoutExpired,
+        except (ValueError, OSError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired,
                 lean.CheckError, runner.Unavailable) as error:
             report = incomplete("inconclusive", error)
-    print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+    print(json.dumps(report, sort_keys=True))
     return STATUSES[report["status"]]
 
 
@@ -625,6 +645,6 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--worker"]:
         with processes.signal_cleanup(), processes.keep_checker_group(), redirect_stdout(sys.stderr):
             report = worker(*(Path(value) for value in sys.argv[2:5]), int(sys.argv[5]), float(sys.argv[6]))
-        print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+        print(json.dumps(report, sort_keys=True))
         sys.exit(STATUSES[report["status"]])
     runner.run(main)

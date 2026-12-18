@@ -85,6 +85,21 @@ def portable():
         deep.write_text('{"version":1,"mutation":"edit","theorem":"Model.property","inputs":'
                         + "[" * 1500 + "0" + "]" * 1500 + "}", encoding="utf-8")
         run_cli(mutations, deep, work / "deep-result", 2, "invalid_input")
+        deep.write_text('{"version":1,"theorem":"Model.property","inputs":[],"mutation":'
+                        + "[" * 991 + "0" + "]" * 991 + "}", encoding="utf-8")
+        run_cli(mutations, deep, work / "deep-metadata-result", 2, "invalid_input")
+        deep.write_bytes(b'{"\\ud800":0,"\\ud800":1}')
+        run_cli(mutations, deep, work / "invalid-key-result", 2, "invalid_input")
+        valid = write_request(work / "valid-domain.json", {**BASE, "inputs": inputs})
+        for output in (work / ("a" * 400), work / "missing-directory" / "result"):
+            invalid = run_cli(mutations, valid, output, 2, "invalid_input")
+            assert "evidence output" in invalid["reason"], invalid
+
+        source = ROOT / "skills/formal-verify/examples/lean-template"
+        model = refute.copy_project(source, work / "frozen-bad", "Model.lean", b"")
+        model.with_suffix(".mutations").touch()
+        model.with_suffix(".statements").write_text("[" * 5000 + "0" + "]" * 5000, encoding="utf-8")
+        run_cli(model.with_suffix(".mutations"), valid, work / "bad-frozen-result", 2, "invalid_input")
     test_group_cleanup()
 
 
@@ -132,7 +147,12 @@ def run_cli(mutations, request, output, code, status, *args):
         assert json.loads((output / "result.json").read_text()) == result
         assert (output / "domain.json").read_bytes() == request.read_bytes()
     else:
-        assert not output.exists()
+        try:
+            output.lstat()
+        except OSError:
+            pass
+        else:
+            raise AssertionError(f"an incomplete search created {output}")
     return result
 
 
@@ -323,6 +343,13 @@ def test_completion_report(mutations, request, files, result):
         assert not output.exists()
     finally:
         request.write_bytes(validated)
+
+    def changed_certificate():
+        (output / "finite-certificate.lean").write_text("-- changed after the proof check\n", encoding="utf-8")
+
+    rejected(refute.Rejected, lambda: API["publish"](output, payload, result, time.monotonic() + 15, changed_certificate),
+             "staged evidence changed")
+    assert not output.exists()
 
 
 def test_finite_binding(prepared, work, inputs):
