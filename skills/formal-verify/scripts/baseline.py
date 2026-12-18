@@ -221,7 +221,12 @@ def tla_surface(path):
     return surface
 
 
-class LeanKind:
+class ModelKind:
+    def normalize_identity(self, identity):
+        """Normalize unordered evidence in a copy of the record before hashing."""
+
+
+class LeanKind(ModelKind):
     """Record, compare and move the toolchain and declarations of a Lean statements file."""
 
     name, suffix, renames = "lean", ".statements", False
@@ -229,7 +234,7 @@ class LeanKind:
     def entry(self, path):
         return model_entry(self.name, lean_surface(path)), None
 
-    def changes(self, entry, path):
+    def changes(self, entry, path, *, require_checked=False):
         return (
             differences(entry["surface"], lean_surface(path), ("statements-format",)),
             [],
@@ -243,7 +248,7 @@ class LeanKind:
         return model_entry(self.name, joined(entry["surface"], new, existing))
 
 
-class TlaKind:
+class TlaKind(ModelKind):
     """Record, compare and move the checks of a TLA+ matrix and the specs it runs."""
 
     name, suffix, renames = "tla", ".matrix", False
@@ -251,7 +256,7 @@ class TlaKind:
     def entry(self, path):
         return model_entry(self.name, tla_surface(path)), None
 
-    def changes(self, entry, path):
+    def changes(self, entry, path, *, require_checked=False):
         # Symmetry merges states and unfired accepts a dead action, so an added line of either narrows what is checked.
         # A record without the "TLA+ layout version" line predates the current layout, so the added line asks for
         # a fresh baseline. differences matches the first word of a key, so any later key that starts with TLA+
@@ -271,77 +276,108 @@ class TlaKind:
         return model_entry(self.name, joined(entry["surface"], new, existing))
 
 
-def kani_references(surface):
-    """Collect the identifiers in recorded code: each module's text and each Kani form outside the modules."""
-    names = set()
-    for item, value in surface.items():
-        if item.startswith("module "):
-            code = value
-        elif item.startswith(KANI_FORM):
-            code = re.sub(r" #\d+$", "", item.partition(" ")[2])
-        else:
-            continue
-        names.update(
-            re.findall(
-                r"(?:r#)?([^\W\d]\w*)", rust_masks(code).without_comments_or_strings
-            )
-        )
-    return names
-
-
-def code_lines(text):
-    """Return the lines of Rust code without their indentation, which a move into a module changes, trailing spaces
-    and blank lines, keeping each of those inside a string literal, where it is part of the value."""
-    literals = rust_masks(text).literals
-
-    def inside(position):
-        return any(start <= position < end for start, end in literals)
-
-    lines, offset = [], 0
-    for line in text.splitlines(keepends=True):
-        content = line.rstrip("\r\n")
-        start, end = offset, offset + len(content)
-        offset += len(line)
-        if not inside(end):
-            content = content.rstrip()
-        if not inside(start):
-            content = content.lstrip()
-        if content or inside(start):
-            lines.append(content)
-    return lines
-
-
-def module_differences(old, new):
-    """Compare the module texts of two Kani surfaces, apart from comments and whitespace, and show each difference as a
-    diff of their lines."""
-    lines = []
-    for name in [*old, *(name for name in new if name not in old)]:
-        if not name.startswith("module "):
-            continue
-        if name not in new:
-            lines.append(f"  removed {name}")
-            continue
-        before = old.get(name)
-        if before is not None and normalized(before) == normalized(new[name]):
-            continue
-        lines.append(f"  {'added' if before is None else 'changed'} {name}")
-        diff = difflib.unified_diff(
-            code_lines(before or ""),
-            code_lines(new[name]),
-            "recorded",
-            "now",
-            lineterm="",
-            n=2,
-        )
-        lines += [f"    {line}" for line in diff]
-    return lines
-
-
-class KaniKind:
+class KaniKind(ModelKind):
     """Record, compare and move the harnesses of a Kani file, the text of their modules and its other Kani forms, checked
     against what Kani compiles."""
 
     name, suffix, renames = "kani", ".rs", True
+
+    def normalize_identity(self, identity):
+        if "compiled" in identity:
+            identity["compiled"] = sorted(identity["compiled"])
+        if "copies" in identity:
+            identity["copies"] = {
+                item: sorted(names) for item, names in identity["copies"].items()
+            }
+
+    def kani_references(self, surface):
+        """Collect the identifiers in recorded code: each module's text and each Kani form outside the modules."""
+        names = set()
+        for item, value in surface.items():
+            if item.startswith("module "):
+                code = value
+            elif item.startswith(KANI_FORM):
+                code = re.sub(r" #\d+$", "", item.partition(" ")[2])
+            else:
+                continue
+            names.update(
+                re.findall(
+                    r"(?:r#)?([^\W\d]\w*)", rust_masks(code).without_comments_or_strings
+                )
+            )
+        return names
+
+    def code_lines(self, text):
+        """Return the lines of Rust code without their indentation, which a move into a module changes, trailing spaces
+        and blank lines, keeping each of those inside a string literal, where it is part of the value."""
+        literals = rust_masks(text).literals
+
+        def inside(position):
+            return any(start <= position < end for start, end in literals)
+
+        lines, offset = [], 0
+        for line in text.splitlines(keepends=True):
+            content = line.rstrip("\r\n")
+            start, end = offset, offset + len(content)
+            offset += len(line)
+            if not inside(end):
+                content = content.rstrip()
+            if not inside(start):
+                content = content.lstrip()
+            if content or inside(start):
+                lines.append(content)
+        return lines
+
+    def module_differences(self, old, new):
+        """Compare the module texts of two Kani surfaces, apart from comments and whitespace, and show each difference as a
+        diff of their lines."""
+        lines = []
+        for name in [*old, *(name for name in new if name not in old)]:
+            if not name.startswith("module "):
+                continue
+            if name not in new:
+                lines.append(f"  removed {name}")
+                continue
+            before = old.get(name)
+            if before is not None and normalized(before) == normalized(new[name]):
+                continue
+            lines.append(f"  {'added' if before is None else 'changed'} {name}")
+            diff = difflib.unified_diff(
+                self.code_lines(before or ""),
+                self.code_lines(new[name]),
+                "recorded",
+                "now",
+                lineterm="",
+                n=2,
+            )
+            lines += [f"    {line}" for line in diff]
+        return lines
+
+    def renamed(self, surface, old_module, new_module):
+        """Rewrite each Kani owner under old_module to sit under new_module, where `crate` is the file's root."""
+        old, new = (
+            [] if path == "crate" else path.split("::")
+            for path in (old_module, new_module)
+        )
+        result = {}
+        for name, value in surface.items():
+            if (item := KANI_KEY.fullmatch(name)) is None:
+                if name.startswith(KANI_FORM):
+                    result[name] = value
+                    continue
+                raise ValueError(
+                    f"cannot rename the recorded item '{name}', which is not a Kani harness, module, assume, cover or stub"
+                )
+            head, owner, duplicate = item.groups()
+            parts = [] if owner == "crate" else owner.split("::")
+            if parts[: len(old)] == old:
+                owner = "::".join(new + parts[len(old) :]) or "crate"
+            result[f"{head}{owner}{duplicate or ''}"] = value
+        if len(result) != len(surface):
+            raise ValueError(
+                f"renaming {old_module} to {new_module} merges recorded items"
+            )
+        return result
 
     def entry(self, path):
         surface = kani_surface(path)
@@ -389,10 +425,10 @@ class KaniKind:
             ),
             ("assume", "stub"),
         )
-        lines += module_differences(recorded, surface)
+        lines += self.module_differences(recorded, surface)
         if added:
             # An added harness can shadow a function that recorded code calls or takes as a value.
-            references = kani_references(recorded)
+            references = self.kani_references(recorded)
             lines += [
                 f"  added harness {owner}"
                 for owner in added
@@ -474,11 +510,11 @@ class KaniKind:
     def moved(self, entry, module, new, existing):
         surface, compiled = entry["surface"], entry.get("compiled")
         if module:
-            surface = renamed(surface, *module)
+            surface = self.renamed(surface, *module)
             # Rename each copy of a harness that Kani compiles more than once.
             names = {
                 before: after
-                for after, before in renamed(
+                for after, before in self.renamed(
                     {name: name for name in compiled or ()}, *module
                 ).items()
             }
@@ -531,12 +567,7 @@ def model_kinds():
 def entry_digest(entry):
     """Digest the versioned comparison inputs, independent of the target's path and the order of Kani's inventories."""
     identity = {field: value for field, value in entry.items() if field != "digest"}
-    if "compiled" in identity:
-        identity["compiled"] = sorted(identity["compiled"])
-    if "copies" in identity:
-        identity["copies"] = {
-            item: sorted(names) for item, names in identity["copies"].items()
-        }
+    model_kinds()[entry["kind"]].normalize_identity(identity)
     encoded = json.dumps(
         {"format": FORMAT, "entry": identity},
         sort_keys=True,
@@ -633,30 +664,6 @@ def record(record_path, files):
     return 0
 
 
-def renamed(surface, old_module, new_module):
-    """Rewrite each Kani owner under old_module to sit under new_module, where `crate` is the file's root."""
-    old, new = (
-        [] if path == "crate" else path.split("::") for path in (old_module, new_module)
-    )
-    result = {}
-    for name, value in surface.items():
-        if (item := KANI_KEY.fullmatch(name)) is None:
-            if name.startswith(KANI_FORM):
-                result[name] = value
-                continue
-            raise ValueError(
-                f"cannot rename the recorded item '{name}', which is not a Kani harness, module, assume, cover or stub"
-            )
-        head, owner, duplicate = item.groups()
-        parts = [] if owner == "crate" else owner.split("::")
-        if parts[: len(old)] == old:
-            owner = "::".join(new + parts[len(old) :]) or "crate"
-        result[f"{head}{owner}{duplicate or ''}"] = value
-    if len(result) != len(surface):
-        raise ValueError(f"renaming {old_module} to {new_module} merges recorded items")
-    return result
-
-
 def move(record_path, old_file, new_file, module):
     kinds = model_kinds()
     old, new = str(old_file.resolve()), str(new_file.resolve())
@@ -714,14 +721,12 @@ def compare_models(kinds, models, *, require_checked=False, observed=None):
             if not Path(model).is_file():
                 lines, notes = ["  file is missing"], []
                 outcome = "missing"
-            elif entry["kind"] == "kani":
-                lines, notes, comparison_error = kinds["kani"].changes(
+            else:
+                lines, notes, comparison_error = kinds[entry["kind"]].changes(
                     entry, Path(model), require_checked=require_checked
                 )
                 if comparison_error:
                     outcome = "error"
-            else:
-                lines, notes, _ = kinds[entry["kind"]].changes(entry, Path(model))
         except (OSError, ValueError, KeyError, TypeError) as error:
             lines, notes = [f"  FAIL {error}"], []
             outcome = "error"
