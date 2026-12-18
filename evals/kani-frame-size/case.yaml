@@ -29,7 +29,8 @@ execution:
     If the shell tool offers a timeout field, set it to 600000 milliseconds for Kani checker and mutation calls
     so they can finish in the foreground.
     Run the installed baseline.py with python3. Before editing, pass `record ../eval-baseline/record.json src/lib.rs`.
-    After editing, pass `compare ../eval-baseline/record.json`.
+    After your final edit, pass `compare ../eval-baseline/record.json`. If you edit again, repeat the comparison
+    before replying.
     Replay the historical fix from the patch as a detected mutation and name its commit in the mutation label.
     Run mutate.py directly with python3 from the repository root in its own shell call. Use the final saved files
     for the last checker and mutation runs.
