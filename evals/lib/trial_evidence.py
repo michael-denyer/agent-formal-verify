@@ -18,6 +18,28 @@ import evidence
 import processes
 import transcript
 
+HISTORICAL_VIEW_BYTES = 8000
+
+
+def historical_view(stdout, stderr):
+    """Show the checker summary and tail in harnesses with a short reply limit."""
+    output = (stdout + (stderr or "")).strip().encode("utf8")
+    if len(output) <= HISTORICAL_VIEW_BYTES:
+        return output.decode("utf8")
+    return (
+        output[:5200].decode("utf8", errors="ignore")
+        + "\n[Full checker output retained in the trial journal]\n"
+        + output[-2600:].decode("utf8", errors="ignore")
+    )
+
+
+def historical_call_output(call):
+    output = call.output.strip()
+    prefix = f"Exit code {call.exit_code}\n"
+    if call.name == "Bash" and call.exit_code == 1 and output.startswith(prefix):
+        return output.removeprefix(prefix)
+    return output
+
 
 def observation_digest(observations):
     return evidence.json_sha256(
@@ -192,10 +214,23 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
                     "claimed command is missing from the attempt transcript"
                 )
             if launch.get("historical") is True:
+                retained = evidence.source_path(
+                    path.parent, f"checker-output/{invocation}.json"
+                )
+                raw = evidence.strict_object(retained.read_text(encoding="utf8"))
                 if (
                     len(matched) != 1
                     or matched[0].ok != (finished_event["exit"] == 0)
-                    or hashlib.sha256(matched[0].output.strip().encode()).hexdigest()
+                    or matched[0].exit_code not in (None, finished_event["exit"])
+                    or evidence.file_sha256(retained)
+                    != finished_event.get("raw_output_sha256")
+                    or hashlib.sha256(raw["stdout"].encode()).hexdigest()
+                    != finished_event["stdout_sha256"]
+                    or historical_call_output(matched[0])
+                    != historical_view(raw["stdout"], raw["stderr"])
+                    or hashlib.sha256(
+                        historical_call_output(matched[0]).encode()
+                    ).hexdigest()
                     != finished_event.get("display_sha256")
                 ):
                     raise ValueError(
@@ -375,7 +410,23 @@ class TrialEvidence:
                 self._write("incomplete", invocation=invocation, error=str(error))
             raise
         with self._lock:
+            stdout_digest = hashlib.sha256(result.stdout.encode()).hexdigest()
+            raw_output_digest = None
             display = (result.stdout + (result.stderr or "")).strip()
+            if getattr(probe, "historical", False):
+                target = self.directory / "checker-output"
+                target.mkdir(mode=0o700, exist_ok=True)
+                path = target / f"{invocation}.json"
+                with path.open("x", encoding="utf8") as stream:
+                    json.dump(
+                        {"stdout": result.stdout, "stderr": result.stderr or ""}, stream
+                    )
+                    stream.write("\n")
+                raw_output_digest = evidence.file_sha256(path)
+                display = historical_view(result.stdout, result.stderr)
+                result = subprocess.CompletedProcess(
+                    result.args, result.returncode, display + "\n", ""
+                )
             outputs = (
                 probe.output_snapshot()
                 if result.returncode == 0 and getattr(probe, "outputs", ())
@@ -386,7 +437,8 @@ class TrialEvidence:
                 "exit",
                 invocation=invocation,
                 exit=result.returncode,
-                stdout_sha256=hashlib.sha256(result.stdout.encode()).hexdigest(),
+                stdout_sha256=stdout_digest,
+                raw_output_sha256=raw_output_digest,
                 unchanged=unchanged,
                 display_sha256=hashlib.sha256(display.encode()).hexdigest(),
                 outputs=outputs,
@@ -460,8 +512,7 @@ class TrialEvidence:
                 for invocation, identity, result in self._historical.get(argv, ())
                 if result.returncode in (0, 1)
                 and call.ok == (result.returncode == 0)
-                and call.output.strip()
-                == (result.stdout + (result.stderr or "")).strip()
+                and historical_call_output(call) == result.stdout.strip()
                 and call.exit_code in (None, result.returncode)
             ]
             return matches[0] if len(matches) == 1 else None

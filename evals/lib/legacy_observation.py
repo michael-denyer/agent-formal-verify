@@ -11,7 +11,7 @@ from pathlib import Path
 
 import evidence
 import legacy_routes
-from trial_evidence import completed_historical_calls
+from trial_evidence import completed_historical_calls, historical_call_output
 
 
 @dataclass(frozen=True)
@@ -170,7 +170,7 @@ def grade_trace(check, run, workspace, trial, check_run):
     selected = []
     for call in completed_historical_calls(run):
         if (match := trial.match_historical(call)) is not None:
-            selected.append((call, match))
+            selected.append((replace(call, output=historical_call_output(call)), match))
     if check["kind"] in REPLAYED_KINDS:
         oracle = getattr(trial, "historical_oracle", None)
         if oracle is None:

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Controls for the historical observer's command admission."""
 
+import json
 import sys
 import tempfile
 import unittest
@@ -13,8 +14,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
 import grade
 import legacy_observation
 import legacy_routes as routes
-from transcript import Call
-from trial_evidence import completed_historical_calls
+from transcript import Call, claude_terminal_status, read_claude
+from trial_evidence import (
+    completed_historical_calls,
+    historical_call_output,
+    historical_view,
+)
 
 
 class Admission(unittest.TestCase):
@@ -165,6 +170,85 @@ class Admission(unittest.TestCase):
             self.assertEqual(
                 list(completed_historical_calls(SimpleNamespace(calls=calls))), []
             )
+
+    def test_native_automatic_task_and_nonzero_result_keep_the_same_identity(self):
+        session = {"session_id": "test"}
+        opened = {"type": "system", "subtype": "init", "cwd": "/fixture", **session}
+        bash = {
+            "type": "assistant",
+            **session,
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Bash",
+                        "id": "command",
+                        "input": {"command": "bash checker.sh"},
+                    },
+                ]
+            },
+        }
+        started = {
+            "type": "system",
+            "subtype": "task_started",
+            "tool_use_id": "command",
+            "task_id": "job",
+            **session,
+        }
+        finished = {**started, "subtype": "task_notification", "status": "failed"}
+        output = "Exit code 1\nFAIL actual counterexample"
+        result = {
+            "type": "user",
+            **session,
+            "tool_use_result": "Error: " + output,
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "command",
+                        "is_error": True,
+                        "content": output,
+                    },
+                ]
+            },
+        }
+        stopped = {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "stop_reason": "end_turn",
+            "result": "The checker found a case.",
+            **session,
+        }
+        events = (opened, bash, started, finished, result, stopped)
+        self.assertEqual(claude_terminal_status(events), ("completed", None))
+        self.assertEqual(
+            claude_terminal_status(
+                (
+                    opened,
+                    bash,
+                    started,
+                    {**finished, "task_id": "wrong"},
+                    result,
+                    stopped,
+                )
+            )[0],
+            "unscored",
+        )
+        (call,) = read_claude(map(json.dumps, events), "/fixture").calls
+        self.assertFalse(call.invalid_reply)
+        self.assertFalse(call.ok)
+        self.assertEqual(call.exit_code, 1)
+        self.assertEqual(historical_call_output(call), "FAIL actual counterexample")
+
+    def test_historical_view_preserves_summary_and_counterexample_tail(self):
+        text = historical_view(
+            "FAIL summary\n" + "🧪" * 12000, "\nfinal counterexample"
+        )
+        self.assertLessEqual(len(text.encode()), 8000)
+        self.assertTrue(text.startswith("FAIL summary"))
+        self.assertTrue(text.endswith("final counterexample"))
+        self.assertIn("Full checker output retained", text)
 
     def test_unobserved_shell_can_establish_edit_but_not_checker_completion(self):
         root = "/fixture"

@@ -119,6 +119,11 @@ def claude_terminal_status(events):
             initialized = True
         if not initialized and kind in ("assistant", "user", "stream_event", "result"):
             return "unscored", "Claude Code emitted trial activity before its session start"
+        if kind == "system" and event.get("subtype") == "task_started":
+            owner, task = tool_id(event.get("tool_use_id")), tool_id(event.get("task_id"))
+            if owner not in bash or owner not in pending or not task or owner in jobs or task in jobs.values():
+                return "unscored", "Claude Code background task start is unmatched or repeated"
+            jobs[owner] = task
         if kind == "system" and event.get("subtype") == "task_notification":
             owner, task = tool_id(event.get("tool_use_id")), tool_id(event.get("task_id"))
             if (owner not in bash or not task or owner in completed_jobs
@@ -154,7 +159,9 @@ def claude_terminal_status(events):
                             failed = block.get("is_error", False)
                             if task is None and failed is True:
                                 continue
-                            if ident not in bash or failed is not False or not tool_id(task) or task in jobs.values():
+                            if (ident not in bash or failed is not False or not tool_id(task)
+                                    or jobs.get(ident, task) != task
+                                    or any(other != ident and existing == task for other, existing in jobs.items())):
                                 return "unscored", "Claude Code background task launch lacks a unique identity"
                             jobs[ident] = task
         if kind != "result":
@@ -334,6 +341,12 @@ def read_claude(lines, workspace=None):
                     if call["kind"] == "shell" and isinstance(report, dict) and isinstance(report.get("stdout"), str):
                         call["reported_stdout"] = report["stdout"]
                     call["output"] = _text_of(block.get("content"))
+                    if (
+                        call["kind"] == "shell" and ident not in background
+                        and block.get("is_error") is True
+                        and (status := _claude_error_exit(report, call["output"])) is not None
+                    ):
+                        call.update(exit_code=status, invalid_reply=False)
                     if ident not in background or block.get("is_error"):
                         call.update(ok=not block.get("is_error"), answered=position)
                     if call["issued"] in exited:
@@ -374,6 +387,14 @@ def _typed_foreground_reply(report):
     return (isinstance(report, dict) and report.get("interrupted", False) is False
             and report.get("backgroundTaskId", "") == "" and report.get("returnCodeInterpretation", "") == ""
             and isinstance(report.get("stdout", ""), str))
+
+
+def _claude_error_exit(report, output):
+    """Read a foreground nonzero exit only when both native result fields agree."""
+    if not isinstance(report, str) or not report.startswith("Error: ") or report[7:] != output:
+        return None
+    match = re.match(r"Exit code ([1-9][0-9]*)\n", output)
+    return int(match[1]) if match else None
 
 
 def _shell_directories(run, exited, working):
