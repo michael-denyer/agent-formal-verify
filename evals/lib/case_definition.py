@@ -256,6 +256,20 @@ class CaseDefinition:
     history: Path | None
     directory: Path
     prompt: str
+    inputs: tuple
+
+    def validate_launch(self, directory):
+        """Pin the scheduled criteria and check the on-disk fixture used at launch."""
+        if (
+            self.row.name != directory.name
+            or self.directory != directory.resolve()
+            or matched.digest(self.checks) != self.row.checks_digest
+            or evidence.case_sha256(
+                directory, history=self.history, inputs=dict(self.inputs)
+            )
+            != self.row.digest
+        ):
+            raise ValueError("scheduled criteria or fixture changed before launch")
 
 
 def scheduled_case(case, common=None, repeats=1):
@@ -282,4 +296,5 @@ def scheduled_case(case, common=None, repeats=1):
         history,
         case.resolve(),
         case_prompt(data).rstrip("\n"),
+        tuple(inputs.items()),
     )

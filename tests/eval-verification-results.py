@@ -921,6 +921,25 @@ class Grader(unittest.TestCase):
         definition = runner.scheduled_case(self.work)
         (self.work / "case.yaml").write_text("invalid after scheduling")
         (self.work / "checks.json").write_text("[]")
+        scaffold = self.work / "scaffold.sh"
+        original = scaffold.read_bytes()
+        scaffold.write_text("exit 0")
+        rejected = runner.run_case(
+            self.package,
+            "fixture",
+            "opencode",
+            "offline/stub",
+            out,
+            None,
+            None,
+            probe_workspace=True,
+            isolated_tools=self.work,
+            trial_id="e" * 32,
+            definition=definition,
+        )
+        self.assertEqual(rejected.status, "failed")
+        self.assertIn("fixture changed", rejected.problem)
+        scaffold.write_bytes(original)
         observed = None
         with (
             mock.patch.object(runner, "copy_package", stage),

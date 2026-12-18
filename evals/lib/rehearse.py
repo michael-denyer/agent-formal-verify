@@ -362,6 +362,7 @@ def rehearse_runner(
     source, definition, harness, tools, scratch, private_roots, checkers, deadline
 ):
     case = source / "evals" / PROBE_CASE
+    definition.validate_launch(case)
     scratch.mkdir(mode=0o700)
     home = scratch / "home"
     workspace, plugin = home / "cwd", home / "plugin"

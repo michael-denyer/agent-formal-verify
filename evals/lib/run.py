@@ -553,17 +553,13 @@ def run_case(
     run_dir = Path(tempfile.mkdtemp(prefix=f"{name}-{harness}-", dir=out_dir))
     scaffold_log = run_dir / "scaffold.log"
     try:
-        if trial_id is not None and definition is None:
+        if definition is not None:
+            definition.validate_launch(case_dir)
+        elif trial_id is not None:
             definition = scheduled_case(case_dir)
         if definition is not None:
-            if (
-                definition.row.name != name
-                or definition.directory != case_dir.resolve()
-                or checks is not None
-                or evidence.json_sha256(definition.checks)
-                != definition.row.checks_digest
-            ):
-                raise ValueError("scheduled criteria do not match the requested case")
+            if checks is not None:
+                raise ValueError("scheduled execution cannot override its criteria")
             checks = definition.checks
         prompt, timeout, home, workspace, plugin, env = prepare_case(
             root, case_dir, run_dir, definition
