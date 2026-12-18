@@ -27,6 +27,7 @@ def step_probe(side, action):
         )
         return ResultProbe(
             argv=lean_step.command(action, lean_step.TOOLS),
+            capture_only=True,
             capture_argv=("python3", "-I", "check-step.py", action),
             files=lean_step.FILES,
             checker_files=installed,

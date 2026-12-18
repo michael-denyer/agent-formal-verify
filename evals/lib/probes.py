@@ -62,6 +62,13 @@ class ResultProbe:
     timeout: int = 60
     read_only: bool = False
 
+    capture_only: bool = False
+
+    def agent_commands(self):
+        """Only commands whose output can satisfy this recipe's evidence contract."""
+        direct = () if self.capture_only else (self.argv,)
+        return direct + ((self.capture_argv,) if self.capture_argv else ())
+
     def snapshot(self, workspace):
         root = Path(workspace).resolve()
         files = {name: evidence.source_path(root, name) for name in self.files}

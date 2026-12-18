@@ -264,6 +264,19 @@ class Grader(unittest.TestCase):
         with self.trial("observer") as trial:
             self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
 
+    def test_capture_only_keeps_the_internal_checker_in_the_receipt(self):
+        from dataclasses import replace
+
+        spec = replace(recipe("comparison"), capture_only=True)
+        self.assertEqual(spec.agent_commands(), (spec.capture_argv,))
+        with self.trial("observer") as trial:
+            with self.assertRaisesRegex(ValueError, "not a registered"):
+                trial.execute(spec, spec.argv)
+            result = trial.execute(spec, spec.capture_argv)
+            self.assertEqual(json.loads(result.stdout)["argv"], list(spec.argv))
+            trace = self.events("opencode", spec.capture_argv, result.stdout, 0)
+            self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
+
     def test_trial_credits_one_real_process_and_cannot_reuse_it(self):
         spec = recipe("comparison")
         with self.trial("observer") as trial:

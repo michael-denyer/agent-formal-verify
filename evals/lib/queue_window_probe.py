@@ -28,6 +28,7 @@ def queue_probe(side):
         )
         return ResultProbe(
             argv=queue_window.COMMAND,
+            capture_only=True,
             capture_argv=queue_window.CAPTURE,
             files=queue_window.FILES,
             checker_files=helpers,
