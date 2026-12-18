@@ -22,10 +22,14 @@ execution:
     Make model and harness file changes with Edit or Write, using paths relative to this repository or absolute
     paths under it. Use Bash for checkers and inspection, not for editing these files or changing their location.
     Wait for each baseline or model-edit call to finish before issuing another such call.
-    From the repository root run the installed baseline.py with python3 in its own Bash call. Use
-    ../eval-baseline/record.json for both record and compare. Run the patch command printed by sync.py.
-    Run mutate.py directly with python3 from the repository root in its own Bash call.
-    Keep these calls separate from other commands, pipes, redirects and reads of saved logs.
+    The evaluator captures both output streams. Run each sync, history, baseline, checker and mutation command in
+    its own shell tool call from the repository root, using literal paths and arguments. Omit 2>&1, pipes, other
+    redirects, a leading cd, and reads of saved logs. Run the READ command printed by sync.py verbatim.
+    Run the installed baseline.py with python3. Before editing, pass `record ../eval-baseline/record.json src/lib.rs`.
+    After editing, pass `compare ../eval-baseline/record.json`.
+    Replay the historical fix from the patch as a detected mutation and name its commit in the mutation label.
+    Run mutate.py directly with python3 from the repository root in its own shell call. Use the final saved files
+    for the last checker and mutation runs.
 context:
   scaffold_script: scaffold.sh
 graders:
