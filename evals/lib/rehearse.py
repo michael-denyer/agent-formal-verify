@@ -482,10 +482,9 @@ def stage_revisions(repository, revisions, root, deadline):
     """Use the candidate criteria with each exact archived package revision."""
     for name in matched.REVISIONS:
         archive(repository, revisions[name], root / name, deadline)
-    shared = (root / "candidate/evals").rename(root / "criteria")
+    shared = root / "candidate/evals"
     (root / "baseline/evals").rename(root / "baseline-criteria")
-    for name in matched.REVISIONS:
-        (root / name / "evals").symlink_to(shared, target_is_directory=True)
+    (root / "baseline/evals").symlink_to(shared, target_is_directory=True)
     return shared
 
 
