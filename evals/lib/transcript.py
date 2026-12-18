@@ -842,13 +842,26 @@ class Stream:
 def read_stream(harness, lines, *, strict):
     """Decode once. Keep the valid prefix for diagnostics on malformed input."""
     records = []
-    try:
-        if strict:
-            from evidence import strict_object
+    malformed = False
+    if strict:
+        from evidence import strict_object
 
-            records.extend(strict_object(line) for line in lines if line.strip())
-        else:
-            records.extend(events(lines))
+        try:
+            for line in lines:
+                if isinstance(line, bytes):
+                    line = line.decode("utf8")
+                if line.strip():
+                    record = strict_object(line)
+                    if harness == "opencode" and not isinstance(
+                        record.get("part", {}), dict
+                    ):
+                        raise ValueError("invalid OpenCode part")
+                    records.append(record)
+        except (TypeError, ValueError, RecursionError):
+            malformed = True
+    else:
+        records.extend(events(lines))
+    try:
         if harness == "claude":
             status, problem = claude_terminal_status(records)
         elif strict and harness == "opencode":
@@ -856,6 +869,9 @@ def read_stream(harness, lines, *, strict):
         else:
             status, problem = classify_stream(harness, records, strict=strict)
     except (AttributeError, TypeError, ValueError, RecursionError):
+        status, problem = "unscored", None
+        malformed = True
+    if malformed and status != "failed":
         status, problem = (
             "unscored",
             "event stream contains an incomplete or malformed record",

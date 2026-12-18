@@ -449,6 +449,22 @@ class Grader(unittest.TestCase):
                 self.assertEqual(stream.status, "unscored")
                 self.assertIn("malformed", stream.problem)
 
+    def test_strict_stream_preserves_diagnostics_before_corrupt_input(self):
+        import io
+
+        prefix = b'{"type":"text","part":{"text":"diagnostic"}}\n'
+        for broken in (b'{"text":"\xff"}', b'{"type":"text","part":42}', b"{"):
+            lines = io.BytesIO(prefix + broken)
+            stream = grade.transcript.read_stream("opencode", lines, strict=True)
+            self.assertEqual(stream.status, "unscored")
+            self.assertEqual(stream.attribution_run(None).reply, "diagnostic")
+            self.assertEqual(stream.legacy_run(None).reply, "diagnostic")
+        stream = grade.transcript.read_stream(
+            "opencode", [b'{"type":"error"}', b"{"], strict=True
+        )
+        self.assertEqual(stream.status, "failed")
+        self.assertIn("OpenCode", stream.problem)
+
     def test_strict_stream_rejects_partial_json_and_provider_block(self):
         opened = '{"type":"step_start","sessionID":"trial-session","part":{"messageID":"first"}}'
         complete = '{"type":"step_finish","sessionID":"trial-session","part":{"messageID":"first","reason":"stop"}}'

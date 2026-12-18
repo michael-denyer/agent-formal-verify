@@ -426,8 +426,12 @@ def run_case(
             )
             if trial is not None:
                 finish()
-            errors = "strict" if trial is not None else "replace"
-            with events.open(encoding="utf8", errors=errors) as handle:
+            source = (
+                events.open("rb")
+                if trial is not None
+                else events.open(encoding="utf8", errors="replace")
+            )
+            with source as handle:
                 stream = transcript.read_stream(
                     harness, handle, strict=trial is not None
                 )
