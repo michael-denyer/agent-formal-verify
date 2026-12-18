@@ -322,7 +322,7 @@ def prepare(mutation_path, request_path, request, raw_request, work):
     statements = original.with_suffix(".statements")
     try:
         frozen = json.loads(statements.read_bytes(), object_pairs_hook=unique_object)
-    except (ValueError, UnicodeError, RecursionError) as error:
+    except (json.JSONDecodeError, UnicodeError, RecursionError) as error:
         raise BadInput("cannot read frozen statements as JSON") from error
     if (not isinstance(frozen, dict) or type(frozen.get("format")) is not int
             or frozen["format"] not in (LEGACY_FORMAT, FORMAT)):
