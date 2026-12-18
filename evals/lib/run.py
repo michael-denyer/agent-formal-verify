@@ -35,6 +35,7 @@ import evidence
 import grade
 import isolated_trial
 import judging
+import legacy_routes
 import transcript
 from eval_package import copy_package
 from probes import ProbeUnavailable
@@ -479,10 +480,11 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
             if isolated_tools is not None:
                 deadline = time.monotonic() + timeout
                 recipes = trial_recipes(case_dir, workspace.resolve(), plugin)
+                historical = {"historical_case": name} if name in legacy_routes.ROUTES else {}
                 trial, wrap, finish = stack.enter_context(isolated_trial.start_trial(
                     home, isolated_tools, recipes, env, deadline,
                     (root, case_dir, case_dir / "case.yaml", case_dir / "checks.json"),
-                    trial_id=trial_id,
+                    trial_id=trial_id, **historical,
                 ))
                 stack.callback(remove_provider_auth, harness, home)
                 if not local_qwen:
@@ -519,6 +521,7 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
                     probe_workspace=probe_workspace,
                     executable_checks=trial is None or status == "completed",
                     judge_skip_reason=judge_skip_reason,
+                    historical_oracle=getattr(trial, "historical_oracle", None),
                 )
             grades = grade.document(harness, results, run)
             (run_dir / "grades.json").write_text(json.dumps(grades, indent=2) + "\n", encoding="utf8")

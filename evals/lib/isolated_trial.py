@@ -14,6 +14,8 @@ from pathlib import Path
 from threading import Thread
 
 import evidence
+import legacy_observation
+import legacy_routes
 from trial_evidence import TrialEvidence
 
 SYSTEM_PATHS = ("/usr", "/bin", "/lib", "/lib64", "/etc/ssl", "/etc/resolv.conf",
@@ -45,18 +47,21 @@ class Sandbox:
             self.prefix += ["--ro-bind", str(path), str(path)]
         self.prefix += ["--chdir", str(home / "cwd")]
 
-    def command(self, argv, *, socket_dir=None, share_network=True):
+    def command(self, argv, *, socket_dir=None, share_network=True, inputs=()):
         extra = ["--ro-bind", str(socket_dir), "/run/afv"] if socket_dir is not None else []
         if socket_dir is not None and share_network:
             extra.append("--share-net")
+        for saved, target in inputs:
+            extra.extend(("--ro-bind", str(saved), str(target)))
         return [*self.prefix, *extra, "--", *argv]
 
 
 class Broker(socketserver.UnixStreamServer):
     """Resolve agent requests against trusted case recipes before launching a process."""
 
-    def __init__(self, socket_path, trial, recipes, wrap, env, deadline):
+    def __init__(self, socket_path, trial, recipes, wrap, env, deadline, historical_case=None):
         self.trial = trial
+        self.historical_case = historical_case
         allowed = [(argv[1:], (recipe, argv)) for recipe in recipes
                    for argv in (recipe.argv, recipe.capture_argv) if argv and argv[0] == "python3"]
         self.recipes = dict(allowed)
@@ -68,20 +73,38 @@ class Broker(socketserver.UnixStreamServer):
         super().__init__(str(socket_path), CaptureRequest)
 
     def capture(self, request):
-        if (not isinstance(request, dict) or set(request) != {"args", "cwd"}
+        if (not isinstance(request, dict) or set(request) not in ({"args", "cwd"}, {"args", "cwd", "tool"})
                 or not isinstance(request["args"], list)
                 or any(not isinstance(arg, str) for arg in request["args"])
-                or not isinstance(request["cwd"], str)):
+                or not isinstance(request["cwd"], str)
+                or request.get("tool", "python3") not in ("python3", "bash", "git")):
             raise ValueError("invalid verification request")
         if request["cwd"] != str(self.trial.workspace):
             return None
-        if (recipe_args := self.recipes.get(tuple(request["args"]))) is None:
+        tool = request.get("tool", "python3")
+        arguments = tuple(request["args"])
+        recipe_args = self.recipes.get(arguments) if tool == "python3" else None
+        if recipe_args is not None:
+            recipe, argv = recipe_args
+        elif self.historical_case is not None:
+            recipe = legacy_observation.identify(self.historical_case, self.trial.workspace,
+                                                 self.trial.workspace.parent / "plugin", tool,
+                                                 arguments, self.env["PATH"])
+            if recipe is None:
+                return None
+            argv = recipe.argv
+        else:
             return None
-        recipe, argv = recipe_args
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(argv, 0)
-        result = self.trial.execute(recipe, argv, wrap=self.wrap, env=self.env, timeout=remaining)
+        if getattr(recipe, "historical", False):
+            with tempfile.TemporaryDirectory(prefix="historical-inputs-") as directory:
+                expected, files = legacy_observation.stage_inputs(recipe, Path(directory))
+                result = self.trial.execute(recipe, argv, wrap=lambda args: self.wrap(args, inputs=files),
+                                            env=self.env, timeout=remaining, expected_inputs=expected)
+        else:
+            result = self.trial.execute(recipe, argv, wrap=self.wrap, env=self.env, timeout=remaining)
         return {"exit": result.returncode, "stdout": result.stdout, "stderr": result.stderr or ""}
 
 
@@ -104,21 +127,36 @@ class CaptureRequest(socketserver.StreamRequestHandler):
 
 
 @contextmanager
-def start_trial(home, tools, recipes, env, deadline, private_roots, *, agent_network=True, trial_id=None):
+def start_trial(home, tools, recipes, env, deadline, private_roots, *, agent_network=True, trial_id=None, historical_case=None):
     """Start the private recorder before the agent runs and join it before grading."""
     home, tools = (Path(path).resolve(strict=True) for path in (home, tools))
     if not tools.is_dir():
         raise ValueError("isolated tools path must be a directory")
     trial = TrialEvidence(home / "cwd", home.parent, trial_id=trial_id)
+    if historical_case in legacy_routes.ROUTES:
+        from legacy_replay import recheck
+
+        controller = Path(__file__).resolve().parents[2]
+
+        def historical_oracle(check, verified_run, inputs=None):
+            return recheck(controller, tools, trial.workspace, check, verified_run, inputs, deadline)
+
+        trial.historical_oracle = historical_oracle
     for recipe in recipes:
         recipe.snapshot(trial.workspace)
     paths = {trial.workspace / name for recipe in recipes for name in recipe.files}
-    client = home / ".local/bin/python3"
-    client.write_bytes(CAPTURE_CLIENT.read_bytes())
-    client.chmod(0o755)
+    if historical_case in legacy_routes.ROUTES and "baseline.py" in legacy_routes.ROUTES[historical_case].helpers:
+        (home / legacy_routes.BASELINE_DIRECTORY).mkdir()
+        paths.add(trial.workspace / ".git")
+        env["GIT_OPTIONAL_LOCKS"] = "0"
+    commands = ("python3", "bash", "git") if historical_case in legacy_routes.ROUTES else ("python3",)
+    clients = [home / ".local/bin" / name for name in commands]
+    for client in clients:
+        client.write_bytes(CAPTURE_CLIENT.read_bytes())
+        client.chmod(0o755)
     private = (*[Path(path).resolve(strict=True) for path in private_roots],
                home.parent.parent, Path(__file__).resolve().parents[2])
-    sandbox = Sandbox(home, tools, private, (*sorted(paths), client))
+    sandbox = Sandbox(home, tools, private, (*sorted(paths), *clients))
     clean_path = tool_search_path(tools)
     env.update(HOME=str(home), TMPDIR="/tmp")
     for variable, subdirectory in (("ELAN_HOME", "elan"), ("RUSTUP_HOME", "rustup"),
@@ -126,13 +164,13 @@ def start_trial(home, tools, recipes, env, deadline, private_roots, *, agent_net
         if (tools / subdirectory).is_dir():
             env[variable] = str(tools / subdirectory)
     checker_env = {**env, "PATH": clean_path}
-    env["PATH"] = f"{client.parent}:{clean_path}"
+    env["PATH"] = f"{clients[0].parent}:{clean_path}"
 
     with ExitStack() as stack:
         stack.enter_context(trial)
         capability = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="afv-observer-")))
         broker = stack.enter_context(Broker(capability / "capture.sock", trial, recipes, sandbox.command,
-                                           checker_env, deadline))
+                                           checker_env, deadline, historical_case if historical_case in legacy_routes.ROUTES else None))
         worker = Thread(target=broker.serve_forever, kwargs={"poll_interval": 0.05})
         worker.start()
         def finish():

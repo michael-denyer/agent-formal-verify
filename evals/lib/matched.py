@@ -16,6 +16,7 @@ from pathlib import Path
 
 import evidence
 import grade
+import legacy_observation
 import trial_evidence
 
 HARNESSES = ("claude", "opencode")
@@ -399,7 +400,8 @@ def reconcile_attempt(row, attempt, checks, native, portable, observations, tran
         raise ValueError("observations contain a duplicate criterion")
     execution = {check["name"] for check in checks if check["kind"] in grade.TRIAL_CHECKS}
     registered = {check["name"] for check in checks
-                  if check["kind"] == "verification_result" and check.get("probe") in grade.RESULT_PROBES}
+                  if (check["kind"] == "verification_result" and check.get("probe") in grade.RESULT_PROBES)
+                  or legacy_observation.supports(row.get("case"), check)}
     if independent_grades.keys() - execution or any(status != grade.SKIP and name not in registered
                                                       for name, status in independent_grades.items()):
         raise ValueError("independent observations can only grade registered execution criteria")

@@ -8,7 +8,8 @@ import os
 import socket
 import sys
 
-request = json.dumps({"cwd": os.getcwd(), "args": sys.argv[1:]}).encode() + b"\n"
+tool = os.path.basename(sys.argv[0])
+request = json.dumps({"cwd": os.getcwd(), "tool": tool, "args": sys.argv[1:]}).encode() + b"\n"
 if len(request) < 16384:
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
@@ -24,4 +25,5 @@ if len(request) < 16384:
         sys.stderr.write(result["stderr"])
         sys.exit(result["exit"])
 
-os.execv("/usr/bin/python3", ["/usr/bin/python3", *sys.argv[1:]])
+executable = f"/usr/bin/{tool}"
+os.execv(executable, [executable, *sys.argv[1:]])

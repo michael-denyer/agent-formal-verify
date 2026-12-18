@@ -22,6 +22,7 @@ import evidence
 import judging
 import lean_search_probe
 import lean_step_probe
+import legacy_observation
 import probes
 import queue_window_probe
 import transcript
@@ -215,7 +216,7 @@ def recorded_edits(run, paths):
     for call in run.calls:
         if call.kind == "edit" and call.ok and call.path in paths:
             edits.append(call)
-        elif call.kind == "shell" and (in_job := list(path_writes(call, paths, run.roots))):
+        elif call.kind in {"shell", "unobserved_shell"} and (in_job := list(path_writes(call, paths, run.roots))):
             edits.append(replace(call, answered=None) if any(in_job) else call)
     return edits
 
@@ -224,7 +225,7 @@ def confirmed_edits(run, paths):
     """Return the successful calls that establish an edit of paths: edit tool edits and direct shell writes."""
     return [call for call in run.calls if call.ok and (
         call.kind == "edit" and call.path in paths
-        or call.kind == "shell" and any(placed_path(write, run.roots) in paths
+        or call.kind in {"shell", "unobserved_shell"} and any(placed_path(write, run.roots) in paths
                                         for write in direct_writes(call.command, call.cwd)))]
 
 
@@ -789,7 +790,7 @@ def run_check(check, run, judge=None, *, workspace=None, probe_workspace=False, 
 
 
 def grade(case_dir, harness, lines, workspace=None, judge=None, *,
-          probe_workspace=False, executable_checks=True, judge_skip_reason=None):
+          probe_workspace=False, executable_checks=True, judge_skip_reason=None, historical_oracle=None):
     """Return (results, run), results being a list of (status, name, reason)."""
     if harness not in transcript.READERS:
         raise UsageError(f"harness must be one of {', '.join(transcript.READERS)}")
@@ -804,6 +805,12 @@ def grade(case_dir, harness, lines, workspace=None, judge=None, *,
             continue
         if judge_skip_reason and check["kind"] == "judge":
             results.append((SKIP, check["name"], judge_skip_reason))
+            continue
+        if historical_oracle is not None and check["kind"] in {
+            "probe", "record_offset_replay", "record_offset_cover", "mailbox_reach",
+        }:
+            status, reason = historical_oracle(check, run)
+            results.append((status, check["name"], reason))
             continue
         try:
             status, reason = run_check(check, run, judge, workspace=workspace, probe_workspace=probe_workspace,
@@ -824,6 +831,8 @@ def trial_observations(case_dir, run, workspace, trial, *, completed, harness=No
             continue
         if not completed:
             status, reason = SKIP, "trial did not finish with a complete provider response"
+        elif legacy_observation.supports(Path(case_dir).name, check):
+            status, reason = legacy_observation.grade_trace(check, run, workspace, trial, run_check)
         elif check["kind"] != "verification_result":
             status, reason = SKIP, "this criterion has no registered independent command observation"
         else:

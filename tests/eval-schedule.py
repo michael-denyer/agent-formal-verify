@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
+import legacy_observation
 import matched
 import probes
 import rehearse
@@ -116,11 +117,18 @@ class Schedule(unittest.TestCase):
                     rehearse.confirm_controller(candidate / "evals", candidate, active)
                 (active / name).write_text("pinned code\n")
 
-    def test_checked_in_case_inventory_keeps_existing_execution_unknowns_visible(self):
+    def test_checked_in_case_inventory_binds_the_historical_execution_criteria(self):
         root = Path(__file__).resolve().parents[1] / "evals"
         selected, uncovered = rehearse.select_cases(root, [], [], ["lean-step-east", "lean-step-west"])
         self.assertEqual({case.name for case in selected}, {case.parent.name for case in root.glob("*/case.yaml")})
-        self.assertTrue({"kani-frame-size", "kani-record-codec"} <= uncovered.keys())
+        self.assertEqual(uncovered, {})
+        bindings = legacy_observation.CRITERIA
+        self.assertEqual(sum(map(len, bindings.values())), 35)
+        for name, registered in bindings.items():
+            checks = rehearse.grade.load_checks(root / name, strict=True)
+            self.assertEqual({check["name"]: check["kind"] for check in checks
+                              if check["kind"] in rehearse.grade.TRIAL_CHECKS}, registered)
+            self.assertFalse(legacy_observation.supports(name, {"name": "new-check", "kind": "output"}))
         for case in selected:
             expected = 3 if case.name in {"lean-step-east", "lean-step-west"} else 1
             self.assertEqual(case.repeats, expected)
