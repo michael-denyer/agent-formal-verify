@@ -280,6 +280,9 @@ class Ledger:
     def reserve(self, row, charge, *, reason=None):
         if self.lock is None:
             raise ValueError("open the matching evaluation output root before reserving a row")
+        payment_hold = self.root / "native-spend-hold.json"
+        if payment_hold.exists() or payment_hold.is_symlink():
+            raise ValueError("evaluation spending is held until the earlier native receipt is resolved")
         now = self.clock()
         number = self.check_reservation(row, charge, reason, now)
         directory = self.root / "rows" / row / str(number)

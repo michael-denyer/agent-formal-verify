@@ -167,6 +167,58 @@ class Schedule(unittest.TestCase):
             sandbox.reference(oracle, Path("/fixture"), Path("/fixture-tools"), time.monotonic() - 1)
         oracle.capture.assert_not_called()
 
+    def test_attribution_does_not_start_another_package_install(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            trial = SimpleNamespace(reference=mock.Mock())
+            with (mock.patch.object(grade, "RESULT_PROBES", {"test": mock.Mock(return_value="selected")}),
+                  mock.patch.object(grade, "copy_package") as copy,
+                  mock.patch.object(grade, "match_verification", return_value=("PASS", "")) as match):
+                self.assertEqual(grade.check_verification_result({"probe": "test"}, object(), root, root, trial=trial),
+                                 ("PASS", ""))
+            copy.assert_not_called()
+            self.assertEqual(match.call_args.args[3], "selected")
+
+    def test_native_resume_binds_agent_spend_and_requires_original_settings(self):
+        manifest = schedule()
+        row = manifest["rows"][0]
+        budget = matched.Budget(4, 4, 40, 600)
+        provider = {"ANTHROPIC_BASE_URL": "https://fixture.invalid"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "ledger"
+            with matched.Ledger(root, manifest, budget) as ledger:
+                native_trial.bind_configuration(ledger, provider, [], 100)
+                attempt = ledger.reserve(row["id"], matched.Charge(1, 0, 10, 100))
+                ledger.complete(attempt, "failed")
+            with matched.Ledger(root, manifest, budget, resume=True) as ledger:
+                native_trial.bind_configuration(ledger, provider, [], 100)
+                with self.assertRaisesRegex(ValueError, "agent spend settings changed"):
+                    native_trial.bind_configuration(ledger, provider, [], 101)
+                (root / "native-configuration.json").unlink()
+                with self.assertRaisesRegex(ValueError, "missing after a prior reservation"):
+                    native_trial.bind_configuration(ledger, provider, [], 100)
+
+    def test_reported_native_overspend_latches_the_shared_reservation(self):
+        manifest = schedule()
+        row = manifest["rows"][0]
+        record = {"type": "result", "total_cost_usd": 0.0045, "modelUsage": {"scheduled": {}}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "ledger"
+            budget = matched.Budget(4, 4, 40, 600)
+            with matched.Ledger(root, manifest, budget) as ledger:
+                attempt = ledger.reserve(row["id"], matched.Charge(1, 0, 10, 1))
+                path = attempt.directory / "agent-usage.json"
+                with self.assertRaisesRegex(native_trial.SpendReceiptError, "4500 micros exceeded"):
+                    native_trial.record_spend(path, record, "scheduled", 1)
+                self.assertEqual(matched.read_document(path), record)
+                native_trial.hold_spend(ledger, attempt, "overspend")
+                ledger.complete(attempt, "unscored")
+            with matched.Ledger(root, manifest, budget, resume=True) as ledger:
+                with self.assertRaisesRegex(native_trial.SpendReceiptError, "spending is held"):
+                    native_trial.bind_configuration(ledger, {}, [], 1)
+                with self.assertRaisesRegex(ValueError, "spending is held"):
+                    ledger.reserve(ledger.missing()[0], matched.Charge(1, 0, 10, 1))
+
     def test_native_command_preserves_case_scope_and_agent_spend_limit(self):
         case = Path(__file__).resolve().parents[1] / "evals/window-base-north/case.yaml"
         text = case.read_text(encoding="utf8")

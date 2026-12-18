@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -37,6 +38,7 @@ class Judge:
     deadline: float | None = None
     environment: dict[str, str] | None = field(default=None, repr=False)
     cwd: Path | None = None
+    receipt: Callable[[str, str | None], str] | None = None
 
 
 def add_arguments(parser):
@@ -131,12 +133,17 @@ def evaluate(judge, check, subject):
             done = processes.run_captured(command, input=prompt.encode("utf8"), encoding="utf8",
                                           errors="replace", timeout=timeout, env=judge.environment, cwd=judge.cwd)
         except OSError as error:
+            if judge.receipt is not None:
+                judge.receipt(label, None)
             return SKIP, f"{label} did not run: {error}"
         except subprocess.TimeoutExpired:
+            if judge.receipt is not None:
+                judge.receipt(label, None)
             return SKIP, f"{label} timed out after {timeout:.3g} seconds"
+        subject = done.stdout if judge.receipt is None else judge.receipt(label, done.stdout)
         if done.returncode:
             return SKIP, f"{label} exited with status {done.returncode}"
-        result = parse(done.stdout)
+        result = parse(subject)
         if result is not None:
             return result
     return SKIP, f"{label} {missing}"

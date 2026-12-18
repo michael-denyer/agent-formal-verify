@@ -584,6 +584,11 @@ def check_record_offset_replay(check, run, workspace):
 def check_verification_result(check, run, workspace, package_root, *, trial=None):
     """Match a direct, fresh result to an independent run of the fixed recipe."""
     root = Path(workspace).resolve()
+    if getattr(trial, "reference", None) is not None:
+        # The isolated trial already verified the staged package. Compare it
+        # to the exact selected checkout without starting another installer.
+        probe = RESULT_PROBES[check["probe"]](root, package_root)
+        return match_verification(check, run, root, probe, trial=trial)
     with tempfile.TemporaryDirectory(prefix="graded-package-") as directory:
         packaged = Path(directory) / "plugin"
         copy_package(package_root, packaged)

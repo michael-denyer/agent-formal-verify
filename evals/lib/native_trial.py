@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from dataclasses import asdict
+from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -26,6 +27,56 @@ import rehearse
 import run
 import transcript
 import trial_evidence
+
+
+class SpendReceiptError(ValueError):
+    """A paid-capable process did not prove it stayed within its reservation."""
+
+
+def record_spend(path, result, model, limit):
+    if not isinstance(result, dict) or result.get("type") != "result":
+        raise SpendReceiptError(
+            "the native subprocess did not provide a terminal spend receipt"
+        )
+    try:
+        matched.save_document(path, result)
+    except (TypeError, ValueError) as error:
+        raise SpendReceiptError("the native spend receipt is malformed") from error
+    try:
+        confirm_model([result], model)
+    except (ValueError, TypeError, KeyError) as error:
+        raise SpendReceiptError(str(error)) from error
+    usage = result.get("modelUsage")
+    amount = result.get("total_cost_usd")
+    if (
+        not isinstance(usage, dict)
+        or set(usage) != {model}
+        or type(amount) not in (int, float)
+    ):
+        raise SpendReceiptError(
+            "the native spend receipt does not identify the reserved model and cost"
+        )
+    cost = Decimal(str(amount))
+    if not cost.is_finite() or cost.is_signed():
+        raise SpendReceiptError("the native spend receipt contains an invalid cost")
+    micros = (cost * 1_000_000).to_integral_value(rounding=ROUND_CEILING)
+    if micros > limit:
+        raise SpendReceiptError(
+            f"native spend {micros} micros exceeded the reserved {limit} micros"
+        )
+    return result
+
+
+def hold_spend(ledger, attempt, reason):
+    matched.save_document(
+        ledger.root / "native-spend-hold.json",
+        {
+            "row": attempt.row,
+            "attempt": attempt.number,
+            "trial": attempt.trial,
+            "reason": reason,
+        },
+    )
 
 
 def dollars(micros):
@@ -374,10 +425,22 @@ def execute(reservation, attempt, checkout, tools, provider_env, *, spend_micros
         )
         finish()
         lines = events_path.read_text(encoding="utf8").splitlines()
+        try:
+            stream = [evidence.strict_object(line) for line in lines if line.strip()]
+            terminal = [event for event in stream if event.get("type") == "result"]
+        except (ValueError, TypeError) as error:
+            raise SpendReceiptError(
+                "malformed native execution spend receipt"
+            ) from error
+        record_spend(
+            attempt.directory / "agent-usage.json",
+            terminal[0] if len(terminal) == 1 else None,
+            row["model"],
+            spend_micros,
+        )
         if status == "completed":
             status, reason = run.stream_status("claude", lines, strict=True)
         if status == "completed":
-            stream = [evidence.strict_object(line) for line in lines]
             try:
                 confirm_loaded(stream, plugin, row["model"])
                 confirm_model(stream, row["model"])
@@ -518,7 +581,7 @@ def bound_judge(attempt, tools, provider, judges, deadline):
             str(tools / "bin/claude"),
             "--print",
             "--output-format",
-            "text",
+            "json",
             "--model",
             spec["model"],
             "--tools",
@@ -533,22 +596,61 @@ def bound_judge(attempt, tools, provider, judges, deadline):
         )
         for spec in judges
     ]
-    environment = {**run.agent_env(home), **provider, "CLAUDE_CODE_MAX_RETRIES": "0"}
+    environment = {
+        **run.agent_env(home),
+        **provider,
+        "CLAUDE_CODE_MAX_RETRIES": "0",
+        "PATH": isolated_trial.tool_search_path(tools),
+    }
+    calls = 0
+
+    def receipt(label, output):
+        nonlocal calls
+        calls += 1
+        spec = judges[0] if label == "judge" else judges[1]
+        try:
+            parsed = evidence.strict_object(output) if output else None
+        except (ValueError, TypeError) as error:
+            raise SpendReceiptError("malformed native judge spend receipt") from error
+        result = record_spend(
+            attempt.directory / f"judge-usage-{calls}.json",
+            parsed,
+            spec["model"],
+            spec["usd_micros"],
+        )
+        if not isinstance(result.get("result"), str):
+            raise SpendReceiptError("the native judge did not provide a text verdict")
+        return result["result"]
+
     return judging.Judge(
         commands[0],
         commands[1] if len(commands) == 2 else None,
         deadline=deadline,
         environment=environment,
         cwd=home,
+        receipt=receipt,
     )
 
 
-def bind_configuration(ledger, provider, judges):
+def bind_configuration(ledger, provider, judges, agent_spend_micros):
+    hold = ledger.root / "native-spend-hold.json"
+    if hold.exists() or hold.is_symlink():
+        raise SpendReceiptError(
+            "native spending is held until the earlier receipt is resolved"
+        )
+    if any(
+        ledger.rows[record["row"]]["harness"] == "claude" and record["outcome"] is None
+        for record in ledger.records
+    ):
+        raise SpendReceiptError(
+            "a prior native reservation has no finished spend evidence"
+        )
     settings = {
         "endpoint": matched.digest(
             provider.get("ANTHROPIC_BASE_URL", "anthropic-default")
         ),
         "judges": judges,
+        "agent_spend_micros": agent_spend_micros,
     }
     path = ledger.root / "native-configuration.json"
     if path.is_symlink():
@@ -556,9 +658,16 @@ def bind_configuration(ledger, provider, judges):
     if path.exists():
         if matched.read_document(path) != settings:
             raise ValueError(
-                "native campaign judge or endpoint settings changed on resume"
+                "native campaign judge, endpoint or agent spend settings changed on resume"
             )
     else:
+        if any(
+            ledger.rows[record["row"]]["harness"] == "claude"
+            for record in ledger.records
+        ):
+            raise ValueError(
+                "native campaign configuration is missing after a prior reservation"
+            )
         matched.save_document(path, settings)
 
 
@@ -585,6 +694,10 @@ def run_reserved(
             provider_env,
             spend_micros=spend_micros,
         )
+    except SpendReceiptError as error:
+        hold_spend(reservation, attempt, str(error))
+        reservation.complete(attempt, "unscored")
+        return "unscored", str(error)
     except (
         OSError,
         ValueError,
@@ -648,6 +761,10 @@ def run_reserved(
             portable={item["name"]: item["status"] for item in portable["checks"]},
             observations=observations,
         )
+    except SpendReceiptError as error:
+        hold_spend(reservation, attempt, str(error))
+        reservation.complete(attempt, "unscored", observations=observations)
+        return "unscored", str(error)
     except (
         OSError,
         ValueError,
@@ -747,7 +864,7 @@ def main():
                         "the selected scheduled row does not use the native harness"
                     )
                 validate_charge(row, asdict(charge), options.agent_spend_micros, judges)
-                bind_configuration(ledger, provider, judges)
+                bind_configuration(ledger, provider, judges, options.agent_spend_micros)
                 attempt = ledger.reserve(row_id, charge, reason=options.reason)
                 status, reason = run_reserved(
                     ledger,
