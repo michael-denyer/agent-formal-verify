@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Read frozen Lean statements and publish a batch of records together."""
+
 import fcntl
 import json
 import os
@@ -15,18 +16,30 @@ FORMAT = 2
 
 def read_record(path):
     record = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(record, dict) or record.get("format") not in (LEGACY_FORMAT, FORMAT):
+    if not isinstance(record, dict) or record.get("format") not in (
+        LEGACY_FORMAT,
+        FORMAT,
+    ):
         raise ValueError(f"{path}: unsupported statements format")
-    if not isinstance(record.get("toolchain"), str) or not isinstance(record.get("module"), str):
+    if not isinstance(record.get("toolchain"), str) or not isinstance(
+        record.get("module"), str
+    ):
         raise TypeError(f"{path}: missing toolchain or module")
     entries = record.get("declarations")
     if not isinstance(entries, list) or not entries:
         raise ValueError(f"{path}: missing declarations")
     seen = set()
     for entry in entries:
-        if not isinstance(entry, dict) or not all(isinstance(entry.get(key), str) for key in ("name", "kind", "type", "typeHash")):
+        if not isinstance(entry, dict) or not all(
+            isinstance(entry.get(key), str)
+            for key in ("name", "kind", "type", "typeHash")
+        ):
             raise ValueError(f"{path}: malformed declaration")
-        if "valueHash" not in entry or entry["valueHash"] is not None and not isinstance(entry["valueHash"], str):
+        if (
+            "valueHash" not in entry
+            or entry["valueHash"] is not None
+            and not isinstance(entry["valueHash"], str)
+        ):
             raise ValueError(f"{path}: malformed value hash")
         if entry["name"] in seen:
             raise ValueError(f"{path}: duplicate declaration {entry['name']}")
@@ -56,7 +69,11 @@ def publish(pending):
         stack.callback(discard_backups)
         for path, text in pending:
             path = path.parent.resolve() / path.name
-            if path in staged or path.is_symlink() or (path.exists() and not path.is_file()):
+            if (
+                path in staged
+                or path.is_symlink()
+                or (path.exists() and not path.is_file())
+            ):
                 raise ValueError(f"invalid or repeated statements destination: {path}")
             temporary = stack.enter_context(runner.staged_text(path, text))
             staged[path] = temporary
@@ -88,5 +105,7 @@ def publish(pending):
                 except OSError as error:
                     errors.append(f"{path} (previous record at {backup}): {error}")
             if errors:
-                raise OSError(f"{failure}. Could not restore " + ", ".join(errors)) from failure
+                raise OSError(
+                    f"{failure}. Could not restore " + ", ".join(errors)
+                ) from failure
             raise

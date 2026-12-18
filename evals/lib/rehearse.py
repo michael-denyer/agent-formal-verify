@@ -150,24 +150,40 @@ def remaining(deadline):
 def command(argv, *, cwd, deadline, env=None, error_type=ValueError):
     result = processes.run_captured(argv, cwd=cwd, env=env, timeout=remaining(deadline))
     if result.returncode:
-        if result.returncode < 0 or result.returncode in (124, 130, 137, 143) or "TimeoutExpired" in result.stderr:
+        if (
+            result.returncode < 0
+            or result.returncode in (124, 130, 137, 143)
+            or "TimeoutExpired" in result.stderr
+        ):
             raise TimeoutError(f"{Path(argv[0]).name} did not complete")
-        raise error_type(f"{Path(argv[0]).name} exited {result.returncode}: {result.stderr.strip()[:500]}")
+        raise error_type(
+            f"{Path(argv[0]).name} exited {result.returncode}: {result.stderr.strip()[:500]}"
+        )
     return result.stdout
 
 
 def archive(repository, revision, destination, deadline):
     if not matched.hex_digest(revision, 40):
         raise ValueError("each staged revision must be a full commit ID")
-    if command(["git", "cat-file", "-t", revision], cwd=repository, deadline=deadline).strip() != "commit":
+    if (
+        command(
+            ["git", "cat-file", "-t", revision], cwd=repository, deadline=deadline
+        ).strip()
+        != "commit"
+    ):
         raise ValueError("each staged revision must identify a commit")
     destination.mkdir()
     tar_path = destination.with_suffix(".tar")
     try:
         with tar_path.open("xb") as stream:
             args = ["git", "archive", "--format=tar", revision]
-            status = processes.guarded(args, lambda child: child.wait(timeout=remaining(deadline)),
-                                       cwd=repository, stdout=stream, own_session=True)
+            status = processes.guarded(
+                args,
+                lambda child: child.wait(timeout=remaining(deadline)),
+                cwd=repository,
+                stdout=stream,
+                own_session=True,
+            )
             if status:
                 raise ValueError(f"git archive exited {status}")
         with tarfile.open(tar_path) as tree:
@@ -179,13 +195,23 @@ def archive(repository, revision, destination, deadline):
 
 def confirm_controller(shared, candidate, active=None):
     root = Path(__file__).resolve().parents[2] if active is None else active
-    dependencies = {"evaluations": (root / "evals", shared),
-                    "scripts": (root / "skills/formal-verify/scripts", candidate / "skills/formal-verify/scripts")}
+    dependencies = {
+        "evaluations": (root / "evals", shared),
+        "scripts": (
+            root / "skills/formal-verify/scripts",
+            candidate / "skills/formal-verify/scripts",
+        ),
+    }
     expected = {}
     for name, (running, staged) in dependencies.items():
         expected[name] = evidence.inventory(staged, ignored=("__pycache__", "results"))
-        if evidence.inventory(running, ignored=("__pycache__", "results")) != expected[name]:
-            raise ValueError(f"executing controller differs from the candidate evaluation harness ({name})")
+        if (
+            evidence.inventory(running, ignored=("__pycache__", "results"))
+            != expected[name]
+        ):
+            raise ValueError(
+                f"executing controller differs from the candidate evaluation harness ({name})"
+            )
     return matched.digest(expected)
 
 
@@ -208,8 +234,14 @@ def yaml_section(lines, key):
         first = lines.index(key + ":") + 1
     except ValueError as error:
         raise ValueError(f"case.yaml needs its {key} block") from error
-    end = next((i for i in range(first, len(lines)) if lines[i] and not lines[i][0].isspace()
-                and not lines[i].startswith("#")), len(lines))
+    end = next(
+        (
+            i
+            for i in range(first, len(lines))
+            if lines[i] and not lines[i][0].isspace() and not lines[i].startswith("#")
+        ),
+        len(lines),
+    )
     return lines[first:end]
 
 
@@ -219,9 +251,27 @@ def yaml_text_value(value):
     plain = re.split(r"\s+#", value, maxsplit=1)[0].rstrip()
     numeric = r"[+-]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9_]+)(?:[eE][+-]?[0-9]+)?"
     base_prefixed = r"[+-]?0(?:[xX][0-9a-fA-F_]+|[oO][0-7_]+|[bB][01_]+)"
-    return (bool(plain) and plain[0] not in "#[{&*!|>@`'\"" and not re.search(r":(?:\s|$)", plain)
-            and plain.lower() not in {"null", "~", "true", "false", "yes", "no", "on", "off", ".inf", "+.inf", "-.inf", ".nan"}
-            and re.fullmatch(rf"{numeric}|{base_prefixed}", plain) is None)
+    return (
+        bool(plain)
+        and plain[0] not in "#[{&*!|>@`'\""
+        and not re.search(r":(?:\s|$)", plain)
+        and plain.lower()
+        not in {
+            "null",
+            "~",
+            "true",
+            "false",
+            "yes",
+            "no",
+            "on",
+            "off",
+            ".inf",
+            "+.inf",
+            "-.inf",
+            ".nan",
+        }
+        and re.fullmatch(rf"{numeric}|{base_prefixed}", plain) is None
+    )
 
 
 def yaml_text_field(fields, key, lines, indent):
@@ -230,7 +280,7 @@ def yaml_text_field(fields, key, lines, indent):
         return yaml_text_value(value)
     prefix = " " * indent + key + ":"
     marker = next(i for i, line in enumerate(lines) if line.startswith(prefix))
-    first_text = next((line for line in lines[marker + 1:] if line.strip()), "")
+    first_text = next((line for line in lines[marker + 1 :] if line.strip()), "")
     return first_text.startswith(" " * (indent + 1))
 
 
@@ -255,8 +305,11 @@ def yaml_scope(value):
     if flow is None:
         return False
     fields = yaml_fields([segment.strip() for segment in flow[1].split(",")], 0)
-    if (set(fields) != {"source", "path"} or not re.fullmatch(r"(['\"]?)file\1", fields["source"])
-            or not yaml_text_value(fields["path"])):
+    if (
+        set(fields) != {"source", "path"}
+        or not re.fullmatch(r"(['\"]?)file\1", fields["source"])
+        or not yaml_text_value(fields["path"])
+    ):
         return False
     target = re.fullmatch(r"(['\"]?)([^'\"]+)\1", fields["path"])
     return target is not None and grade.valid_relative_path(target[2])
@@ -269,7 +322,9 @@ def yaml_grader_blocks(lines):
         marker = re.fullmatch(r"  -(?: +(.+))?", line.rstrip())
         if marker:
             initial = marker[1]
-            blocks.append([] if not initial or initial.startswith("#") else ["    " + initial])
+            blocks.append(
+                [] if not initial or initial.startswith("#") else ["    " + initial]
+            )
         elif not line.strip() or line.lstrip().startswith("#"):
             if blocks:
                 blocks[-1].append(line)
@@ -282,11 +337,16 @@ def yaml_grader_blocks(lines):
 
 def case_metadata(case, checks):
     data = (case / "case.yaml").read_text(encoding="utf8")
-    if len(data) > evidence.SOURCE_LIMIT or any("\t" in row[:len(row) - len(row.lstrip())] for row in data.splitlines()):
+    if len(data) > evidence.SOURCE_LIMIT or any(
+        "\t" in row[: len(row) - len(row.lstrip())] for row in data.splitlines()
+    ):
         raise ValueError(f"invalid case.yaml size or indentation for {case.name}")
     lines = data.splitlines()
     top = yaml_fields(lines, 0)
-    if top.get("schema_version") not in {'"1.1"', "'1.1'"} or top.get("name", "").strip("'\"") != case.name:
+    if (
+        top.get("schema_version") not in {'"1.1"', "'1.1'"}
+        or top.get("name", "").strip("'\"") != case.name
+    ):
         raise ValueError(f"unsupported schema version or case name for {case.name}")
     if "runs" in top and not re.fullmatch(r"[1-9][0-9]*(?:\s+#.*)?", top["runs"]):
         raise ValueError(f"case {case.name} has an invalid runs count")
@@ -296,14 +356,24 @@ def case_metadata(case, checks):
     execution = yaml_fields(run.execution_block(data), 2)
     timeout = run.case_timeout(data)
     if execution.get("prompt") != "|" or not run.case_prompt(data).strip():
-        raise ValueError(f"case {case.name} needs a direct execution.prompt literal block")
-    if timeout < 1 or execution.get("timeout_seconds") != str(timeout) or not re.fullmatch(
-            r"[1-9][0-9]*", execution.get("max_turns", "")):
+        raise ValueError(
+            f"case {case.name} needs a direct execution.prompt literal block"
+        )
+    if (
+        timeout < 1
+        or execution.get("timeout_seconds") != str(timeout)
+        or not re.fullmatch(r"[1-9][0-9]*", execution.get("max_turns", ""))
+    ):
         raise ValueError(f"invalid execution timeout or turn limit for {case.name}")
     for key in ("allowed_tools", "disallowed_tools"):
-        yaml_inline_list(execution.get(key, ""), f"{case.name} {key}", r"[A-Za-z][a-zA-Z0-9_:-]*")
+        yaml_inline_list(
+            execution.get(key, ""), f"{case.name} {key}", r"[A-Za-z][a-zA-Z0-9_:-]*"
+        )
     context = yaml_fields(yaml_section(lines, "context"), 2)
-    if context.get("scaffold_script", "").strip("'\"") != "scaffold.sh" or not (case / "scaffold.sh").is_file():
+    if (
+        context.get("scaffold_script", "").strip("'\"") != "scaffold.sh"
+        or not (case / "scaffold.sh").is_file()
+    ):
         raise ValueError(f"unsupported scaffold for {case.name}")
     names = []
     native_judges = 0
@@ -311,16 +381,22 @@ def case_metadata(case, checks):
         fields = yaml_fields(block, 4)
         names.append(fields.get("name", "").strip("'\""))
         kind = fields.get("type", "").strip("'\"")
-        required = {"llm": "criteria", "regex": "pattern", "tool_used": "tool"}.get(kind)
+        required = {"llm": "criteria", "regex": "pattern", "tool_used": "tool"}.get(
+            kind
+        )
         if required is None or not yaml_text_field(fields, required, block, 4):
-            raise ValueError(f"invalid native grader type or required field for {case.name}")
+            raise ValueError(
+                f"invalid native grader type or required field for {case.name}"
+            )
         native_judges += kind == "llm"
         for key in ("target", "focus"):
             if key in fields and not yaml_scope(fields[key]):
                 raise ValueError(f"invalid native grader {key} in {case.name}")
     if names != [check["name"] for check in checks] or len(names) != len(set(names)):
         raise ValueError(f"native and portable grading criteria differ for {case.name}")
-    tags = yaml_inline_list(top.get("tags", "[]"), f"{case.name} tags", r"[a-z0-9]+(?:-[a-z0-9]+)*")
+    tags = yaml_inline_list(
+        top.get("tags", "[]"), f"{case.name} tags", r"[a-z0-9]+(?:-[a-z0-9]+)*"
+    )
     return timeout, tags, native_judges
 
 
@@ -330,8 +406,12 @@ def select_cases(shared, requested, additions, renewals):
     if any(len(names) != len(set(names)) for names in (requested, additions, renewals)):
         raise ValueError("a case was specified more than once")
     selected = set(requested) if requested else available
-    if (selected | set(additions) | set(renewals)) - available or not set(additions + renewals) <= selected:
-        raise ValueError("each scheduled, new or renewed case must exist in the selected registry")
+    if (selected | set(additions) | set(renewals)) - available or not set(
+        additions + renewals
+    ) <= selected:
+        raise ValueError(
+            "each scheduled, new or renewed case must exist in the selected registry"
+        )
     if set(additions) & set(renewals):
         raise ValueError("a new case cannot renew an existing approval")
     common = evidence.inventory(shared / "lib", ignored=("__pycache__",))
@@ -341,14 +421,25 @@ def select_cases(shared, requested, additions, renewals):
         case = shared / name
         checks = grade.load_checks(case, strict=True)
         timeout, _, native_judges = case_metadata(case, checks)
-        blocked = [check["name"] for check in checks
-                   if check["kind"] in grade.TRIAL_CHECKS and check["kind"] != "verification_result"]
+        blocked = [
+            check["name"]
+            for check in checks
+            if check["kind"] in grade.TRIAL_CHECKS
+            and check["kind"] != "verification_result"
+        ]
         if blocked:
             uncovered[name] = blocked
-        cases.append(matched.Case(name, evidence.case_sha256(case, common),
-                                  3 if name in additions or name in renewals else 1,
-                                  sum(check["kind"] == "judge" for check in checks),
-                                  native_judges, timeout, matched.digest(checks)))
+        cases.append(
+            matched.Case(
+                name,
+                evidence.case_sha256(case, common),
+                3 if name in additions or name in renewals else 1,
+                sum(check["kind"] == "judge" for check in checks),
+                native_judges,
+                timeout,
+                matched.digest(checks),
+            )
+        )
     return cases, uncovered
 
 
@@ -357,25 +448,50 @@ def required_checkers(shared, cases):
     pins = set()
     for case in cases:
         directory = shared / case.name
-        _, declared, _ = case_metadata(directory, grade.load_checks(directory, strict=True))
+        _, declared, _ = case_metadata(
+            directory, grade.load_checks(directory, strict=True)
+        )
         tags.update(declared)
         scaffold = (directory / "scaffold.sh").read_text(encoding="utf8")
-        for invocation in re.findall(r"(?m)^\s*provide_tools +((?:(?:lean|rust|tla)\b[ \t]*)+)\s*$", scaffold):
+        for invocation in re.findall(
+            r"(?m)^\s*provide_tools +((?:(?:lean|rust|tla)\b[ \t]*)+)\s*$", scaffold
+        ):
             tags.update(invocation.split())
-        pins.update(path.read_text(encoding="utf8").strip() for path in directory.rglob("lean-toolchain"))
+        pins.update(
+            path.read_text(encoding="utf8").strip()
+            for path in directory.rglob("lean-toolchain")
+        )
         history = evidence.fixture_history(directory)
         if history is not None:
-            pins.update(path.read_text(encoding="utf8").strip() for path in history.rglob("lean-toolchain"))
+            pins.update(
+                path.read_text(encoding="utf8").strip()
+                for path in history.rglob("lean-toolchain")
+            )
     if any(case.name.startswith("queue-window-") for case in cases):
-        pins.update(path.read_text(encoding="utf8").strip() for path in (shared / "lib/queue-window").rglob("lean-toolchain"))
-    return {"tla": "tla" in tags, "rust": bool({"rust", "kani"} & tags), "lean": bool(pins) or "lean" in tags,
-            "lean_pins": sorted(pins)}
+        pins.update(
+            path.read_text(encoding="utf8").strip()
+            for path in (shared / "lib/queue-window").rglob("lean-toolchain")
+        )
+    return {
+        "tla": "tla" in tags,
+        "rust": bool({"rust", "kani"} & tags),
+        "lean": bool(pins) or "lean" in tags,
+        "lean_pins": sorted(pins),
+    }
 
 
 def stage_package(source, plugin, harness, workspace, deadline):
     if harness == "opencode":
-        command([sys.executable, "-I", str(Path(__file__).with_name("eval_package.py")), str(source / "evals" / PROBE_CASE)],
-                cwd=workspace, deadline=deadline)
+        command(
+            [
+                sys.executable,
+                "-I",
+                str(Path(__file__).with_name("eval_package.py")),
+                str(source / "evals" / PROBE_CASE),
+            ],
+            cwd=workspace,
+            deadline=deadline,
+        )
     else:
         plugin.mkdir()
         for name in (".claude-plugin", "skills"):
@@ -383,7 +499,9 @@ def stage_package(source, plugin, harness, workspace, deadline):
         for name in ("LICENSE", "README.md", "CHANGES.md"):
             shutil.copy2(source / name, plugin / name)
     if {path.parent.name for path in (plugin / "skills").glob("*/SKILL.md")} != SKILLS:
-        raise ValueError("the staged package did not contain the expected skill entries")
+        raise ValueError(
+            "the staged package did not contain the expected skill entries"
+        )
     remaining(deadline)
 
 
@@ -393,25 +511,46 @@ def confirm_package(harness, sandbox, tools, workspace, plugin, env, deadline):
         raise Unavailable(f"the required harness is unavailable: {binary}")
     if harness == "claude":
         args = [str(binary), "plugin", "validate", "--strict", "--json", str(plugin)]
-        result = evidence.strict_object(command(sandbox.command(args), cwd=workspace, env=env, deadline=deadline))
+        result = evidence.strict_object(
+            command(sandbox.command(args), cwd=workspace, env=env, deadline=deadline)
+        )
         names = {name.split(":", 1)[1] for name in result["provides"]["skills"]}
         if result["success"] is not True or names != SKILLS:
             raise ValueError("native CLI did not validate the staged plugin skills")
     else:
         run.opencode_env(env, workspace.parent, plugin, workspace.parent)
         args = [str(binary), "debug", "config", "--standalone"]
-        layers = json.loads(command(sandbox.command(args), cwd=workspace, env=env, deadline=deadline),
-                            object_pairs_hook=evidence.unique_fields)
+        layers = json.loads(
+            command(sandbox.command(args), cwd=workspace, env=env, deadline=deadline),
+            object_pairs_hook=evidence.unique_fields,
+        )
         policies = [layer["info"] for layer in layers if layer["type"] == "document"]
         plugins = [uri for policy in policies for uri in policy.get("plugins", [])]
-        permission = {rule["action"]: rule["effect"] for policy in policies for rule in policy.get("permissions", [])
-                      if rule["resource"] == "*"}
-        if plugins != [plugin.as_uri()] or any(permission.get(tool) != "deny" for tool in run.OPENCODE_DENIED):
-            raise ValueError("portable CLI did not select the staged plugin and expected tool policy")
-        load = ["node", "--input-type=module", "--eval", PORTABLE_SKILLS, (plugin / "opencode.mjs").as_uri()]
-        skills = json.loads(command(sandbox.command(load), cwd=workspace, env=env, deadline=deadline))
+        permission = {
+            rule["action"]: rule["effect"]
+            for policy in policies
+            for rule in policy.get("permissions", [])
+            if rule["resource"] == "*"
+        }
+        if plugins != [plugin.as_uri()] or any(
+            permission.get(tool) != "deny" for tool in run.OPENCODE_DENIED
+        ):
+            raise ValueError(
+                "portable CLI did not select the staged plugin and expected tool policy"
+            )
+        load = [
+            "node",
+            "--input-type=module",
+            "--eval",
+            PORTABLE_SKILLS,
+            (plugin / "opencode.mjs").as_uri(),
+        ]
+        skills = json.loads(
+            command(sandbox.command(load), cwd=workspace, env=env, deadline=deadline)
+        )
         if {item["id"]: item["path"] for item in skills} != {
-                name: str(plugin / "skills" / name / "SKILL.md") for name in SKILLS}:
+            name: str(plugin / "skills" / name / "SKILL.md") for name in SKILLS
+        }:
             raise ValueError("the portable plugin did not load the staged skill files")
     return sorted(SKILLS)
 
@@ -426,31 +565,73 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
     stage_package(source, plugin, harness, workspace, deadline)
     installed = evidence.inventory(plugin)
     env = run.agent_env(home)
-    env.update({"PATH": isolated_trial.tool_search_path(tools), "TMPDIR": "/tmp",
-                "OPENCODE_DISABLE_AUTOUPDATE": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
-    command(["bash", str(case / "scaffold.sh")], cwd=workspace, env=env, deadline=deadline)
+    env.update(
+        {
+            "PATH": isolated_trial.tool_search_path(tools),
+            "TMPDIR": "/tmp",
+            "OPENCODE_DISABLE_AUTOUPDATE": "1",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        }
+    )
+    command(
+        ["bash", str(case / "scaffold.sh")], cwd=workspace, env=env, deadline=deadline
+    )
     hidden = (case / "case.yaml", case / "checks.json")
     for path in hidden:
         if not path.read_bytes():
-            raise ValueError("private fixture criteria must be readable by the controller")
+            raise ValueError(
+                "private fixture criteria must be readable by the controller"
+            )
         if (workspace / path.name).exists() or (home / path.name).exists():
             raise ValueError("scaffold copied private criteria into the agent's home")
     sandbox = isolated_trial.Sandbox(home, tools, private_roots)
-    confirmed = confirm_package(harness, sandbox, tools, workspace, plugin, env, deadline)
+    confirmed = confirm_package(
+        harness, sandbox, tools, workspace, plugin, env, deadline
+    )
     recipes = run.trial_recipes(case, workspace, plugin)
     case_checks = grade.load_checks(case, strict=True)
     checks = [check for check in case_checks if check["kind"] == "verification_result"]
     if len(checks) != 1 or len(recipes) != 1:
         raise Unavailable("the rehearsal fixture requires its one registered observer")
-    check, = checks
-    recipe, = recipes
-    with isolated_trial.start_trial(home, tools, recipes, env, deadline,
-                                    (*private_roots, *hidden), agent_network=False) as (trial, wrap, finish):
-        required = ["/usr/bin/python3", "-I", "-c", CHECKER_INVENTORY, json.dumps(checkers), harness, str(deadline),
-                    isolated_trial.tool_search_path(tools)]
-        runtime = evidence.strict_object(command(wrap(required), cwd=workspace, env=env, deadline=deadline,
-                                                 error_type=Unavailable))
-        mock = ["/usr/bin/python3", "-I", "-c", MOCK_AGENT, harness, str(deadline), *map(str, hidden)]
+    (check,) = checks
+    (recipe,) = recipes
+    with isolated_trial.start_trial(
+        home,
+        tools,
+        recipes,
+        env,
+        deadline,
+        (*private_roots, *hidden),
+        agent_network=False,
+    ) as (trial, wrap, finish):
+        required = [
+            "/usr/bin/python3",
+            "-I",
+            "-c",
+            CHECKER_INVENTORY,
+            json.dumps(checkers),
+            harness,
+            str(deadline),
+            isolated_trial.tool_search_path(tools),
+        ]
+        runtime = evidence.strict_object(
+            command(
+                wrap(required),
+                cwd=workspace,
+                env=env,
+                deadline=deadline,
+                error_type=Unavailable,
+            )
+        )
+        mock = [
+            "/usr/bin/python3",
+            "-I",
+            "-c",
+            MOCK_AGENT,
+            harness,
+            str(deadline),
+            *map(str, hidden),
+        ]
         events = command(wrap(mock), cwd=workspace, env=env, deadline=deadline)
         finish()
         lines = events.splitlines()
@@ -458,27 +639,48 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
             raise TimeoutError(f"mocked {harness} stream did not complete")
         parsed = transcript.READERS[harness](lines, str(workspace))
         bounded = replace(recipe, timeout=min(recipe.timeout, remaining(deadline)))
-        status, reason = grade.match_verification(check, parsed, workspace, bounded, trial=trial)
+        status, reason = grade.match_verification(
+            check, parsed, workspace, bounded, trial=trial
+        )
         remaining(deadline)
         if status != grade.PASS:
-            raise FailedControl(f"independent fixture observation failed for {harness}: {reason}")
+            raise FailedControl(
+                f"independent fixture observation failed for {harness}: {reason}"
+            )
         observation = {"name": check["name"], "status": status, "reason": reason}
         event_path = scratch / "events.jsonl"
         event_path.write_text(events, encoding="utf8")
-        identity = trial_evidence.observation_identity(case, case_checks, harness, plugin)
+        identity = trial_evidence.observation_identity(
+            case, case_checks, harness, plugin
+        )
         observations = {"trial": trial.trial_id, "checks": [observation], **identity}
         trial.seal(event_path, observations)
         journal = scratch / "command-events.jsonl"
-        trial_evidence.verify_journal(journal, trial.trial_id, event_path, matched.bytes_digest(event_path),
-                                      observations, identity)
-    return {"package_inventory": matched.digest(installed), "skills": confirmed, "observations": [observation],
-            "tools": runtime,
-            "private_criteria": "readable by controller, denied to mock agent", "agent_network": "disabled"}
+        trial_evidence.verify_journal(
+            journal,
+            trial.trial_id,
+            event_path,
+            matched.bytes_digest(event_path),
+            observations,
+            identity,
+        )
+    return {
+        "package_inventory": matched.digest(installed),
+        "skills": confirmed,
+        "observations": [observation],
+        "tools": runtime,
+        "private_criteria": "readable by controller, denied to mock agent",
+        "agent_network": "disabled",
+    }
 
 
-def dry_run(repository, revisions, tools, out, models, requested, additions, renewals, deadline):
+def dry_run(
+    repository, revisions, tools, out, models, requested, additions, renewals, deadline
+):
     if sys.platform != "linux" or not Path(tools).is_dir():
-        raise Unavailable("the offline rehearsal needs a dedicated Linux tool directory")
+        raise Unavailable(
+            "the offline rehearsal needs a dedicated Linux tool directory"
+        )
     tools = Path(tools).resolve(strict=True)
     if not shutil.which("bwrap"):
         raise Unavailable("the offline rehearsal requires Bubblewrap")
@@ -499,29 +701,56 @@ def dry_run(repository, revisions, tools, out, models, requested, additions, ren
         for harness in matched.HARNESSES:
             for revision in matched.REVISIONS:
                 installed[harness][revision] = rehearse_runner(
-                    root / revision, harness, tools, root / f"{harness}-{revision}", (root, out.resolve()), checkers, deadline,
+                    root / revision,
+                    harness,
+                    tools,
+                    root / f"{harness}-{revision}",
+                    (root, out.resolve()),
+                    checkers,
+                    deadline,
                 )
-        inventories = {harness: {revision: info["package_inventory"] for revision, info in packages.items()}
-                       for harness, packages in installed.items()}
+        inventories = {
+            harness: {
+                revision: info["package_inventory"]
+                for revision, info in packages.items()
+            }
+            for harness, packages in installed.items()
+        }
         tools_by_harness = {}
         for harness, packages in installed.items():
-            baseline_tools, candidate_tools = (packages[name]["tools"] for name in matched.REVISIONS)
+            baseline_tools, candidate_tools = (
+                packages[name]["tools"] for name in matched.REVISIONS
+            )
             if baseline_tools != candidate_tools:
-                raise ValueError(f"checker identities changed across the {harness} pair")
+                raise ValueError(
+                    f"checker identities changed across the {harness} pair"
+                )
             tools_by_harness[harness] = matched.digest(candidate_tools)
-        manifest = matched.build_schedule(revisions, inventories, models, tools_by_harness, cases)
+        manifest = matched.build_schedule(
+            revisions, inventories, models, tools_by_harness, cases
+        )
         remaining(deadline)
         matched.save_document(out / "manifest.json", manifest)
-        matched.save_document(out / "preflight.json", {"model_calls": 0, "judge_calls": 0, "controller": controller_digest,
-                                                       "installed": installed, "unattributed_execution": uncovered,
-                                                       "independent_coverage_complete": not uncovered,
-                                                       "manifest_digest": matched.digest(manifest)})
+        matched.save_document(
+            out / "preflight.json",
+            {
+                "model_calls": 0,
+                "judge_calls": 0,
+                "controller": controller_digest,
+                "installed": installed,
+                "unattributed_execution": uncovered,
+                "independent_coverage_complete": not uncovered,
+                "manifest_digest": matched.digest(manifest),
+            },
+        )
     return manifest["counts"]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repository", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument(
+        "--repository", type=Path, default=Path(__file__).resolve().parents[2]
+    )
     parser.add_argument("--baseline", required=True)
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--tools", required=True, type=Path)
@@ -531,7 +760,9 @@ def main():
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--new-case", action="append", default=[])
     parser.add_argument("--renew-case", action="append", default=[])
-    parser.add_argument("--timeout", type=int, default=180, help="end-to-end rehearsal limit in seconds")
+    parser.add_argument(
+        "--timeout", type=int, default=180, help="end-to-end rehearsal limit in seconds"
+    )
     args = parser.parse_args()
     if args.timeout < 1:
         parser.error("--timeout must be positive")
@@ -539,15 +770,36 @@ def main():
         revisions = {"baseline": args.baseline, "candidate": args.candidate}
         models = {"claude": args.claude_model, "opencode": args.opencode_model}
         with processes.signal_cleanup():
-            counts = dry_run(args.repository, revisions, args.tools, args.out, models,
-                             args.case, args.new_case, args.renew_case, time.monotonic() + args.timeout)
+            counts = dry_run(
+                args.repository,
+                revisions,
+                args.tools,
+                args.out,
+                models,
+                args.case,
+                args.new_case,
+                args.renew_case,
+                time.monotonic() + args.timeout,
+            )
     except Unavailable as error:
         parser.exit(3, f"could not rehearse matched evaluations: {error}\n")
-    except (TimeoutError, subprocess.TimeoutExpired, processes.SignalTerminated) as error:
+    except (
+        TimeoutError,
+        subprocess.TimeoutExpired,
+        processes.SignalTerminated,
+    ) as error:
         parser.exit(4, f"matched evaluation rehearsal did not complete: {error}\n")
     except FailedControl as error:
         parser.exit(1, f"matched evaluation rehearsal failed: {error}\n")
-    except (grade.UsageError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, tarfile.TarError) as error:
+    except (
+        grade.UsageError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        subprocess.SubprocessError,
+        tarfile.TarError,
+    ) as error:
         parser.exit(2, f"could not rehearse matched evaluations: {error}\n")
     print(json.dumps(counts, sort_keys=True))
 

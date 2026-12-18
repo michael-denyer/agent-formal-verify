@@ -22,7 +22,11 @@ if "--pack-destination" in args:
     with tarfile.open(pack_path, "w:gz") as archive:
         for item in fixture["archive"]:
             path = item["path"]
-            data = item["content"].encode() if "content" in item else Path(path).read_bytes()
+            data = (
+                item["content"].encode()
+                if "content" in item
+                else Path(path).read_bytes()
+            )
             member = tarfile.TarInfo("package/" + item.get("name", path))
             member.mode = item["mode"]
             member.size = len(data)
@@ -34,7 +38,7 @@ if "--pack-destination" in args:
         elif damage == "invalid CRC":
             data[-8] ^= 1
         elif damage == "truncated stream":
-            del data[len(data) // 2:]
+            del data[len(data) // 2 :]
         elif damage == "reserved gzip flag":
             data[3] |= 0x80
         elif damage == "invalid header CRC":

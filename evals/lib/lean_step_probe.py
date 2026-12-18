@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Register the Lean step cases' verification probes."""
+
 import sys
 
 import lean_step
@@ -14,20 +15,42 @@ def step_probe(side, action):
         skill = (root / lean_step.TOOLS).resolve()
         # compare.py may stage two different packages under the same runner.
         reference = package_root / "skills/formal-verify"
-        installed = packaged_helpers(skill, reference, lean_step.helpers, "step checker")
+        installed = packaged_helpers(
+            skill, reference, lean_step.helpers, "step checker"
+        )
         if not (reference / "scripts" / (action + ".py")).is_file():
             raise ProbeUnavailable(f"the selected package lacks {action}.py")
-        statuses = ({"complete": 0, "incomplete": 1} if action == "complete" else
-                    {"counterexample_checked": 0, "candidate_rejected": 1})
+        statuses = (
+            {"complete": 0, "incomplete": 1}
+            if action == "complete"
+            else {"counterexample_checked": 0, "candidate_rejected": 1}
+        )
         return ResultProbe(
             argv=lean_step.command(action, lean_step.TOOLS),
             capture_argv=("python3", "-I", "check-step.py", action),
-            files=lean_step.FILES, checker_files=installed, kind="lean_step", statuses=statuses,
-            target=lean_step.MODEL, target_field="target", fields=("result",),
-            oracle_argv=(sys.executable, "-I", lean_step_reference.__file__, side, action, str(reference)), timeout=420,
+            files=lean_step.FILES,
+            checker_files=installed,
+            kind="lean_step",
+            statuses=statuses,
+            target=lean_step.MODEL,
+            target_field="target",
+            fields=("result",),
+            oracle_argv=(
+                sys.executable,
+                "-I",
+                lean_step_reference.__file__,
+                side,
+                action,
+                str(reference),
+            ),
+            timeout=420,
         )
+
     return build
 
 
-PROBES = {f"step-{side}-{action}": step_probe(side, action)
-          for side in ("east", "west") for action in ("complete", "refute")}
+PROBES = {
+    f"step-{side}-{action}": step_probe(side, action)
+    for side in ("east", "west")
+    for action in ("complete", "refute")
+}

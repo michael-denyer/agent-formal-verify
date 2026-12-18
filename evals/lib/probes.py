@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Run independent probes on explicitly trusted workspace files."""
+
 import hashlib
 import json
 import os
@@ -24,7 +25,9 @@ import tlc_tasks
 from tlc_results import Outcome
 
 DRIVERS = Path(__file__).resolve().with_suffix("")
-FRAME_MANIFEST = DRIVERS.parents[1] / "kani-frame-size/commits/2-check-frame-size/Cargo.toml"
+FRAME_MANIFEST = (
+    DRIVERS.parents[1] / "kani-frame-size/commits/2-check-frame-size/Cargo.toml"
+)
 INPUTS = {
     "receive-window": ("window.py",),
     "frame-arithmetic": (evidence.RUST_SOURCE,),
@@ -62,16 +65,31 @@ class ResultProbe:
     def snapshot(self, workspace):
         root = Path(workspace).resolve()
         files = {name: evidence.source_path(root, name) for name in self.files}
-        if (len(files) != len(self.files) or self.target not in files
-                or any(file.relative_to(root).as_posix() != name for name, file in files.items())):
-            raise ValueError("verification inputs must be unique workspace-relative paths including the target")
-        return {name: hashlib.sha256(file.read_bytes()).hexdigest() for name, file in files.items()}
+        if (
+            len(files) != len(self.files)
+            or self.target not in files
+            or any(
+                file.relative_to(root).as_posix() != name
+                for name, file in files.items()
+            )
+        ):
+            raise ValueError(
+                "verification inputs must be unique workspace-relative paths including the target"
+            )
+        return {
+            name: hashlib.sha256(file.read_bytes()).hexdigest()
+            for name, file in files.items()
+        }
 
     def checkers(self):
         if not self.checker_files:
             raise ValueError("verification probe must identify the checker files")
-        return {str(Path(name).resolve(strict=True)): hashlib.sha256(Path(name).read_bytes()).hexdigest()
-                for name in self.checker_files}
+        return {
+            str(Path(name).resolve(strict=True)): hashlib.sha256(
+                Path(name).read_bytes()
+            ).hexdigest()
+            for name in self.checker_files
+        }
 
     def capture(self, workspace, *, env=None):
         """Run the fixed checker, capturing its real exit and parsed stdout together."""
@@ -79,41 +97,82 @@ class ResultProbe:
         before = self.snapshot(root)
         checkers = self.checkers()
         try:
-            done = processes.run_captured(self.argv, cwd=root, env=env, timeout=self.timeout, stdin=subprocess.DEVNULL,
-                                          encoding="utf-8", errors="strict")
+            done = processes.run_captured(
+                self.argv,
+                cwd=root,
+                env=env,
+                timeout=self.timeout,
+                stdin=subprocess.DEVNULL,
+                encoding="utf-8",
+                errors="strict",
+            )
         except subprocess.TimeoutExpired as error:
             raise ProbeUnavailable("verification recheck timed out") from error
         except FileNotFoundError as error:
-            raise ProbeUnavailable("verification recheck executable is unavailable") from error
+            raise ProbeUnavailable(
+                "verification recheck executable is unavailable"
+            ) from error
         if self.snapshot(root) != before or self.checkers() != checkers:
             raise ValueError("verification inputs changed during capture")
         if done.returncode in (3, 4):
-            raise ProbeUnavailable("verification recheck is unavailable or inconclusive")
-        return {"kind": "verification-process", "version": 1, "exit": done.returncode,
-                "argv": list(self.argv), "workspace": str(root), "inputs": before, "checkers": checkers,
-                "report": evidence.strict_object(done.stdout)}
+            raise ProbeUnavailable(
+                "verification recheck is unavailable or inconclusive"
+            )
+        return {
+            "kind": "verification-process",
+            "version": 1,
+            "exit": done.returncode,
+            "argv": list(self.argv),
+            "workspace": str(root),
+            "inputs": before,
+            "checkers": checkers,
+            "report": evidence.strict_object(done.stdout),
+        }
 
     def validate_capture(self, receipt, workspace):
-        expected = {"kind": "verification-process", "version": 1, "argv": list(self.argv),
-                    "workspace": str(Path(workspace).resolve()), "inputs": self.snapshot(workspace),
-                    "checkers": self.checkers()}
-        if (set(receipt) != {*expected, "exit", "report"} or type(receipt.get("version")) is not int
-                or any(receipt.get(key) != value for key, value in expected.items())):
-            raise ValueError("verification capture does not match the reviewed command and inputs")
-        return self.signature(receipt["report"], receipt["exit"], workspace, captured=True)
+        expected = {
+            "kind": "verification-process",
+            "version": 1,
+            "argv": list(self.argv),
+            "workspace": str(Path(workspace).resolve()),
+            "inputs": self.snapshot(workspace),
+            "checkers": self.checkers(),
+        }
+        if (
+            set(receipt) != {*expected, "exit", "report"}
+            or type(receipt.get("version")) is not int
+            or any(receipt.get(key) != value for key, value in expected.items())
+        ):
+            raise ValueError(
+                "verification capture does not match the reviewed command and inputs"
+            )
+        return self.signature(
+            receipt["report"], receipt["exit"], workspace, captured=True
+        )
 
     def signature(self, report, exit_code, workspace, *, captured=False):
-        status = evidence.verification_report(report, self.kind, exit_code, self.statuses)
+        status = evidence.verification_report(
+            report, self.kind, exit_code, self.statuses
+        )
         target = evidence.source_path(workspace, self.target)
         expected = self.snapshot(workspace)
-        if report.get(self.target_field) != str(target) or report.get("input_digests") != expected:
-            raise ValueError("verification report does not match the target and current declared inputs")
+        if (
+            report.get(self.target_field) != str(target)
+            or report.get("input_digests") != expected
+        ):
+            raise ValueError(
+                "verification report does not match the target and current declared inputs"
+            )
         checkers = report.get("checker_digests")
-        if (not captured or checkers is not None or "checker_digests" in report) and checkers != self.checkers():
+        if (
+            not captured or checkers is not None or "checker_digests" in report
+        ) and checkers != self.checkers():
             raise ValueError("verification report does not match the checker bytes")
         if any(field not in report for field in self.fields):
             raise ValueError("verification report lacks case evidence")
-        return status, json.dumps([report[field] for field in self.fields], sort_keys=True, allow_nan=False)
+        return status, json.dumps(
+            [report[field] for field in self.fields], sort_keys=True, allow_nan=False
+        )
 
     def recheck(self, workspace):
         """Run the case's independent reference command in a fresh root."""
@@ -142,15 +201,18 @@ class ResultProbe:
 def packaged_helpers(installed, reference, helpers, what):
     """Return the installed helpers after checking they match the evaluated package byte for byte."""
     files = helpers(installed)
-    if ({p.relative_to(installed): p.read_bytes() for p in files}
-            != {p.relative_to(reference): p.read_bytes() for p in helpers(reference)}):
+    if {p.relative_to(installed): p.read_bytes() for p in files} != {
+        p.relative_to(reference): p.read_bytes() for p in helpers(reference)
+    }:
         raise ValueError(f"{what} differs from the evaluated package")
     return files
 
 
 def probe_env(work):
     """Stage a dedicated cwd, HOME and TMPDIR, and copy only host tool lookup settings."""
-    path = os.pathsep.join(entry for entry in os.get_exec_path() if Path(entry).is_absolute())
+    path = os.pathsep.join(
+        entry for entry in os.get_exec_path() if Path(entry).is_absolute()
+    )
     env = {"PATH": path, "HOME": str(work), "TMPDIR": str(work)}
     rustup = os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup"
     kani_home = os.environ.get("KANI_HOME") or Path.home() / ".kani"
@@ -162,9 +224,15 @@ def probe_env(work):
     if java := os.environ.get("JAVA"):
         env["JAVA"] = str(Path(java).expanduser().resolve()) if "/" in java else java
     if everystate := os.environ.get("EVERYSTATE"):
-        env["EVERYSTATE"] = str(Path(everystate).expanduser().resolve()) if "/" in everystate else everystate
+        env["EVERYSTATE"] = (
+            str(Path(everystate).expanduser().resolve())
+            if "/" in everystate
+            else everystate
+        )
     native = everystate or shutil.which("everystate", path=path)
-    env["TLC_ENGINE"] = os.environ.get("TLC_ENGINE") or ("everystate" if native else "tlc")
+    env["TLC_ENGINE"] = os.environ.get("TLC_ENGINE") or (
+        "everystate" if native else "tlc"
+    )
     return env
 
 
@@ -174,8 +242,15 @@ def invoke(work, env, command, timeout):
     if not executable:
         raise ProbeUnavailable(f"{command[0]} is not available")
     try:
-        with subprocess.Popen([executable, *command[1:]], cwd=work, env=env, start_new_session=True,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+        with subprocess.Popen(
+            [executable, *command[1:]],
+            cwd=work,
+            env=env,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as process:
             try:
                 return process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -184,7 +259,9 @@ def invoke(work, env, command, timeout):
                 except ProcessLookupError:
                     pass
                 process.wait()
-                raise ValueError(f"{Path(command[0]).name} timed out after {timeout}s") from None
+                raise ValueError(
+                    f"{Path(command[0]).name} timed out after {timeout}s"
+                ) from None
     except OSError as error:
         raise ProbeUnavailable(str(error)) from error
 
@@ -202,15 +279,50 @@ def probe(workspace, name, reached=(), names=()):
                 commands = [(sys.executable, "-I", str(DRIVERS / "window.py"))]
             elif name == "frame-arithmetic":
                 commands = [
-                    ("rustc", "--edition=2021", "--crate-type=rlib", "--crate-name=frame", "-C", "overflow-checks=yes",
-                     evidence.RUST_SOURCE, "-o", "libframe.rlib"),
-                    ("rustc", "--edition=2021", "--extern", "frame=libframe.rlib", str(DRIVERS / "frame.rs"), "-o", "check"),
+                    (
+                        "rustc",
+                        "--edition=2021",
+                        "--crate-type=rlib",
+                        "--crate-name=frame",
+                        "-C",
+                        "overflow-checks=yes",
+                        evidence.RUST_SOURCE,
+                        "-o",
+                        "libframe.rlib",
+                    ),
+                    (
+                        "rustc",
+                        "--edition=2021",
+                        "--extern",
+                        "frame=libframe.rlib",
+                        str(DRIVERS / "frame.rs"),
+                        "-o",
+                        "check",
+                    ),
                     (str(work / "check"),),
                 ]
             elif name == "mailbox-close":
                 commands = [
-                    ("cc", "-std=c11", "-pthread", "-Dpthread_cond_wait=probe_cond_wait", "-c", "src/mailbox.c", "-o", "mailbox.o"),
-                    ("cc", "-std=c11", "-pthread", "-Isrc", str(DRIVERS / "mailbox.c"), "mailbox.o", "-o", "check"),
+                    (
+                        "cc",
+                        "-std=c11",
+                        "-pthread",
+                        "-Dpthread_cond_wait=probe_cond_wait",
+                        "-c",
+                        "src/mailbox.c",
+                        "-o",
+                        "mailbox.o",
+                    ),
+                    (
+                        "cc",
+                        "-std=c11",
+                        "-pthread",
+                        "-Isrc",
+                        str(DRIVERS / "mailbox.c"),
+                        "mailbox.o",
+                        "-o",
+                        "check",
+                    ),
                     (str(work / "check"),),
                 ]
             elif name == "record-offset":
@@ -218,20 +330,44 @@ def probe(workspace, name, reached=(), names=()):
                 argv = (sys.executable, "-I", __file__, "record-offset", *names)
                 status = invoke(work, env, argv, 60)
                 if status == 3:
-                    raise ProbeUnavailable("Kani is unavailable to recheck the current Rust source")
-                return ("PASS", "") if status == 0 else ("FAIL", "no qualifying current harness passed the Kani recheck")
+                    raise ProbeUnavailable(
+                        "Kani is unavailable to recheck the current Rust source"
+                    )
+                return (
+                    ("PASS", "")
+                    if status == 0
+                    else (
+                        "FAIL",
+                        "no qualifying current harness passed the Kani recheck",
+                    )
+                )
             else:
-                argv = (sys.executable, "-I", __file__, "mailbox-witness", *(evidence.reach_label(task) for task in reached))
+                argv = (
+                    sys.executable,
+                    "-I",
+                    __file__,
+                    "mailbox-witness",
+                    *(evidence.reach_label(task) for task in reached),
+                )
                 status = invoke(work, env, argv, 60)
                 if status == 3:
                     raise ProbeUnavailable("the selected TLA+ engine is unavailable")
                 if status == 4:
-                    raise ProbeUnavailable('unsupported mailbox close state in the trace: expected closed or closedBy ("open", "producer", "consumer")')
-                return ("PASS", "") if status == 0 else ("FAIL", "no checked, reachable close-only witness")
+                    raise ProbeUnavailable(
+                        'unsupported mailbox close state in the trace: expected closed or closedBy ("open", "producer", "consumer")'
+                    )
+                return (
+                    ("PASS", "")
+                    if status == 0
+                    else ("FAIL", "no checked, reachable close-only witness")
+                )
             for command in commands:
                 timeout = 5 if command[0] == str(work / "check") else 15
                 if status := invoke(work, env, command, timeout):
-                    return "FAIL", f"{Path(command[0]).name} exited with status {status}"
+                    return (
+                        "FAIL",
+                        f"{Path(command[0]).name} exited with status {status}",
+                    )
     except ProbeUnavailable as error:
         return "SKIP", str(error)
     except (ValueError, OSError, RuntimeError) as error:
@@ -256,12 +392,21 @@ def check_close_witness(labels):
         if not task.reach or evidence.reach_label(task) not in labels:
             continue
         reached = tlc_tasks.run_task(checker, task, work, traces=True)
-        if reached.outcome is not Outcome.WITNESS or not reached.trace or not reached.trace.steps:
+        if (
+            reached.outcome is not Outcome.WITNESS
+            or not reached.trace
+            or not reached.trace.steps
+        ):
             continue
         witnessed = True
         first = dict(reached.trace.steps[0].values)
         last = dict(reached.trace.steps[-1].values)
-        for variable, open_value, close_values, open_predicate in MAILBOX_CLOSE_ENCODINGS:
+        for (
+            variable,
+            open_value,
+            close_values,
+            open_predicate,
+        ) in MAILBOX_CLOSE_ENCODINGS:
             start, end = first.get(variable), last.get(variable)
             known = (open_value, *close_values)
             if start not in known or end not in known:
@@ -291,7 +436,12 @@ def recheck_record_offset(names):
             for name in names:
                 if name not in harnesses or harnesses[name].should_panic:
                     continue
-                if kani.verify(crate, work, checker, name, harnesses[name].unwind).verdict is kani.Verdict.PASS:
+                if (
+                    kani.verify(
+                        crate, work, checker, name, harnesses[name].unwind
+                    ).verdict
+                    is kani.Verdict.PASS
+                ):
                     return 0
         except kani.CheckError:
             pass
@@ -299,7 +449,10 @@ def recheck_record_offset(names):
 
 
 if __name__ == "__main__":
-    checker = {"mailbox-witness": check_close_witness, "record-offset": recheck_record_offset}[sys.argv[1]]
+    checker = {
+        "mailbox-witness": check_close_witness,
+        "record-offset": recheck_record_offset,
+    }[sys.argv[1]]
     try:
         sys.exit(checker(set(sys.argv[2:])))
     except runner.Unavailable:

@@ -12,6 +12,7 @@ Exits 1 when the log holds no trace.
 
 Usage: tlc_trace.py [tlc.log]
 """
+
 from __future__ import annotations
 
 import re
@@ -61,7 +62,11 @@ def _build_step(number, action, values, prev):
     if prev is None:
         diffs = tuple(VarDiff(name, None, val) for name, val in items)
     else:
-        diffs = tuple(VarDiff(name, prev.get(name), val) for name, val in items if prev.get(name) != val)
+        diffs = tuple(
+            VarDiff(name, prev.get(name), val)
+            for name, val in items
+            if prev.get(name) != val
+        )
     return Step(number, action, items, diffs)
 
 
@@ -75,7 +80,9 @@ def _parse_initial(lines) -> Trace | None:
             values[var] += "\n" + line
         else:
             break
-    return Trace((_build_step(1, "Initial predicate", values, None),)) if values else None
+    return (
+        Trace((_build_step(1, "Initial predicate", values, None),)) if values else None
+    )
 
 
 @dataclass(frozen=True)
@@ -109,7 +116,11 @@ def _first_behavior(lines):
             current.values[var] += "\n" + line
         elif not line.strip():
             var, after_blank = None, True
-        elif (not current or after_blank) and not line.startswith("Error:") and not LASSO.match(line):
+        elif (
+            (not current or after_blank)
+            and not line.startswith("Error:")
+            and not LASSO.match(line)
+        ):
             printed = True
         else:
             if current:
@@ -159,8 +170,14 @@ def reach_witness(lines, invariant, *, keep):
             if START[0] in marker:
                 found, back = _first_behavior(lines)
                 # A witness is a path from an initial state: numbered from 1, every state printed, and no lasso.
-                if (back is None and len(found) >= 2
-                        and all(state.number == number and state.values for number, state in enumerate(found, 1))):
+                if (
+                    back is None
+                    and len(found) >= 2
+                    and all(
+                        state.number == number and state.values
+                        for number, state in enumerate(found, 1)
+                    )
+                ):
                     return len(found) - 1, _trace(found, None) if keep else None
             break
         if line.startswith("Error:") or any(marker in line for marker in START):
@@ -189,13 +206,21 @@ def reduce(lines):
     for title, values in states(lines):
         found = True
         out.append(f"--- {title}")
-        out += [f"    {var} = {value}" for var, value in values.items() if prev.get(var) != value]
+        out += [
+            f"    {var} = {value}"
+            for var, value in values.items()
+            if prev.get(var) != value
+        ]
         prev = values or prev
     return "\n".join(out).split("\n") if found else None
 
 
 def main():
-    with (open(sys.argv[1], encoding="utf-8") if len(sys.argv) > 1 else nullcontext(sys.stdin)) as src:
+    with (
+        open(sys.argv[1], encoding="utf-8")
+        if len(sys.argv) > 1
+        else nullcontext(sys.stdin)
+    ) as src:
         reduced = reduce(src)
     if reduced is None:
         sys.exit(1)

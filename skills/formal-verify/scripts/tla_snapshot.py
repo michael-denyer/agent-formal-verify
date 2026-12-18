@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Copy a spec and its sibling modules for an isolated TLA+ run."""
+
 import shutil
 
 

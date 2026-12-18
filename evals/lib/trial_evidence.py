@@ -19,21 +19,39 @@ import transcript
 
 
 def observation_digest(observations):
-    return evidence.json_sha256({key: value for key, value in observations.items() if key != "row"})
+    return evidence.json_sha256(
+        {key: value for key, value in observations.items() if key != "row"}
+    )
 
 
 def observation_identity(case, checks, harness, installed):
-    return {"case": case.name, "case_digest": evidence.case_sha256(case), "checks_digest": evidence.json_sha256(checks),
-            "harness": harness, "package_digest": evidence.json_sha256(evidence.inventory(installed, ignored=("__pycache__",)))}
+    return {
+        "case": case.name,
+        "case_digest": evidence.case_sha256(case),
+        "checks_digest": evidence.json_sha256(checks),
+        "harness": harness,
+        "package_digest": evidence.json_sha256(
+            evidence.inventory(installed, ignored=("__pycache__",))
+        ),
+    }
 
 
 def hex_identity(value, length):
-    return isinstance(value, str) and re.fullmatch(rf"[a-f0-9]{{{length}}}", value) is not None
+    return (
+        isinstance(value, str)
+        and re.fullmatch(rf"[a-f0-9]{{{length}}}", value) is not None
+    )
 
 
 def digest_map(value):
-    return (isinstance(value, dict) and bool(value)
-            and all(isinstance(name, str) and name and hex_identity(digest, 64) for name, digest in value.items()))
+    return (
+        isinstance(value, dict)
+        and bool(value)
+        and all(
+            isinstance(name, str) and name and hex_identity(digest, 64)
+            for name, digest in value.items()
+        )
+    )
 
 
 def verify_journal(path, trial, events_path, events_digest, observations, expected):
@@ -42,9 +60,19 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
 
     if path.is_symlink() or not path.is_file():
         raise ValueError("independent execution requires the original command journal")
-    if any(observations.get(name) != expected[name]
-           for name in ("case", "case_digest", "checks_digest", "harness", "package_digest")):
-        raise ValueError("independent observations do not bind the scheduled case, checks and package")
+    if any(
+        observations.get(name) != expected[name]
+        for name in (
+            "case",
+            "case_digest",
+            "checks_digest",
+            "harness",
+            "package_digest",
+        )
+    ):
+        raise ValueError(
+            "independent observations do not bind the scheduled case, checks and package"
+        )
     events, previous = [], b""
     prefix = hashlib.sha256()
     with path.open("rb") as source:
@@ -53,15 +81,29 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
             events.append(evidence.strict_object(line.decode("utf8")))
             previous = line
     times = [row.get("time_ns") for row in events]
-    if (len(events) < 2 or events[0].get("phase") != "trial" or events[-1].get("phase") != "sealed"
-            or any(row.get("trial") != trial or type(row.get("version")) is not int or row["version"] != 1
-                   for row in events) or any(type(value) is not int or value < 0 for value in times)
-            or times != sorted(times)):
+    if (
+        len(events) < 2
+        or events[0].get("phase") != "trial"
+        or events[-1].get("phase") != "sealed"
+        or any(
+            row.get("trial") != trial
+            or type(row.get("version")) is not int
+            or row["version"] != 1
+            for row in events
+        )
+        or any(type(value) is not int or value < 0 for value in times)
+        or times != sorted(times)
+    ):
         raise ValueError("command journal does not belong to the reserved trial")
     seal = events[-1]
-    if (seal.get("transcript") != events_digest or seal.get("observations") != observation_digest(observations)
-            or seal.get("journal_prefix") != prefix.hexdigest()):
-        raise ValueError("command journal does not bind these observations, transcript and recorded events")
+    if (
+        seal.get("transcript") != events_digest
+        or seal.get("observations") != observation_digest(observations)
+        or seal.get("journal_prefix") != prefix.hexdigest()
+    ):
+        raise ValueError(
+            "command journal does not bind these observations, transcript and recorded events"
+        )
     workspace = events[0].get("workspace")
     if not isinstance(workspace, str) or not Path(workspace).is_absolute():
         raise ValueError("command journal has no trial workspace")
@@ -81,34 +123,71 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
             raise ValueError("command journal contains a missing invocation identity")
         if phase == "start" and invocation not in started:
             argv = event.get("argv")
-            if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv)
-                    or not hex_identity(event.get("workspace_sha256"), 64) or not digest_map(event.get("inputs"))
-                    or not digest_map(event.get("checkers"))):
-                raise ValueError("command journal does not bind a command to its workspace and checkers")
+            if (
+                not isinstance(argv, list)
+                or not argv
+                or not all(isinstance(arg, str) for arg in argv)
+                or not hex_identity(event.get("workspace_sha256"), 64)
+                or not digest_map(event.get("inputs"))
+                or not digest_map(event.get("checkers"))
+            ):
+                raise ValueError(
+                    "command journal does not bind a command to its workspace and checkers"
+                )
             started[invocation] = event
-        elif phase in ("exit", "incomplete") and invocation in started and invocation not in finished:
+        elif (
+            phase in ("exit", "incomplete")
+            and invocation in started
+            and invocation not in finished
+        ):
             finished.add(invocation)
-            if (phase == "exit" and event.get("unchanged") is True and type(event.get("exit")) is int
-                    and event["exit"] >= 0 and event["exit"] not in (3, 4)
-                    and hex_identity(event.get("stdout_sha256"), 64)):
+            if (
+                phase == "exit"
+                and event.get("unchanged") is True
+                and type(event.get("exit")) is int
+                and event["exit"] >= 0
+                and event["exit"] not in (3, 4)
+                and hex_identity(event.get("stdout_sha256"), 64)
+            ):
                 claimable.add(invocation)
-        elif phase == "claimed" and invocation in claimable and isinstance(event.get("criterion"), str):
+        elif (
+            phase == "claimed"
+            and invocation in claimable
+            and isinstance(event.get("criterion"), str)
+        ):
             criterion = event["criterion"]
             tool = event.get("tool")
-            if not criterion or criterion in claimed or not isinstance(tool, str) or not tool:
-                raise ValueError("command journal contains a missing or repeated criterion")
+            if (
+                not criterion
+                or criterion in claimed
+                or not isinstance(tool, str)
+                or not tool
+            ):
+                raise ValueError(
+                    "command journal contains a missing or repeated criterion"
+                )
             launch = started[invocation]
             if launch.get("workspace") != workspace or not any(
-                    call.kind == "shell" and call.tool_id == tool and call.cwd
-                    and call.command.strip() == shlex.join(launch["argv"]) and Path(call.cwd).resolve() == Path(workspace)
-                    for call in parsed.calls):
-                raise ValueError("claimed command is missing from the attempt transcript")
+                call.kind == "shell"
+                and call.tool_id == tool
+                and call.cwd
+                and call.command.strip() == shlex.join(launch["argv"])
+                and Path(call.cwd).resolve() == Path(workspace)
+                for call in parsed.calls
+            ):
+                raise ValueError(
+                    "claimed command is missing from the attempt transcript"
+                )
             claimable.remove(invocation)
             claimed.add(criterion)
         else:
             raise ValueError("command journal contains an unmatched or repeated event")
-    if claimed != {check["name"] for check in observations["checks"] if check["status"] == "PASS"}:
-        raise ValueError("passing observations differ from the journal's claimed commands")
+    if claimed != {
+        check["name"] for check in observations["checks"] if check["status"] == "PASS"
+    }:
+        raise ValueError(
+            "passing observations differ from the journal's claimed commands"
+        )
 
 
 def input_identity(probe, workspace):
@@ -129,10 +208,16 @@ class TrialEvidence:
     def __init__(self, workspace, directory, *, trial_id=None):
         self.workspace = Path(workspace).resolve(strict=True)
         self.directory = Path(directory).resolve(strict=True)
-        if (self.directory.is_relative_to(self.workspace)
-                or self.directory.stat().st_mode & 0o077):
-            raise ValueError("trial evidence needs a private directory outside the workspace")
-        if trial_id is not None and (not isinstance(trial_id, str) or uuid.UUID(hex=trial_id).hex != trial_id):
+        if (
+            self.directory.is_relative_to(self.workspace)
+            or self.directory.stat().st_mode & 0o077
+        ):
+            raise ValueError(
+                "trial evidence needs a private directory outside the workspace"
+            )
+        if trial_id is not None and (
+            not isinstance(trial_id, str) or uuid.UUID(hex=trial_id).hex != trial_id
+        ):
             raise ValueError("invalid reserved trial identity")
         self.trial_id = uuid.uuid4().hex if trial_id is None else trial_id
         self._lock = Lock()
@@ -144,7 +229,9 @@ class TrialEvidence:
         self._sealed = False
 
     def __enter__(self):
-        self._journal = (self.directory / "command-events.jsonl").open("x", encoding="utf-8")
+        self._journal = (self.directory / "command-events.jsonl").open(
+            "x", encoding="utf-8"
+        )
         self._write("trial", workspace=str(self.workspace))
         return self
 
@@ -154,10 +241,19 @@ class TrialEvidence:
     def _write(self, phase, **fields):
         if self._sealed:
             raise ValueError("the trial command journal is already sealed")
-        line = json.dumps({
-            "version": 1, "trial": self.trial_id, "phase": phase,
-            "time_ns": time.monotonic_ns(), **fields,
-        }, allow_nan=False) + "\n"
+        line = (
+            json.dumps(
+                {
+                    "version": 1,
+                    "trial": self.trial_id,
+                    "phase": phase,
+                    "time_ns": time.monotonic_ns(),
+                    **fields,
+                },
+                allow_nan=False,
+            )
+            + "\n"
+        )
         self._journal.write(line)
         self._journal.flush()
         self._journal_hash.update(line.encode("utf8"))
@@ -166,8 +262,12 @@ class TrialEvidence:
         if observations["trial"] != self.trial_id:
             raise ValueError("the trial can only seal its own observations")
         with self._lock:
-            self._write("sealed", transcript=evidence.file_sha256(transcript), observations=observation_digest(observations),
-                        journal_prefix=self._journal_hash.hexdigest())
+            self._write(
+                "sealed",
+                transcript=evidence.file_sha256(transcript),
+                observations=observation_digest(observations),
+                journal_prefix=self._journal_hash.hexdigest(),
+            )
             self._sealed = True
 
     def execute(self, probe, argv, *, wrap=None, env=None, timeout=None):
@@ -180,12 +280,23 @@ class TrialEvidence:
         with self._lock:
             self._starts[argv] += 1
             self._latest[argv] = invocation, identity, None
-            self._write("start", invocation=invocation, argv=list(argv), launch=list(command), **identity)
+            self._write(
+                "start",
+                invocation=invocation,
+                argv=list(argv),
+                launch=list(command),
+                **identity,
+            )
         try:
             budget = probe.timeout if timeout is None else min(probe.timeout, timeout)
             result = processes.run_captured(
-                command, cwd=self.workspace, env=env, timeout=budget,
-                stdin=subprocess.DEVNULL, encoding="utf-8", errors="strict",
+                command,
+                cwd=self.workspace,
+                env=env,
+                timeout=budget,
+                stdin=subprocess.DEVNULL,
+                encoding="utf-8",
+                errors="strict",
             )
             unchanged = input_identity(probe, self.workspace) == identity
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
@@ -194,8 +305,11 @@ class TrialEvidence:
             raise
         with self._lock:
             self._write(
-                "exit", invocation=invocation, exit=result.returncode,
-                stdout_sha256=hashlib.sha256(result.stdout.encode()).hexdigest(), unchanged=unchanged,
+                "exit",
+                invocation=invocation,
+                exit=result.returncode,
+                stdout_sha256=hashlib.sha256(result.stdout.encode()).hexdigest(),
+                unchanged=unchanged,
             )
             if unchanged and self._latest[argv][0] == invocation:
                 self._latest[argv] = invocation, identity, result
@@ -207,23 +321,35 @@ class TrialEvidence:
         """Identify a matching independently observed completion without consuming it."""
         root = Path(workspace).resolve(strict=True)
         if root != self.workspace:
-            raise ValueError("verification result belongs to a different trial workspace")
+            raise ValueError(
+                "verification result belongs to a different trial workspace"
+            )
         with self._lock:
             event = self._latest.get(argv)
             if event is None or event[2] is None:
-                raise ValueError("no independent completed command event for this trial")
+                raise ValueError(
+                    "no independent completed command event for this trial"
+                )
             if self._starts[argv] != calls:
-                raise ValueError("verification calls and observed starts do not match in this trial")
+                raise ValueError(
+                    "verification calls and observed starts do not match in this trial"
+                )
             invocation, before, result = event
             if invocation in self._used:
                 raise ValueError("independent command event was already used")
             if before != input_identity(probe, root):
-                raise ValueError("workspace or checker changed since the observed command")
+                raise ValueError(
+                    "workspace or checker changed since the observed command"
+                )
             if reported_exit is not None and reported_exit != result.returncode:
-                raise ValueError("transcript exit disagrees with the observed process exit")
+                raise ValueError(
+                    "transcript exit disagrees with the observed process exit"
+                )
             actual = evidence.strict_object(result.stdout)
             if json.dumps(output, sort_keys=True, allow_nan=False) != json.dumps(
-                actual, sort_keys=True, allow_nan=False,
+                actual,
+                sort_keys=True,
+                allow_nan=False,
             ):
                 raise ValueError("transcript result disagrees with observed stdout")
             return invocation, result.returncode
@@ -232,7 +358,12 @@ class TrialEvidence:
         with self._lock:
             if invocation in self._used:
                 raise ValueError("independent command event was already used")
-            if not any(event[0] == invocation and event[2] is not None for event in self._latest.values()):
+            if not any(
+                event[0] == invocation and event[2] is not None
+                for event in self._latest.values()
+            ):
                 raise ValueError("independent command event was superseded")
             self._used.add(invocation)
-            self._write("claimed", invocation=invocation, criterion=criterion, tool=tool)
+            self._write(
+                "claimed", invocation=invocation, criterion=criterion, tool=tool
+            )

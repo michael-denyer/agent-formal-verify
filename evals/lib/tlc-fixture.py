@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Stage TLC and its Java lookup for an eval home, or prepare a suite with the pinned jar."""
+
 import hashlib
 import importlib
 import json
@@ -35,7 +36,9 @@ def source_jar(home):
 def copy_jar(source, destination):
     data = source.read_bytes()
     if hashlib.sha256(data).hexdigest() != Tlc.sha256:
-        raise ValueError(f"eval fixtures require the pinned TLC {Tlc.version}; {source} does not match its SHA256")
+        raise ValueError(
+            f"eval fixtures require the pinned TLC {Tlc.version}; {source} does not match its SHA256"
+        )
     destination.mkdir(parents=True, exist_ok=True)
     (destination / filename).write_bytes(data)
 
@@ -53,7 +56,11 @@ def preserve_java(home):
         with profile.open("x", encoding="utf8") as handle:
             handle.write(line)
     except FileExistsError:
-        if profile.is_symlink() or not profile.is_file() or profile.read_text(encoding="utf8") != line:
+        if (
+            profile.is_symlink()
+            or not profile.is_file()
+            or profile.read_text(encoding="utf8") != line
+        ):
             raise ValueError(f"refusing to replace {profile}") from None
 
 
@@ -66,10 +73,18 @@ def prepare():
         for directory in suite.iterdir():
             if directory.name == "lib" or (directory / "case.yaml").is_file():
                 shutil.copytree(directory, stage / directory.name)
-        (tools / "provenance.json").write_text(json.dumps({
-            "source": str(source), "version": Tlc.version, "sha256": Tlc.sha256,
-            "prepared_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }, indent=2) + "\n")
+        (tools / "provenance.json").write_text(
+            json.dumps(
+                {
+                    "source": str(source),
+                    "version": Tlc.version,
+                    "sha256": Tlc.sha256,
+                    "prepared_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                },
+                indent=2,
+            )
+            + "\n"
+        )
     except Exception:
         shutil.rmtree(stage)
         raise
@@ -85,7 +100,9 @@ if __name__ == "__main__":
             copy_jar(source_jar(Path(sys.argv[2])), home / ".cache/tla")
             preserve_java(home)
         else:
-            raise ValueError("usage: tlc-fixture.py prepare | provide <operator-home> <run-home>")
+            raise ValueError(
+                "usage: tlc-fixture.py prepare | provide <operator-home> <run-home>"
+            )
     except (OSError, ValueError) as error:
         print(f"TLC fixture: {error}", file=sys.stderr)
         sys.exit(1)

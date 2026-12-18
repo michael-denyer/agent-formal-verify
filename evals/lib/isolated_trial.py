@@ -16,8 +16,17 @@ from threading import Thread
 import evidence
 from trial_evidence import TrialEvidence
 
-SYSTEM_PATHS = ("/usr", "/bin", "/lib", "/lib64", "/etc/ssl", "/etc/resolv.conf",
-                "/etc/hosts", "/etc/nsswitch.conf", "/etc/localtime")
+SYSTEM_PATHS = (
+    "/usr",
+    "/bin",
+    "/lib",
+    "/lib64",
+    "/etc/ssl",
+    "/etc/resolv.conf",
+    "/etc/hosts",
+    "/etc/nsswitch.conf",
+    "/etc/localtime",
+)
 CAPTURE_CLIENT = Path(__file__).with_name("agent_capture.py")
 
 
@@ -29,15 +38,38 @@ class Sandbox:
     def __init__(self, home, tools, runner_roots, frozen=()):
         binary = shutil.which("bwrap")
         if sys.platform != "linux" or binary is None:
-            raise ValueError("isolated evidence requires Linux and an installed Bubblewrap executable")
+            raise ValueError(
+                "isolated evidence requires Linux and an installed Bubblewrap executable"
+            )
         mounts = [Path(path) for path in SYSTEM_PATHS if Path(path).exists()]
-        if any(root.is_relative_to(path.resolve()) for root in runner_roots for path in (*mounts, tools)):
+        if any(
+            root.is_relative_to(path.resolve())
+            for root in runner_roots
+            for path in (*mounts, tools)
+        ):
             raise ValueError("a sandbox mount would expose the runner or another trial")
         if any(tools.is_relative_to(root) for root in runner_roots):
-            raise ValueError("provision the trial tools outside the runner and trial directories")
-        self.prefix = [binary, "--unshare-all", "--unshare-user", "--disable-userns", "--cap-drop", "ALL",
-                       "--die-with-parent", "--new-session",
-                       "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/run"]
+            raise ValueError(
+                "provision the trial tools outside the runner and trial directories"
+            )
+        self.prefix = [
+            binary,
+            "--unshare-all",
+            "--unshare-user",
+            "--disable-userns",
+            "--cap-drop",
+            "ALL",
+            "--die-with-parent",
+            "--new-session",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+            "--dir",
+            "/run",
+        ]
         for path in (*mounts, tools):
             self.prefix += ["--ro-bind", str(path), str(path)]
         self.prefix += ["--bind", str(home), str(home)]
@@ -46,7 +78,9 @@ class Sandbox:
         self.prefix += ["--chdir", str(home / "cwd")]
 
     def command(self, argv, *, socket_dir=None, share_network=True):
-        extra = ["--ro-bind", str(socket_dir), "/run/afv"] if socket_dir is not None else []
+        extra = (
+            ["--ro-bind", str(socket_dir), "/run/afv"] if socket_dir is not None else []
+        )
         if socket_dir is not None and share_network:
             extra.append("--share-net")
         return [*self.prefix, *extra, "--", *argv]
@@ -57,8 +91,12 @@ class Broker(socketserver.UnixStreamServer):
 
     def __init__(self, socket_path, trial, recipes, wrap, env, deadline):
         self.trial = trial
-        allowed = [(argv[1:], (recipe, argv)) for recipe in recipes
-                   for argv in (recipe.argv, recipe.capture_argv) if argv and argv[0] == "python3"]
+        allowed = [
+            (argv[1:], (recipe, argv))
+            for recipe in recipes
+            for argv in (recipe.argv, recipe.capture_argv)
+            if argv and argv[0] == "python3"
+        ]
         self.recipes = dict(allowed)
         if len(self.recipes) != len(allowed):
             raise ValueError("verification recipes must have distinct command lines")
@@ -68,10 +106,13 @@ class Broker(socketserver.UnixStreamServer):
         super().__init__(str(socket_path), CaptureRequest)
 
     def capture(self, request):
-        if (not isinstance(request, dict) or set(request) != {"args", "cwd"}
-                or not isinstance(request["args"], list)
-                or any(not isinstance(arg, str) for arg in request["args"])
-                or not isinstance(request["cwd"], str)):
+        if (
+            not isinstance(request, dict)
+            or set(request) != {"args", "cwd"}
+            or not isinstance(request["args"], list)
+            or any(not isinstance(arg, str) for arg in request["args"])
+            or not isinstance(request["cwd"], str)
+        ):
             raise ValueError("invalid verification request")
         if request["cwd"] != str(self.trial.workspace):
             return None
@@ -81,8 +122,14 @@ class Broker(socketserver.UnixStreamServer):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(argv, 0)
-        result = self.trial.execute(recipe, argv, wrap=self.wrap, env=self.env, timeout=remaining)
-        return {"exit": result.returncode, "stdout": result.stdout, "stderr": result.stderr or ""}
+        result = self.trial.execute(
+            recipe, argv, wrap=self.wrap, env=self.env, timeout=remaining
+        )
+        return {
+            "exit": result.returncode,
+            "stdout": result.stdout,
+            "stderr": result.stderr or "",
+        }
 
 
 class CaptureRequest(socketserver.StreamRequestHandler):
@@ -95,7 +142,11 @@ class CaptureRequest(socketserver.StreamRequestHandler):
                 raise ValueError("incomplete or oversized verification request")
             result = self.server.capture(evidence.strict_object(data.decode("utf-8")))
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-            result = {"exit": 4, "stdout": "", "stderr": f"trial verification incomplete: {error}\n"}
+            result = {
+                "exit": 4,
+                "stdout": "",
+                "stderr": f"trial verification incomplete: {error}\n",
+            }
         try:
             self.wfile.write(json.dumps(result).encode() + b"\n")
         except OSError:
@@ -104,7 +155,17 @@ class CaptureRequest(socketserver.StreamRequestHandler):
 
 
 @contextmanager
-def start_trial(home, tools, recipes, env, deadline, private_roots, *, agent_network=True, trial_id=None):
+def start_trial(
+    home,
+    tools,
+    recipes,
+    env,
+    deadline,
+    private_roots,
+    *,
+    agent_network=True,
+    trial_id=None,
+):
     """Start the private recorder before the agent runs and join it before grading."""
     home, tools = (Path(path).resolve(strict=True) for path in (home, tools))
     if not tools.is_dir():
@@ -116,13 +177,20 @@ def start_trial(home, tools, recipes, env, deadline, private_roots, *, agent_net
     client = home / ".local/bin/python3"
     client.write_bytes(CAPTURE_CLIENT.read_bytes())
     client.chmod(0o755)
-    private = (*[Path(path).resolve(strict=True) for path in private_roots],
-               home.parent.parent, Path(__file__).resolve().parents[2])
+    private = (
+        *[Path(path).resolve(strict=True) for path in private_roots],
+        home.parent.parent,
+        Path(__file__).resolve().parents[2],
+    )
     sandbox = Sandbox(home, tools, private, (*sorted(paths), client))
     clean_path = tool_search_path(tools)
     env.update(HOME=str(home), TMPDIR="/tmp")
-    for variable, subdirectory in (("ELAN_HOME", "elan"), ("RUSTUP_HOME", "rustup"),
-                                   ("KANI_HOME", "kani"), ("TLC_CACHE", "tlc")):
+    for variable, subdirectory in (
+        ("ELAN_HOME", "elan"),
+        ("RUSTUP_HOME", "rustup"),
+        ("KANI_HOME", "kani"),
+        ("TLC_CACHE", "tlc"),
+    ):
         if (tools / subdirectory).is_dir():
             env[variable] = str(tools / subdirectory)
     checker_env = {**env, "PATH": clean_path}
@@ -130,15 +198,32 @@ def start_trial(home, tools, recipes, env, deadline, private_roots, *, agent_net
 
     with ExitStack() as stack:
         stack.enter_context(trial)
-        capability = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="afv-observer-")))
-        broker = stack.enter_context(Broker(capability / "capture.sock", trial, recipes, sandbox.command,
-                                           checker_env, deadline))
+        capability = Path(
+            stack.enter_context(tempfile.TemporaryDirectory(prefix="afv-observer-"))
+        )
+        broker = stack.enter_context(
+            Broker(
+                capability / "capture.sock",
+                trial,
+                recipes,
+                sandbox.command,
+                checker_env,
+                deadline,
+            )
+        )
         worker = Thread(target=broker.serve_forever, kwargs={"poll_interval": 0.05})
         worker.start()
+
         def finish():
             if worker.is_alive():
                 broker.shutdown()
                 worker.join()
 
         stack.callback(finish)
-        yield trial, lambda argv: sandbox.command(argv, socket_dir=capability, share_network=agent_network), finish
+        yield (
+            trial,
+            lambda argv: sandbox.command(
+                argv, socket_dir=capability, share_network=agent_network
+            ),
+            finish,
+        )
