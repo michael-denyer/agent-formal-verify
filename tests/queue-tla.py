@@ -184,6 +184,33 @@ with tempfile.TemporaryDirectory(prefix="queue tla ") as temp:
             staged
         )
 
+    for phase in ("listing", "exploration"):
+        for change in ("module", "configuration"):
+
+            def replace_coverage_input(
+                self, directory, name, *args, phase=phase, change=change, **kwargs
+            ):
+                covering = directory.name.startswith("actions.")
+                listing = name.startswith("Actions")
+                selected = covering and listing == (phase == "listing")
+                if selected and change == "module":
+                    with (directory / "BoundedQueue.tla").open(
+                        "a", encoding="utf-8"
+                    ) as model_input:
+                        model_input.write("\n")
+                result = native(self, directory, name, *args, **kwargs)
+                if selected and change == "configuration":
+                    with (directory / "MC.cfg").open("a", encoding="utf-8") as config:
+                        config.write("\n")
+                return result
+
+            with patch.object(checker, "run", replace_coverage_input):
+                staged = check(f"changed coverage {phase} {change}", 4)
+                field = "modules" if change == "module" else change
+                assert (
+                    f"TLA {field} supplied to the engine changed" in staged["reason"]
+                ), staged
+
     # Resolve imports from the entry module's own directory, even when the entry is a link.
     source = work / "source"
     source.mkdir()
