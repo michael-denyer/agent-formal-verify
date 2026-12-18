@@ -31,6 +31,7 @@ def step_probe(side, action):
             files=lean_step.FILES,
             checker_files=installed,
             kind="lean_step",
+            read_only=True,
             statuses=statuses,
             target=lean_step.MODEL,
             target_field="target",

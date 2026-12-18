@@ -32,6 +32,7 @@ def queue_probe(side):
             files=queue_window.FILES,
             checker_files=helpers,
             kind="queue_window",
+            read_only=True,
             statuses={"agree": 0, "different": 1},
             target=queue_window.TARGET,
             target_field="target",
