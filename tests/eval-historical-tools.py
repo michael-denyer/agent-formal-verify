@@ -306,14 +306,18 @@ def check_history(tools):
             unattributed = transcript.read_opencode(
                 fixture_stream(*calls), str(workspace), isolated=True
             )
+            checks = grade.load_checks(case, strict=True)
             compare = next(
-                check
-                for check in grade.load_checks(case, strict=True)
-                if check["name"] == "compared-the-baseline"
+                check for check in checks if check["name"] == "compared-the-baseline"
             )
             assert (
                 legacy_observation.grade_trace(
-                    compare, unattributed, workspace, trial, grade.run_check
+                    compare,
+                    unattributed,
+                    workspace,
+                    trial,
+                    grade.run_check,
+                    checks=checks,
                 )[0]
                 == grade.FAIL
             )

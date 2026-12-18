@@ -832,7 +832,7 @@ def trial_observations(case_dir, run, workspace, trial, *, completed, harness=No
         if not completed:
             status, reason = SKIP, "trial did not finish with a complete provider response"
         elif legacy_observation.supports(Path(case_dir).name, check):
-            status, reason = legacy_observation.grade_trace(check, run, workspace, trial, run_check)
+            status, reason = legacy_observation.grade_trace(check, run, workspace, trial, run_check, checks=checks)
         elif check["kind"] != "verification_result":
             status, reason = SKIP, "this criterion has no registered independent command observation"
         else:

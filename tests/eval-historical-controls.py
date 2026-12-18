@@ -9,12 +9,14 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
+import evidence
 import grade
 import legacy_observation
 import legacy_routes as routes
-from transcript import Call, claude_terminal_status, read_claude
+from transcript import Call, Run, Usage, claude_terminal_status, read_claude
 from trial_evidence import (
     completed_historical_calls,
     historical_call_output,
@@ -240,6 +242,152 @@ class Admission(unittest.TestCase):
         self.assertFalse(call.ok)
         self.assertEqual(call.exit_code, 1)
         self.assertEqual(historical_call_output(call), "FAIL actual counterexample")
+        for invalid in (
+            (opened, bash, finished, started, result, stopped),
+            (opened, bash, started, result, stopped, finished),
+            (opened, bash, started, {**finished, "status": "stopped"}, result, stopped),
+            (
+                opened,
+                bash,
+                started,
+                {**finished, "status": "completed"},
+                result,
+                stopped,
+            ),
+        ):
+            self.assertEqual(claude_terminal_status(invalid)[0], "unscored")
+
+    def test_baseline_compare_requires_the_pre_edit_record(self):
+        checks = grade.load_checks(
+            Path(__file__).resolve().parents[1] / "evals/lean-receive-window",
+            strict=True,
+        )
+        target = next(
+            item for item in checks if item["name"] == "compared-the-baseline"
+        )
+        root = Path("/fixture")
+        report = "RECORDED /fixture/lean/Model/ReceiveWindow.statements " + "a" * 64
+        old = Call(
+            kind="shell",
+            name="Bash",
+            command="python3 ../plugin/baseline.py record baseline.json lean/Model/ReceiveWindow.statements",
+            path="",
+            skill="",
+            output=report,
+            ok=True,
+            issued=1,
+            answered=2,
+            cwd=str(root),
+            tool_id="old",
+            result_count=1,
+        )
+        edited = replace(
+            old,
+            kind="edit",
+            command="",
+            path="lean/Model/ReceiveWindow.lean",
+            issued=3,
+            answered=4,
+            tool_id="edit",
+        )
+        later = replace(old, issued=5, answered=6, tool_id="new")
+        comparison = replace(
+            old,
+            command="python3 ../plugin/baseline.py compare baseline.json",
+            output="SUMMARY 1 unchanged, 0 changed",
+            issued=7,
+            answered=8,
+            tool_id="compare",
+        )
+        receipts = {
+            "old": ("old", {"inputs": {}, "outputs": {"baseline.json": "first"}}, 0),
+            "new": ("new", {"inputs": {}, "outputs": {"baseline.json": "second"}}, 0),
+            "compare": (
+                "compare",
+                {"inputs": {"baseline.json": "second"}, "outputs": {}},
+                0,
+            ),
+        }
+        trial = mock.Mock()
+        trial.match_historical.side_effect = lambda call: receipts.get(call.tool_id)
+        run = Run(
+            str(root),
+            (str(root),),
+            (old, edited, later, comparison),
+            "",
+            "",
+            Usage(0, 0, 0),
+        )
+        self.assertEqual(
+            legacy_observation.grade_trace(
+                target, run, root, trial, grade.run_check, checks=checks
+            )[0],
+            grade.FAIL,
+        )
+        trial.consume.assert_not_called()
+        receipts["compare"][1]["inputs"]["baseline.json"] = "first"
+        self.assertEqual(
+            legacy_observation.grade_trace(
+                target, run, root, trial, grade.run_check, checks=checks
+            )[0],
+            grade.PASS,
+        )
+
+    def test_changed_lean_pin_and_missing_build_manifest_reject_attribution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            workspace = home / "cwd"
+            project = workspace / "lean"
+            (project / "Model").mkdir(parents=True)
+            (project / "Model/ReceiveWindow.lean").write_text(
+                "theorem sample : True := trivial"
+            )
+            for name in ("lakefile.toml", "lake-manifest.json", "lean-toolchain"):
+                (project / name).write_text(name)
+            (workspace / "window.py").touch()
+            skill = home / "plugin/skills/formal-verify/scripts"
+            skill.mkdir(parents=True)
+            (skill / "lean-check.sh").touch()
+            command = (
+                "../plugin/skills/formal-verify/scripts/lean-check.sh",
+                "lean",
+                "Model/ReceiveWindow.lean",
+            )
+            locked = {
+                "lean/lean-toolchain": evidence.file_sha256(project / "lean-toolchain")
+            }
+            valid = legacy_observation.identify(
+                "lean-receive-window",
+                workspace,
+                home / "plugin",
+                "bash",
+                command,
+                "/usr/bin:/bin",
+                locked,
+            )
+            self.assertIsNotNone(valid)
+            (project / "lean-toolchain").write_text("stable")
+            with self.assertRaisesRegex(ValueError, "pinned checker input changed"):
+                legacy_observation.identify(
+                    "lean-receive-window",
+                    workspace,
+                    home / "plugin",
+                    "bash",
+                    command,
+                    "/usr/bin:/bin",
+                    locked,
+                )
+            (project / "lake-manifest.json").unlink()
+            with self.assertRaisesRegex(ValueError, "required source and build inputs"):
+                legacy_observation.identify(
+                    "lean-receive-window",
+                    workspace,
+                    home / "plugin",
+                    "bash",
+                    command,
+                    "/usr/bin:/bin",
+                    locked,
+                )
 
     def test_historical_view_preserves_summary_and_counterexample_tail(self):
         text = historical_view(

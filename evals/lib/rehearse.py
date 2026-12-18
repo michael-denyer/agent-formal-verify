@@ -98,7 +98,7 @@ def fingerprint(executable, args=None, path=None):
         identity['version'] = result.stdout.splitlines()[0]
     return identity
 
-tools = {name: fingerprint(name, ['--version']) for name in (harness, 'bash', 'git', 'node', 'npm')}
+tools = {name: fingerprint(name, ['--version'], path=checker_path) for name in (harness, 'bash', 'git', 'node', 'npm')}
 tools['recorder-python3'] = fingerprint('/usr/bin/python3', ['--version'])
 tools['checker-python3'] = fingerprint('python3', ['--version'], path=checker_path)
 if config['tla']:

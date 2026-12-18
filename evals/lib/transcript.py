@@ -99,11 +99,15 @@ def claude_terminal_status(events):
     session = None
     pending, seen = set(), set()
     bash, jobs, completed_jobs = {}, {}, {}
+    started_tasks, foreground = set(), {}
     for event in events:
         kind = event.get("type")
         if kind == "error":
             return "failed", "Claude Code reported an error event"
-        if finished and kind in ("assistant", "user", "stream_event", "result"):
+        if finished and (
+            kind in ("assistant", "user", "stream_event", "result")
+            or kind == "system" and event.get("subtype") in ("task_started", "task_notification")
+        ):
             return "unscored", "Claude Code emitted trial activity after the terminal result"
         if "session_id" in event:
             ident = event["session_id"]
@@ -121,15 +125,20 @@ def claude_terminal_status(events):
             return "unscored", "Claude Code emitted trial activity before its session start"
         if kind == "system" and event.get("subtype") == "task_started":
             owner, task = tool_id(event.get("tool_use_id")), tool_id(event.get("task_id"))
-            if owner not in bash or owner not in pending or not task or owner in jobs or task in jobs.values():
+            if (
+                owner not in bash or not task or owner in started_tasks or owner in completed_jobs
+                or owner not in pending and jobs.get(owner) != task or jobs.get(owner, task) != task
+                or any(other != owner and existing == task for other, existing in jobs.items())
+            ):
                 return "unscored", "Claude Code background task start is unmatched or repeated"
             jobs[owner] = task
+            started_tasks.add(owner)
         if kind == "system" and event.get("subtype") == "task_notification":
             owner, task = tool_id(event.get("tool_use_id")), tool_id(event.get("task_id"))
-            if (owner not in bash or not task or owner in completed_jobs
-                    or event.get("status") not in ("completed", "failed", "stopped")):
+            outcome = event.get("status")
+            if not task or jobs.get(owner) != task or owner in completed_jobs or outcome not in ("completed", "failed"):
                 return "unscored", "Claude Code background task notification is unmatched or incomplete"
-            completed_jobs[owner] = task
+            completed_jobs[owner] = (task, outcome)
         if kind in ("assistant", "user"):
             content = (event.get("message") or {}).get("content")
             if isinstance(content, list):
@@ -164,6 +173,11 @@ def claude_terminal_status(events):
                                     or any(other != ident and existing == task for other, existing in jobs.items())):
                                 return "unscored", "Claude Code background task launch lacks a unique identity"
                             jobs[ident] = task
+                        elif ident in bash:
+                            failed = block.get("is_error", False)
+                            if type(failed) is not bool:
+                                return "unscored", "Claude Code shell tool reported a malformed exit status"
+                            foreground[ident] = "failed" if failed else "completed"
         if kind != "result":
             continue
         subtype = event.get("subtype")
@@ -178,8 +192,10 @@ def claude_terminal_status(events):
         finished = True
     if not finished:
         return "unscored", "Claude Code did not emit a terminal result"
-    if jobs != completed_jobs:
+    if jobs != {owner: task for owner, (task, _) in completed_jobs.items()}:
         return "unscored", "Claude Code did not emit matching completion for every background task"
+    if any(owner in foreground and foreground[owner] != status for owner, (_, status) in completed_jobs.items()):
+        return "unscored", "Claude Code foreground and background outcomes disagree"
     return "completed", None
 
 

@@ -62,6 +62,10 @@ class Broker(socketserver.UnixStreamServer):
     def __init__(self, socket_path, trial, recipes, wrap, env, deadline, historical_case=None):
         self.trial = trial
         self.historical_case = historical_case
+        self.locked = {
+            name: evidence.file_sha256(evidence.source_path(trial.workspace, name))
+            for name in legacy_routes.locked_inputs(historical_case or "")
+        }
         allowed = [(argv[1:], (recipe, argv)) for recipe in recipes
                    for argv in (recipe.argv, recipe.capture_argv) if argv and argv[0] == "python3"]
         self.recipes = dict(allowed)
@@ -89,7 +93,7 @@ class Broker(socketserver.UnixStreamServer):
         elif self.historical_case is not None:
             recipe = legacy_observation.identify(self.historical_case, self.trial.workspace,
                                                  self.trial.workspace.parent / "plugin", tool,
-                                                 arguments, self.env["PATH"])
+                                                 arguments, self.env["PATH"], self.locked)
             if recipe is None:
                 return None
             argv = recipe.argv
@@ -145,6 +149,8 @@ def start_trial(home, tools, recipes, env, deadline, private_roots, *, agent_net
     for recipe in recipes:
         recipe.snapshot(trial.workspace)
     paths = {trial.workspace / name for recipe in recipes for name in recipe.files}
+    if historical_case in legacy_routes.ROUTES:
+        paths.update(trial.workspace / name for name in legacy_routes.locked_inputs(historical_case))
     if historical_case in legacy_routes.ROUTES and "baseline.py" in legacy_routes.ROUTES[historical_case].helpers:
         (home / legacy_routes.BASELINE_DIRECTORY).mkdir()
         paths.add(trial.workspace / ".git")

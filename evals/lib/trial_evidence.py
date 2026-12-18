@@ -41,6 +41,15 @@ def historical_call_output(call):
     return output
 
 
+def historical_reply_matches(call, display, status):
+    return (
+        call.ok == (status == 0)
+        and call.exit_code in (None, status)
+        and historical_call_output(call) == display
+        and (call.reported_stdout is None or call.reported_stdout.strip() == display)
+    )
+
+
 def observation_digest(observations):
     return evidence.json_sha256(
         {key: value for key, value in observations.items() if key != "row"}
@@ -191,46 +200,45 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
                 )
             launch = started[invocation]
             finished_event = claimable[invocation]
-            calls = (
-                completed_historical_calls(parsed)
-                if launch.get("historical") is True
-                else parsed.calls
+            historical = launch.get("historical") is True
+            candidates = (
+                completed_historical_calls(parsed) if historical else parsed.calls
             )
             matched = [
                 call
-                for call in calls
+                for call in candidates
                 if call.kind == "shell"
-                and call.tool_id == tool
-                and call.cwd
-                and (
-                    call.command.strip() == shlex.join(launch["argv"])
-                    or launch.get("historical") is True
-                    and shlex.split(call.command) == launch["argv"]
-                )
+                and (historical or call.tool_id == tool)
+                and call.cwd is not None
+                and call.issued is not None
+                and call.answered is not None
+                and not call.invalid_reply
+                and shlex.split(call.command) == launch["argv"]
                 and Path(call.cwd).resolve() == Path(workspace)
             ]
             if launch.get("workspace") != workspace or not matched:
                 raise ValueError(
                     "claimed command is missing from the attempt transcript"
                 )
-            if launch.get("historical") is True:
+            if historical:
                 retained = evidence.source_path(
                     path.parent, f"checker-output/{invocation}.json"
                 )
                 raw = evidence.strict_object(retained.read_text(encoding="utf8"))
+                display = historical_view(raw["stdout"], raw["stderr"])
+                actual = [
+                    call
+                    for call in matched
+                    if historical_reply_matches(call, display, finished_event["exit"])
+                ]
                 if (
-                    len(matched) != 1
-                    or matched[0].ok != (finished_event["exit"] == 0)
-                    or matched[0].exit_code not in (None, finished_event["exit"])
+                    len(actual) != 1
+                    or actual[0].tool_id != tool
                     or evidence.file_sha256(retained)
                     != finished_event.get("raw_output_sha256")
                     or hashlib.sha256(raw["stdout"].encode()).hexdigest()
                     != finished_event["stdout_sha256"]
-                    or historical_call_output(matched[0])
-                    != historical_view(raw["stdout"], raw["stderr"])
-                    or hashlib.sha256(
-                        historical_call_output(matched[0]).encode()
-                    ).hexdigest()
+                    or hashlib.sha256(display.encode()).hexdigest()
                     != finished_event.get("display_sha256")
                 ):
                     raise ValueError(
@@ -284,6 +292,7 @@ def completed_historical_calls(run):
                 ok=copy.background_exit == 0,
                 invalid_reply=False,
                 exit_code=copy.background_exit,
+                reported_stdout=None,
                 result_count=1,
             )
 
@@ -511,9 +520,9 @@ class TrialEvidence:
                 (invocation, identity, result.returncode)
                 for invocation, identity, result in self._historical.get(argv, ())
                 if result.returncode in (0, 1)
-                and call.ok == (result.returncode == 0)
-                and historical_call_output(call) == result.stdout.strip()
-                and call.exit_code in (None, result.returncode)
+                and historical_reply_matches(
+                    call, result.stdout.strip(), result.returncode
+                )
             ]
             return matches[0] if len(matches) == 1 else None
 

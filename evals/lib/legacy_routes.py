@@ -58,6 +58,24 @@ ROUTES = {
 }
 
 
+REQUIRED_INPUTS = {
+    "lean-disjoint-loops": ("samples.c", *LEAN_INPUTS),
+    "lean-receive-window": ("window.py", *LEAN_INPUTS),
+    "kani-frame-size": ("Cargo.toml",),
+    "kani-record-codec": (
+        "Cargo.toml",
+        "fuzz/Cargo.toml",
+        "fuzz/fuzz_targets/reencode.rs",
+    ),
+    "tla-mailbox-close": ("tla/Mailbox.matrix", "src/mailbox.c", "src/mailbox.h"),
+    "tla-mailbox-set-full": ("tla/Mailbox.matrix", "src/mailbox.c", "src/mailbox.h"),
+}
+
+
+def locked_inputs(case):
+    return LEAN_INPUTS if case.startswith("lean-") else ()
+
+
 def select_helper(case, workspace, plugin, interpreter, arguments):
     """Identify installed helper bytes independently of the agent's argument spelling."""
     if interpreter not in ("bash", "python3") or not arguments:
@@ -129,7 +147,14 @@ def inputs(case, workspace):
             raise ValueError("the Lean checker needs a model in the trial workspace")
     else:
         models = (entry.model,)
-    names = (*models, *entry.build_inputs)
+    cargo_locks = ()
+    if case.startswith("kani-"):
+        cargo_locks = (
+            ("Cargo.lock", "fuzz/Cargo.lock")
+            if case == "kani-record-codec"
+            else ("Cargo.lock",)
+        )
+    names = (*models, *entry.build_inputs, *cargo_locks)
     return names
 
 
