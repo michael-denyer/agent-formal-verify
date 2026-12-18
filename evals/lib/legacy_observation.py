@@ -12,7 +12,13 @@ from pathlib import Path
 
 import evidence
 import legacy_routes
-from trial_evidence import completed_historical_calls, historical_call_output
+from trial_evidence import (
+    completed_historical_calls,
+    conflicting_historical_calls,
+    historical_argv,
+    historical_call_output,
+    historical_direct_calls,
+)
 
 
 @dataclass(frozen=True)
@@ -270,12 +276,31 @@ def grade_trace(check, run, workspace, trial, check_run, *, checks=()):
         if call.background_reader is None
     )
     selected = []
-    for call in completed_historical_calls(run):
-        if (match := trial.match_historical(call)) is not None:
-            selected.append((replace(call, output=historical_call_output(call)), match))
+    completed = tuple(completed_historical_calls(run))
+    for call in completed:
+        if (match := trial.match_historical(call, observed_exits=True)) is not None:
+            output = historical_call_output(call, receipt=match[0])
+            selected.append((replace(call, output=output), match))
     counts = Counter(match[0] for _, match in selected)
-    selected = [(call, match) for call, match in selected if counts[match[0]] == 1]
     workspace = Path(workspace).resolve()
+    direct = historical_direct_calls(run, workspace)
+    repeated = {
+        historical_argv(call, workspace)
+        for call, match in selected
+        if match[1].get("historical_repeated")
+    }
+    conflicting = conflicting_historical_calls(
+        ((call, match[1].get("historical_interval")) for call, match in selected),
+        direct=direct,
+        repeated=repeated,
+    )
+    selected = [
+        (call, match)
+        for call, match in selected
+        if match[2] in (0, 1)
+        and counts[match[0]] == 1
+        and call.tool_id not in conflicting
+    ]
     selected = fresh_execution(check, workspace, selected)
     if check["kind"] in REPLAYED_KINDS:
         oracle = getattr(trial, "historical_oracle", None)

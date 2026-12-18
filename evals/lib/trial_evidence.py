@@ -15,6 +15,7 @@ import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import replace
+from itertools import combinations
 from pathlib import Path
 from threading import Lock
 
@@ -27,6 +28,7 @@ import processes
 import transcript
 
 HISTORICAL_VIEW_BYTES = 8000
+HISTORICAL_RECEIPT = "Checker receipt {}"
 STORAGE_ADVISORY = re.compile(
     r"WARN low free space on temp dir [^\r\n]+: [0-9]+\.[0-9] GiB free "
     r"\(< [0-9]+ GiB\); set TMPDIR=<dir> to use another volume\."
@@ -35,7 +37,7 @@ STORAGE_ADVISORY = re.compile(
 )
 
 
-def historical_view(stdout, stderr, *, storage_advisory_first=False):
+def historical_view(stdout, stderr, *, storage_advisory_first=False, receipt=None):
     """Show the checker summary and tail in harnesses with a short reply limit."""
     stderr = stderr or ""
     # Keep a successful checker's report intact when stderr is only an advisory.
@@ -44,21 +46,25 @@ def historical_view(stdout, stderr, *, storage_advisory_first=False):
     else:
         display = stdout + stderr
     output = display.strip().encode("utf8")
-    if len(output) <= HISTORICAL_VIEW_BYTES:
-        return output.decode("utf8")
+    prefix = "" if receipt is None else HISTORICAL_RECEIPT.format(receipt) + "\n"
+    if len(prefix) + len(output) <= HISTORICAL_VIEW_BYTES:
+        return (prefix + output.decode("utf8")).rstrip()
     return (
-        output[:5200].decode("utf8", errors="ignore")
+        prefix
+        + output[:5200].decode("utf8", errors="ignore")
         + "\n[Full checker output retained in the trial journal]\n"
         + output[-2600:].decode("utf8", errors="ignore")
     )
 
 
-def historical_call_output(call):
+def historical_call_output(call, *, receipt=None):
     output = call.output.strip()
-    prefix = f"Exit code {call.exit_code}\n"
-    if call.name == "Bash" and call.exit_code == 1 and output.startswith(prefix):
-        return output.removeprefix(prefix)
-    return output
+    if call.name == "Bash" and call.exit_code is not None and call.exit_code > 0:
+        output = output.removeprefix(f"Exit code {call.exit_code}\n")
+    if receipt is None:
+        return output
+    stamp = HISTORICAL_RECEIPT.format(receipt)
+    return "" if output == stamp else output.removeprefix(stamp + "\n")
 
 
 def historical_reply_matches(call, display, status):
@@ -68,6 +74,106 @@ def historical_reply_matches(call, display, status):
         and historical_call_output(call) == display
         and (call.reported_stdout is None or call.reported_stdout.strip() == display)
     )
+
+
+def historical_argv(call, workspace):
+    if (
+        call.kind != "shell"
+        or call.cwd is None
+        or Path(call.cwd).resolve() != workspace
+    ):
+        return None
+    try:
+        return tuple(shlex.split(call.command))
+    except ValueError:
+        return None
+
+
+def historical_direct_calls(run, workspace):
+    return [
+        (call, argv)
+        for call in run.calls
+        if call.background_reader is None
+        and (argv := historical_argv(call, workspace)) is not None
+    ]
+
+
+def valid_historical_reply(call):
+    return (
+        call.answered is not None
+        and call.issued is not None
+        and call.result_count == 1
+        and not call.invalid_reply
+        and bool(call.tool_id)
+    )
+
+
+def conflicting_historical_calls(matches, *, direct=(), repeated=()):
+    """Find repeated shell replies whose nonoverlapping order contradicts the broker."""
+    by_command = defaultdict(list)
+    for call, interval in matches:
+        if interval is not None:
+            by_command[tuple(shlex.split(call.command))].append((call, interval))
+    conflicts = set()
+    for command in repeated:
+        reported = Counter(call.tool_id for call, argv in direct if argv == command)
+        confirmed = Counter(call.tool_id for call, _ in by_command[command])
+        if reported != confirmed:
+            conflicts.update(call.tool_id for call, _ in by_command[command])
+    for group in by_command.values():
+        for (first, first_interval), (second, second_interval) in combinations(
+            group, 2
+        ):
+            if (
+                first.answered < second.issued
+                and first_interval[1] >= second_interval[0]
+                or second.answered < first.issued
+                and second_interval[1] >= first_interval[0]
+            ):
+                conflicts.update((first.tool_id, second.tool_id))
+    return conflicts
+
+
+def historical_event_view(path, started, finished):
+    retained = evidence.source_path(
+        path.parent, f"checker-output/{started['invocation']}.json"
+    )
+    raw = eval_json.strict_object(retained.read_text(encoding="utf8"))
+    advisory_first = finished.get("storage_advisory_first", False)
+    if type(advisory_first) is not bool or (advisory_first and finished["exit"] != 0):
+        raise ValueError("invalid historical checker display mode")
+    has_receipt = finished.get("historical_receipt", False)
+    if type(has_receipt) is not bool:
+        raise ValueError("invalid historical checker receipt mode")
+    display = historical_view(
+        raw["stdout"],
+        raw["stderr"],
+        storage_advisory_first=advisory_first,
+        receipt=started["invocation"] if has_receipt else None,
+    )
+    if (
+        evidence.file_sha256(retained) != finished.get("raw_output_sha256")
+        or hashlib.sha256(raw["stdout"].encode()).hexdigest()
+        != finished["stdout_sha256"]
+        or hashlib.sha256(display.encode()).hexdigest()
+        != finished.get("display_sha256")
+    ):
+        raise ValueError(
+            "historical command output disagrees with the observed process"
+        )
+    return display
+
+
+def historical_event_calls(calls, started, finished, display):
+    argv = tuple(started["argv"])
+    workspace = Path(started["workspace"])
+    return [
+        call
+        for call in calls
+        if valid_historical_reply(call)
+        and historical_argv(call, workspace) == argv
+        and historical_reply_matches(call, display, finished["exit"])
+    ]
 
 
 def save_document(path, document):
@@ -220,6 +326,13 @@ def verify_journal(
         raise ValueError(stream.problem)
     parsed = stream.attribution
     started, finished, claimable, claimed = {}, set(), {}, set()
+    historical_calls = tuple(completed_historical_calls(parsed))
+    historical_starts = Counter()
+    historical_stamped = set()
+    historical_events = defaultdict(list)
+    receipt_version = events[0].get("historical_receipts", 0)
+    if type(receipt_version) is not int or receipt_version not in (0, 1):
+        raise ValueError("invalid historical checker receipt version")
     for event in events[1:-1]:
         invocation, phase = event.get("invocation"), event.get("phase")
         if not hex_identity(invocation, 32):
@@ -238,6 +351,10 @@ def verify_journal(
                     "command journal does not bind a command to its workspace and checkers"
                 )
             started[invocation] = event
+            if event.get("historical") is True:
+                historical_starts[tuple(argv)] += 1
+                if receipt_version == 1 and historical_starts[tuple(argv)] > 1:
+                    historical_stamped.add(invocation)
         elif (
             phase in ("exit", "incomplete")
             and invocation in started
@@ -249,10 +366,17 @@ def verify_journal(
                 and event.get("unchanged") is True
                 and type(event.get("exit")) is int
                 and event["exit"] >= 0
-                and event["exit"] not in (3, 4)
                 and hex_identity(event.get("stdout_sha256"), 64)
             ):
-                claimable[invocation] = event
+                if event["exit"] not in (3, 4):
+                    claimable[invocation] = event
+                launch = started[invocation]
+                if launch.get("historical") is True:
+                    if event.get("historical_receipt", False) is not (
+                        invocation in historical_stamped
+                    ):
+                        raise ValueError("invalid historical checker receipt mode")
+                    historical_events[tuple(launch["argv"])].append((launch, event))
         elif (
             phase == "claimed"
             and invocation in claimable
@@ -271,62 +395,59 @@ def verify_journal(
                 )
             launch = started[invocation]
             finished_event = claimable[invocation]
-            historical = launch.get("historical") is True
-            candidates = (
-                completed_historical_calls(parsed) if historical else parsed.calls
-            )
-            matched = [
-                call
-                for call in candidates
-                if call.kind == "shell"
-                and (historical or call.tool_id == tool)
-                and call.cwd is not None
-                and call.issued is not None
-                and call.answered is not None
-                and not call.invalid_reply
-                and shlex.split(call.command) == launch["argv"]
-                and Path(call.cwd).resolve() == Path(workspace)
-            ]
-            if launch.get("workspace") != workspace or not matched:
+            if launch.get("workspace") != workspace:
                 raise ValueError(
                     "claimed command is missing from the attempt transcript"
                 )
-            if historical:
-                retained = evidence.source_path(
-                    path.parent, f"checker-output/{invocation}.json"
+            if launch.get("historical") is True:
+                if finished_event["exit"] not in (0, 1):
+                    raise ValueError(
+                        "a noncreditable checker exit cannot support a criterion"
+                    )
+                display = historical_event_view(path, launch, finished_event)
+                actual = historical_event_calls(
+                    historical_calls, launch, finished_event, display
                 )
-                raw = eval_json.strict_object(retained.read_text(encoding="utf8"))
-                advisory_first = finished_event.get("storage_advisory_first", False)
-                if type(advisory_first) is not bool or (
-                    advisory_first and finished_event["exit"] != 0
-                ):
-                    raise ValueError("invalid historical checker display mode")
-                display = historical_view(
-                    raw["stdout"], raw["stderr"], storage_advisory_first=advisory_first
-                )
-                actual = [
-                    call
-                    for call in matched
-                    if historical_reply_matches(call, display, finished_event["exit"])
-                ]
-                if (
-                    len(actual) != 1
-                    or actual[0].tool_id != tool
-                    or evidence.file_sha256(retained)
-                    != finished_event.get("raw_output_sha256")
-                    or hashlib.sha256(raw["stdout"].encode()).hexdigest()
-                    != finished_event["stdout_sha256"]
-                    or hashlib.sha256(display.encode()).hexdigest()
-                    != finished_event.get("display_sha256")
-                ):
+                if len(actual) != 1 or actual[0].tool_id != tool:
                     raise ValueError(
                         "historical command output disagrees with the observed process"
                     )
             else:
+                matched = [
+                    call
+                    for call in parsed.calls
+                    if call.kind == "shell"
+                    and call.tool_id == tool
+                    and call.cwd is not None
+                    and call.issued is not None
+                    and call.answered is not None
+                    and not call.invalid_reply
+                    and shlex.split(call.command) == launch["argv"]
+                    and Path(call.cwd).resolve() == Path(workspace)
+                ]
+                if not matched:
+                    raise ValueError(
+                        "claimed command is missing from the attempt transcript"
+                    )
                 del claimable[invocation]
             claimed.add(criterion)
         else:
             raise ValueError("command journal contains an unmatched or repeated event")
+    direct = historical_direct_calls(parsed, Path(workspace))
+    for command, group in historical_events.items():
+        if receipt_version == 0 or historical_starts[command] < 2:
+            continue
+        matches = []
+        for launch, completion in group:
+            display = historical_event_view(path, launch, completion)
+            for call in historical_event_calls(
+                historical_calls, launch, completion, display
+            ):
+                matches.append((call, (launch["time_ns"], completion["time_ns"])))
+        if conflicting_historical_calls(matches, direct=direct, repeated=(command,)):
+            raise ValueError(
+                "historical checker reply order disagrees with the observed processes"
+            )
     if claimed != {
         check["name"] for check in observations["checks"] if check["status"] == "PASS"
     }:
@@ -421,7 +542,7 @@ class TrialEvidence:
         self._journal = (self.directory / "command-events.jsonl").open(
             "x", encoding="utf-8"
         )
-        self._write("trial", workspace=str(self.workspace))
+        self._write("trial", workspace=str(self.workspace), historical_receipts=1)
         return self
 
     def __exit__(self, *_):
@@ -430,13 +551,14 @@ class TrialEvidence:
     def _write(self, phase, **fields):
         if self._sealed:
             raise ValueError("the trial command journal is already sealed")
+        timestamp = time.monotonic_ns()
         line = (
             json.dumps(
                 {
                     "version": 1,
                     "trial": self.trial_id,
                     "phase": phase,
-                    "time_ns": time.monotonic_ns(),
+                    "time_ns": timestamp,
                     **fields,
                 },
                 allow_nan=False,
@@ -447,6 +569,7 @@ class TrialEvidence:
         self._journal.write(line)  # ty: ignore[missing-union-attribute]
         self._journal.flush()  # ty: ignore[missing-union-attribute]
         self._journal_hash.update(line.encode("utf8"))
+        return timestamp
 
     def publish(self, transcript, observations):
         """Commit observations only after the transcript and sealed journal are durable."""
@@ -489,8 +612,9 @@ class TrialEvidence:
         command = wrap(argv) if wrap is not None else argv
         with self._lock:
             self._starts[argv] += 1
+            repeated = self._starts[argv] > 1
             self._latest[argv] = invocation, identity, None
-            self._write(
+            started_at = self._write(
                 "start",
                 invocation=invocation,
                 argv=list(argv),
@@ -531,7 +655,15 @@ class TrialEvidence:
                 raw_output_digest = evidence.file_sha256(path)
                 if result.returncode == 0:
                     view_options["storage_advisory_first"] = True
-                display = historical_view(result.stdout, result.stderr, **view_options)
+                if repeated:
+                    # Identical later replies must bind the invocation's own inputs.
+                    view_options["historical_receipt"] = True
+                display = historical_view(
+                    result.stdout,
+                    result.stderr,
+                    storage_advisory_first=result.returncode == 0,
+                    receipt=invocation if repeated else None,
+                )
                 result = subprocess.CompletedProcess(
                     result.args, result.returncode, display + "\n", ""
                 )
@@ -541,7 +673,7 @@ class TrialEvidence:
                 else {}
             )
             identity["outputs"] = outputs
-            self._write(
+            finished_at = self._write(
                 "exit",
                 invocation=invocation,
                 exit=result.returncode,
@@ -555,6 +687,7 @@ class TrialEvidence:
             if unchanged and self._latest[argv][0] == invocation:
                 self._latest[argv] = invocation, identity, result
             if unchanged and getattr(probe, "historical", False):
+                identity["historical_interval"] = (started_at, finished_at)
                 self._historical[argv].append((invocation, identity, result))
         if not unchanged:
             raise ValueError("workspace or checker changed during the observed command")
@@ -599,32 +732,29 @@ class TrialEvidence:
                 raise ValueError("transcript result disagrees with observed stdout")
             return invocation, result.returncode
 
-    def match_historical(self, call):
+    def match_historical(self, call, *, observed_exits=False):
         """Identify a direct shell call backed by a completed historical checker."""
-        if (
-            call.cwd is None
-            or Path(call.cwd).resolve() != self.workspace
-            or call.answered is None
-            or call.issued is None
-            or call.result_count != 1
-            or call.invalid_reply
-            or not call.tool_id
-        ):
-            return None
-        try:
-            argv = tuple(shlex.split(call.command))
-        except ValueError:
+        argv = historical_argv(call, self.workspace)
+        if argv is None or not valid_historical_reply(call):
             return None
         with self._lock:
             matches = [
                 (invocation, identity, result.returncode)
                 for invocation, identity, result in self._historical.get(argv, ())
-                if result.returncode in (0, 1)
+                if (
+                    result.returncode in (0, 1)
+                    or observed_exits
+                    and result.returncode >= 0
+                )
                 and historical_reply_matches(
                     call, result.stdout.strip(), result.returncode
                 )
             ]
-            return matches[0] if len(matches) == 1 else None
+            if len(matches) != 1:
+                return None
+            invocation, identity, status = matches[0]
+            repeated = self._starts[argv] > 1
+            return invocation, {**identity, "historical_repeated": repeated}, status
 
     def consume(self, invocation, *, criterion=None, tool=None):
         with self._lock:

@@ -3,6 +3,7 @@
 """Controls for the historical observer's command admission."""
 
 import json
+import shlex
 import sys
 import tempfile
 import unittest
@@ -26,8 +27,11 @@ from transcript import (
     read_opencode,
 )
 from trial_evidence import (
+    TrialEvidence,
     completed_historical_calls,
+    conflicting_historical_calls,
     historical_call_output,
+    historical_direct_calls,
     historical_view,
 )
 
@@ -325,6 +329,8 @@ class Admission(unittest.TestCase):
         self.assertFalse(call.ok)
         self.assertEqual(call.exit_code, 1)
         self.assertEqual(historical_call_output(call), "FAIL actual counterexample")
+        retryable = replace(call, output="Exit code 2\nFAIL prior attempt", exit_code=2)
+        self.assertEqual(historical_call_output(retryable), "FAIL prior attempt")
         for invalid in (
             (opened, bash, finished, started, result, stopped),
             (opened, bash, started, result, stopped, finished),
@@ -392,7 +398,9 @@ class Admission(unittest.TestCase):
             ),
         }
         trial = mock.Mock()
-        trial.match_historical.side_effect = lambda call: receipts.get(call.tool_id)
+        trial.match_historical.side_effect = lambda call, **_: receipts.get(
+            call.tool_id
+        )
         run = Run(
             str(root),
             (str(root),),
@@ -489,7 +497,9 @@ class Admission(unittest.TestCase):
                         check, run, root, trial, grade.run_check, checks=checks
                     )
                 self.assertEqual(status, expected)
-                trial.match_historical.assert_called_once_with(call)
+                trial.match_historical.assert_called_once_with(
+                    call, observed_exits=True
+                )
 
     def test_changed_lean_pin_and_missing_build_manifest_reject_attribution(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -616,6 +626,109 @@ class Admission(unittest.TestCase):
         self.assertEqual(
             run.stream_status("opencode", conflicting, strict=True)[0], "unscored"
         )
+
+    def test_repeated_historical_reply_binds_each_actual_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            private = Path(directory)
+            workspace = private / "workspace"
+            workspace.mkdir()
+            source = workspace / "src.rs"
+            source.write_text("old", encoding="utf8")
+            argv = (sys.executable, "-c", "print('SUMMARY identical checker result')")
+            probe = SimpleNamespace(
+                historical=True,
+                timeout=10,
+                agent_commands=lambda: (argv,),
+                snapshot=lambda root: {"src.rs": evidence.file_sha256(root / "src.rs")},
+                checkers=lambda: {"checker": "a" * 64},
+            )
+            with TrialEvidence(workspace, private) as trial:
+                first = trial.execute(probe, argv)
+                source.write_text("new", encoding="utf8")
+                second = trial.execute(probe, argv)
+                call = Call(
+                    kind="shell",
+                    name="shell",
+                    command=shlex.join(argv),
+                    path="",
+                    skill="",
+                    output=first.stdout,
+                    ok=True,
+                    issued=1,
+                    answered=2,
+                    cwd=str(workspace),
+                    tool_id="first",
+                    exit_code=0,
+                    result_count=1,
+                )
+                repeated = replace(
+                    call, issued=3, answered=4, tool_id="second", output=second.stdout
+                )
+                first_match = trial.match_historical(call)
+                second_match = trial.match_historical(repeated)
+                self.assertIsNotNone(first_match)
+                self.assertIsNotNone(second_match)
+                self.assertNotEqual(first_match[0], second_match[0])
+                self.assertNotEqual(first_match[1]["inputs"], second_match[1]["inputs"])
+                first_interval = first_match[1]["historical_interval"]
+                second_interval = second_match[1]["historical_interval"]
+                self.assertEqual(
+                    conflicting_historical_calls(
+                        ((call, first_interval), (repeated, second_interval))
+                    ),
+                    set(),
+                )
+                self.assertEqual(
+                    conflicting_historical_calls(
+                        ((call, second_interval), (repeated, first_interval))
+                    ),
+                    {"first", "second"},
+                )
+                self.assertEqual(
+                    conflicting_historical_calls(
+                        (
+                            (call, first_interval),
+                            (replace(repeated, issued=1), second_interval),
+                        )
+                    ),
+                    set(),
+                )
+                self.assertEqual(
+                    conflicting_historical_calls(
+                        ((call, first_interval),),
+                        direct=((call, argv), (repeated, argv)),
+                        repeated=(argv,),
+                    ),
+                    {"first"},
+                )
+                invalid = replace(repeated, invalid_reply=True)
+                self.assertIsNone(trial.match_historical(invalid, observed_exits=True))
+                attempts = SimpleNamespace(calls=(call, invalid))
+                self.assertEqual(
+                    conflicting_historical_calls(
+                        ((call, first_interval),),
+                        direct=historical_direct_calls(attempts, workspace),
+                        repeated=(argv,),
+                    ),
+                    {"first"},
+                )
+                self.assertEqual(
+                    historical_call_output(repeated, receipt=second_match[0]),
+                    historical_call_output(call),
+                )
+                self.assertIsNone(
+                    trial.match_historical(
+                        replace(
+                            repeated,
+                            output=second.stdout.replace(second_match[0], "0" * 32),
+                        )
+                    )
+                )
+                self.assertIsNone(
+                    trial.match_historical(
+                        replace(repeated, command=call.command + " 2>&1")
+                    )
+                )
 
     def test_historical_view_preserves_summary_and_counterexample_tail(self):
         text = historical_view(
