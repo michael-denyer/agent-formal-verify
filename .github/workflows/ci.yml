@@ -28,6 +28,35 @@ jobs:
       - name: Validate repository
         run: '"$RUNNER_TEMP/prek/bin/prek" run --all-files'
 
+  isolated-trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+      # Ubuntu 24.04 restricts unprivileged user namespaces. Grant only the
+      # fixture's copy of Bubblewrap permission to create its sandbox.
+      - name: Allow trial namespaces
+        run: |
+          sudo install -m 0755 /usr/bin/bwrap /usr/local/bin/bwrap
+          sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile trial-bwrap /usr/local/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          echo /usr/local/bin >> "$GITHUB_PATH"
+      - name: Exercise the offline trial and checker
+        run: python3 -I tests/eval-isolation.py
+
   skills-only:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
