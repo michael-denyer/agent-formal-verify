@@ -1014,6 +1014,60 @@ class Schedule(unittest.TestCase):
             ):
                 self.fail("different schedules cannot resume on the same output root")
 
+    def test_a_declared_pair_retains_its_order_and_scope_on_resume(self):
+        manifest = schedule(cases()[-1:])
+        first, second, portable_first, portable_second = manifest["rows"][:4]
+        pair = (portable_first["id"], portable_second["id"])
+        other = (first["id"], second["id"])
+        budget = matched.Budget(2, 4, 60, 300)
+        charge = matched.Charge(1, 1, 10, 100)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "pair"
+            for invalid in (
+                pair[:1],
+                pair[::-1],
+                (other[0], pair[1]),
+                (pair[0], pair[0]),
+            ):
+                with (
+                    self.subTest(pair=invalid),
+                    self.assertRaisesRegex(ValueError, "scheduled matched pair"),
+                ):
+                    matched.Ledger(root, manifest, budget, pair=invalid)
+            with (
+                matched.Ledger(Path(temp) / "full", manifest, budget) as ledger,
+                self.assertRaisesRegex(ValueError, "manifest order"),
+            ):
+                ledger.reserve(pair[0], charge)
+            with matched.Ledger(root, manifest, budget, pair=pair) as ledger:
+                self.assertEqual(ledger.missing(), list(pair))
+                with self.assertRaisesRegex(ValueError, "invalid row"):
+                    ledger.reserve(other[0], charge)
+                with self.assertRaisesRegex(ValueError, "manifest order"):
+                    ledger.reserve(pair[1], charge)
+                attempt = ledger.reserve(pair[0], charge)
+                ledger.complete(attempt, "failed")
+            self.assertEqual(matched.read_document(root / "manifest.json"), manifest)
+            self.assertEqual(
+                matched.read_document(root / "attempts.json")["state"]["pair"],
+                list(pair),
+            )
+            for changed in (None, other):
+                with (
+                    self.subTest(resumed_pair=changed),
+                    self.assertRaisesRegex(ValueError, "authorized pair differs"),
+                    matched.Ledger(root, manifest, budget, pair=changed, resume=True),
+                ):
+                    self.fail("a scoped ledger opened with a different declared pair")
+            with matched.Ledger(
+                root, manifest, budget, pair=pair, resume=True
+            ) as ledger:
+                self.assertEqual(ledger.missing(), [pair[1]])
+                ledger.reserve(pair[1], charge)
+                self.assertEqual(ledger.missing(), [])
+                with self.assertRaisesRegex(ValueError, "agent sessions"):
+                    ledger.reserve(pair[0], charge, reason="failed attempt")
+
     def test_interrupted_attempt_is_reserved_and_requires_a_labelled_retry(self):
         manifest = schedule(cases()[-1:])
         first, following = manifest["rows"][:2]
