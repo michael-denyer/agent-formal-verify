@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Render TLC error and reach-witness traces as Mermaid, inline SVG, and self-contained HTML."""
+
 from __future__ import annotations
 
 import dataclasses
@@ -38,7 +39,9 @@ def _truncate(text: str, limit: int) -> str:
 
 # Characters that Mermaid reads as syntax or, like U+FEFF, as whitespace, and the space or bracket inside words that its stateDiagram lexer
 # reads anywhere on a line, ignoring case: "direction LR" and the like, and "[[fork]]", "[[join]]" or "[[choice]]".
-_MERMAID_SPECIAL = re.compile(r'[&#"<>:;{}\ufeff]|(?i:(?<=direction) (?=tb|bt|rl|lr)|\[(?=\[(?:fork|join|choice)\]\]))')
+_MERMAID_SPECIAL = re.compile(
+    r'[&#"<>:;{}\ufeff]|(?i:(?<=direction) (?=tb|bt|rl|lr)|\[(?=\[(?:fork|join|choice)\]\]))'
+)
 
 
 def _sanitize_mermaid(text: str) -> str:
@@ -53,7 +56,10 @@ def _mermaid_step_label(step: tlc_trace.Step) -> str:
     action = _sanitize_mermaid(step.action or "Step")
     if not step.changed:
         return f"State {step.number}: {action} | unchanged"
-    parts = [f"{_sanitize_mermaid(d.name)}={_sanitize_mermaid(_truncate(_flatten(d.new), 32))}" for d in step.changed[:2]]
+    parts = [
+        f"{_sanitize_mermaid(d.name)}={_sanitize_mermaid(_truncate(_flatten(d.new), 32))}"
+        for d in step.changed[:2]
+    ]
     extra = len(step.changed) - 2
     if extra > 0:
         parts.append(f"(+{extra} more)")
@@ -77,7 +83,9 @@ def to_mermaid(trace: tlc_trace.Trace, *, kind: str = "fail", title: str = "") -
         suffix = f" : {action}" if action else ""
         lines.append(f"S{idx} --> S{idx + 1}{suffix}")
     last_node = f"S{len(trace.steps)}"
-    target_num = first_by_num.get(trace.lasso.target) if trace.lasso is not None else None
+    target_num = (
+        first_by_num.get(trace.lasso.target) if trace.lasso is not None else None
+    )
     if trace.lasso is not None:
         lasso_action = _sanitize_mermaid(trace.lasso.action)
         lasso_label = f"Back to state {trace.lasso.target}"
@@ -87,11 +95,13 @@ def to_mermaid(trace: tlc_trace.Trace, *, kind: str = "fail", title: str = "") -
             lines.append(f"{last_node} --> S{target_num} : {lasso_label}")
         else:
             lines.append(f"note right of {last_node} : {lasso_label}")
-    lines.extend([
-        "classDef fail fill:#fef2f2,stroke:#dc2626,color:#991b1b,stroke-width:2px",
-        "classDef reach fill:#f0fdf4,stroke:#16a34a,color:#166534,stroke-width:2px",
-        "classDef lasso fill:#fffbeb,stroke:#d97706,color:#92400e,stroke-dasharray:5 3",
-    ])
+    lines.extend(
+        [
+            "classDef fail fill:#fef2f2,stroke:#dc2626,color:#991b1b,stroke-width:2px",
+            "classDef reach fill:#f0fdf4,stroke:#16a34a,color:#166534,stroke-width:2px",
+            "classDef lasso fill:#fffbeb,stroke:#d97706,color:#92400e,stroke-dasharray:5 3",
+        ]
+    )
     terminal_class = "reach" if kind == "witness" else "fail"
     lines.append(f"class {last_node} {terminal_class}")
     if target_num is not None:
@@ -107,20 +117,24 @@ def _step_badge(idx: int, step: tlc_trace.Step) -> str:
     return "unchanged"
 
 
-def _svg_node(idx: int, step: tlc_trace.Step, y: int, trace_id: str, classes: list[str]) -> str:
+def _svg_node(
+    idx: int, step: tlc_trace.Step, y: int, trace_id: str, classes: list[str]
+) -> str:
     node_x, node_w, node_h = 16, 248, 68
     action = _esc(_truncate(_flatten(step.action or "Step"), 30))
     badge = _esc(_step_badge(idx, step))
     cls_str = _esc(" ".join(classes))
     tid = _esc(trace_id)
-    return "\n".join([
-        f'  <g class="{cls_str}" data-trace-id="{tid}" data-step-index="{idx}" data-step-number="{step.number}" role="button" tabindex="0">',
-        f'    <rect x="{node_x}" y="{y}" width="{node_w}" height="{node_h}" rx="8" ry="8" class="trace-box" />',
-        f'    <text x="{node_x + 12}" y="{y + 22}" class="trace-title">State {step.number}</text>',
-        f'    <text x="{node_x + node_w - 12}" y="{y + 22}" text-anchor="end" class="trace-badge">{badge}</text>',
-        f'    <text x="{node_x + 12}" y="{y + 46}" class="trace-action">{action}</text>',
-        "  </g>",
-    ])
+    return "\n".join(
+        [
+            f'  <g class="{cls_str}" data-trace-id="{tid}" data-step-index="{idx}" data-step-number="{step.number}" role="button" tabindex="0">',
+            f'    <rect x="{node_x}" y="{y}" width="{node_w}" height="{node_h}" rx="8" ry="8" class="trace-box" />',
+            f'    <text x="{node_x + 12}" y="{y + 22}" class="trace-title">State {step.number}</text>',
+            f'    <text x="{node_x + node_w - 12}" y="{y + 22}" text-anchor="end" class="trace-badge">{badge}</text>',
+            f'    <text x="{node_x + 12}" y="{y + 46}" class="trace-action">{action}</text>',
+            "  </g>",
+        ]
+    )
 
 
 def _svg_lasso(last_y: int, target_y: int, lasso: tlc_trace.Lasso, safe_id: str) -> str:
@@ -140,7 +154,9 @@ def _svg_lasso(last_y: int, target_y: int, lasso: tlc_trace.Lasso, safe_id: str)
         f'  <text x="{label_x}" y="{label_y - 4}" class="trace-lasso-label">Back to state {lasso.target}</text>',
     ]
     if action:
-        parts.append(f'  <text x="{label_x}" y="{label_y + 12}" class="trace-lasso-action">{_esc(action)}</text>')
+        parts.append(
+            f'  <text x="{label_x}" y="{label_y + 12}" class="trace-lasso-action">{_esc(action)}</text>'
+        )
     return "\n".join(parts)
 
 
@@ -173,12 +189,16 @@ def render_svg(trace: tlc_trace.Trace, *, trace_id: str, kind: str = "fail") -> 
     for idx in range(len(steps) - 1):
         y1 = pad_y + idx * (node_h + gap) + node_h
         y2 = y1 + gap - 4
-        parts.append(f'  <line x1="{cx}" y1="{y1}" x2="{cx}" y2="{y2}" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-{safe_id})" />')
+        parts.append(
+            f'  <line x1="{cx}" y1="{y1}" x2="{cx}" y2="{y2}" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-{safe_id})" />'
+        )
     for idx, step in enumerate(steps):
         y = pad_y + idx * (node_h + gap)
         classes = ["trace-node"]
         if idx == len(steps) - 1:
-            classes.append("trace-node-reach" if kind == "witness" else "trace-node-fail")
+            classes.append(
+                "trace-node-reach" if kind == "witness" else "trace-node-fail"
+            )
             classes.append("is-selected")
         if lasso_idx == idx:
             classes.append("trace-node-lasso")
@@ -361,7 +381,9 @@ def _safe_json(payload: object) -> str:
     )
 
 
-def _table_row(idx: int, result: RunResult | ActionResult | MalformedResult | UnresolvedResult) -> str:
+def _table_row(
+    idx: int, result: RunResult | ActionResult | MalformedResult | UnresolvedResult
+) -> str:
     outcome_val = result.outcome.value
     badge_cls = f"badge-{outcome_val.replace(' ', '-')}"
     checks = constants = "-"
@@ -372,10 +394,14 @@ def _table_row(idx: int, result: RunResult | ActionResult | MalformedResult | Un
         checks = ", ".join(check.line for check in result.task.checks) or "-"
         constants = result.task.run.constants or "-"
         if result.trace is not None and result.trace.steps:
-            parts.append(f'<a href="#trace-{idx}">View trace ({len(result.trace.steps)})</a>')
+            parts.append(
+                f'<a href="#trace-{idx}">View trace ({len(result.trace.steps)})</a>'
+            )
         if result.lines:
             joined = _esc("\n".join(result.lines))
-            parts.append(f"<details><summary>Output ({len(result.lines)} lines)</summary><pre>{joined}</pre></details>")
+            parts.append(
+                f"<details><summary>Output ({len(result.lines)} lines)</summary><pre>{joined}</pre></details>"
+            )
     ref = " ".join(parts) or "-"
     cells = [
         _esc(result.category.title),
@@ -397,12 +423,17 @@ def _diff_rows(step: tlc_trace.Step) -> str:
     rows = []
     for diff in step.changed:
         before = "(initial)" if diff.old is None else diff.old
-        rows.append(f"<tr><td><pre>{_esc(diff.name)}</pre></td><td><pre>{_esc(before)}</pre></td><td><pre>{_esc(diff.new)}</pre></td></tr>")
+        rows.append(
+            f"<tr><td><pre>{_esc(diff.name)}</pre></td><td><pre>{_esc(before)}</pre></td><td><pre>{_esc(diff.new)}</pre></td></tr>"
+        )
     return "".join(rows)
 
 
 def _snapshot_rows(step: tlc_trace.Step) -> str:
-    return "".join(f"<tr><td><pre>{_esc(name)}</pre></td><td><pre>{_esc(val)}</pre></td></tr>" for name, val in step.values)
+    return "".join(
+        f"<tr><td><pre>{_esc(name)}</pre></td><td><pre>{_esc(val)}</pre></td></tr>"
+        for name, val in step.values
+    )
 
 
 def _trace_card(idx: int, result: RunResult) -> str:
@@ -414,51 +445,63 @@ def _trace_card(idx: int, result: RunResult) -> str:
     badge_cls = f"badge-{result.outcome.value.replace(' ', '-')}"
     lasso_html = ""
     if trace.lasso is not None:
-        lasso_text = f"Loop back to state {trace.lasso.target}" + (f" ({trace.lasso.action})" if trace.lasso.action else "")
+        lasso_text = f"Loop back to state {trace.lasso.target}" + (
+            f" ({trace.lasso.action})" if trace.lasso.action else ""
+        )
         lasso_html = f'<div class="lasso-banner">{_esc(lasso_text)}</div>'
     mermaid_text = to_mermaid(trace, kind=kind, title=title)
     svg_html = render_svg(trace, trace_id=f"trace-{idx}", kind=kind)
-    return "\n".join([
-        f'<article class="card trace-card" id="trace-{idx}">',
-        '  <div class="header-top">',
-        f'    <h3>{_esc(title)}</h3>',
-        f'    <span class="badge {badge_cls}">{_esc(result.outcome.value.upper())}</span>',
-        "  </div>",
-        f'  <p>{_esc(result.detail)}</p>',
-        '  <div class="trace-grid">',
-        '    <div class="trace-left">',
-        svg_html,
-        '      <div class="trace-nav">',
-        f'        <button type="button" data-action="prev" data-trace-id="trace-{idx}">Prev</button>',
-        f'        <span id="step-counter-{idx}">Step {last_idx + 1} / {len(trace.steps)}</span>',
-        f'        <button type="button" data-action="next" data-trace-id="trace-{idx}">Next</button>',
-        "      </div>",
-        "    </div>",
-        f'    <div class="trace-right" id="trace-panel-{idx}">',
-        f'      <h4 id="step-header-{idx}">State {last_step.number} — {_esc(last_step.action or "Step")}</h4>',
-        lasso_html,
-        "      <table><thead><tr><th>Variable</th><th>Before</th><th>After</th></tr></thead>",
-        f'      <tbody id="diff-body-{idx}">{_diff_rows(last_step)}</tbody></table>',
-        f'      <details style="margin-top:12px"><summary id="snapshot-summary-{idx}">Full State Snapshot ({len(last_step.values)} variables)</summary>',
-        '        <table><thead><tr><th>Variable</th><th>Value</th></tr></thead>',
-        f'        <tbody id="snapshot-body-{idx}">{_snapshot_rows(last_step)}</tbody></table>',
-        "      </details>",
-        "    </div>",
-        "  </div>",
-        '  <details class="mermaid-details">',
-        "    <summary>Mermaid stateDiagram-v2</summary>",
-        '    <div class="mermaid-actions">',
-        f'      <button type="button" class="copy-mermaid" data-copy-target="mermaid-{idx}">Copy Mermaid</button>',
-        '      <span class="copy-status" aria-live="polite"></span>',
-        "    </div>",
-        f'    <pre><code id="mermaid-{idx}">{_esc(mermaid_text)}</code></pre>',
-        "  </details>",
-        f'  <script type="application/json" id="trace-data-{idx}">{_safe_json(dataclasses.asdict(trace))}</script>',
-        "</article>",
-    ])
+    return "\n".join(
+        [
+            f'<article class="card trace-card" id="trace-{idx}">',
+            '  <div class="header-top">',
+            f"    <h3>{_esc(title)}</h3>",
+            f'    <span class="badge {badge_cls}">{_esc(result.outcome.value.upper())}</span>',
+            "  </div>",
+            f"  <p>{_esc(result.detail)}</p>",
+            '  <div class="trace-grid">',
+            '    <div class="trace-left">',
+            svg_html,
+            '      <div class="trace-nav">',
+            f'        <button type="button" data-action="prev" data-trace-id="trace-{idx}">Prev</button>',
+            f'        <span id="step-counter-{idx}">Step {last_idx + 1} / {len(trace.steps)}</span>',
+            f'        <button type="button" data-action="next" data-trace-id="trace-{idx}">Next</button>',
+            "      </div>",
+            "    </div>",
+            f'    <div class="trace-right" id="trace-panel-{idx}">',
+            f'      <h4 id="step-header-{idx}">State {last_step.number} — {_esc(last_step.action or "Step")}</h4>',
+            lasso_html,
+            "      <table><thead><tr><th>Variable</th><th>Before</th><th>After</th></tr></thead>",
+            f'      <tbody id="diff-body-{idx}">{_diff_rows(last_step)}</tbody></table>',
+            f'      <details style="margin-top:12px"><summary id="snapshot-summary-{idx}">Full State Snapshot ({len(last_step.values)} variables)</summary>',
+            "        <table><thead><tr><th>Variable</th><th>Value</th></tr></thead>",
+            f'        <tbody id="snapshot-body-{idx}">{_snapshot_rows(last_step)}</tbody></table>',
+            "      </details>",
+            "    </div>",
+            "  </div>",
+            '  <details class="mermaid-details">',
+            "    <summary>Mermaid stateDiagram-v2</summary>",
+            '    <div class="mermaid-actions">',
+            f'      <button type="button" class="copy-mermaid" data-copy-target="mermaid-{idx}">Copy Mermaid</button>',
+            '      <span class="copy-status" aria-live="polite"></span>',
+            "    </div>",
+            f'    <pre><code id="mermaid-{idx}">{_esc(mermaid_text)}</code></pre>',
+            "  </details>",
+            f'  <script type="application/json" id="trace-data-{idx}">{_safe_json(dataclasses.asdict(trace))}</script>',
+            "</article>",
+        ]
+    )
 
 
-def render_html(matrix_name: str, results: list, summary: str, *, only: str = "", engine: str = "", generated_at: str | None = None) -> str:
+def render_html(
+    matrix_name: str,
+    results: list,
+    summary: str,
+    *,
+    only: str = "",
+    engine: str = "",
+    generated_at: str | None = None,
+) -> str:
     """Render a complete, self-contained HTML5 report for a TLA+ matrix run."""
     # A file name argument that is not UTF-8 arrives with lone surrogates, which the UTF-8 page cannot hold.
     matrix_name = os.fsencode(matrix_name).decode("utf-8", "replace")
@@ -471,54 +514,76 @@ def render_html(matrix_name: str, results: list, summary: str, *, only: str = ""
     meta_items = []
     if engine:
         meta_items.append(f"        <span>Engine: <code>{_esc(engine)}</code></span>")
-    meta_items.extend([
-        f"        <span>Total duration: <strong>{total_s:.2f}s</strong></span>",
-        f"        <span>Generated (UTC): <code>{_esc(timestamp)}</code></span>",
-    ])
+    meta_items.extend(
+        [
+            f"        <span>Total duration: <strong>{total_s:.2f}s</strong></span>",
+            f"        <span>Generated (UTC): <code>{_esc(timestamp)}</code></span>",
+        ]
+    )
     if only:
         meta_items.append(f"        <span>Filter: <code>{_esc(only)}</code></span>")
     rows_html = "\n".join(_table_row(idx, r) for idx, r in enumerate(results))
-    trace_cards = [_trace_card(idx, r) for idx, r in enumerate(results) if isinstance(r, RunResult) and r.trace is not None and r.trace.steps]
-    traces_html = "\n".join(trace_cards) if trace_cards else '<p class="empty-note">There are no counter-example or witness traces for this run.</p>'
-    return "\n".join([
-        "<!DOCTYPE html>",
-        '<html lang="en">',
-        "<head>",
-        '  <meta charset="utf-8">',
-        '  <meta name="viewport" content="width=device-width, initial-scale=1">',
-        f"  <title>{engine_title} Report — {_esc(matrix_name)}</title>",
-        f"  <style>{_STYLE}</style>",
-        "</head>",
-        "<body>",
-        '  <main class="page">',
-        '    <section class="card">',
-        '      <div class="header-top">',
-        f"        <h1>{engine_title} Matrix Report: {_esc(matrix_name)}</h1>",
-        f'        <span class="badge {overall_cls}">{overall}</span>',
-        "      </div>",
-        f"      <p>{_esc(summary)}</p>",
-        '      <div class="meta">',
-        *meta_items,
-        "      </div>",
-        "    </section>",
-        '    <section class="card">',
-        "      <h2>Matrix Runs</h2>",
-        "      <table><thead><tr><th>Type</th><th>Spec</th><th>Label</th><th>Constants</th><th>Checks</th><th>Outcome</th><th>States / Detail</th><th>Duration</th><th>Trace / Output</th></tr></thead>",
-        f"      <tbody>{rows_html}</tbody></table>",
-        "    </section>",
-        '    <section class="card">',
-        "      <h2>Interactive Trace Explorer</h2>",
-        f"      {traces_html}",
-        "    </section>",
-        "  </main>",
-        f"  <script>{_SCRIPT}</script>",
-        "</body>",
-        "</html>",
-    ])
+    trace_cards = [
+        _trace_card(idx, r)
+        for idx, r in enumerate(results)
+        if isinstance(r, RunResult) and r.trace is not None and r.trace.steps
+    ]
+    traces_html = (
+        "\n".join(trace_cards)
+        if trace_cards
+        else '<p class="empty-note">There are no counter-example or witness traces for this run.</p>'
+    )
+    return "\n".join(
+        [
+            "<!DOCTYPE html>",
+            '<html lang="en">',
+            "<head>",
+            '  <meta charset="utf-8">',
+            '  <meta name="viewport" content="width=device-width, initial-scale=1">',
+            f"  <title>{engine_title} Report — {_esc(matrix_name)}</title>",
+            f"  <style>{_STYLE}</style>",
+            "</head>",
+            "<body>",
+            '  <main class="page">',
+            '    <section class="card">',
+            '      <div class="header-top">',
+            f"        <h1>{engine_title} Matrix Report: {_esc(matrix_name)}</h1>",
+            f'        <span class="badge {overall_cls}">{overall}</span>',
+            "      </div>",
+            f"      <p>{_esc(summary)}</p>",
+            '      <div class="meta">',
+            *meta_items,
+            "      </div>",
+            "    </section>",
+            '    <section class="card">',
+            "      <h2>Matrix Runs</h2>",
+            "      <table><thead><tr><th>Type</th><th>Spec</th><th>Label</th><th>Constants</th><th>Checks</th><th>Outcome</th><th>States / Detail</th><th>Duration</th><th>Trace / Output</th></tr></thead>",
+            f"      <tbody>{rows_html}</tbody></table>",
+            "    </section>",
+            '    <section class="card">',
+            "      <h2>Interactive Trace Explorer</h2>",
+            f"      {traces_html}",
+            "    </section>",
+            "  </main>",
+            f"  <script>{_SCRIPT}</script>",
+            "</body>",
+            "</html>",
+        ]
+    )
 
 
-def write_html(path: Path, matrix_name: str, results: list, summary: str, *, only: str = "", engine: str = "") -> Path:
+def write_html(
+    path: Path,
+    matrix_name: str,
+    results: list,
+    summary: str,
+    *,
+    only: str = "",
+    engine: str = "",
+) -> Path:
     """Render the HTML report and write it atomically to path."""
     target = Path(path)
-    runner.atomic_write(target, render_html(matrix_name, results, summary, only=only, engine=engine))
+    runner.atomic_write(
+        target, render_html(matrix_name, results, summary, only=only, engine=engine)
+    )
     return target

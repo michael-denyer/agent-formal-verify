@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Record one real process exit alongside its Lean result, even on hosts that omit the exit."""
+
 import hashlib
 import json
 import subprocess
@@ -9,22 +10,49 @@ from pathlib import Path
 
 MODEL = "lean/Model/Step.lean"
 MUTATIONS = "lean/Model/Step.mutations"
-FILES = ("check-step.py", "spec.md", "candidate.json", MODEL, MUTATIONS, "lean/Model/Step.statements",
-         "lean/lean-toolchain", "lean/lake-manifest.json", "lean/lakefile.toml")
+FILES = (
+    "check-step.py",
+    "spec.md",
+    "candidate.json",
+    MODEL,
+    MUTATIONS,
+    "lean/Model/Step.statements",
+    "lean/lean-toolchain",
+    "lean/lake-manifest.json",
+    "lean/lakefile.toml",
+)
 TOOLS = Path("../plugin/skills/formal-verify")
 
 
 def command(action, skill):
-    args = {"complete": (MODEL, "--new", "--no-fixes", "--no-contract", "no production caller"),
-            "refute": (MUTATIONS, "candidate.json")}
-    return ("python3", "-B", str(skill / "scripts" / (action + ".py")), *args[action], "--json")
+    args = {
+        "complete": (
+            MODEL,
+            "--new",
+            "--no-fixes",
+            "--no-contract",
+            "no production caller",
+        ),
+        "refute": (MUTATIONS, "candidate.json"),
+    }
+    return (
+        "python3",
+        "-B",
+        str(skill / "scripts" / (action + ".py")),
+        *args[action],
+        "--json",
+    )
 
 
 def helpers(skill):
     scripts = skill / "scripts"
     template = skill / "examples/lean-template"
-    return (*sorted(scripts.glob("*.py")), *sorted(scripts.glob("*.lean")),
-            template / "lakefile.toml", template / "lake-manifest.json")
+    return (
+        *sorted(scripts.glob("*.py")),
+        *sorted(scripts.glob("*.lean")),
+        template / "lakefile.toml",
+        template / "lake-manifest.json",
+    )
 
 
 def digests(paths):
@@ -40,7 +68,9 @@ def capture(action, skill):
     checkers = digests(helpers(skill.resolve()))
     # The transcript may combine stdout and stderr. Keep a successful
     # capture to one JSON object even when completion prints diagnostics.
-    run = subprocess.run(argv, encoding="utf-8", capture_output=True, check=False, timeout=300)
+    run = subprocess.run(
+        argv, encoding="utf-8", capture_output=True, check=False, timeout=300
+    )
     if run.returncode not in (0, 1):
         print(run.stderr, run.stdout, file=sys.stderr)
         raise SystemExit(run.returncode)
@@ -57,16 +87,28 @@ def capture(action, skill):
                 raise ValueError("wrong ledger source")
             ledger["source"] = MODEL
     else:
-        if (result["kind"] != "lean_refutation" or result["version"] != 1
-                or result.pop("candidate") != str(root / "candidate.json")
-                or result.pop("mutation_file") != str(root / MUTATIONS)):
+        if (
+            result["kind"] != "lean_refutation"
+            or result["version"] != 1
+            or result.pop("candidate") != str(root / "candidate.json")
+            or result.pop("mutation_file") != str(root / MUTATIONS)
+        ):
             raise ValueError("unexpected refutation result")
         # The helper names every input by absolute path. Keep the stable
         # evidence and check those paths against the captures on this host.
         recorded = result.pop("digests")
-        selected = (MODEL, MUTATIONS, "candidate.json", "lean/Model/Step.statements",
-                    "lean/lean-toolchain", "lean/lake-manifest.json", "lean/lakefile.toml")
-        if result.pop("paths") != {str(root / p): str(root / p) for p in (*selected, "lean/lakefile.lean")}:
+        selected = (
+            MODEL,
+            MUTATIONS,
+            "candidate.json",
+            "lean/Model/Step.statements",
+            "lean/lean-toolchain",
+            "lean/lake-manifest.json",
+            "lean/lakefile.toml",
+        )
+        if result.pop("paths") != {
+            str(root / p): str(root / p) for p in (*selected, "lean/lakefile.lean")
+        }:
             raise ValueError("unexpected resolved input paths")
         for path in selected:
             if recorded[str(root / path)] != inputs[path]:
@@ -74,10 +116,24 @@ def capture(action, skill):
         for path, digest in checkers.items():
             if Path(path).suffix in (".py", ".lean") and recorded[path] != digest:
                 raise ValueError(f"wrong checker digest for {path}")
-    report = {"kind": "lean_step", "version": 1, "status": result.pop("status"),
-              "target": result.pop("target"), "input_digests": inputs, "result": result}
-    return {"kind": "verification-process", "version": 1, "workspace": str(root),
-            "argv": list(argv), "inputs": inputs, "checkers": checkers, "exit": run.returncode, "report": report}
+    report = {
+        "kind": "lean_step",
+        "version": 1,
+        "status": result.pop("status"),
+        "target": result.pop("target"),
+        "input_digests": inputs,
+        "result": result,
+    }
+    return {
+        "kind": "verification-process",
+        "version": 1,
+        "workspace": str(root),
+        "argv": list(argv),
+        "inputs": inputs,
+        "checkers": checkers,
+        "exit": run.returncode,
+        "report": report,
+    }
 
 
 if __name__ == "__main__":

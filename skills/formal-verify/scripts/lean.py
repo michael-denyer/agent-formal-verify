@@ -20,6 +20,7 @@ Usage: lean.py ready <lake-project-dir>
   Installs the project's pinned toolchain unless it already runs, then reports it and the temporary directory's free
   space as storage.py report does. setup.sh lean runs it.
 """
+
 from __future__ import annotations
 
 import signal
@@ -64,25 +65,45 @@ BLANK = re.compile(r"[ \t\n\r\f\v]*")
 # A Lake log line that starts a message or a build job; the lines up to the next one continue the message. Lean's
 # info and warning messages start with their position, so a message's own text, such as the info: [1, 2, 3] that a
 # failed #guard_msgs quotes, continues it.
-LOG_ENTRY = re.compile(r"(?:info|warning): .*:[0-9]+:[0-9]+: |error: |\S+ \[[0-9]+/[0-9]+\] ")
+LOG_ENTRY = re.compile(
+    r"(?:info|warning): .*:[0-9]+:[0-9]+: |error: |\S+ \[[0-9]+/[0-9]+\] "
+)
 OLD_LAKE = re.compile(r"error: (unknown command 'query'|invalid script spec)")
 ANALYSIS = HERE / "lean-analysis.lean"
 # The pin's own compiler builds lean-analysis.lean into a program, as Lake builds an executable that supports the
 # interpreter: -rdynamic lets the interpreter find the native code of the modules that the analysis imports.
 NATIVE_BUILD = (
     ("{lean}", "--stdin", "-c", "{work}/LeanAnalysis.c"),
-    ("{leanc}", "-c", "-o", "{work}/LeanAnalysis.o", "{work}/LeanAnalysis.c", "-O3", "-DNDEBUG"),
+    (
+        "{leanc}",
+        "-c",
+        "-o",
+        "{work}/LeanAnalysis.o",
+        "{work}/LeanAnalysis.c",
+        "-O3",
+        "-DNDEBUG",
+    ),
     ("{leanc}", "-o", "{work}/lean-analysis", "{work}/LeanAnalysis.o", "-rdynamic"),
 )
 # A build that no check has used for this long, or a build directory left by a killed build, is deleted.
 STALE_SECONDS = 7 * 24 * 3600
 CACHE_BUILD_NAME = re.compile(r"lean-analysis-(?:[0-9a-f]{16}|build\.[a-z0-9_]{8})")
 CACHE_MARKER = ".agent-formal-verify-analysis"
-CACHE_ARTIFACTS = {CACHE_MARKER, "LeanAnalysis.lean", "LeanAnalysis.c", "LeanAnalysis.o", "lean-analysis"}
+CACHE_ARTIFACTS = {
+    CACHE_MARKER,
+    "LeanAnalysis.lean",
+    "LeanAnalysis.c",
+    "LeanAnalysis.o",
+    "lean-analysis",
+}
 # Lean, clang and the linker create temporary siblings of their output during a build.
-COMPILER_TEMP = re.compile(r"(?:LeanAnalysis\.c\.tmp[0-9]+|LeanAnalysis-[0-9a-f]+\.o\.tmp|lean-analysis\.tmp[0-9a-f]+)")
+COMPILER_TEMP = re.compile(
+    r"(?:LeanAnalysis\.c\.tmp[0-9]+|LeanAnalysis-[0-9a-f]+\.o\.tmp|lean-analysis\.tmp[0-9a-f]+)"
+)
 # Both released versions with unmarked native builds (0.4.21 and 0.4.22) copied this exact source.
-LEGACY_ANALYSIS_SHA256 = "7379ce2b155d8e151f095fd6456cabd32953a8af44e8f6d42bba1139001fd707"
+LEGACY_ANALYSIS_SHA256 = (
+    "7379ce2b155d8e151f095fd6456cabd32953a8af44e8f6d42bba1139001fd707"
+)
 
 
 class CheckError(Exception):
@@ -105,7 +126,11 @@ def logical_path(path):
     """Make a path absolute as the shell's cd and pwd do, keeping symbolic links in it."""
     if not os.path.isabs(path):
         cwd = os.environ.get("PWD", "")
-        if not os.path.isabs(cwd) or not os.path.isdir(cwd) or not os.path.samefile(cwd, "."):
+        if (
+            not os.path.isabs(cwd)
+            or not os.path.isdir(cwd)
+            or not os.path.samefile(cwd, ".")
+        ):
             cwd = os.getcwd()
         path = os.path.join(cwd, path)
     return os.path.normpath(path)
@@ -122,14 +147,18 @@ def pin(project):
     if not path.is_file():
         raise CheckError(f"FAIL {project} has no lean-toolchain pin")
     if shutil.which("elan") is None:
-        raise runner.Unavailable("UNAVAILABLE elan is not on PATH; install elan from https://github.com/leanprover/elan")
+        raise runner.Unavailable(
+            "UNAVAILABLE elan is not on PATH; install elan from https://github.com/leanprover/elan"
+        )
     try:
         toolchain = path.read_text(encoding="utf-8").replace("\r", "").replace("\n", "")
     except (OSError, UnicodeDecodeError) as error:
         raise CheckError(f"FAIL cannot read {path}: {error}") from error
     if toolchain.rpartition(":")[2] in CHANNELS:
-        raise CheckError(f"FAIL {path} pins {toolchain}, which elan resolves to a release online; pin a release, "
-                         "such as leanprover/lean4:v<version>")
+        raise CheckError(
+            f"FAIL {path} pins {toolchain}, which elan resolves to a release online; pin a release, "
+            "such as leanprover/lean4:v<version>"
+        )
     return toolchain
 
 
@@ -146,7 +175,9 @@ def installed(toolchain):
         channel = "v" + channel
     if channel.startswith("nightly-") and not origin.endswith("-nightly"):
         origin += "-nightly"
-    listed = processes.run_captured(["elan", "toolchain", "list"], encoding="utf-8", errors="replace")
+    listed = processes.run_captured(
+        ["elan", "toolchain", "list"], encoding="utf-8", errors="replace"
+    )
     names = {line.split()[0] for line in listed.stdout.splitlines() if line.strip()}
     return listed.returncode == 0 and bool(names & {toolchain, f"{origin}:{channel}"})
 
@@ -154,8 +185,15 @@ def installed(toolchain):
 def pin_ready(toolchain):
     """Whether the toolchain is installed and runs Lake. elan run installs a missing toolchain, so check first."""
     try:
-        return installed(toolchain) and processes.run_captured(["elan", "run", toolchain, "lake", "--version"],
-                                                               encoding="utf-8", errors="replace").returncode == 0
+        return (
+            installed(toolchain)
+            and processes.run_captured(
+                ["elan", "run", toolchain, "lake", "--version"],
+                encoding="utf-8",
+                errors="replace",
+            ).returncode
+            == 0
+        )
     except OSError:
         return False
 
@@ -164,7 +202,9 @@ def ready_pin(project):
     """Return the project's pin when its toolchain runs, or raise with the remedy."""
     toolchain = pin(project)
     if not pin_ready(toolchain):
-        raise runner.Unavailable(f"UNAVAILABLE {toolchain} is not ready; run bash {HERE}/setup.sh lean {project}")
+        raise runner.Unavailable(
+            f"UNAVAILABLE {toolchain} is not ready; run bash {HERE}/setup.sh lean {project}"
+        )
     return toolchain
 
 
@@ -175,14 +215,24 @@ def step(command, *, merge=True, env=None, label=None):
     write UTF-8 whatever the locale, and the frozen records hash that text, so it is read as UTF-8. With a label, the
     step reports its elapsed time on stderr as '[lean] <label>: <N>s elapsed'.
     """
+
     def collect(process):
-        stdout, stderr = processes.communicate(process, f"[lean] {label}" if label else None)
+        stdout, stderr = processes.communicate(
+            process, f"[lean] {label}" if label else None
+        )
         status = process.returncode
         return (128 - status if status < 0 else status), stdout, stderr or ""
+
     try:
-        return processes.guarded(command, collect, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT if merge else subprocess.PIPE, encoding="utf-8",
-                                 errors="replace", env=env)
+        return processes.guarded(
+            command,
+            collect,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT if merge else subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
     except OSError as error:
         return 127, "", f"cannot run {command[0]}: {error}\n"
 
@@ -205,12 +255,18 @@ def analysis(toolchain):
     status, prefix, _ = toolchain_prefix(toolchain)
     prefix = Path(prefix.rstrip("\n"))
     tools = {name: prefix / "bin" / name for name in ("lean", "leanc")}
-    if status or not prefix.is_absolute() or not all(os.access(tool, os.X_OK) for tool in tools.values()):
+    if (
+        status
+        or not prefix.is_absolute()
+        or not all(os.access(tool, os.X_OK) for tool in tools.values())
+    ):
         return source
     try:
         return [str(native_analysis(tools))]
     except (BuildError, OSError) as error:
-        processes.report_progress(f"[lean] running lean-analysis.lean from source: {error}")
+        processes.report_progress(
+            f"[lean] running lean-analysis.lean from source: {error}"
+        )
         return source
 
 
@@ -222,7 +278,9 @@ def analysis_cache():
     # expanduser returns ~ unchanged when it cannot find the home directory.
     home = os.path.expanduser("~")
     if not os.path.isabs(home):
-        raise OSError("set LEAN_ANALYSIS_CACHE or HOME to cache the native analysis build")
+        raise OSError(
+            "set LEAN_ANALYSIS_CACHE or HOME to cache the native analysis build"
+        )
     return Path(home, ".cache/agent-formal-verify/lean-analysis")
 
 
@@ -236,20 +294,30 @@ def toolchain_files(prefix):
     files = [os.path.join(prefix, "bin", "lean")]
     # os.walk takes less than half the time of Path.rglob over the 15,282 files in Lean 4.35.0's lib/lean.
     for directory, _, names in os.walk(library):
-        files.extend(os.path.join(directory, name) for name in names
-                     if name.endswith(".olean") or directory == library and name.startswith("lib"))
-    return sorted((path, (status := os.stat(path)).st_size, status.st_mtime_ns) for path in files)
+        files.extend(
+            os.path.join(directory, name)
+            for name in names
+            if name.endswith(".olean")
+            or directory == library
+            and name.startswith("lib")
+        )
+    return sorted(
+        (path, (status := os.stat(path)).st_size, status.st_mtime_ns) for path in files
+    )
 
 
 def legacy_analysis_copy(path, *, dir_fd=None):
     """Recognize the helper source left in an unmarked build by 0.4.21 and 0.4.22."""
+
     def open_source(name, flags):
         return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
 
     with suppress(OSError), open(path, "rb", opener=open_source) as source:
         status = os.fstat(source.fileno())
         if stat.S_ISREG(status.st_mode) and status.st_size == 22152:
-            return hashlib.sha256(source.read(22153)).hexdigest() == LEGACY_ANALYSIS_SHA256
+            return (
+                hashlib.sha256(source.read(22153)).hexdigest() == LEGACY_ANALYSIS_SHA256
+            )
     return False
 
 
@@ -264,7 +332,9 @@ def prune_analysis_build(entry, cutoff):
         with os.scandir(directory) as children:
             artifacts = set()
             for child in children:
-                if child.name not in CACHE_ARTIFACTS and not (staging and COMPILER_TEMP.fullmatch(child.name)):
+                if child.name not in CACHE_ARTIFACTS and not (
+                    staging and COMPILER_TEMP.fullmatch(child.name)
+                ):
                     return
                 if not child.is_file(follow_symlinks=False):
                     return
@@ -272,7 +342,9 @@ def prune_analysis_build(entry, cutoff):
         owner = CACHE_MARKER
         if owner not in artifacts:
             owner = "LeanAnalysis.lean"
-            if owner not in artifacts or not legacy_analysis_copy(owner, dir_fd=directory):
+            if owner not in artifacts or not legacy_analysis_copy(
+                owner, dir_fd=directory
+            ):
                 return
         if os.fstat(directory).st_mtime_ns != status.st_mtime_ns:
             return
@@ -294,10 +366,23 @@ def compile_analysis(tools, work, text):
         source.seek(0)
         for template in NATIVE_BUILD:
             command = [part.format(**names) for part in template]
-            done = processes.run_captured(command, stdin=source, label="[lean] analysis build", encoding="utf-8", errors="replace")
+            done = processes.run_captured(
+                command,
+                stdin=source,
+                label="[lean] analysis build",
+                encoding="utf-8",
+                errors="replace",
+            )
             if done.returncode:
                 log = lines(done.stdout + done.stderr)[-20:]
-                raise BuildError("\n".join([f"native build step {' '.join(command)} exited {done.returncode}", *log]))
+                raise BuildError(
+                    "\n".join(
+                        [
+                            f"native build step {' '.join(command)} exited {done.returncode}",
+                            *log,
+                        ]
+                    )
+                )
     (work / "LeanAnalysis.c").unlink()
     (work / "LeanAnalysis.o").unlink()
 
@@ -310,7 +395,9 @@ def native_analysis(tools):
     build at once.
     """
     text = ANALYSIS.read_bytes()
-    identity = repr((NATIVE_BUILD, toolchain_files(tools["lean"].parents[1]))).encode("utf-8")
+    identity = repr((NATIVE_BUILD, toolchain_files(tools["lean"].parents[1]))).encode(
+        "utf-8"
+    )
     cache = analysis_cache()
     build = cache / f"lean-analysis-{hashlib.sha256(identity + text).hexdigest()[:16]}"
     program = build / "lean-analysis"
@@ -335,7 +422,9 @@ def native_analysis(tools):
                     prune_analysis_build(entry, cutoff)
     # A directory on a file system mounted noexec holds programs that cannot run.
     if not os.access(program, os.X_OK):
-        raise BuildError(f"cannot run {program}; set LEAN_ANALYSIS_CACHE to a directory where programs can run")
+        raise BuildError(
+            f"cannot run {program}; set LEAN_ANALYSIS_CACHE to a directory where programs can run"
+        )
     # A build in use is never stale. Its directory carries the mark: on macOS, touching the program itself made its
     # next run about 0.8 s slower.
     with suppress(OSError):
@@ -352,20 +441,28 @@ def project_files(project):
         for name in directories + names:
             # Old caches can remain in the project even after LEAN_ANALYSIS_CACHE moves. Ignore only the
             # exact helper those builds copied; a changed file or a neighboring model is still a Lake target.
-            if (name == "LeanAnalysis.lean" and CACHE_BUILD_NAME.fullmatch(os.path.basename(top))
-                    and legacy_analysis_copy(Path(top, name))):
+            if (
+                name == "LeanAnalysis.lean"
+                and CACHE_BUILD_NAME.fullmatch(os.path.basename(top))
+                and legacy_analysis_copy(Path(top, name))
+            ):
                 continue
             if name.endswith(".lean") and (top != project or name != "lakefile.lean"):
                 sources.add(os.path.join(top, name))
             elif name.endswith(".statements"):
                 records.append(Path(top, name))
-    return sorted(sources), sorted(path for path in records if str(path.with_suffix(".lean")) not in sources)
+    return sorted(sources), sorted(
+        path for path in records if str(path.with_suffix(".lean")) not in sources
+    )
 
 
 def layout(objects, search_path):
     """Name the module of each queried object and the library roots that own them, from Lake's search path."""
-    roots = sorted({Path(entry).resolve() for entry in search_path.split(os.pathsep) if entry},
-                   key=lambda path: len(path.parts), reverse=True)
+    roots = sorted(
+        {Path(entry).resolve() for entry in search_path.split(os.pathsep) if entry},
+        key=lambda path: len(path.parts),
+        reverse=True,
+    )
     names, owners = [], set()
     for line in objects.splitlines():
         path = Path(line)
@@ -395,11 +492,17 @@ def declarations(audit):
         record = {key: raw[key] for key in ("name", "kind", "type")}
         record["type"] = " ".join(record["type"].split())
         record["typeHash"] = fingerprint(raw["typeExpr"])
-        record["valueHash"] = None if raw["valueExpr"] is None else fingerprint(raw["valueExpr"])
+        record["valueHash"] = (
+            None if raw["valueExpr"] is None else fingerprint(raw["valueExpr"])
+        )
         if (constructors := raw.get("constructors")) is not None:
             if len(set(constructors)) != len(constructors):
-                raise ValueError(f"ambiguous constructor identity for {record['name']} in {raw['module']}")
-            record["valueHash"] = fingerprint(json.dumps(constructors, ensure_ascii=False, separators=(",", ":")))
+                raise ValueError(
+                    f"ambiguous constructor identity for {record['name']} in {raw['module']}"
+                )
+            record["valueHash"] = fingerprint(
+                json.dumps(constructors, ensure_ascii=False, separators=(",", ":"))
+            )
             constructor_orders[(raw["module"], record["name"])] = constructors
         modules.setdefault(raw["module"], []).append(record)
         if raw.get("formerlyExcluded"):
@@ -412,7 +515,9 @@ def records_by_name(modules, module):
     records = {}
     for record in modules.get(module, []):
         if record["name"] in records:
-            raise ValueError(f"ambiguous declaration identity {record['name']} in {module}")
+            raise ValueError(
+                f"ambiguous declaration identity {record['name']} in {module}"
+            )
         records[record["name"]] = record
     return records
 
@@ -434,16 +539,34 @@ def freeze_statements(toolchain, modules, sources, out):
         records = records_by_name(modules, module)
         if not records:
             raise ValueError(f"no declaration records for {source}")
-        record = {"format": FORMAT, "toolchain": toolchain, "module": module,
-                  "declarations": [records[name] for name in sorted(records)]}
-        pending.append((source.with_suffix(".statements"), json.dumps(record, ensure_ascii=False, indent=2) + "\n"))
+        record = {
+            "format": FORMAT,
+            "toolchain": toolchain,
+            "module": module,
+            "declarations": [records[name] for name in sorted(records)],
+        }
+        pending.append(
+            (
+                source.with_suffix(".statements"),
+                json.dumps(record, ensure_ascii=False, indent=2) + "\n",
+            )
+        )
     publish(pending)
     for path, _ in pending:
         out(f"FROZEN {path}: statements recorded; proofs not checked")
     return 0
 
 
-def check_statements(toolchain, modules, sources, out, *, formerly_excluded, constructor_orders, observed=None):
+def check_statements(
+    toolchain,
+    modules,
+    sources,
+    out,
+    *,
+    formerly_excluded,
+    constructor_orders,
+    observed=None,
+):
     """Compare every recorded source's statements with the audit; a source without a record passes."""
     failed = False
     for module, source in sources:
@@ -455,43 +578,75 @@ def check_statements(toolchain, modules, sources, out, *, formerly_excluded, con
         records = records_by_name(modules, module)
         frozen = read_record(path)
         if frozen["toolchain"] != toolchain:
-            out(f"FROZEN {path}: toolchain changed from {frozen['toolchain']} to {toolchain}; review and run --freeze")
+            out(
+                f"FROZEN {path}: toolchain changed from {frozen['toolchain']} to {toolchain}; review and run --freeze"
+            )
             failed = True
             continue
         if frozen["module"] != module:
-            raise ValueError(f"{path}: expected module {module}, found {frozen['module']}")
+            raise ValueError(
+                f"{path}: expected module {module}, found {frozen['module']}"
+            )
         legacy = frozen["format"] == LEGACY_FORMAT
         if legacy:
-            missing = formerly_excluded.get(module, set()) - {old["name"] for old in frozen["declarations"]}
+            missing = formerly_excluded.get(module, set()) - {
+                old["name"] for old in frozen["declarations"]
+            }
             for name in sorted(missing):
-                out(f"FROZEN {name}: legacy record did not freeze this declaration; review the original model and run --freeze")
+                out(
+                    f"FROZEN {name}: legacy record did not freeze this declaration; review the original model and run --freeze"
+                )
             failed |= bool(missing)
-        frozen_constructors = {old["name"] for old in frozen["declarations"] if old["kind"] == "constructor"}
+        frozen_constructors = {
+            old["name"]
+            for old in frozen["declarations"]
+            if old["kind"] == "constructor"
+        }
         changed = 0
         for old in frozen["declarations"]:
             if old["kind"] == "opaque" and old["valueHash"] is None:
-                out(f"FROZEN {old['name']}: opaque body was not recorded; review the definition and run --freeze")
+                out(
+                    f"FROZEN {old['name']}: opaque body was not recorded; review the definition and run --freeze"
+                )
                 failed = True
                 continue
             new = records.get(old["name"])
             value_changed = new is not None and old["valueHash"] != new["valueHash"]
-            if (value_changed and old["kind"] == "inductive" and old["valueHash"] is None
-                    and (order := constructor_orders.get((module, old["name"]))) is not None):
-                if not (legacy and len(order) <= 1 and frozen_constructors.issuperset(order)):
-                    out(f"FROZEN {old['name']}: constructors were not recorded; review the original model and run --freeze")
+            if (
+                value_changed
+                and old["kind"] == "inductive"
+                and old["valueHash"] is None
+                and (order := constructor_orders.get((module, old["name"]))) is not None
+            ):
+                if not (
+                    legacy and len(order) <= 1 and frozen_constructors.issuperset(order)
+                ):
+                    out(
+                        f"FROZEN {old['name']}: constructors were not recorded; review the original model and run --freeze"
+                    )
                     failed = True
                     continue
                 value_changed = False
-            if new is not None and not value_changed and all(old[key] == new[key] for key in ("kind", "typeHash")):
+            if (
+                new is not None
+                and not value_changed
+                and all(old[key] == new[key] for key in ("kind", "typeHash"))
+            ):
                 continue
             changed += 1
             out(f"FROZEN {old['name']}: statement changed")
             out(f"  old: {old['type']}")
             out(f"  new: {new['type'] if new else '(deleted)'}")
             if value_changed:
-                out("  constructor order or membership changed" if old["kind"] == "inductive" else "  definition value changed")
+                out(
+                    "  constructor order or membership changed"
+                    if old["kind"] == "inductive"
+                    else "  definition value changed"
+                )
         if changed == len(frozen["declarations"]):
-            out(f"FROZEN {path}: every recorded declaration changed; review the model and toolchain before --freeze")
+            out(
+                f"FROZEN {path}: every recorded declaration changed; review the model and toolchain before --freeze"
+            )
         failed |= changed > 0
     return int(failed)
 
@@ -515,7 +670,9 @@ def failed_build(log, limit=40):
     for index in sorted(shown):
         if previous is not None and index > previous + 1:
             gap = index - previous - 1
-            selected.append(log[previous + 1] if gap == 1 else f"... {gap} lines left out")
+            selected.append(
+                log[previous + 1] if gap == 1 else f"... {gap} lines left out"
+            )
         selected.append(log[index])
         previous = index
     return selected
@@ -543,17 +700,38 @@ class Original:
     @classmethod
     def capture(cls, project, model):
         project, model = Path(project).resolve(), Path(model).resolve()
-        paths = [model, model.with_suffix(".statements"), project / "lean-toolchain",
-                 project / "lakefile.toml", project / "lakefile.lean"]
-        return cls(project, model, tuple((path.resolve(), hashlib.sha256(path.read_bytes()).digest())
-                                         if path.is_file() else None for path in paths))
+        paths = [
+            model,
+            model.with_suffix(".statements"),
+            project / "lean-toolchain",
+            project / "lakefile.toml",
+            project / "lakefile.lean",
+        ]
+        return cls(
+            project,
+            model,
+            tuple(
+                (path.resolve(), hashlib.sha256(path.read_bytes()).digest())
+                if path.is_file()
+                else None
+                for path in paths
+            ),
+        )
 
 
 def verify_original(project, model, out, evidence):
     """Only a strict success with matched frozen statements may serve mutation preparation."""
     before = Original.capture(project, model)
-    status = check(str(project), [str(model)], False, out, require_witnesses=True, require_replay=True,
-                   require_ledger=True, evidence=evidence)
+    status = check(
+        str(project),
+        [str(model)],
+        False,
+        out,
+        require_witnesses=True,
+        require_replay=True,
+        require_ledger=True,
+        evidence=evidence,
+    )
     if status:
         return status, None
     if Original.capture(project, model) != before:
@@ -563,14 +741,26 @@ def verify_original(project, model, out, evidence):
     return 0, before if evidence["statements"] == "pass" else None
 
 
-def check(project, files, freeze, out, *, require_witnesses=False, require_replay=False, require_ledger=False,
-          evidence=None):
+def check(
+    project,
+    files,
+    freeze,
+    out,
+    *,
+    require_witnesses=False,
+    require_replay=False,
+    require_ledger=False,
+    evidence=None,
+):
     """Check a Lake project, or only the named sources in it, writing each output line to out; return the exit status.
 
     evidence, when given, receives the schema-1 report.
     """
     evidence = {} if evidence is None else evidence
-    if not (Path(project) / "lakefile.toml").is_file() and not (Path(project) / "lakefile.lean").is_file():
+    if (
+        not (Path(project) / "lakefile.toml").is_file()
+        and not (Path(project) / "lakefile.lean").is_file()
+    ):
         out(f"FAIL {project} has no lakefile")
         return 1
     project = logical_path(project)
@@ -581,15 +771,28 @@ def check(project, files, freeze, out, *, require_witnesses=False, require_repla
         out(str(error))
         return 1
     evidence.update(engine="Lean", toolchain=toolchain)
-    with tempfile.TemporaryDirectory(prefix="lean-check.", dir=storage.ensure_temp_root()) as temporary:
+    with tempfile.TemporaryDirectory(
+        prefix="lean-check.", dir=storage.ensure_temp_root()
+    ) as temporary:
         storage.warn_runtime()
-        return checked(project, toolchain, files, freeze, out, Path(temporary), require_witnesses=require_witnesses,
-                       require_replay=require_replay, require_ledger=require_ledger, evidence=evidence)
+        return checked(
+            project,
+            toolchain,
+            files,
+            freeze,
+            out,
+            Path(temporary),
+            require_witnesses=require_witnesses,
+            require_replay=require_replay,
+            require_ledger=require_ledger,
+            evidence=evidence,
+        )
 
 
 @dataclass(frozen=True)
 class LeanRun:
     """What the check stages of one run share; evidence is the schema-1 report they fill in."""
+
     lake: list
     toolchain: str
     scope: str
@@ -626,7 +829,11 @@ class Build:
 
 def build_and_audit(run):
     lake, sources = run.lake, run.sources
-    status, objects, log = step([*lake, "query", *(f"{source}:olean" for source in sources)], merge=False, label="build")
+    status, objects, log = step(
+        [*lake, "query", *(f"{source}:olean" for source in sources)],
+        merge=False,
+        label="build",
+    )
     log = lines(log)
 
     # lean-analysis.lean audit imports those modules, finds axioms declared in them and collects the axioms under
@@ -636,27 +843,50 @@ def build_and_audit(run):
     if status == 0:
         # The module of each source, in source order, for the audit's imports and the frozen records.
         # Lake writes notices to stderr, such as one for a project with both lakefiles, so only stdout is the path.
-        found, search_path, errors = step([*lake, "env", "printenv", "LEAN_PATH"], merge=False)
+        found, search_path, errors = step(
+            [*lake, "env", "printenv", "LEAN_PATH"], merge=False
+        )
         try:
             if found:
                 raise ValueError(f"{search_path}{errors}lake env exit {found}")
             modules, libraries = layout(objects, search_path.rstrip("\n"))
         except (ValueError, OSError) as error:
-            raise StageFailure("cannot resolve Lake's module layout for the audit",
-                               [f"FAIL {run.scope}: cannot resolve Lake's module layout", *lines(f"{error}\n")]) from error
+            raise StageFailure(
+                "cannot resolve Lake's module layout for the audit",
+                [
+                    f"FAIL {run.scope}: cannot resolve Lake's module layout",
+                    *lines(f"{error}\n"),
+                ],
+            ) from error
         module_list = run.work / "modules"
-        module_list.write_text("".join(name + "\n" for name in modules), encoding="utf-8")
+        module_list.write_text(
+            "".join(name + "\n" for name in modules), encoding="utf-8"
+        )
         source_list = run.work / "sources"
-        source_list.write_text(json.dumps(sources, ensure_ascii=False), encoding="utf-8")
-        audit_exit, output, _ = step([*lake, "env", *analysis(run.toolchain),
-                                      "audit", *(["--freeze"] if run.freeze else []), str(source_list), str(module_list)],
-                                     label="audit")
+        source_list.write_text(
+            json.dumps(sources, ensure_ascii=False), encoding="utf-8"
+        )
+        audit_exit, output, _ = step(
+            [
+                *lake,
+                "env",
+                *analysis(run.toolchain),
+                "audit",
+                *(["--freeze"] if run.freeze else []),
+                str(source_list),
+                str(module_list),
+            ],
+            label="audit",
+        )
         audit_status = audit_exit
         audit = lines(output)
         if not any(AUDITED.fullmatch(line) for line in audit):
             audit_status = 1
         if "AUDITED 0 declarations" in audit:
-            frozen = any(os.path.isfile(source.removesuffix(".lean") + ".statements") for source in sources)
+            frozen = any(
+                os.path.isfile(source.removesuffix(".lean") + ".statements")
+                for source in sources
+            )
             if run.freeze or not frozen:
                 audit_status = 1
     return Build(status, log, audit_exit, audit_status, audit, modules, libraries)
@@ -667,14 +897,29 @@ def check_proof(run, build):
     audit, audit_status, audit_exit = build.audit, build.audit_status, build.audit_exit
     sorries = [line for line in log if SORRY.match(line)]
     axioms = [line for line in audit if line.startswith("AXIOMS ")]
-    suppressions = [line.removeprefix("SORRY_OPTION ") for line in audit if line.startswith("SORRY_OPTION ")]
-    warning_scan_errors = [line.removeprefix("SORRY_SCAN ") for line in audit if line.startswith("SORRY_SCAN ")]
+    suppressions = [
+        line.removeprefix("SORRY_OPTION ")
+        for line in audit
+        if line.startswith("SORRY_OPTION ")
+    ]
+    warning_scan_errors = [
+        line.removeprefix("SORRY_SCAN ")
+        for line in audit
+        if line.startswith("SORRY_SCAN ")
+    ]
     warning_failure = ""
     if suppressions:
         warning_failure = "unfinished-proof warnings disabled"
     elif warning_scan_errors:
         warning_failure = "could not check unfinished-proof warnings"
-    proof_failed = bool(status or not run.freeze and sorries or axioms or warning_failure or audit_status)
+    proof_failed = bool(
+        status
+        or not run.freeze
+        and sorries
+        or axioms
+        or warning_failure
+        or audit_status
+    )
     proof = {"status": "fail" if proof_failed else "pass", "lake_exit": status}
     run.evidence["proof"] = proof
     if not warning_failure and (not status or sorries):
@@ -687,20 +932,37 @@ def check_proof(run, build):
     if not proof_failed:
         return
     sorry_status = warning_failure or f"{len(sorries)} unfinished proofs (sorry)"
-    shown = [f"FAIL {run.scope}: {sorry_status}, {len(axioms)} declarations on an added axiom, lake exit {status}",
-             *sorries, *axioms, *suppressions, *warning_scan_errors]
+    shown = [
+        f"FAIL {run.scope}: {sorry_status}, {len(axioms)} declarations on an added axiom, lake exit {status}",
+        *sorries,
+        *axioms,
+        *suppressions,
+        *warning_scan_errors,
+    ]
     if status:
         shown += failed_build(log)
     if any(line.startswith("error: unknown module source path") for line in log):
-        shown.append("no library owns that file; import it from a built module or move it out of the project")
+        shown.append(
+            "no library owns that file; import it from a built module or move it out of the project"
+        )
     if any(OLD_LAKE.match(line) for line in log):
-        shown.append(f"{run.toolchain} cannot build a module by its source path; pin Lean 4.20.0 or later")
+        shown.append(
+            f"{run.toolchain} cannot build a module by its source path; pin Lean 4.20.0 or later"
+        )
     if audit_status:
         shown.append("the axiom audit did not run or found no declarations:")
-        shown += [line for line in audit if not BLANK.fullmatch(line) and not line.startswith("IMPORTED ")][-40:]
+        shown += [
+            line
+            for line in audit
+            if not BLANK.fullmatch(line) and not line.startswith("IMPORTED ")
+        ][-40:]
         if any("environment already contains" in line for line in audit):
-            shown.append("two modules declare the same name; put each model in a namespace of its own")
-    raise StageFailure(warning_failure or "the Lake build or Lean declaration audit failed", shown)
+            shown.append(
+                "two modules declare the same name; put each model in a namespace of its own"
+            )
+    raise StageFailure(
+        warning_failure or "the Lake build or Lean declaration audit failed", shown
+    )
 
 
 def compare_records(run, build):
@@ -715,14 +977,29 @@ def compare_records(run, build):
         selected = zip(modules, map(Path, run.sources))
         if run.freeze:
             return freeze_statements(run.toolchain, records, selected, sink)
-        return check_statements(run.toolchain, records, selected, sink, formerly_excluded=formerly_excluded,
-                                constructor_orders=constructor_orders, observed=compared.append)
+        return check_statements(
+            run.toolchain,
+            records,
+            selected,
+            sink,
+            formerly_excluded=formerly_excluded,
+            constructor_orders=constructor_orders,
+            observed=compared.append,
+        )
 
     status, output = statements(compare)
-    run.evidence["statements"] = "fail" if status else "pass" if compared else "not_checked"
+    run.evidence["statements"] = (
+        "fail" if status else "pass" if compared else "not_checked"
+    )
     if status:
-        raise StageFailure("frozen statements differ or could not be checked",
-                           [f"FAIL {run.scope}: frozen statements differ or could not be checked", *output], status)
+        raise StageFailure(
+            "frozen statements differ or could not be checked",
+            [
+                f"FAIL {run.scope}: frozen statements differ or could not be checked",
+                *output,
+            ],
+            status,
+        )
     return output
 
 
@@ -734,22 +1011,42 @@ def check_witnesses(run, audit, required):
             continue
         try:
             record = json.loads(line.removeprefix("WITNESS "))
-            kind, theorem, reason = record["status"], record["theorem"], record["reason"]
-            if kind not in WITNESS_STATUSES or not isinstance(theorem, str) or not theorem or not isinstance(reason, str):
+            kind, theorem, reason = (
+                record["status"],
+                record["theorem"],
+                record["reason"],
+            )
+            if (
+                kind not in WITNESS_STATUSES
+                or not isinstance(theorem, str)
+                or not theorem
+                or not isinstance(reason, str)
+            ):
                 raise ValueError("invalid witness fields")
         except (ValueError, KeyError, TypeError) as error:
-            raise StageFailure("invalid witness record from Lean", [f"FAIL {run.scope}: invalid witness record from Lean"]) from error
+            raise StageFailure(
+                "invalid witness record from Lean",
+                [f"FAIL {run.scope}: invalid witness record from Lean"],
+            ) from error
         witness = {"theorem": theorem, "status": kind}
         if reason:
             witness["reason"] = reason
         witnesses.append(witness)
     run.evidence["witnesses"] = witnesses
     counts = Counter(witness["status"] for witness in witnesses)
-    shown = [f"WITNESS {witness['status']} {witness['theorem']}" + (": " + witness["reason"] if "reason" in witness else "")
-             for witness in witnesses]
+    shown = [
+        f"WITNESS {witness['status']} {witness['theorem']}"
+        + (": " + witness["reason"] if "reason" in witness else "")
+        for witness in witnesses
+    ]
     if failed := counts["failed"]:
-        raise StageFailure("witnesses do not state their property's hypotheses",
-                           [f"FAIL {run.scope}: {failed} witnesses do not state their property's hypotheses", *shown])
+        raise StageFailure(
+            "witnesses do not state their property's hypotheses",
+            [
+                f"FAIL {run.scope}: {failed} witnesses do not state their property's hypotheses",
+                *shown,
+            ],
+        )
     if required and (counts["absent"] or counts["unavailable"]):
         problem = "a required hypothesis witness is absent or could not be checked"
     elif required and not (counts["checked"] or counts["no-hypotheses"]):
@@ -775,36 +1072,58 @@ def check_ledgers(run, build, required):
         try:
             text = Path(source).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
-            raise StageFailure("cannot read a model's approximation ledger",
-                               [f"FAIL {run.scope}: cannot read {source}: {error}"]) from error
+            raise StageFailure(
+                "cannot read a model's approximation ledger",
+                [f"FAIL {run.scope}: cannot read {source}: {error}"],
+            ) from error
         ledger = lean_ledger.resolve(lean_ledger.read(text), names)
         report = {"source": source, "status": ledger.status}
         if ledger.status == "recorded":
             report["entries"] = [entry.record() for entry in ledger.entries]
             shown.extend(ledger.recorded_lines(source))
         elif ledger.status == "absent":
-            shown.append(f"LEDGER absent {source}: the header comment has no {lean_ledger.SECTION} section")
+            shown.append(
+                f"LEDGER absent {source}: the header comment has no {lean_ledger.SECTION} section"
+            )
         else:
-            report["problems"] = [{"line": line, "problem": problem} for line, problem in ledger.problems]
-            shown += [f"LEDGER invalid {source}:{line}: {problem}" for line, problem in ledger.problems]
+            report["problems"] = [
+                {"line": line, "problem": problem} for line, problem in ledger.problems
+            ]
+            shown += [
+                f"LEDGER invalid {source}:{line}: {problem}"
+                for line, problem in ledger.problems
+            ]
         ledgers.append(report)
     run.evidence["ledgers"] = ledgers
     if invalid := sum(ledger["status"] == "invalid" for ledger in ledgers):
-        counted = ("1 approximation ledger is malformed or names" if invalid == 1
-                   else f"{invalid} approximation ledgers are malformed or name")
-        raise StageFailure("an approximation ledger is malformed or names a declaration the model lacks",
-                           [f"FAIL {run.scope}: {counted} a declaration the model lacks", *shown])
+        counted = (
+            "1 approximation ledger is malformed or names"
+            if invalid == 1
+            else f"{invalid} approximation ledgers are malformed or name"
+        )
+        raise StageFailure(
+            "an approximation ledger is malformed or names a declaration the model lacks",
+            [f"FAIL {run.scope}: {counted} a declaration the model lacks", *shown],
+        )
     if required and any(ledger["status"] == "absent" for ledger in ledgers):
         problem = f"the model's header records no {lean_ledger.SECTION} section"
-        advice = (f"Add one headed ## {lean_ledger.SECTION}, with an entry for each construct the model transcribes "
-                  f"written as {lean_ledger.FORM}; the Lean brief explains it.")
+        advice = (
+            f"Add one headed ## {lean_ledger.SECTION}, with an entry for each construct the model transcribes "
+            f"written as {lean_ledger.FORM}; the Lean brief explains it."
+        )
         raise StageFailure(problem, [*shown, f"FAIL {run.scope}: {problem}", advice])
     for line in shown:
         run.out(line)
 
 
 def replay_modules(run, build, counts, require_replay):
-    modules, libraries, audit, toolchain, scope = build.modules, build.libraries, build.audit, run.toolchain, run.scope
+    modules, libraries, audit, toolchain, scope = (
+        build.modules,
+        build.libraries,
+        build.audit,
+        run.toolchain,
+        run.scope,
+    )
     # The build trusts a declaration that a command adds to the environment without a kernel check. leanchecker
     # replays every declaration of the built modules through the kernel and rejects it. Use its exact-module
     # replayer rather than its CLI's prefix search, which also finds deleted sources' cached objects. A named
@@ -812,39 +1131,77 @@ def replay_modules(run, build, counts, require_replay):
     status, prefix, errors = toolchain_prefix(toolchain)
     prefix = prefix.rstrip("\n")
     compiler = os.path.join(prefix, "bin", "lean")
-    if status or not os.path.isabs(prefix) or not os.path.isfile(compiler) or not os.access(compiler, os.X_OK):
+    if (
+        status
+        or not os.path.isabs(prefix)
+        or not os.path.isfile(compiler)
+        or not os.access(compiler, os.X_OK)
+    ):
         run.evidence["kernel_replay"] = "unavailable"
-        raise StageFailure(f"cannot locate {toolchain} for kernel replay",
-                           [f"FAIL {scope}: cannot locate {toolchain} for kernel replay (lean --print-prefix exit {status})",
-                            *lines(errors), *lines(prefix)])
+        raise StageFailure(
+            f"cannot locate {toolchain} for kernel replay",
+            [
+                f"FAIL {scope}: cannot locate {toolchain} for kernel replay (lean --print-prefix exit {status})",
+                *lines(errors),
+                *lines(prefix),
+            ],
+        )
     replay = "unavailable"
     # The replayer imports LeanChecker. The installed CLI marks support even if its execute bit was lost.
     if os.path.lexists(f"{prefix}/bin/leanchecker"):
-        imported = [line.removeprefix("IMPORTED ") for line in audit if line.startswith("IMPORTED ")]
-        replayed = set(modules) | {module for module in imported
-                                   if any((library / (module.replace(".", "/") + ".olean")).is_file() for library in libraries)}
+        imported = [
+            line.removeprefix("IMPORTED ")
+            for line in audit
+            if line.startswith("IMPORTED ")
+        ]
+        replayed = set(modules) | {
+            module
+            for module in imported
+            if any(
+                (library / (module.replace(".", "/") + ".olean")).is_file()
+                for library in libraries
+            )
+        }
         replay_list = run.work / "replay-modules"
-        replay_list.write_text("".join(module + "\n" for module in sorted(replayed)), encoding="utf-8")
-        replay_status, output, _ = step([*run.lake, "env", "lean", str(HERE / "lean-replay.lean")],
-                                        env=os.environ | {"AFV_REPLAY_MODULES": str(replay_list)}, label="replay")
+        replay_list.write_text(
+            "".join(module + "\n" for module in sorted(replayed)), encoding="utf-8"
+        )
+        replay_status, output, _ = step(
+            [*run.lake, "env", "lean", str(HERE / "lean-replay.lean")],
+            env=os.environ | {"AFV_REPLAY_MODULES": str(replay_list)},
+            label="replay",
+        )
         run.evidence["kernel_replay"] = "fail" if replay_status else "pass"
         if replay_status:
-            raise StageFailure("kernel replay rejected a built module",
-                               [f"FAIL {scope}: kernel replay rejected a built module", *lines(output)])
+            raise StageFailure(
+                "kernel replay rejected a built module",
+                [
+                    f"FAIL {scope}: kernel replay rejected a built module",
+                    *lines(output),
+                ],
+            )
         replay = "passed"
-        run.out(f"REPLAYED {sum(line.startswith('replaying ') for line in lines(output))} modules through the Lean kernel")
+        run.out(
+            f"REPLAYED {sum(line.startswith('replaying ') for line in lines(output))} modules through the Lean kernel"
+        )
     else:
         reason = f"{toolchain} ships no leanchecker"
         run.evidence["kernel_replay"] = "unavailable"
         run.out(f"UNAVAILABLE kernel replay: {reason}")
         if require_replay:
-            advice = ("the build, declaration audit and witness checks passed without kernel replay; pin a toolchain that "
-                      "ships leanchecker, such as leanprover/lean4:v4.35.0, re-freeze and rerun the completion check")
+            advice = (
+                "the build, declaration audit and witness checks passed without kernel replay; pin a toolchain that "
+                "ships leanchecker, such as leanprover/lean4:v4.35.0, re-freeze and rerun the completion check"
+            )
             raise StageFailure(reason, [advice], 3)
-    declared = "\n".join(line.split(" ")[1] for line in audit if line.startswith("AUDITED "))
-    run.out(f"PASS {scope}: {declared} declarations checked, no unfinished proof (sorry), no added axiom, kernel replay "
-            f"{replay}, {counts['checked']} witnesses checked, {counts['absent']} absent, "
-            f"{counts['unavailable']} unavailable, {counts['no-hypotheses']} properties without hypotheses")
+    declared = "\n".join(
+        line.split(" ")[1] for line in audit if line.startswith("AUDITED ")
+    )
+    run.out(
+        f"PASS {scope}: {declared} declarations checked, no unfinished proof (sorry), no added axiom, kernel replay "
+        f"{replay}, {counts['checked']} witnesses checked, {counts['absent']} absent, "
+        f"{counts['unavailable']} unavailable, {counts['no-hypotheses']} properties without hypotheses"
+    )
     return 0
 
 
@@ -856,8 +1213,19 @@ def _failed(run, failure):
     return failure.status
 
 
-def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=False, require_replay=False,
-            require_ledger=False, evidence):
+def checked(
+    project,
+    toolchain,
+    files,
+    freeze,
+    out,
+    work,
+    *,
+    require_witnesses=False,
+    require_replay=False,
+    require_ledger=False,
+    evidence,
+):
     """Build, audit, compare frozen statements, check witnesses and ledgers and replay, in that order, stopping at the
     first failure.
 
@@ -870,7 +1238,10 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
     scope = project
     if files:
         scope = f"{project} ({' '.join(files)} only)"
-        sources = [source if source.startswith("/") else f"{project}/{source}" for source in files]
+        sources = [
+            source if source.startswith("/") else f"{project}/{source}"
+            for source in files
+        ]
         for source in sources:
             if not os.path.isfile(source):
                 out(f"FAIL {source} does not exist")
@@ -880,7 +1251,9 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
         if not freeze:
             status, output = statements(lambda sink: check_orphans(orphans, sink))
             if status:
-                out(f"FAIL {scope}: frozen model sources are missing or their records are invalid")
+                out(
+                    f"FAIL {scope}: frozen model sources are missing or their records are invalid"
+                )
                 for line in output:
                     out(line)
                 return status
@@ -903,7 +1276,9 @@ def checked(project, toolchain, files, freeze, out, work, *, require_witnesses=F
                         out(line)
             return 1
         # #eval output arrives as info blocks that can span lines.
-        for line in compare_records(run, build) + [line for line in build.log if not BLANK.fullmatch(line)]:
+        for line in compare_records(run, build) + [
+            line for line in build.log if not BLANK.fullmatch(line)
+        ]:
             out(line)
         if freeze:
             return 0
@@ -925,10 +1300,14 @@ def ready(project):
         status, log, _ = step(["elan", "toolchain", "install", toolchain])
         log = log.rstrip("\n")
         if status:
-            raise runner.Unavailable(f"UNAVAILABLE cannot install {toolchain}; run elan toolchain install {toolchain}\n{log}")
+            raise runner.Unavailable(
+                f"UNAVAILABLE cannot install {toolchain}; run elan toolchain install {toolchain}\n{log}"
+            )
         if not pin_ready(toolchain):
-            raise runner.Unavailable(f"UNAVAILABLE {toolchain} does not run after installation; "
-                                     f"check elan toolchain list and reinstall it\n{log}")
+            raise runner.Unavailable(
+                f"UNAVAILABLE {toolchain} does not run after installation; "
+                f"check elan toolchain list and reinstall it\n{log}"
+            )
         if log:
             print(log)
     print(f"READY Lean {toolchain}")
@@ -940,7 +1319,9 @@ def main():
     # Lean's output is UTF-8 whatever the locale; pass it through unchanged, as the shell checker did. Each line goes
     # out as it is written, so a killed or piped run keeps what it printed, and a path that the locale could not
     # decode goes out as its original bytes.
-    sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape", line_buffering=True)
+    sys.stdout.reconfigure(
+        encoding="utf-8", errors="surrogateescape", line_buffering=True
+    )
     command, *arguments = sys.argv[1:] or [""]
     if command == "ready" and len(arguments) == 1:
         return ready(arguments[0])

@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Lean comment spans shared by header parsing and mutation matching."""
+
 import re
 
 # Lean's character literals; a quote after an identifier character is a prime, as in x'.
@@ -17,7 +18,9 @@ def comments(text):
     """
     spans, position, length = [], 0, len(text)
     while position < length:
-        after_name = position > 0 and (text[position - 1].isalnum() or text[position - 1] in "_'!?")
+        after_name = position > 0 and (
+            text[position - 1].isalnum() or text[position - 1] in "_'!?"
+        )
         if text.startswith("--", position):
             end = text.find("\n", position)
             end = length if end < 0 else end
@@ -45,7 +48,11 @@ def comments(text):
         elif not after_name and (raw := RAW_STRING.match(text, position)) is not None:
             end = text.find('"' + raw[1], raw.end())
             position = length if end < 0 else end + 1 + len(raw[1])
-        elif text[position] == "'" and not after_name and (character := CHARACTER.match(text, position)) is not None:
+        elif (
+            text[position] == "'"
+            and not after_name
+            and (character := CHARACTER.match(text, position)) is not None
+        ):
             position = character.end()
         else:
             position += 1

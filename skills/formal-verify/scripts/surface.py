@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Hold a model's surface, the mapping from item name to canonical value, and collapse whitespace outside strings."""
+
 import re
 
 STRING = re.compile(r'"(?:\\.|[^"\\])*"', re.DOTALL)

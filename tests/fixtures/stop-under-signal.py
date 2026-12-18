@@ -12,6 +12,7 @@ The checker's child ignores SIGTERM, so only the stop's SIGKILL pass can end it.
 
 Prints how the guarded call ended, then the pids of the checker's child and of the checker, one per line.
 """
+
 import subprocess
 import sys
 import time
@@ -30,12 +31,16 @@ checkers = {
 # The stop lists descendants with the pid=,ppid= columns and running processes with pid=,stat=.
 listings = {"first-listing": "*ppid=*", "kill-listing": "*stat=*"}
 if scenario in listings:
-    real_ps = subprocess.run(["sh", "-c", "command -v ps"], capture_output=True, text=True, check=True).stdout.strip()
+    real_ps = subprocess.run(
+        ["sh", "-c", "command -v ps"], capture_output=True, text=True, check=True
+    ).stdout.strip()
     fake = scratch / "bin" / "ps"
     fake.parent.mkdir(exist_ok=True)
-    fake.write_text(f'#!/bin/sh\ncase "$*" in {listings[scenario]})\n'
-                    f'  [ -e "{scratch}/signalled" ] || {{ : > "{scratch}/signalled"; kill -INT "$PPID"; }} ;;\n'
-                    f'esac\nexec "{real_ps}" "$@"\n')
+    fake.write_text(
+        f'#!/bin/sh\ncase "$*" in {listings[scenario]})\n'
+        f'  [ -e "{scratch}/signalled" ] || {{ : > "{scratch}/signalled"; kill -INT "$PPID"; }} ;;\n'
+        f'esac\nexec "{real_ps}" "$@"\n'
+    )
     fake.chmod(0o755)
 
 
@@ -52,8 +57,12 @@ def body(process):
 
 with processes.signal_cleanup():
     try:
-        outcome = processes.guarded(["bash", "-c", checkers[scenario], "checker", str(child_pid)], body,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        outcome = processes.guarded(
+            ["bash", "-c", checkers[scenario], "checker", str(child_pid)],
+            body,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     except processes.SignalTerminated as error:
         outcome = f"SignalTerminated({error.signum})"
 print(outcome)

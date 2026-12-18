@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Read a shell command without running it: its literal paths, the files it writes and the directories it moves to."""
+
 from __future__ import annotations
 
 import functools
@@ -28,26 +29,61 @@ def checker_path(word, cwd):
 
 # The grader reads a shell command without running it. The command writes a file through an output redirection,
 # with or without a heredoc, through tee, through sed in place, or by copying or moving onto the file.
-SHELL_TOKEN = re.compile(r"""
+SHELL_TOKEN = re.compile(
+    r"""
     (?P<space>[ \t]+|\\\n)
   | (?P<comment>\#[^\n]*)
   | (?P<redirect>[0-9]*(?:>>|>\||>&|<<<|<<-|<<|<>|<&|[<>])|&>>?)
   | (?P<operator>&&|\|\||\|&|[;&|()\n])
   | (?P<word>(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|[^\s;&|()<>'"\\`])+)
-""", re.VERBOSE | re.DOTALL)
+""",
+    re.VERBOSE | re.DOTALL,
+)
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*=")
-PREFIXES = {"{", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "command", "builtin", "exec",
-            "nohup", "sudo", "env"}
+PREFIXES = {
+    "{",
+    "!",
+    "if",
+    "then",
+    "else",
+    "elif",
+    "do",
+    "while",
+    "until",
+    "time",
+    "command",
+    "builtin",
+    "exec",
+    "nohup",
+    "sudo",
+    "env",
+}
 COMPOUND_OPENERS = {"if", "case", "for", "select", "while", "until", "{"}
 COMPOUND_CLOSERS = {"fi", "esac", "done", "}"}
 LOOPS = {"for", "select", "while", "until"}
 # In bash, coproc NAME followed by a compound command names the coprocess, which runs that command. A word that opens a
 # compound command is never the name, so coproc while (( i < 3 )) is a loop.
 OPENER = "|".join(map(re.escape, COMPOUND_OPENERS))
-COPROC_NAME = re.compile(rf"[ \t]+(?!(?:{OPENER})\b)[A-Za-z_][A-Za-z_0-9]*(?=[ \t]+(?:\(|(?:{OPENER})(?:\s|$)))")
-PIPELINE_ENDS = {";", "&", "&&", "||", ")"}  # operators that end a pipeline, as an unjoined line break does
-MAY_SKIP_CD = {"|", "|&", "||"}  # operators after which a cd may run in a subshell or not at all
-SUBSHELL_BEFORE = {"|", "|&", "&"}  # operators after which the command before them may have run in a subshell
+COPROC_NAME = re.compile(
+    rf"[ \t]+(?!(?:{OPENER})\b)[A-Za-z_][A-Za-z_0-9]*(?=[ \t]+(?:\(|(?:{OPENER})(?:\s|$)))"
+)
+PIPELINE_ENDS = {
+    ";",
+    "&",
+    "&&",
+    "||",
+    ")",
+}  # operators that end a pipeline, as an unjoined line break does
+MAY_SKIP_CD = {
+    "|",
+    "|&",
+    "||",
+}  # operators after which a cd may run in a subshell or not at all
+SUBSHELL_BEFORE = {
+    "|",
+    "|&",
+    "&",
+}  # operators after which the command before them may have run in a subshell
 
 
 def unquoted(word):
@@ -116,18 +152,31 @@ def command_writes(words, cwd):
     if name == "tee":
         flags = {"-a", "-i", "--append", "--ignore-interrupts", "--"}
         writes = [Write(word, cwd) for word in operands(arguments)]
-        direct = all(value in flags or (not value.startswith("-") and checker_path(word, cwd) is not None)
-                     for word, value in zip(arguments, values))
+        direct = all(
+            value in flags
+            or (not value.startswith("-") and checker_path(word, cwd) is not None)
+            for word, value in zip(arguments, values)
+        )
         return writes, writes if direct else []
     if name in ("sed", "gsed"):
-        in_place = any(value == "--in-place" or value.startswith("--in-place=")
-                       or (re.match(r"-[^-]", value) and "i" in value) for value in values)
+        in_place = any(
+            value == "--in-place"
+            or value.startswith("--in-place=")
+            or (re.match(r"-[^-]", value) and "i" in value)
+            for value in values
+        )
         if not in_place:
             return [], []
         # One script and one file, with either GNU or BSD spelling of an empty backup suffix.
-        direct = (values[0] in ("-i", "--in-place") and (len(values) == 3 or len(values) == 4 and values[1] == "")
-                  and not values[-2].startswith(("-", "$", "\x60")) and not values[-1].startswith("-"))
-        return [Write(word, cwd) for word in operands(arguments)], [Write(arguments[-1], cwd)] if direct else []
+        direct = (
+            values[0] in ("-i", "--in-place")
+            and (len(values) == 3 or len(values) == 4 and values[1] == "")
+            and not values[-2].startswith(("-", "$", "\x60"))
+            and not values[-1].startswith("-")
+        )
+        return [Write(word, cwd) for word in operands(arguments)], [
+            Write(arguments[-1], cwd)
+        ] if direct else []
     target = None
     for index, value in enumerate(values):
         if value == "--target-directory" and index + 1 < len(arguments):
@@ -135,21 +184,32 @@ def command_writes(words, cwd):
         elif value.startswith("--target-directory="):
             target = value.removeprefix("--target-directory=")
         elif flag := re.match(r"-[A-Za-z]*?t(.*)", value):
-            target = flag[1] or (arguments[index + 1] if index + 1 < len(arguments) else None)
+            target = flag[1] or (
+                arguments[index + 1] if index + 1 < len(arguments) else None
+            )
     sources = [word for word in operands(arguments) if word != target]
     if target is None:
         if len(sources) < 2:
             return [], []
         target, sources = sources[-1], sources[:-1]
     names = [posixpath.basename(unquoted(word).rstrip("/")) for word in sources]
-    writes = [Write(target, cwd), *(Write(target, cwd, "/" + name) for name in names if name)]
-    direct = len(arguments) == 2 and not values[0].startswith("-") and checker_path(arguments[0], cwd) is not None
+    writes = [
+        Write(target, cwd),
+        *(Write(target, cwd, "/" + name) for name in names if name),
+    ]
+    direct = (
+        len(arguments) == 2
+        and not values[0].startswith("-")
+        and checker_path(arguments[0], cwd) is not None
+    )
     return writes, writes[:1] if direct else []
 
 
 def writes_target(redirect, word):
     """Whether a redirection writes its word: any > form except a duplication such as 2>&1 or a close such as >&-."""
-    return ">" in redirect and not (redirect.endswith(">&") and re.fullmatch(r"[0-9]*-?", word))
+    return ">" in redirect and not (
+        redirect.endswith(">&") and re.fullmatch(r"[0-9]*-?", word)
+    )
 
 
 @functools.lru_cache(maxsize=256)
@@ -186,7 +246,9 @@ def direct_writes(command, cwd):
             if text not in (";", "\n") or command[position:].strip():
                 return ()
             break
-    if command_words(words) != words or (words and unquoted(words[0]) in COMPOUND_OPENERS | {"[[", "function", "coproc"}):
+    if command_words(words) != words or (
+        words and unquoted(words[0]) in COMPOUND_OPENERS | {"[[", "function", "coproc"}
+    ):
         return ()
     _, direct = command_writes(words, cwd)
     return tuple(dict.fromkeys([*found, *direct]))
@@ -200,10 +262,12 @@ def changed_directory(words, cwd):
     """
     named = command_words(words)
     name = unquoted(named[0]) if named else None
-    prefixes = {unquoted(word) for word in words[:len(words) - len(named)]}
+    prefixes = {unquoted(word) for word in words[: len(words) - len(named)]}
     if name == "cd" and prefixes & {"env", "nohup", "sudo"}:
         return cwd
-    if name in ("pushd", "popd", "eval") or (name == "cd" and prefixes & {"!", "command", "exec"}):
+    if name in ("pushd", "popd", "eval") or (
+        name == "cd" and prefixes & {"!", "command", "exec"}
+    ):
         return None
     if name != "cd":
         return cwd
@@ -220,7 +284,9 @@ def may_exit_zero(words, previous):
     if not named or named[0] not in ("exit", "return"):
         return False
     if len(named) == 1:
-        return previous != "||"  # a bare exit after || passes on the failed command's status
+        return (
+            previous != "||"
+        )  # a bare exit after || passes on the failed command's status
     return not (re.fullmatch(r"[0-9]+", named[1]) and int(named[1]) % 256)
 
 
@@ -240,11 +306,19 @@ def simple_command(words, cwd, bodies, active):
     if called not in bodies:
         return writes, changed_directory(words, cwd)
     functions = frozenset(bodies.items())
-    reads = [body_read(body, cwd, active & reach(body, functions), functions)
-             for body in bodies[called] if body not in active]
-    moves = (len(reads) < len(bodies[called]) or changed_directory(words, cwd) != cwd
-             or any(read.moves for read in reads))
-    return writes + [write for read in reads for write in read.writes], None if moves else cwd
+    reads = [
+        body_read(body, cwd, active & reach(body, functions), functions)
+        for body in bodies[called]
+        if body not in active
+    ]
+    moves = (
+        len(reads) < len(bodies[called])
+        or changed_directory(words, cwd) != cwd
+        or any(read.moves for read in reads)
+    )
+    return writes + [
+        write for read in reads for write in read.writes
+    ], None if moves else cwd
 
 
 @functools.lru_cache(maxsize=1024)
@@ -272,13 +346,17 @@ def reach(body, functions):
 
 def in_shell(levels):
     """Whether a command at these levels runs in the shell itself, outside a ( ) subshell and a function's body."""
-    return all(opener != "(" and not opener.startswith("function ") for opener, *_ in levels)
+    return all(
+        opener != "(" and not opener.startswith("function ") for opener, *_ in levels
+    )
 
 
 def function_header(words):
     """Return the name of the function that the words before a ( define, as NAME ( ) or function NAME ( ) do, or None."""
     named = [unquoted(word) for word in command_words(words)]
-    if (len(named) == 1 and named[0] not in COMPOUND_OPENERS | {"in"}) or (len(named) == 2 and named[0] == "function"):
+    if (len(named) == 1 and named[0] not in COMPOUND_OPENERS | {"in"}) or (
+        len(named) == 2 and named[0] == "function"
+    ):
         return named[-1]
     return None
 
@@ -304,7 +382,9 @@ def read_shell(command, cwd, bodies, active):
     the command adds its own definitions to it. active holds the functions whose bodies are being read.
     """
     found, words, redirect, heredocs, levels = [], [], None, [], []
-    jobs = [0]  # where in found the current list of each open level starts, so a closing & marks the writes in it
+    jobs = [
+        0
+    ]  # where in found the current list of each open level starts, so a closing & marks the writes in it
     # A coprocess runs its pipeline in a ( ) subshell in the background, as zsh does: coproc opens a ( level, the end of
     # the pipeline closes it, and closing it marks the writes in it as an & does. coprocs holds the depth of each one.
     coprocs = []
@@ -312,9 +392,15 @@ def read_shell(command, cwd, bodies, active):
     # for the rest of a { } list around it. After ;, a line break or || the next command runs whether or not the cd
     # worked, so the directory is unknown once one starts, unless it is the exit of `cd x || exit`. A cd in a pipeline
     # element or a background list may run in a subshell, and one after || or in an if, case or loop may not run.
-    after_cd, previous = False, None  # a cd ran at this level since its last separator; the last operator
+    after_cd, previous = (
+        False,
+        None,
+    )  # a cd ran at this level since its last separator; the last operator
     pending = None  # the separator after a cd, until the next command starts
-    joined, start = True, cwd  # the last token continues the list; the directory the pipeline element starts in
+    joined, start = (
+        True,
+        cwd,
+    )  # the last token continues the list; the directory the pipeline element starts in
     held = False  # this command is the exit of `cd x || exit`, which holds unless it runs in a subshell
     # defining is "header" after NAME ( and "body" after NAME ( ): the next compound command is the body of the function
     # defined, which runs only when it is called. Its writes count here too, read from where it is defined.
@@ -322,7 +408,10 @@ def read_shell(command, cwd, bodies, active):
     closed = ()  # where a compound command that just closed started, which is where its own redirects open
     exits = False  # an exit or return that may end the shell with status 0 runs outside a subshell
     moves = False  # a command outside a ( ) subshell and a function's body changed the directory
-    changes, seen = 0, cwd  # how often cwd has changed, so a loop knows whether its next pass starts elsewhere
+    changes, seen = (
+        0,
+        cwd,
+    )  # how often cwd has changed, so a loop knows whether its next pass starts elsewhere
     position = 0
     while position < len(command):
         token = SHELL_TOKEN.match(command, position)
@@ -332,20 +421,42 @@ def read_shell(command, cwd, bodies, active):
         position, kind, text = token.end(), token.lastgroup, token[0]
         if kind in ("space", "comment"):
             continue
-        name = unquoted(text) if kind == "word" and redirect is None and not command_words(words) else None
-        if (kind == "word" and redirect is None and unquoted(text) in COMPOUND_OPENERS
-                and len(named := [unquoted(word) for word in command_words(words)]) == 2 and named[0] == "function"):
-            defining, defined, words, name = "body", named[1], [], unquoted(text)  # function NAME { with no ( )
+        name = (
+            unquoted(text)
+            if kind == "word" and redirect is None and not command_words(words)
+            else None
+        )
+        if (
+            kind == "word"
+            and redirect is None
+            and unquoted(text) in COMPOUND_OPENERS
+            and len(named := [unquoted(word) for word in command_words(words)]) == 2
+            and named[0] == "function"
+        ):
+            defining, defined, words, name = (
+                "body",
+                named[1],
+                [],
+                unquoted(text),
+            )  # function NAME { with no ( )
         if defining == "body" and text != "\n" and name not in COMPOUND_OPENERS:
             defining = None
         if name in COMPOUND_CLOSERS and levels and levels[-1][0] != "(":
-            opener, before, outer_after_cd, start, previous, mark, count, begin = levels.pop()
+            opener, before, outer_after_cd, start, previous, mark, count, begin = (
+                levels.pop()
+            )
             jobs.pop()
-            moved = cwd != before or after_cd or pending is not None  # even back, as a failure can skip the cd back
-            if opener.startswith("function "):  # defining a function runs none of its body
+            moved = (
+                cwd != before or after_cd or pending is not None
+            )  # even back, as a failure can skip the cd back
+            if opener.startswith(
+                "function "
+            ):  # defining a function runs none of its body
                 function = opener.removeprefix("function ")
                 known, body = bodies.get(function, ()), command[begin:position]
-                bodies[function] = known if body in known else known + (body,)  # a body read again defines it again
+                bodies[function] = (
+                    known if body in known else known + (body,)
+                )  # a body read again defines it again
                 cwd, moved, changes, seen = before, False, count, before
             elif moved and opener != "{":
                 cwd = None
@@ -361,12 +472,40 @@ def read_shell(command, cwd, bodies, active):
             if cwd != seen:
                 changes, seen = changes + 1, cwd
             negated = "!" in (unquoted(word) for word in words)
-            opener = f"function {defined}" if defining == "body" else "!" + name if negated else name
-            levels.append((opener, cwd, after_cd, start, previous, len(found), changes, token.start()))
+            opener = (
+                f"function {defined}"
+                if defining == "body"
+                else "!" + name
+                if negated
+                else name
+            )
+            levels.append(
+                (
+                    opener,
+                    cwd,
+                    after_cd,
+                    start,
+                    previous,
+                    len(found),
+                    changes,
+                    token.start(),
+                )
+            )
             jobs.append(len(found))
             after_cd, defining = False, None
         if name == text == "coproc":  # a quoted coproc is not the reserved word
-            levels.append(("(", cwd, after_cd, start, previous, len(found), changes, token.start()))
+            levels.append(
+                (
+                    "(",
+                    cwd,
+                    after_cd,
+                    start,
+                    previous,
+                    len(found),
+                    changes,
+                    token.start(),
+                )
+            )
             jobs.append(len(found))
             coprocs.append(len(levels))
             after_cd, words = False, []
@@ -383,24 +522,44 @@ def read_shell(command, cwd, bodies, active):
                 found.append(Write(text, closed[0] if closed else cwd))
             redirect = None
         elif kind == "operator":
-            if coprocs and coprocs[-1] == len(levels) and (text in PIPELINE_ENDS or (text == "\n" and not joined)):
-                position, text = token.start(), ")"  # close the coprocess, then read the operator again
+            if (
+                coprocs
+                and coprocs[-1] == len(levels)
+                and (text in PIPELINE_ENDS or (text == "\n" and not joined))
+            ):
+                position, text = (
+                    token.start(),
+                    ")",
+                )  # close the coprocess, then read the operator again
             redirect, closed = None, ()
             header = function_header(words) if text == "(" else None
-            writes, directory = ([], cwd) if header else simple_command(words, cwd, bodies, active)  # NAME ( calls nothing
+            writes, directory = (
+                ([], cwd) if header else simple_command(words, cwd, bodies, active)
+            )  # NAME ( calls nothing
             found.extend(writes)
             if text == "&":
-                found[jobs[-1]:] = [write._replace(job=True) for write in found[jobs[-1]:]]
+                found[jobs[-1] :] = [
+                    write._replace(job=True) for write in found[jobs[-1] :]
+                ]
             if text in (";", "&") or (text == "\n" and not joined):
                 jobs[-1] = len(found)
-            exits = exits or (may_exit_zero(words, previous) and text not in SUBSHELL_BEFORE
-                              and previous not in ("|", "|&") and all(level[0] != "(" for level in levels))
+            exits = exits or (
+                may_exit_zero(words, previous)
+                and text not in SUBSHELL_BEFORE
+                and previous not in ("|", "|&")
+                and all(level[0] != "(" for level in levels)
+            )
             if directory != start and (previous in MAY_SKIP_CD or text in ("|", "|&")):
                 directory = None
             if held and text in SUBSHELL_BEFORE:
                 directory = None
             moves = moves or (directory != cwd and in_shell(levels))
-            after_cd, cwd, previous, held = after_cd or directory != cwd, directory, text, False
+            after_cd, cwd, previous, held = (
+                after_cd or directory != cwd,
+                directory,
+                text,
+                False,
+            )
             if after_cd and text == "&":
                 after_cd, cwd = False, None
             elif after_cd and (text in (";", "||") or (text == "\n" and not joined)):
@@ -409,7 +568,18 @@ def read_shell(command, cwd, bodies, active):
             if header:
                 defining, defined = "header", header
             elif text == "(":
-                levels.append(("(", cwd, after_cd, start, previous, len(found), changes, token.start()))
+                levels.append(
+                    (
+                        "(",
+                        cwd,
+                        after_cd,
+                        start,
+                        previous,
+                        len(found),
+                        changes,
+                        token.start(),
+                    )
+                )
                 jobs.append(len(found))
                 after_cd = False
             elif text == ")" and defining == "header":
@@ -432,12 +602,19 @@ def read_shell(command, cwd, bodies, active):
         _, directory, _, start, previous, mark, _, _ = levels[coprocs[0] - 1]
         found[mark:] = [write._replace(job=True) for write in found[mark:]]
     moves = moves or (directory != cwd and in_shell(levels))
-    exits = exits or (may_exit_zero(words, previous) and previous not in ("|", "|&")
-                      and all(level[0] != "(" for level in levels))
+    exits = exits or (
+        may_exit_zero(words, previous)
+        and previous not in ("|", "|&")
+        and all(level[0] != "(" for level in levels)
+    )
     # } closes only as a command's first word here, so a body still open may have closed, as with a } right after fi.
-    opens = [mark for opener, _, _, _, _, mark, _, _ in levels if opener.startswith("function ")]
+    opens = [
+        mark
+        for opener, _, _, _, _, mark, _, _ in levels
+        if opener.startswith("function ")
+    ]
     if opens:
-        found[opens[0]:] = [write._replace(cwd=None) for write in found[opens[0]:]]
+        found[opens[0] :] = [write._replace(cwd=None) for write in found[opens[0] :]]
     if exits or opens or (directory != start and previous in MAY_SKIP_CD):
         directory = None
     # Union at each function boundary, before a parent can expand repeated calls again.

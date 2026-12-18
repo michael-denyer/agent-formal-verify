@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Stage the same package for the agent and the independent evaluator."""
+
 import json
 import shutil
 import subprocess
@@ -14,8 +15,21 @@ def copy_package(root, plugin):
     try:
         with tempfile.TemporaryDirectory(prefix="eval-pack-") as cache:
             result = subprocess.run(
-                ["npm", "pack", "--dry-run", "--ignore-scripts", "--offline", "--json", "--cache", cache],
-                cwd=root, capture_output=True, text=True, timeout=60, check=False,
+                [
+                    "npm",
+                    "pack",
+                    "--dry-run",
+                    "--ignore-scripts",
+                    "--offline",
+                    "--json",
+                    "--cache",
+                    cache,
+                ],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
             )
     except subprocess.TimeoutExpired as error:
         raise ValueError(f"npm pack timed out for {root}") from error
@@ -23,7 +37,7 @@ def copy_package(root, plugin):
         raise ValueError(f"npm pack failed for {root}: {result.stderr.strip()}")
     # npm 12 keys its results by package name. Previous versions emit an array.
     listing = json.loads(result.stdout)
-    package, = listing.values() if isinstance(listing, dict) else listing
+    (package,) = listing.values() if isinstance(listing, dict) else listing
     plugin.mkdir(parents=True)
     for entry in package["files"]:
         name = Path(entry["path"])
