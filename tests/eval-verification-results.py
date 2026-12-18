@@ -84,7 +84,7 @@ import subprocess
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest import mock
@@ -286,6 +286,43 @@ class Grader(unittest.TestCase):
         trace = self.events("opencode", spec.capture_argv, real_receipt, 0)
         self.assertEqual(self.answer("opencode", trace), "PASS")
         with self.trial("observer") as trial:
+            self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+
+    def test_capture_joins_the_broker_on_every_exit(self):
+        import threading
+
+        import isolated_trial
+
+        for failure in (None, OSError, TimeoutError, RuntimeError):
+            stopped = threading.Event()
+            joined = threading.Event()
+            broker = mock.Mock()
+
+            def serve(stopped=stopped, joined=joined, **kwargs):
+                stopped.wait(5)
+                joined.set()
+
+            broker.serve_forever.side_effect = serve
+            broker.shutdown.side_effect = stopped.set
+            expected = self.assertRaises(failure) if failure else nullcontext()
+            with expected, isolated_trial.capture_agent(broker, None, None):
+                if failure:
+                    raise failure()
+            broker.shutdown.assert_called_once()
+            self.assertTrue(joined.is_set())
+
+    def test_failed_reference_leaves_a_real_invocation_available(self):
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            output = trial.execute(spec, spec.capture_argv)
+            trace = self.events("opencode", spec.capture_argv, output.stdout, 0)
+            with mock.patch.object(
+                probes.ResultProbe,
+                "recheck",
+                side_effect=ValueError("failed reference"),
+            ):
+                self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+            self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
             self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
 
     def test_capture_only_keeps_the_internal_checker_in_the_receipt(self):
@@ -1103,9 +1140,26 @@ class Grader(unittest.TestCase):
                 home / "cwd", journal, trial_id=trial_id
             ) as trial:
                 observed = trial.execute(spec, spec.capture_argv)
-                yield trial, lambda command: command, lambda: None
+
+                @contextmanager
+                def capture():
+                    lifecycle.append("start")
+                    try:
+                        yield trial, lambda command: command
+                    finally:
+                        lifecycle.append("joined")
+
+                yield capture()
+
+        lifecycle = []
+        observations = grade.trial_observations
+
+        def observe(*args, **kwargs):
+            self.assertEqual(lifecycle, ["start", "launch", "joined"])
+            return observations(*args, **kwargs)
 
         def launch(_command, _env, workspace, events, _stderr, _timeout):
+            lifecycle.append("launch")
             self.assertGreater(_timeout, 1100)
             self.assertIn("Run the check.", _command)
             (completed,) = self.events(
@@ -1183,6 +1237,7 @@ class Grader(unittest.TestCase):
             mock.patch.object(grade, "copy_package", stage),
             mock.patch.object(runner.isolated_trial, "start_trial", start_trial),
             mock.patch.object(runner, "launch", launch),
+            mock.patch.object(grade, "trial_observations", observe),
         ):
             result = runner.run_case(
                 self.package,

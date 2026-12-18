@@ -429,40 +429,44 @@ def rehearse_runner(
         deadline,
         (*private_roots, *hidden),
         agent_network=False,
-    ) as (trial, wrap, finish):
-        required = [
-            "/usr/bin/python3",
-            "-I",
-            "-c",
-            CHECKER_INVENTORY,
-            json.dumps(checkers),
-            harness,
-            str(deadline),
-            isolated_trial.tool_search_path(tools),
-        ]
-        runtime = eval_json.strict_object(
+    ) as capture:
+        with capture as (trial, wrap):
+            required = [
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                CHECKER_INVENTORY,
+                json.dumps(checkers),
+                harness,
+                str(deadline),
+                isolated_trial.tool_search_path(tools),
+            ]
+            runtime = eval_json.strict_object(
+                command(
+                    wrap(required),
+                    cwd=workspace,
+                    env=env,
+                    deadline=deadline,
+                    error_type=Unavailable,
+                )
+            )
+            mock = [
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                MOCK_AGENT,
+                harness,
+                str(deadline),
+                *map(str, hidden),
+            ]
+            event_path = scratch / "events.jsonl"
             command(
-                wrap(required),
+                wrap(mock),
                 cwd=workspace,
                 env=env,
                 deadline=deadline,
-                error_type=Unavailable,
+                event_path=event_path,
             )
-        )
-        mock = [
-            "/usr/bin/python3",
-            "-I",
-            "-c",
-            MOCK_AGENT,
-            harness,
-            str(deadline),
-            *map(str, hidden),
-        ]
-        event_path = scratch / "events.jsonl"
-        command(
-            wrap(mock), cwd=workspace, env=env, deadline=deadline, event_path=event_path
-        )
-        finish()
         with event_path.open("rb") as lines:
             stream = transcript.read_stream(harness, lines, str(workspace), strict=True)
         if stream.status != "completed":

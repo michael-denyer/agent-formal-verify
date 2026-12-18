@@ -7,11 +7,13 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
 import eval_json
 import isolated_trial
+import rehearse
 from probes import ResultProbe
 
 AGENT = """import os
@@ -89,24 +91,20 @@ def main():
         env = {"LANG": "C.UTF-8"}
         with isolated_trial.start_trial(
             home, profile, [probe], env, time.monotonic() + 30, (private,)
-        ) as (
-            trial,
-            wrap,
-            finish,
-        ):
-            result = subprocess.run(
-                wrap(("python3", "-I", "agent.py", *map(str, denied))),
-                cwd=workspace,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
-            if result.returncode:
-                raise SystemExit(result.stderr or result.stdout)
-            finish()
+        ) as capture:
+            with capture as (trial, wrap):
+                result = subprocess.run(
+                    wrap(("python3", "-I", "agent.py", *map(str, denied))),
+                    cwd=workspace,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                if result.returncode:
+                    raise SystemExit(result.stderr or result.stdout)
             invocation, exit_code = trial.match(
                 probe,
                 command,
@@ -120,5 +118,39 @@ def main():
         assert (workspace / "agent-note").exists()
 
 
+def rehearsal():
+    """Exercise the caller and real broker without requiring a provider CLI."""
+    source = Path(__file__).resolve().parents[1]
+    threads = []
+    thread = isolated_trial.Thread
+    match = rehearse.grade.match_verification
+
+    def worker(*args, **kwargs):
+        threads.append(thread(*args, **kwargs))
+        return threads[-1]
+
+    def after_join(*args, **kwargs):
+        assert len(threads) == 1 and not threads[0].is_alive()
+        return match(*args, **kwargs)
+
+    with (
+        tempfile.TemporaryDirectory(prefix="offline-rehearsal-") as temp,
+        mock.patch.object(rehearse, "confirm_package", return_value=[]),
+        mock.patch.object(rehearse, "CHECKER_INVENTORY", "print('{}')"),
+        mock.patch.object(isolated_trial, "Thread", worker),
+        mock.patch.object(rehearse.grade, "match_verification", after_join),
+    ):
+        root = Path(temp).resolve()
+        tools = root / "tools"
+        tools.mkdir()
+        scratch = root / "runs" / "trial"
+        scratch.parent.mkdir()
+        result = rehearse.rehearse_runner(
+            source, "claude", tools, scratch, (source,), {}, time.monotonic() + 60
+        )
+        assert result["observations"][0]["status"] == "PASS"
+
+
 if __name__ == "__main__":
     main()
+    rehearsal()
