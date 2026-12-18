@@ -241,6 +241,23 @@ def _reached(directory, module):
     return reached
 
 
+def _defines_spec(path):
+    if not path.is_file():
+        return False
+    try:
+        parsed = read_module(runner.read_raw(path))
+    except ValueError:
+        return False
+    return any(
+        declaration.depth == 1
+        and declaration.name == "Spec"
+        and re.match(
+            r"[ \t]*Spec\s*(?:==|≜)", parsed.code[declaration.start : declaration.end]
+        )
+        for declaration in parsed.declarations
+    )
+
+
 def _written_in(directory, module, line, column):
     """Return the module that writes a step of module's Spec at line and column, and whether a quantifier starts there.
 
@@ -252,14 +269,7 @@ def _written_in(directory, module, line, column):
         name for name in reached if _quantified(directory / f"{name}.tla", line, column)
     ]
     holders = quantifiers or [
-        name
-        for name in reached
-        if (directory / f"{name}.tla").is_file()
-        and re.search(
-            r"^[ \t]*Spec\s*==",
-            runner.read_raw(directory / f"{name}.tla"),
-            re.MULTILINE,
-        )
+        name for name in reached if _defines_spec(directory / f"{name}.tla")
     ]
     return holders[0] if len(holders) == 1 else module, bool(quantifiers)
 
