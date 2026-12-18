@@ -819,27 +819,38 @@ READERS = {"claude": read_claude, "opencode": read_opencode, "pi": read_pi}
 
 @dataclass(frozen=True)
 class Stream:
-    harness: str
-    records: list[dict]
     status: str
     problem: str | None
-    strict: bool
-
-    def legacy_run(self, workspace):
-        """Keep historical transcript-only grading, including each progress part."""
-        return {"claude": _claude, "pi": _pi, "opencode": _opencode}[self.harness](
-            self.records, workspace
-        )
-
-    def attribution_run(self, workspace):
-        if not self.strict:
-            raise ValueError("attribution requires strict transcript validation")
-        if self.harness == "opencode" and self.status == "completed":
-            return _opencode(self.records, workspace, isolated=True)
-        return self.legacy_run(workspace)
+    legacy: Run
+    attribution: Run | None
 
 
-def read_stream(harness, lines, *, strict):
+MALFORMED = (
+    AttributeError,
+    TypeError,
+    ValueError,
+    RecursionError,
+    KeyError,
+    IndexError,
+)
+
+
+def diagnostic_prefix(reader, records, workspace):
+    """Recover the readable prefix if nested fields break event normalization."""
+    good, bad = 0, len(records)
+    result = reader([], workspace)
+    while bad - good > 1:
+        middle = (good + bad) // 2
+        try:
+            result = reader(records[:middle], workspace)
+        except MALFORMED:
+            bad = middle
+        else:
+            good = middle
+    return result
+
+
+def read_stream(harness, lines, workspace=None, *, strict):
     """Decode once. Keep the valid prefix for diagnostics on malformed input."""
     records = []
     malformed = False
@@ -851,12 +862,7 @@ def read_stream(harness, lines, *, strict):
                 if isinstance(line, bytes):
                     line = line.decode("utf8")
                 if line.strip():
-                    record = strict_object(line)
-                    if harness == "opencode" and not isinstance(
-                        record.get("part", {}), dict
-                    ):
-                        raise ValueError("invalid OpenCode part")
-                    records.append(record)
+                    records.append(strict_object(line))
         except (TypeError, ValueError, RecursionError):
             malformed = True
     else:
@@ -868,15 +874,28 @@ def read_stream(harness, lines, *, strict):
             status, problem = strict_opencode_status(records)
         else:
             status, problem = classify_stream(harness, records, strict=strict)
-    except (AttributeError, TypeError, ValueError, RecursionError):
+    except MALFORMED:
         status, problem = "unscored", None
         malformed = True
+
+    reader = {"claude": _claude, "pi": _pi, "opencode": _opencode}[harness]
+    try:
+        legacy = reader(records, workspace)
+    except MALFORMED:
+        legacy = diagnostic_prefix(reader, records, workspace)
+        malformed = True
+    attribution = legacy if strict else None
+    if strict and not malformed and status == "completed" and harness == "opencode":
+        try:
+            attribution = _opencode(records, workspace, isolated=True)
+        except MALFORMED:
+            malformed = True
     if malformed and status != "failed":
         status, problem = (
             "unscored",
             "event stream contains an incomplete or malformed record",
         )
-    return Stream(harness, records, status, problem, strict)
+    return Stream(status, problem, legacy, attribution)
 
 
 def strict_opencode_status(events):

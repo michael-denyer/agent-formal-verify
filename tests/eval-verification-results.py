@@ -457,13 +457,50 @@ class Grader(unittest.TestCase):
             lines = io.BytesIO(prefix + broken)
             stream = grade.transcript.read_stream("opencode", lines, strict=True)
             self.assertEqual(stream.status, "unscored")
-            self.assertEqual(stream.attribution_run(None).reply, "diagnostic")
-            self.assertEqual(stream.legacy_run(None).reply, "diagnostic")
+            self.assertEqual(stream.attribution.reply, "diagnostic")
+            self.assertEqual(stream.legacy.reply, "diagnostic")
         stream = grade.transcript.read_stream(
-            "opencode", [b'{"type":"error"}', b"{"], strict=True
+            "opencode", [b'{"type":"error","part":null}', b"{"], strict=True
         )
         self.assertEqual(stream.status, "failed")
         self.assertIn("OpenCode", stream.problem)
+
+    def test_malformed_nested_records_leave_the_readable_prefix(self):
+        content = [{"type": "text", "text": "diagnostic"}]
+        for harness, first, bad in (
+            (
+                "claude",
+                {"type": "assistant", "message": {"content": content}},
+                {"type": "assistant", "message": 42},
+            ),
+            (
+                "pi",
+                {
+                    "type": "message_end",
+                    "message": {"role": "assistant", "content": content},
+                },
+                {
+                    "type": "message_end",
+                    "message": {"role": "assistant", "content": 42},
+                },
+            ),
+            (
+                "opencode",
+                {"type": "text", "part": content[0]},
+                {"type": "tool_use", "part": {"state": 42}},
+            ),
+            (
+                "opencode",
+                {"type": "text", "part": content[0]},
+                {"type": "text", "part": {"text": 42}},
+            ),
+        ):
+            stream = grade.transcript.read_stream(
+                harness, map(json.dumps, [first, bad]), strict=True
+            )
+            self.assertEqual(stream.status, "unscored")
+            self.assertEqual(stream.attribution.reply, "diagnostic")
+            self.assertEqual(stream.legacy.reply, "diagnostic")
 
     def test_strict_stream_rejects_partial_json_and_provider_block(self):
         opened = '{"type":"step_start","sessionID":"trial-session","part":{"messageID":"first"}}'

@@ -1074,7 +1074,7 @@ def grade(
     # A shared evals/ symlink must not select a different revision's package.
     package_root = Path(case_dir).absolute().parent.parent.resolve()
     run = (
-        lines.legacy_run(workspace)
+        lines.legacy
         if isinstance(lines, transcript.Stream)
         else transcript.READERS[harness](lines, workspace)
     )

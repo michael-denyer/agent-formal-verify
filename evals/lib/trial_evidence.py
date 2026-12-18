@@ -106,10 +106,12 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
     if not isinstance(workspace, str) or not Path(workspace).is_absolute():
         raise ValueError("command journal has no trial workspace")
     with events_path.open("rb") as source:
-        stream = transcript.read_stream(expected["harness"], source, strict=True)
+        stream = transcript.read_stream(
+            expected["harness"], source, workspace, strict=True
+        )
     if stream.status != "completed":
         raise ValueError(stream.problem)
-    parsed = stream.attribution_run(workspace)
+    parsed = stream.attribution
     started, finished, claimable, claimed = {}, set(), set(), set()
     for event in events[1:-1]:
         invocation, phase = event.get("invocation"), event.get("phase")

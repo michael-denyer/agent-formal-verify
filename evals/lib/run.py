@@ -433,14 +433,14 @@ def run_case(
             )
             with source as handle:
                 stream = transcript.read_stream(
-                    harness, handle, strict=trial is not None
+                    harness, handle, str(workspace), strict=trial is not None
                 )
             if status == "completed":
                 status, problem = stream.status, stream.problem
             live_judge = judge
             judge_skip_reason = None
             if trial is not None:
-                parsed = stream.attribution_run(str(workspace))
+                parsed = stream.attribution
                 observations = grade.trial_observations(
                     case_dir,
                     parsed,
