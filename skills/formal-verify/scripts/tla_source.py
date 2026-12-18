@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Locate TLA+ declarations for both baseline comparison and mutation detectors."""
+
 import re
 from dataclasses import dataclass
 
@@ -42,7 +43,12 @@ def blank_tla_comments(text, *, module_only=False):
             end = len(text) if end < 0 else end
             out.append(" " * (end - i))
             i = end
-        elif module_only and text[i] == "-" and (i == 0 or text[i - 1] != "-") and (header := HEADER.match(text, i)):
+        elif (
+            module_only
+            and text[i] == "-"
+            and (i == 0 or text[i - 1] != "-")
+            and (header := HEADER.match(text, i))
+        ):
             out.append(header[0])
             i = header.end()
             modules += 1
@@ -62,8 +68,23 @@ def blank_tla_comments(text, *, module_only=False):
 
 TOKEN = re.compile(STRING.pattern + r"|\w+|={4,}|(?<!=)==(?!=)|-{4,}|[^\s]", re.DOTALL)
 IDENTIFIER = re.compile(r"\w*[A-Za-z]\w*")
-DECLARATION = {"EXTENDS", "VARIABLE", "VARIABLES", "CONSTANT", "CONSTANTS", "ASSUME", "ASSUMPTION",
-               "AXIOM", "THEOREM", "LEMMA", "PROPOSITION", "COROLLARY", "RECURSIVE", "USE", "HIDE"}
+DECLARATION = {
+    "EXTENDS",
+    "VARIABLE",
+    "VARIABLES",
+    "CONSTANT",
+    "CONSTANTS",
+    "ASSUME",
+    "ASSUMPTION",
+    "AXIOM",
+    "THEOREM",
+    "LEMMA",
+    "PROPOSITION",
+    "COROLLARY",
+    "RECURSIVE",
+    "USE",
+    "HIDE",
+}
 DECLARED_NAMES = {"VARIABLE", "VARIABLES", "CONSTANT", "CONSTANTS"}
 OPEN = {"(": ")", "[": "]", "{": "}"}
 MODULE_NAMES = re.compile(r"\w+(?:\s*,\s*\w+)*")
@@ -72,20 +93,108 @@ CONTINUATION = re.compile(r"LET\s|/\\|\\/")
 INFIX_NAME = re.compile(r"\\[A-Za-z]\w*")
 # The backslash infix symbols in tla2tex.BuiltInSymbols of tla2tools 1.7.4, less \mod, which SANY reads as set
 # difference. Only these can head an infix definition; after an operand, any other word such as \T is set difference.
-INFIX_SYMBOLS = frozenset({
-    "X", "approx", "asymp", "bigcirc", "bullet", "cap", "cdot", "circ", "cong", "cup", "div", "doteq", "equiv",
-    "geq", "gg", "in", "intersect", "land", "leq", "ll", "lor", "notin", "o", "odot", "ominus", "oplus",
-    "oslash", "otimes", "prec", "preceq", "propto", "sim", "simeq", "sqcap", "sqcup", "sqsubset", "sqsubseteq",
-    "sqsupset", "sqsupseteq", "star", "subset", "subseteq", "succ", "succeq", "supset", "supseteq", "times", "union",
-    "uplus", "wr",
-})
+INFIX_SYMBOLS = frozenset(
+    {
+        "X",
+        "approx",
+        "asymp",
+        "bigcirc",
+        "bullet",
+        "cap",
+        "cdot",
+        "circ",
+        "cong",
+        "cup",
+        "div",
+        "doteq",
+        "equiv",
+        "geq",
+        "gg",
+        "in",
+        "intersect",
+        "land",
+        "leq",
+        "ll",
+        "lor",
+        "notin",
+        "o",
+        "odot",
+        "ominus",
+        "oplus",
+        "oslash",
+        "otimes",
+        "prec",
+        "preceq",
+        "propto",
+        "sim",
+        "simeq",
+        "sqcap",
+        "sqcup",
+        "sqsubset",
+        "sqsubseteq",
+        "sqsupset",
+        "sqsupseteq",
+        "star",
+        "subset",
+        "subseteq",
+        "succ",
+        "succeq",
+        "supset",
+        "supseteq",
+        "times",
+        "union",
+        "uplus",
+        "wr",
+    }
+)
 # The other symbols that SANY in tla2tools 1.7.4 accepts in an infix definition such as a ++ b ==. None is a postfix or
 # a closing bracket, such as ' or >>, that can end a body before a header.
-SYMBOLIC_INFIX = frozenset({
-    "!!", "##", "$", "$$", "%", "%%", "&", "&&", "(+)", "(-)", "(.)", "(/)", "(\\X)", "*", "**", "+", "++", "-", "--",
-    "-|", "..", "...", "/", "//", "::=", ":=", ":>", "<", "<:", "<=", "=<", "=|", ">", ">=", "??", "@@", "^", "^^", "|",
-    "|-", "|=", "||",
-})
+SYMBOLIC_INFIX = frozenset(
+    {
+        "!!",
+        "##",
+        "$",
+        "$$",
+        "%",
+        "%%",
+        "&",
+        "&&",
+        "(+)",
+        "(-)",
+        "(.)",
+        "(/)",
+        "(\\X)",
+        "*",
+        "**",
+        "+",
+        "++",
+        "-",
+        "--",
+        "-|",
+        "..",
+        "...",
+        "/",
+        "//",
+        "::=",
+        ":=",
+        ":>",
+        "<",
+        "<:",
+        "<=",
+        "=<",
+        "=|",
+        ">",
+        ">=",
+        "??",
+        "@@",
+        "^",
+        "^^",
+        "|",
+        "|-",
+        "|=",
+        "||",
+    }
+)
 # The modules each EXTENDS or INSTANCE names, read in code whose comments and strings are blank.
 EXTENDS = re.compile(r"\bEXTENDS\s+(\w+(?:\s*,\s*\w+)*)")
 INSTANCE = re.compile(r"\bINSTANCE\s+(\w+)")
@@ -124,7 +233,11 @@ class Module:
     @property
     def extends(self):
         """The module names after each EXTENDS, in order."""
-        return tuple(name for group in EXTENDS.findall(STRING.sub('""', self.code)) for name in IDENTIFIER.findall(group))
+        return tuple(
+            name
+            for group in EXTENDS.findall(STRING.sub('""', self.code))
+            for name in IDENTIFIER.findall(group)
+        )
 
     @property
     def instances(self):
@@ -142,8 +255,13 @@ def _definition_name(tokens, code, i, openings):
     declared = tokens[name][0]
     # An infix definition such as a \prec b == is named by its operator and starts at its first operand.
     # SANY starts one there even after another definition on the same line.
-    if (name >= 3 and tokens[name - 2][0] == "\\" and tokens[name - 2].end() == tokens[name - 1].start()
-            and tokens[name - 1][0] in INFIX_SYMBOLS and IDENTIFIER.fullmatch(declared)):
+    if (
+        name >= 3
+        and tokens[name - 2][0] == "\\"
+        and tokens[name - 2].end() == tokens[name - 1].start()
+        and tokens[name - 1][0] in INFIX_SYMBOLS
+        and IDENTIFIER.fullmatch(declared)
+    ):
         return "\\" + tokens[name - 1][0], name - 3
     if name == i - 1 and IDENTIFIER.fullmatch(declared):
         # A symbolic one such as a ++ b == is read the same way, when the touching tokens between its operands
@@ -151,12 +269,14 @@ def _definition_name(tokens, code, i, openings):
         run = name - 1
         if code.endswith("(\\X)", 0, tokens[run].end()):
             run -= 3
-        while tokens[run - 1].end() == tokens[run].start() and not IDENTIFIER.fullmatch(tokens[run - 1][0]):
+        while tokens[run - 1].end() == tokens[run].start() and not IDENTIFIER.fullmatch(
+            tokens[run - 1][0]
+        ):
             run -= 1
-        symbol = code[tokens[run].start():tokens[name - 1].end()]
+        symbol = code[tokens[run].start() : tokens[name - 1].end()]
         if symbol in SYMBOLIC_INFIX and IDENTIFIER.fullmatch(tokens[run - 1][0]):
             return symbol, run - 1
-        if code[tokens[name - 2].start():tokens[name - 1].end()] == "-.":
+        if code[tokens[name - 2].start() : tokens[name - 1].end()] == "-.":
             # The prefix definition -. a == has no left operand, so its header can touch the body before it.
             return "-.", name - 2
     return declared, name
@@ -167,7 +287,7 @@ def read_module(source):
     header = HEADER.search(source)
     if header is None:
         raise ValueError("cannot locate the TLA+ module header")
-    source = source[header.start():]
+    source = source[header.start() :]
     code = blank_tla_comments(source, module_only=True)
     tokens = list(TOKEN.finditer(code))
     declarations = []
@@ -200,7 +320,9 @@ def read_module(source):
             continue
         if word.startswith("===="):
             if groups or lets:
-                raise ValueError("cannot locate TLA+ detector declarations across an unfinished group or LET")
+                raise ValueError(
+                    "cannot locate TLA+ detector declarations across an unfinished group or LET"
+                )
             finish(token.start())
             active = None
             depth -= 1
@@ -219,11 +341,17 @@ def read_module(source):
             line = code.rfind("\n", 0, token.start()) + 1
             if lets or groups:
                 # A new column-zero header within a continued LET is ambiguous.
-                if last_definition < line and code[line:line + 1].strip() and not CONTINUATION.match(code, line):
+                if (
+                    last_definition < line
+                    and code[line : line + 1].strip()
+                    and not CONTINUATION.match(code, line)
+                ):
                     fallbacks.append(HEADER_IN_GROUP)
                 continue
             declared, name = _definition_name(tokens, code, i, openings)
-            if name < 0 or not (IDENTIFIER.fullmatch(tokens[name][0]) or declared == "-."):
+            if name < 0 or not (
+                IDENTIFIER.fullmatch(tokens[name][0]) or declared == "-."
+            ):
                 fallbacks.append(UNREAD_HEADER)
                 continue
             local = name > 0 and tokens[name - 1][0] == "LOCAL"
@@ -238,8 +366,14 @@ def read_module(source):
             active, start = declared, header
         elif lets or groups:
             continue
-        elif word in DECLARATION or word == "INSTANCE" and tokens[i - 1][0] not in DEFINITION:
-            header = tokens[i - 1].start() if tokens[i - 1][0] == "LOCAL" else token.start()
+        elif (
+            word in DECLARATION
+            or word == "INSTANCE"
+            and tokens[i - 1][0] not in DEFINITION
+        ):
+            header = (
+                tokens[i - 1].start() if tokens[i - 1][0] == "LOCAL" else token.start()
+            )
             finish(header)
             active, start = word, header
 
@@ -251,8 +385,8 @@ def detector_sources(source, detectors):
     module = read_module(source)
     units, imports = {}, []
     for unit in module.declarations:
-        text = module.source[unit.start:unit.end]
-        code = module.code[unit.start:unit.end]
+        text = module.source[unit.start : unit.end]
+        code = module.code[unit.start : unit.end]
         if unit.name in DECLARED_NAMES:
             names = set(IDENTIFIER.findall(code)) & detectors
         else:
@@ -267,13 +401,17 @@ def detector_sources(source, detectors):
 
     for name, bodies in units.items():
         if len(bodies) != 1:
-            raise ValueError(f"cannot locate TLA+ detector '{name}' unambiguously: multiple definitions in the edited module")
+            raise ValueError(
+                f"cannot locate TLA+ detector '{name}' unambiguously: multiple definitions in the edited module"
+            )
     return {name: bodies[0] for name, bodies in units.items()}, tuple(imports)
 
 
 def imported_detector(module, name, imports, cache):
     """Confirm that an unqualified sibling import leads to the missing detector."""
-    pending = [module.with_name(f"{part}.tla") for parts, _ in imports for part in parts]
+    pending = [
+        module.with_name(f"{part}.tla") for parts, _ in imports for part in parts
+    ]
     seen = {module}
     while pending:
         path = pending.pop()
@@ -286,5 +424,7 @@ def imported_detector(module, name, imports, cache):
         definitions, dependencies = cache[key]
         if name in definitions and not re.match(r"\s*LOCAL\b", definitions[name]):
             return True
-        pending.extend(path.with_name(f"{part}.tla") for parts, _ in dependencies for part in parts)
+        pending.extend(
+            path.with_name(f"{part}.tla") for parts, _ in dependencies for part in parts
+        )
     return False

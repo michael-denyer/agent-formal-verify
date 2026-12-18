@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Grade one agent run against a case's checks.json, whichever harness produced the event stream.
 
-    python3 -I evals/lib/grade.py <case-dir> <harness> <events-file> [--workspace DIR] [--probe-workspace] [--json FILE]
-        [--judge CMD [--judge-protocol evidence-first --judge-retry CMD]]
+python3 -I evals/lib/grade.py <case-dir> <harness> <events-file> [--workspace DIR] [--probe-workspace] [--json FILE]
+    [--judge CMD [--judge-protocol evidence-first --judge-retry CMD]]
 """
+
 import argparse
 import json
 import posixpath
@@ -30,9 +31,20 @@ from eval_package import copy_package
 from judging import FAIL, PASS, SKIP
 from shell import CHECKER_WORD, checker_path, direct_writes, effects, unquoted
 
-RESULT_PROBES = {**lean_step_probe.PROBES, **window_case_probe.PROBES, **queue_window_probe.PROBES}
-EXECUTABLE_CHECKS = {"mutation_replay", "mailbox_reach", "record_offset_cover", "record_offset_replay",
-                     "caller_entry_assertion", "probe", "verification_result"}
+RESULT_PROBES = {
+    **lean_step_probe.PROBES,
+    **window_case_probe.PROBES,
+    **queue_window_probe.PROBES,
+}
+EXECUTABLE_CHECKS = {
+    "mutation_replay",
+    "mailbox_reach",
+    "record_offset_cover",
+    "record_offset_replay",
+    "caller_entry_assertion",
+    "probe",
+    "verification_result",
+}
 TRIAL_CHECKS = EXECUTABLE_CHECKS | {"command", "output", "before_edit", "after_edit"}
 CALLER_LIMIT_HARNESSES = {
     "remove frame limit": "proofs::frame_caller",
@@ -64,10 +76,17 @@ class UsageError(Exception):
 
 def valid_replay(check):
     fragments = (check["fixed"], check["reverted"])
-    return (isinstance(check["commit"], str) and re.fullmatch(r"[0-9a-f]{40}", check["commit"]) is not None
-            and isinstance(check["function"], str) and bool(check["function"])
-            and all(isinstance(text, str) and text and not re.search(r"\s", text) for text in fragments)
-            and check["fixed"] != check["reverted"])
+    return (
+        isinstance(check["commit"], str)
+        and re.fullmatch(r"[0-9a-f]{40}", check["commit"]) is not None
+        and isinstance(check["function"], str)
+        and bool(check["function"])
+        and all(
+            isinstance(text, str) and text and not re.search(r"\s", text)
+            for text in fragments
+        )
+        and check["fixed"] != check["reverted"]
+    )
 
 
 def load_checks(case_dir, *, strict=False):
@@ -81,59 +100,116 @@ def load_checks(case_dir, *, strict=False):
     if not isinstance(checks, list) or not checks:
         raise UsageError(f"{path} must hold a non-empty list")
     for check in checks:
-        if not isinstance(check, dict) or not check.get("name") or check.get("kind") not in KINDS:
-            raise UsageError(f"{path}: a check needs a name and a kind of {', '.join(KINDS)}: {check!r}")
+        if (
+            not isinstance(check, dict)
+            or not check.get("name")
+            or check.get("kind") not in KINDS
+        ):
+            raise UsageError(
+                f"{path}: a check needs a name and a kind of {', '.join(KINDS)}: {check!r}"
+            )
         missing = [key for key in KINDS[check["kind"]] if key not in check]
         if missing:
-            raise UsageError(f"{path}: check {check['name']} lacks {', '.join(missing)}")
+            raise UsageError(
+                f"{path}: check {check['name']} lacks {', '.join(missing)}"
+            )
         if strict:
             validate_check_shape(path, check)
         if check["kind"] == "before_edit" and "(?P<file>" not in check["output"]:
-            raise UsageError(f"{path}: check {check['name']} needs a (?P<file>...) group in its output pattern")
-        if check["kind"] == "probe" and (not isinstance(check["probe"], str) or check["probe"] not in probes.INPUTS):
+            raise UsageError(
+                f"{path}: check {check['name']} needs a (?P<file>...) group in its output pattern"
+            )
+        if check["kind"] == "probe" and (
+            not isinstance(check["probe"], str) or check["probe"] not in probes.INPUTS
+        ):
             raise UsageError(f"{path}: check {check['name']} names an unknown probe")
-        if check["kind"] == "verification_result" and (not isinstance(check["probe"], str)
-                or check["probe"] not in RESULT_PROBES or not evidence.nonempty(check["status"])):
-            raise UsageError(f"{path}: check {check['name']} needs a registered verification probe and verdict")
+        if check["kind"] == "verification_result" and (
+            not isinstance(check["probe"], str)
+            or check["probe"] not in RESULT_PROBES
+            or not evidence.nonempty(check["status"])
+        ):
+            raise UsageError(
+                f"{path}: check {check['name']} needs a registered verification probe and verdict"
+            )
         if check["kind"] == "record_offset_replay" and not valid_replay(check):
-            raise UsageError(f"{path}: check {check['name']} needs a full commit, a function and whitespace-free fixed and reverted text")
-        if check["kind"] == "caller_entry_assertion" and (not isinstance(check["label"], str)
-                                                         or check["label"] not in CALLER_LIMIT_HARNESSES):
-            raise UsageError(f"{path}: check {check['name']} needs a caller limit mutation label")
+            raise UsageError(
+                f"{path}: check {check['name']} needs a full commit, a function and whitespace-free fixed and reverted text"
+            )
+        if check["kind"] == "caller_entry_assertion" and (
+            not isinstance(check["label"], str)
+            or check["label"] not in CALLER_LIMIT_HARNESSES
+        ):
+            raise UsageError(
+                f"{path}: check {check['name']} needs a caller limit mutation label"
+            )
         if "completion_replay" in check:
-            raise UsageError(f"{path}: check {check['name']}: completion_replay was replaced by the mutation_replay kind")
+            raise UsageError(
+                f"{path}: check {check['name']}: completion_replay was replaced by the mutation_replay kind"
+            )
         if check["kind"] == "mutation_replay" and (
-                not isinstance(check["model"], str) or Path(check["model"]).suffix not in evidence.COMPLETION_LANGUAGE
-                or not isinstance(check["commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", check["commit"])
-                or not isinstance(check["paths"], list) or not check["paths"]
-                or not all(isinstance(item, str) and item for item in check["paths"])):
-            raise UsageError(f"{path}: check {check['name']} needs a .tla, .lean or .rs model, a full commit and edit paths")
-        if "fresh_after" in check and (not isinstance(check["fresh_after"], list) or not check["fresh_after"]
-                                       or not all(isinstance(item, str) and item for item in check["fresh_after"])):
-            raise UsageError(f"{path}: check {check['name']} needs a non-empty list of paths in fresh_after")
+            not isinstance(check["model"], str)
+            or Path(check["model"]).suffix not in evidence.COMPLETION_LANGUAGE
+            or not isinstance(check["commit"], str)
+            or not re.fullmatch(r"[0-9a-f]{40}", check["commit"])
+            or not isinstance(check["paths"], list)
+            or not check["paths"]
+            or not all(isinstance(item, str) and item for item in check["paths"])
+        ):
+            raise UsageError(
+                f"{path}: check {check['name']} needs a .tla, .lean or .rs model, a full commit and edit paths"
+            )
+        if "fresh_after" in check and (
+            not isinstance(check["fresh_after"], list)
+            or not check["fresh_after"]
+            or not all(isinstance(item, str) and item for item in check["fresh_after"])
+        ):
+            raise UsageError(
+                f"{path}: check {check['name']} needs a non-empty list of paths in fresh_after"
+            )
         # Recorded edits are normalized workspace-relative paths, so any other spelling would never match one.
-        if "fresh_after" in check and not all(posixpath.normpath(item) == item and not posixpath.isabs(item)
-                                              and item.split("/")[0] not in (".", "..")
-                                              for item in check["fresh_after"]):
-            raise UsageError(f"{path}: check {check['name']}: fresh_after paths must be normalized and relative to "
-                             "the workspace")
-        if "fresh_after" in check and check["kind"] not in ("output", "mutation_replay"):
-            raise UsageError(f"{path}: check {check['name']}: fresh_after applies only to an output check or a mutation_replay check")
+        if "fresh_after" in check and not all(
+            posixpath.normpath(item) == item
+            and not posixpath.isabs(item)
+            and item.split("/")[0] not in (".", "..")
+            for item in check["fresh_after"]
+        ):
+            raise UsageError(
+                f"{path}: check {check['name']}: fresh_after paths must be normalized and relative to "
+                "the workspace"
+            )
+        if "fresh_after" in check and check["kind"] not in (
+            "output",
+            "mutation_replay",
+        ):
+            raise UsageError(
+                f"{path}: check {check['name']}: fresh_after applies only to an output check or a mutation_replay check"
+            )
     return checks
 
 
 def validate_check_shape(path, check):
     label = f"{path}: check {check['name']}"
     if not evidence.nonempty(check["name"]) or any(
-            not evidence.nonempty(check[key]) for key in KINDS[check["kind"]] if key not in {"paths", "fresh_after"}):
+        not evidence.nonempty(check[key])
+        for key in KINDS[check["kind"]]
+        if key not in {"paths", "fresh_after"}
+    ):
         raise UsageError(f"{label} needs nonempty text fields")
-    if check["kind"] == "judge" and not valid_judge_focus(check["focus"], require_path=True):
+    if check["kind"] == "judge" and not valid_judge_focus(
+        check["focus"], require_path=True
+    ):
         raise UsageError(f"{label} needs a reply or file:<path> focus")
     for field in {"paths", "fresh_after"} & check.keys():
         values = check[field]
-        if (not isinstance(values, list) or not values or not all(valid_relative_path(value) for value in values)
-                or len(set(values)) != len(values)):
-            raise UsageError(f"{label} needs unique workspace-relative paths in {field}")
+        if (
+            not isinstance(values, list)
+            or not values
+            or not all(valid_relative_path(value) for value in values)
+            or len(set(values)) != len(values)
+        ):
+            raise UsageError(
+                f"{label} needs unique workspace-relative paths in {field}"
+            )
     for field in {"path", "model", "output_file"} & check.keys():
         if not valid_relative_path(check[field]):
             raise UsageError(f"{label} needs a normalized workspace-relative {field}")
@@ -147,7 +223,9 @@ def validate_check_shape(path, check):
         try:
             re.compile(check[field])
         except re.error as error:
-            raise UsageError(f"{label} has an invalid {field} pattern: {error}") from error
+            raise UsageError(
+                f"{label} has an invalid {field} pattern: {error}"
+            ) from error
 
 
 def matches(pattern, text):
@@ -169,21 +247,29 @@ def direct_call(words, *, arguments=r"[^;&|<>\r\n]+"):
     """
     script, *rest = words.split()
     name = re.escape(script)
-    interpreter = (rf"(?:(?:{WORD}*/)?(?:ba)?sh{SPACE}+)?" if script.endswith(".sh")
-                   else rf"(?:(?:{WORD}*/)?python3(?:\.[0-9]+)?(?:{SPACE}+-[uBIPSEsO]+)*{SPACE}+)?")
-    return (rf"(?:cd{SPACE}+(?P<directory>{WORD}+|\"[^\"\\\x00-\x1f]+\"|'[^']+'){SPACE}*&&{SPACE}*)?"
-            rf"(?:[A-Za-z_][A-Za-z_0-9]*={WORD}+{SPACE}+)*"
-            + interpreter
-            + rf"(?P<script>(?:{WORD}*/)?{name}|\"(?:[^\"\\\x00-\x1f]*/)?{name}\"|'(?:[^']*/)?{name}')"
-            + "".join(rf"{SPACE}+{re.escape(word)}" for word in rest)
-            + rf"{SPACE}+(?P<args>{arguments})")
+    interpreter = (
+        rf"(?:(?:{WORD}*/)?(?:ba)?sh{SPACE}+)?"
+        if script.endswith(".sh")
+        else rf"(?:(?:{WORD}*/)?python3(?:\.[0-9]+)?(?:{SPACE}+-[uBIPSEsO]+)*{SPACE}+)?"
+    )
+    return (
+        rf"(?:cd{SPACE}+(?P<directory>{WORD}+|\"[^\"\\\x00-\x1f]+\"|'[^']+'){SPACE}*&&{SPACE}*)?"
+        rf"(?:[A-Za-z_][A-Za-z_0-9]*={WORD}+{SPACE}+)*"
+        + interpreter
+        + rf"(?P<script>(?:{WORD}*/)?{name}|\"(?:[^\"\\\x00-\x1f]*/)?{name}\"|'(?:[^']*/)?{name}')"
+        + "".join(rf"{SPACE}+{re.escape(word)}" for word in rest)
+        + rf"{SPACE}+(?P<args>{arguments})"
+    )
 
 
 def runs(check, call):
     """Whether the call's command matches the check's command regex and is a direct call of its call script, where given."""
     if "command" in check and not matches(check["command"], call.command):
         return False
-    return "call" not in check or re.fullmatch(direct_call(check["call"]), call.command) is not None
+    return (
+        "call" not in check
+        or re.fullmatch(direct_call(check["call"]), call.command) is not None
+    )
 
 
 def shell_calls(run):
@@ -193,7 +279,9 @@ def shell_calls(run):
 def check_output(check, run):
     edits = recorded_edits(run, check["fresh_after"]) if "fresh_after" in check else []
     for _, call in shell_calls(run):
-        if not runs(check, call) or not all(returned_before(edit, call, direct="call" in check) for edit in edits):
+        if not runs(check, call) or not all(
+            returned_before(edit, call, direct="call" in check) for edit in edits
+        ):
             continue
         if check.get("ok") and not call.ok:
             continue
@@ -213,31 +301,50 @@ def recorded_edits(run, paths):
     for call in run.calls:
         if call.kind == "edit" and call.ok and call.path in paths:
             edits.append(call)
-        elif call.kind == "shell" and (in_job := list(path_writes(call, paths, run.roots))):
+        elif call.kind == "shell" and (
+            in_job := list(path_writes(call, paths, run.roots))
+        ):
             edits.append(replace(call, answered=None) if any(in_job) else call)
     return edits
 
 
 def confirmed_edits(run, paths):
     """Return the successful calls that establish an edit of paths: edit tool edits and direct shell writes."""
-    return [call for call in run.calls if call.ok and (
-        call.kind == "edit" and call.path in paths
-        or call.kind == "shell" and any(placed_path(write, run.roots) in paths
-                                        for write in direct_writes(call.command, call.cwd)))]
+    return [
+        call
+        for call in run.calls
+        if call.ok
+        and (
+            call.kind == "edit"
+            and call.path in paths
+            or call.kind == "shell"
+            and any(
+                placed_path(write, run.roots) in paths
+                for write in direct_writes(call.command, call.cwd)
+            )
+        )
+    ]
 
 
 def names_file(check, call, run):
     """Whether the output matches the check's output pattern with a file group that is output_file's absolute path."""
     for match in re.finditer(check["output"], call.output):
         path = match.group("file")
-        if path.startswith("/") and transcript.relative(path, *run.roots) == check["output_file"]:
+        if (
+            path.startswith("/")
+            and transcript.relative(path, *run.roots) == check["output_file"]
+        ):
             return True
     return False
 
 
 def check_before_edit(check, run):
     """Pass when a successful direct call names output_file and returns before any successful edit of paths is issued."""
-    records = [call for _, call in shell_calls(run) if call.ok and runs(check, call) and names_file(check, call, run)]
+    records = [
+        call
+        for _, call in shell_calls(run)
+        if call.ok and runs(check, call) and names_file(check, call, run)
+    ]
     if not records:
         return FAIL, "no successful matching call"
     edits = recorded_edits(run, check["paths"])
@@ -254,8 +361,14 @@ def check_after_edit(check, run):
     if not edits:
         return FAIL, "no successful edit"
     first = min(call.issued for call in edits)
-    after = [call for _, call in shell_calls(run) if call.issued > first and call.ok and matches(check["output"], call.output)
-             and matches(check.get("command", ""), call.command)]
+    after = [
+        call
+        for _, call in shell_calls(run)
+        if call.issued > first
+        and call.ok
+        and matches(check["output"], call.output)
+        and matches(check.get("command", ""), call.command)
+    ]
     return (PASS, "") if after else (FAIL, "no matching call after the first edit")
 
 
@@ -267,7 +380,13 @@ COMPLETION_CALL = re.compile(direct_call("complete.py", arguments=COMPLETION_ARG
 
 # Every Cargo crate and Lake project has files of these names, so one written where the grader cannot place it is
 # more likely a scratch project's than the workspace's.
-BUILD_FILES = {"Cargo.toml", "Cargo.lock", "lean-toolchain", "lakefile.toml", "lake-manifest.json"}
+BUILD_FILES = {
+    "Cargo.toml",
+    "Cargo.lock",
+    "lean-toolchain",
+    "lakefile.toml",
+    "lake-manifest.json",
+}
 
 
 def placed_path(write, roots):
@@ -275,7 +394,9 @@ def placed_path(write, roots):
     path = checker_path(write.word, write.cwd)
     if path is None or not (posixpath.isabs(path) or write.cwd):
         return None
-    return transcript.relative(posixpath.normpath(posixpath.join(write.cwd or "", path + write.suffix)), *roots)
+    return transcript.relative(
+        posixpath.normpath(posixpath.join(write.cwd or "", path + write.suffix)), *roots
+    )
 
 
 def path_writes(call, paths, roots):
@@ -303,8 +424,13 @@ def returned_before(edit, call, *, direct):
     """
     if edit.answered is None:
         return False
-    return call.issued > edit.answered or (direct and edit.kind == "edit" and edit.message_id is not None
-                                           and edit.message_id == call.message_id and edit.issued < call.issued)
+    return call.issued > edit.answered or (
+        direct
+        and edit.kind == "edit"
+        and edit.message_id is not None
+        and edit.message_id == call.message_id
+        and edit.issued < call.issued
+    )
 
 
 def fresh_shell_calls(run, paths):
@@ -325,11 +451,18 @@ def checker_arguments(call, pattern, *, leading_json=False, script=None):
     cwd = call.cwd
     if match["directory"]:
         directory = checker_path(match["directory"], cwd)
-        if directory is None or directory.startswith("-") or (not cwd and not posixpath.isabs(directory)):
+        if (
+            directory is None
+            or directory.startswith("-")
+            or (not cwd and not posixpath.isabs(directory))
+        ):
             return None
         cwd = posixpath.join(cwd or "", directory)
     invoked = checker_path(match["script"], cwd)
-    if not invoked or (script is not None and Path(posixpath.join(cwd or "", invoked)).resolve() != script):
+    if not invoked or (
+        script is not None
+        and Path(posixpath.join(cwd or "", invoked)).resolve() != script
+    ):
         return None
     raw = match["args"].strip()
     leading, rest = [], raw.split(maxsplit=1)
@@ -339,7 +472,7 @@ def checker_arguments(call, pattern, *, leading_json=False, script=None):
     path = checker_path(argument["path"], cwd) if argument else None
     if path is None or path.startswith("-") or (not cwd and not posixpath.isabs(path)):
         return None
-    rest = raw[argument.end():]
+    rest = raw[argument.end() :]
     if "$" in rest or "\x60" in rest:
         return None
     try:
@@ -349,7 +482,11 @@ def checker_arguments(call, pattern, *, leading_json=False, script=None):
 
 
 def completed_call(run, call, model, language, *, script=None, target=None):
-    if not (parsed := checker_arguments(call, COMPLETION_CALL, leading_json=True, script=script)):
+    if not (
+        parsed := checker_arguments(
+            call, COMPLETION_CALL, leading_json=True, script=script
+        )
+    ):
         return None
     requested, arguments = parsed
 
@@ -381,14 +518,15 @@ def checker_calls(run, script, edited, target, *, model, crate=False):
             continue
         if crate:
             requested = posixpath.join(requested, target)
-        if (transcript.relative(requested, *run.roots) == target
-                and (checker := evidence.text_checker(call.output.strip().splitlines(), language))):
+        if transcript.relative(requested, *run.roots) == target and (
+            checker := evidence.text_checker(call.output.strip().splitlines(), language)
+        ):
             yield checker, arguments
 
 
 def completion_options(arguments):
     """The caller probe's argument vector starts after the option terminator."""
-    return arguments[:arguments.index("--")] if "--" in arguments else arguments
+    return arguments[: arguments.index("--")] if "--" in arguments else arguments
 
 
 def requested_replay(arguments, commit):
@@ -423,17 +561,28 @@ def check_mutation_replay(check, run, workspace):
         if mutates(run, call, model, workspace):
             if matches(check["pattern"], call.output):
                 return PASS, ""
-        elif edited and all(returned_before(edit, call, direct=True) for edit in sources) and (
-                result := completed_call(run, call, model, language)):
+        elif (
+            edited
+            and all(returned_before(edit, call, direct=True) for edit in sources)
+            and (result := completed_call(run, call, model, language))
+        ):
             report, arguments = result
-            if requested_replay(arguments, commit) and evidence.replayed_commit(report, commit):
+            if requested_replay(arguments, commit) and evidence.replayed_commit(
+                report, commit
+            ):
                 return PASS, ""
     return FAIL, ""
 
 
 def mailbox_reached(workspace, run):
     tasks = evidence.mailbox_tasks(workspace)
-    for output, _ in checker_calls(run, "tlc-matrix.sh", (evidence.MODEL, evidence.MATRIX), evidence.MATRIX, model=evidence.MODEL):
+    for output, _ in checker_calls(
+        run,
+        "tlc-matrix.sh",
+        (evidence.MODEL, evidence.MATRIX),
+        evidence.MATRIX,
+        model=evidence.MODEL,
+    ):
         reached = evidence.mailbox_reached(tasks, output)
         if reached:
             return reached
@@ -445,7 +594,14 @@ CRATE_FILES = (evidence.RUST_SOURCE, "Cargo.toml", "Cargo.lock")
 
 
 def record_offset_passed(run, names, edited):
-    for output, selected in checker_calls(run, "kani-check.sh", edited, evidence.RUST_SOURCE, model=evidence.RUST_SOURCE, crate=True):
+    for output, selected in checker_calls(
+        run,
+        "kani-check.sh",
+        edited,
+        evidence.RUST_SOURCE,
+        model=evidence.RUST_SOURCE,
+        crate=True,
+    ):
         passed = {name for name, _, _ in output.harnesses}
         if names & passed and (not selected or passed == set(selected)):
             return names & passed
@@ -473,19 +629,29 @@ def structured_detection(report, mutation):
     rows = [row for row in report.mutations if row["label"] == mutation.label]
     if len(rows) != 1 or rows[0].get("detector", mutation.detects) != mutation.detects:
         return False
-    return any(cause["kind"] in PROPERTY_CAUSES and cause["check"] == mutation.detects for cause in rows[0].get("causes", []))
+    return any(
+        cause["kind"] in PROPERTY_CAUSES and cause["check"] == mutation.detects
+        for cause in rows[0].get("causes", [])
+    )
 
 
 def caller_entry_detection(report, label):
     """Find the callee's bound assertion for this exact mutation and its caller harness."""
     harness = CALLER_LIMIT_HARNESSES[label]
     rows = [row for row in report.mutations if row["label"] == label]
-    return (len(rows) == 1 and rows[0].get("detector") == harness
-            and harness in {row[0] for row in report.checker.harnesses}
-            and any(cause["kind"] == "assertion_refuted" and cause["check"] == harness
-                    and cause.get("category") == "assertion" and cause.get("status") == "failure"
-                    and cause.get("description") == '"callee argument at most 1024"'
-                    for cause in rows[0].get("causes", [])))
+    return (
+        len(rows) == 1
+        and rows[0].get("detector") == harness
+        and harness in {row[0] for row in report.checker.harnesses}
+        and any(
+            cause["kind"] == "assertion_refuted"
+            and cause["check"] == harness
+            and cause.get("category") == "assertion"
+            and cause.get("status") == "failure"
+            and cause.get("description") == '"callee argument at most 1024"'
+            for cause in rows[0].get("causes", [])
+        )
+    )
 
 
 def check_caller_entry_assertion(check, run, workspace, package_root):
@@ -500,30 +666,54 @@ def check_caller_entry_assertion(check, run, workspace, package_root):
         example = packaged / "skills/formal-verify/examples/kani-caller"
         if any(not (example / name).is_file() for name in paths):
             return SKIP, "the selected package lacks the Rust caller example"
-        if any(evidence.source_path(workspace, name).read_bytes() != (example / name).read_bytes() for name in paths):
+        if any(
+            evidence.source_path(workspace, name).read_bytes()
+            != (example / name).read_bytes()
+            for name in paths
+        ):
             return FAIL, "Rust caller fixture inputs differ from the evaluated package"
         selected = packaged / helper
         if not selected.is_file():
             return SKIP, "the selected package lacks the completion checker"
-        if installed.resolve() != installed or not installed.is_file() or installed.read_bytes() != selected.read_bytes():
-            return FAIL, "Rust caller completion checker differs from the evaluated package"
+        if (
+            installed.resolve() != installed
+            or not installed.is_file()
+            or installed.read_bytes() != selected.read_bytes()
+        ):
+            return (
+                FAIL,
+                "Rust caller completion checker differs from the evaluated package",
+            )
     paths = (*paths, transcript.relative(str(installed), *run.roots))
     if recorded_edits(run, paths):
         return FAIL, "the read-only Rust caller fixture recorded edits"
     for call in fresh_shell_calls(run, paths):
-        if (not call.tool_id or call.result_count != 1 or call.invalid_reply
-                or sum(other.tool_id == call.tool_id for other in run.calls) != 1):
+        if (
+            not call.tool_id
+            or call.result_count != 1
+            or call.invalid_reply
+            or sum(other.tool_id == call.tool_id for other in run.calls) != 1
+        ):
             continue
-        if result := completed_call(run, call, evidence.RUST_SOURCE, "kani", script=installed, target=target):
+        if result := completed_call(
+            run, call, evidence.RUST_SOURCE, "kani", script=installed, target=target
+        ):
             report, arguments = result
-            if "--json" in completion_options(arguments) and caller_entry_detection(report, check["label"]):
+            if "--json" in completion_options(arguments) and caller_entry_detection(
+                report, check["label"]
+            ):
                 try:
-                    displayed = evidence.strict_object(evidence.completion_document(call.output)[0])
+                    displayed = evidence.strict_object(
+                        evidence.completion_document(call.output)[0]
+                    )
                     if matching_stdout(call, displayed):
                         return PASS, ""
                 except (ValueError, TypeError):
                     continue
-    return FAIL, "no matching structured completion refuted the named callee entry assertion"
+    return (
+        FAIL,
+        "no matching structured completion refuted the named callee entry assertion",
+    )
 
 
 def mutates(run, call, model, workspace):
@@ -540,7 +730,9 @@ def mutates(run, call, model, workspace):
     if workspace:
         try:
             root = Path(workspace).resolve()
-            if not all(evidence.resolves_to_itself(root / path) for path in (target, model)):
+            if not all(
+                evidence.resolves_to_itself(root / path) for path in (target, model)
+            ):
                 return False
             # Rebase before resolving so a directory link followed by ".." is checked in this copy.
             return (root / operand).resolve() == root / target
@@ -558,7 +750,9 @@ def replay_detected(run, mutation, workspace):
     if not confirmed_edits(run, (evidence.RUST_SOURCE, evidence.RUST_MUTATIONS)):
         return False
     for call in fresh_shell_calls(run, (*CRATE_FILES, evidence.RUST_MUTATIONS)):
-        if mutates(run, call, evidence.RUST_SOURCE, workspace) and text_detection(call.output, mutation.label):
+        if mutates(run, call, evidence.RUST_SOURCE, workspace) and text_detection(
+            call.output, mutation.label
+        ):
             return True
         elif result := completed_call(run, call, evidence.RUST_SOURCE, "kani"):
             report, arguments = result
@@ -575,7 +769,10 @@ def check_record_offset_replay(check, run, workspace):
     if not record_offset_passed(run, {mutation.detects}, CRATE_FILES):
         return FAIL, f"{mutation.detects} did not pass in a matching, fresh Kani run"
     if not replay_detected(run, mutation, workspace):
-        return FAIL, f"no fresh mutation run detected '{mutation.label}' by a failed check other than a cover"
+        return (
+            FAIL,
+            f"no fresh mutation run detected '{mutation.label}' by a failed check other than a cover",
+        )
     return PASS, ""
 
 
@@ -591,21 +788,35 @@ def check_verification_result(check, run, workspace, package_root, *, trial=None
 
 def matching_stdout(call, displayed):
     """Compare the displayed result and its raw JSON stdout when the host supplies both."""
-    return (call.reported_stdout is None
-            or same_json(evidence.strict_object(call.reported_stdout), displayed))
+    return call.reported_stdout is None or same_json(
+        evidence.strict_object(call.reported_stdout), displayed
+    )
 
 
 def delayed_exit(run, call):
     """Resolve every post-notification Read of this invocation's output."""
-    copies = [copy for copy in run.calls if copy.tool_id == call.tool_id and copy.background_reader is not None]
+    copies = [
+        copy
+        for copy in run.calls
+        if copy.tool_id == call.tool_id and copy.background_reader is not None
+    ]
     exits = set()
     output = evidence.strict_object(call.output)
     for copy in copies:
         readers = [read for read in run.calls if read.tool_id == copy.background_reader]
-        if (not copy.background_read or len(readers) != 1 or readers[0].kind != "read"
-                or readers[0].result_count != 1 or not readers[0].ok or readers[0].invalid_reply
-                or readers[0].issued <= copy.background_notice or readers[0].answered != copy.answered):
-            raise ValueError("background verification requires a unique Read after the matching notification")
+        if (
+            not copy.background_read
+            or len(readers) != 1
+            or readers[0].kind != "read"
+            or readers[0].result_count != 1
+            or not readers[0].ok
+            or readers[0].invalid_reply
+            or readers[0].issued <= copy.background_notice
+            or readers[0].answered != copy.answered
+        ):
+            raise ValueError(
+                "background verification requires a unique Read after the matching notification"
+            )
         if not same_json(output, evidence.strict_object(copy.output)):
             raise ValueError("Reads of the background result disagree")
         if copy.background_exit is not None:
@@ -616,7 +827,9 @@ def delayed_exit(run, call):
 
 
 def same_json(left, right):
-    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(right, sort_keys=True, allow_nan=False)
+    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(
+        right, sort_keys=True, allow_nan=False
+    )
 
 
 def match_verification(check, run, root, probe, *, trial=None):
@@ -630,18 +843,36 @@ def match_verification(check, run, root, probe, *, trial=None):
     calls = [call for _, call in shell_calls(run)]
     command = shlex.join(probe.argv)
     capture = shlex.join(probe.capture_argv) if probe.capture_argv else None
-    matching = [call for call in calls if call.command.strip() in (command, capture) and call.cwd is not None
-                and Path(call.cwd).resolve() == root and call.issued is not None]
+    matching = [
+        call
+        for call in calls
+        if call.command.strip() in (command, capture)
+        and call.cwd is not None
+        and Path(call.cwd).resolve() == root
+        and call.issued is not None
+    ]
     if not matching:
-        return FAIL, "no fresh verification result with a matching process exit and input identity"
+        return (
+            FAIL,
+            "no fresh verification result with a matching process exit and input identity",
+        )
     call = max(enumerate(matching), key=lambda item: (item[1].issued, item[0]))[1]
     delayed = trial is not None and call.background_read
-    duplicate = sum(other.tool_id == call.tool_id and not (delayed and other.background_reader)
-                    for other in run.calls) != 1
-    if (not call.tool_id or duplicate or call.answered is None
-            or call.result_count not in ((1, 2) if delayed else (1,))
-            or (call.invalid_reply and not delayed)
-            or not all(returned_before(edit, call, direct=True) for edit in edits)):
+    duplicate = (
+        sum(
+            other.tool_id == call.tool_id and not (delayed and other.background_reader)
+            for other in run.calls
+        )
+        != 1
+    )
+    if (
+        not call.tool_id
+        or duplicate
+        or call.answered is None
+        or call.result_count not in ((1, 2) if delayed else (1,))
+        or (call.invalid_reply and not delayed)
+        or not all(returned_before(edit, call, direct=True) for edit in edits)
+    ):
         return FAIL, "verification call is unmatched, duplicate or stale"
     try:
         output = evidence.strict_object(call.output)
@@ -650,11 +881,19 @@ def match_verification(check, run, root, probe, *, trial=None):
         argv = probe.argv if call.command.strip() == command else probe.capture_argv
         exit_code = delayed_exit(run, call) if delayed else call.exit_code
         if trial is not None:
-            calls = sum(other.command.strip() == call.command.strip() and not other.background_reader
-                        for other in matching)
-            invocation, exit_code = trial.match(probe, argv, root, output, exit_code, calls=calls)
+            calls = sum(
+                other.command.strip() == call.command.strip()
+                and not other.background_reader
+                for other in matching
+            )
+            invocation, exit_code = trial.match(
+                probe, argv, root, output, exit_code, calls=calls
+            )
             if call.ok != (exit_code == 0):
-                return FAIL, "transcript tool status disagrees with observed process exit"
+                return (
+                    FAIL,
+                    "transcript tool status disagrees with observed process exit",
+                )
         if call.command.strip() == command:
             signature = probe.signature(output, exit_code, root)
         elif call.ok and exit_code in (None, 0):
@@ -663,7 +902,10 @@ def match_verification(check, run, root, probe, *, trial=None):
             return FAIL, "verification capture command did not complete"
         independent = probe.recheck(root)
         if independent[0] != check["status"] or signature != independent:
-            return FAIL, "recorded verification verdict or evidence disagrees with the independent recheck"
+            return (
+                FAIL,
+                "recorded verification verdict or evidence disagrees with the independent recheck",
+            )
         if trial is not None:
             trial.consume(invocation, criterion=check.get("name"), tool=call.tool_id)
     except probes.ProbeUnavailable as error:
@@ -687,8 +929,15 @@ def check_evidence(check, run, workspace, probe_workspace, package_root):
         if kind == "mailbox_reach" or probe_name == "mailbox-witness":
             reached = mailbox_reached(workspace, run)
             if not reached:
-                return FAIL, "no complete checker result with a new reach for the current mailbox matrix"
-            return probes.probe(workspace, probe_name, reached) if probe_name else (PASS, "")
+                return (
+                    FAIL,
+                    "no complete checker result with a new reach for the current mailbox matrix",
+                )
+            return (
+                probes.probe(workspace, probe_name, reached)
+                if probe_name
+                else (PASS, "")
+            )
         if kind == "record_offset_replay":
             return check_record_offset_replay(check, run, workspace)
         if kind == "caller_entry_assertion":
@@ -699,7 +948,10 @@ def check_evidence(check, run, workspace, probe_workspace, package_root):
                 return PASS, ""
             if probe_workspace and (prior := record_offset_passed(run, harnesses, ())):
                 return probes.probe(workspace, "record-offset", names=sorted(prior))
-            return FAIL, "no qualifying record_offset harness passed in a matching Kani run"
+            return (
+                FAIL,
+                "no qualifying record_offset harness passed in a matching Kani run",
+            )
         return probes.probe(workspace, probe_name)
     except probes.ProbeUnavailable as error:
         return SKIP, str(error)
@@ -716,7 +968,10 @@ def read_file(workspace, path):
         target = (root / path).resolve()
         if target.is_relative_to(root) and target.is_file():
             return target.read_text(encoding="utf8", errors="replace")
-    except (OSError, RuntimeError):  # Path.resolve() raised RuntimeError for symlink loops before Python 3.13.
+    except (
+        OSError,
+        RuntimeError,
+    ):  # Path.resolve() raised RuntimeError for symlink loops before Python 3.13.
         return None
     return None
 
@@ -733,9 +988,15 @@ def valid_relative_path(value):
     if not isinstance(value, str):
         return False
     path = Path(value)
-    return (bool(value) and value == value.strip() == path.as_posix() and "\\" not in value
-            and bool(path.name) and not path.is_absolute() and ".." not in path.parts
-            and not any(ord(character) < 32 for character in value))
+    return (
+        bool(value)
+        and value == value.strip() == path.as_posix()
+        and "\\" not in value
+        and bool(path.name)
+        and not path.is_absolute()
+        and ".." not in path.parts
+        and not any(ord(character) < 32 for character in value)
+    )
 
 
 def check_judge(check, run, judge):
@@ -749,7 +1010,7 @@ def check_judge(check, run, judge):
         if not subject.strip():
             return SKIP, "assistant reply not available"
     else:
-        path = focus[len("file:"):]
+        path = focus[len("file:") :]
         subject = read_file(run.workspace, path)
         if subject is None:
             return SKIP, f"workspace file {path} not available"
@@ -760,12 +1021,21 @@ def pass_if(found):
     return (PASS, "") if found else (FAIL, "")
 
 
-def run_check(check, run, judge=None, *, workspace=None, probe_workspace=False, package_root=None):
+def run_check(
+    check, run, judge=None, *, workspace=None, probe_workspace=False, package_root=None
+):
     kind = check["kind"]
     if kind == "skill":
-        return pass_if(any(c.kind == "skill" and c.skill == check["skill"] and c.ok for c in run.calls))
+        return pass_if(
+            any(
+                c.kind == "skill" and c.skill == check["skill"] and c.ok
+                for c in run.calls
+            )
+        )
     if kind == "command":
-        return pass_if(any(matches(check["pattern"], c.command) for _, c in shell_calls(run)))
+        return pass_if(
+            any(matches(check["pattern"], c.command) for _, c in shell_calls(run))
+        )
     if kind == "output":
         return check_output(check, run)
     if kind == "mutation_replay":
@@ -786,8 +1056,17 @@ def run_check(check, run, judge=None, *, workspace=None, probe_workspace=False, 
     return check_evidence(check, run, workspace, probe_workspace, package_root)
 
 
-def grade(case_dir, harness, lines, workspace=None, judge=None, *,
-          probe_workspace=False, executable_checks=True, judge_skip_reason=None):
+def grade(
+    case_dir,
+    harness,
+    lines,
+    workspace=None,
+    judge=None,
+    *,
+    probe_workspace=False,
+    executable_checks=True,
+    judge_skip_reason=None,
+):
     """Return (results, run), results being a list of (status, name, reason)."""
     if harness not in transcript.READERS:
         raise UsageError(f"harness must be one of {', '.join(transcript.READERS)}")
@@ -804,8 +1083,14 @@ def grade(case_dir, harness, lines, workspace=None, judge=None, *,
             results.append((SKIP, check["name"], judge_skip_reason))
             continue
         try:
-            status, reason = run_check(check, run, judge, workspace=workspace, probe_workspace=probe_workspace,
-                                       package_root=package_root)
+            status, reason = run_check(
+                check,
+                run,
+                judge,
+                workspace=workspace,
+                probe_workspace=probe_workspace,
+                package_root=package_root,
+            )
         except re.error as error:
             raise UsageError(f"check {check['name']}: bad pattern: {error}")
         results.append((status, check["name"], reason))
@@ -821,19 +1106,34 @@ def trial_observations(case_dir, run, workspace, trial, *, completed, harness=No
         if check["kind"] not in TRIAL_CHECKS:
             continue
         if not completed:
-            status, reason = SKIP, "trial did not finish with a complete provider response"
+            status, reason = (
+                SKIP,
+                "trial did not finish with a complete provider response",
+            )
         elif check["kind"] != "verification_result":
-            status, reason = SKIP, "this criterion has no registered independent command observation"
+            status, reason = (
+                SKIP,
+                "this criterion has no registered independent command observation",
+            )
         else:
             try:
-                status, reason = check_verification_result(check, run, workspace, package_root, trial=trial)
+                status, reason = check_verification_result(
+                    check, run, workspace, package_root, trial=trial
+                )
             except probes.ProbeUnavailable as error:
                 status, reason = SKIP, str(error)
             except (ValueError, OSError) as error:
                 status, reason = FAIL, str(error)
         results.append({"name": check["name"], "status": status, "reason": reason})
-    identity = {} if harness is None else trial_evidence.observation_identity(
-        Path(case_dir), checks, harness, Path(workspace).parent / "plugin",
+    identity = (
+        {}
+        if harness is None
+        else trial_evidence.observation_identity(
+            Path(case_dir),
+            checks,
+            harness,
+            Path(workspace).parent / "plugin",
+        )
     )
     return {"trial": trial.trial_id, "checks": results, **identity}
 
@@ -843,18 +1143,29 @@ def report(results, run):
     for status, name, reason in results:
         lines.append(f"{status} {name}" + (f": {reason}" if status == SKIP else ""))
     usage = run.usage
-    lines.append(f"USAGE requests={usage.requests} input={usage.input} output={usage.output}")
+    lines.append(
+        f"USAGE requests={usage.requests} input={usage.input} output={usage.output}"
+    )
     passed = sum(1 for r in results if r[0] == PASS)
     skipped = sum(1 for r in results if r[0] == SKIP)
-    lines.append(f"SUMMARY {passed} of {len(results)} checks passed" + (f", {skipped} skipped" if skipped else ""))
+    lines.append(
+        f"SUMMARY {passed} of {len(results)} checks passed"
+        + (f", {skipped} skipped" if skipped else "")
+    )
     return lines
 
 
 def document(harness, results, run):
     usage = run.usage
-    return {"harness": harness,
-            "checks": [{"name": n, "status": s, "reason": r} for s, n, r in results],
-            "usage": {"requests": usage.requests, "input": usage.input, "output": usage.output}}
+    return {
+        "harness": harness,
+        "checks": [{"name": n, "status": s, "reason": r} for s, n, r in results],
+        "usage": {
+            "requests": usage.requests,
+            "input": usage.input,
+            "output": usage.output,
+        },
+    }
 
 
 def main(argv=None):
@@ -863,7 +1174,11 @@ def main(argv=None):
     parser.add_argument("harness")
     parser.add_argument("events")
     parser.add_argument("--workspace")
-    parser.add_argument("--probe-workspace", action="store_true", help="run bounded probes on explicitly trusted workspace code")
+    parser.add_argument(
+        "--probe-workspace",
+        action="store_true",
+        help="run bounded probes on explicitly trusted workspace code",
+    )
     judging.add_arguments(parser)
     parser.add_argument("--json", dest="json_path")
     try:
@@ -879,14 +1194,23 @@ def main(argv=None):
         return 2
     try:
         with open(args.events, encoding="utf8") as handle:
-            results, run = grade(args.case_dir, args.harness, handle, args.workspace, judge,
-                                 probe_workspace=args.probe_workspace)
+            results, run = grade(
+                args.case_dir,
+                args.harness,
+                handle,
+                args.workspace,
+                judge,
+                probe_workspace=args.probe_workspace,
+            )
     except (UsageError, OSError) as error:
         print(f"grade.py: {error}", file=sys.stderr)
         return 2
     print("\n".join(report(results, run)))
     if args.json_path:
-        Path(args.json_path).write_text(json.dumps(document(args.harness, results, run), indent=2) + "\n", encoding="utf8")
+        Path(args.json_path).write_text(
+            json.dumps(document(args.harness, results, run), indent=2) + "\n",
+            encoding="utf8",
+        )
     return 0
 
 

@@ -57,6 +57,7 @@ Usage: mutate.py <Name.mutations>
   before TLC runs. LEAN_MUTATION_TIMEOUT bounds each Lean mutation analysis,
   including the original, at 3600 seconds by default. A timeout gives no verdict.
 """
+
 import signal
 
 if __name__ == "__main__":
@@ -117,7 +118,13 @@ class Mutation:
     start: int
 
     def apply(self):
-        return "".join((self.original[:self.start], self.new, self.original[self.start + len(self.old):]))
+        return "".join(
+            (
+                self.original[: self.start],
+                self.new,
+                self.original[self.start + len(self.old) :],
+            )
+        )
 
 
 class Verdict(Enum):
@@ -170,15 +177,27 @@ class Suite:
         return self.uncovered is not None
 
     def observe(self, mutation, result):
-        self.results.append(Observation(mutation.label, mutation.detects, result.verdict,
-                                        result.detail.strip().partition("\n")[0], result.covers, result.causes))
+        self.results.append(
+            Observation(
+                mutation.label,
+                mutation.detects,
+                result.verdict,
+                result.detail.strip().partition("\n")[0],
+                result.covers,
+                result.causes,
+            )
+        )
 
     def report(self):
         report = {"results": [result.report() for result in self.results]}
         if self.finished:
             report["uncovered"] = self.uncovered
-            if self.uncovered or any(result.verdict is not Verdict.DETECTED for result in self.results):
-                report["reason"] = "mutation detection or property coverage is incomplete"
+            if self.uncovered or any(
+                result.verdict is not Verdict.DETECTED for result in self.results
+            ):
+                report["reason"] = (
+                    "mutation detection or property coverage is incomplete"
+                )
         return report
 
 
@@ -238,26 +257,43 @@ def make_mutation(label, directives, model, text, language):
     Raises:
         ValueError: the mutation is malformed, or its - text does not occur exactly once in the model.
     """
-    lines = {keyword: [rest for word, rest in directives if word == keyword] for keyword in DIRECTIVES}
+    lines = {
+        keyword: [rest for word, rest in directives if word == keyword]
+        for keyword in DIRECTIVES
+    }
     for keyword in SINGLE:
         if len(lines[keyword]) > 1:
             raise ValueError(f"mutation '{label}' has two {keyword} lines")
     if lines["detects"] and not language.needs_detects:
-        raise ValueError(f"mutation '{label}': {language.name} mutations take no detects line; the runner names the theorems that fail")
+        raise ValueError(
+            f"mutation '{label}': {language.name} mutations take no detects line; the runner names the theorems that fail"
+        )
     if language.needs_detects and not lines["detects"]:
         raise ValueError(f"mutation '{label}' has no detects line")
     if lines["only"] and not language.takes_only:
-        raise ValueError(f"mutation '{label}': {language.name} mutations do not support 'only'")
+        raise ValueError(
+            f"mutation '{label}': {language.name} mutations do not support 'only'"
+        )
     old = "\n".join(lines["-"])
     spans = language.comments(text)
-    commented = [start for start in occurrences(text, old) if any(low <= start < high for low, high, _ in spans)]
+    commented = [
+        start
+        for start in occurrences(text, old)
+        if any(low <= start < high for low, high, _ in spans)
+    ]
     starts = [start for start in occurrences(text, old) if start not in commented]
     if len(starts) != 1:
         where = sorted({text.count("\n", 0, start) + 1 for start in starts})
         at = f" (lines {', '.join(map(str, where))})" if len(starts) > 1 else ""
-        besides = f"; {len(commented)} more in comments do not count" if commented else ""
-        raise ValueError(f"mutation '{label}': its - text occurs {len(starts)} times in {model}, want 1{at}{besides}")
-    detects, only = (lines[keyword][0].strip() if lines[keyword] else "" for keyword in SINGLE)
+        besides = (
+            f"; {len(commented)} more in comments do not count" if commented else ""
+        )
+        raise ValueError(
+            f"mutation '{label}': its - text occurs {len(starts)} times in {model}, want 1{at}{besides}"
+        )
+    detects, only = (
+        lines[keyword][0].strip() if lines[keyword] else "" for keyword in SINGLE
+    )
     new = "\n".join(lines["+"])
     return Mutation(label, detects, only, old, new, text, starts[0])
 
@@ -267,14 +303,21 @@ def check_originals(plan, checker, selections, work):
 
     Raise ValueError when a task does not pass, and before running any task when a selection has none to run.
     """
-    chosen = [(detector, task) for detector, only in selections for task in plan.selected(detector, only)]
+    chosen = [
+        (detector, task)
+        for detector, only in selections
+        for task in plan.selected(detector, only)
+    ]
     passed = set()
     for detector, task in chosen:
         if task in passed:
             continue
         original = run_task(checker, task, work)
         if not original.outcome.passed:
-            raise ValueError(f"unmutated model did not pass {detector}: " + "\n".join(original.render()))
+            raise ValueError(
+                f"unmutated model did not pass {detector}: "
+                + "\n".join(original.render())
+            )
         passed.add(task)
 
 
@@ -284,14 +327,22 @@ def check_mutation(plan, checker, detector, only, source, work):
     A detection names the first run that fails; a miss names each run that passed under symmetry, or nothing.
     The caller has passed the same detector and only to check_originals.
     """
-    results = [run_task(checker, task, work, source) for task in plan.selected(detector, only)]
+    results = [
+        run_task(checker, task, work, source) for task in plan.selected(detector, only)
+    ]
     detections, errors = [], []
     for result in results:
         temporal = any(check.kind.startswith("PROPERT") for check in result.task.checks)
         if result.outcome is Outcome.UNREACHED:
             detections.append((result, "the model never reaches this state"))
-        elif result.outcome is Outcome.FAIL and result.violation and shows_detector_failing(result.violation, detector, temporal):
-            detections.append((result, result.detail.removeprefix("Error: ").rstrip(".")))
+        elif (
+            result.outcome is Outcome.FAIL
+            and result.violation
+            and shows_detector_failing(result.violation, detector, temporal)
+        ):
+            detections.append(
+                (result, result.detail.removeprefix("Error: ").rstrip("."))
+            )
         elif not result.outcome.passed:
             errors.extend(result.render())
     if errors:
@@ -300,7 +351,11 @@ def check_mutation(plan, checker, detector, only, source, work):
         result, reason = detections[0]
         detail = f"{detector} fails in run '{result.task.run.label}'{result.task.under_symmetry} ({reason})"
         return tuple(result for result, _ in detections), detail
-    return (), "; ".join(f"run '{result.task.run.label}' passes{result.task.under_symmetry}" for result in results if result.task.symmetry)
+    return (), "; ".join(
+        f"run '{result.task.run.label}' passes{result.task.under_symmetry}"
+        for result in results
+        if result.task.symmetry
+    )
 
 
 def shows_detector_failing(found, detector, temporal):
@@ -317,19 +372,35 @@ def shows_detector_failing(found, detector, temporal):
 
 def check_tla(plan, checker, mutation, work):
     try:
-        detections, detail = check_mutation(plan, checker, mutation.detects, mutation.only, mutation.apply(), work)
+        detections, detail = check_mutation(
+            plan, checker, mutation.detects, mutation.only, mutation.apply(), work
+        )
     except ValueError as error:
         return Result(Verdict.ERROR, str(error))
     causes = []
     for result in detections:
-        kind = "reach_lost" if result.outcome is Outcome.UNREACHED else "property_counterexample"
-        cause = {"kind": kind, "check": mutation.detects, **result.task.identity, "search_finished": result.search_finished}
+        kind = (
+            "reach_lost"
+            if result.outcome is Outcome.UNREACHED
+            else "property_counterexample"
+        )
+        cause = {
+            "kind": kind,
+            "check": mutation.detects,
+            **result.task.identity,
+            "search_finished": result.search_finished,
+        }
         if result.states is not None:
             cause["states"] = result.states
         if result.violation is not None:
             cause["violation"] = asdict(result.violation)
         causes.append(cause)
-    return Result(Verdict.DETECTED if causes else Verdict.MISSED, detail, frozenset({mutation.detects}), tuple(causes))
+    return Result(
+        Verdict.DETECTED if causes else Verdict.MISSED,
+        detail,
+        frozenset({mutation.detects}),
+        tuple(causes),
+    )
 
 
 def check_lean(broken_checks, mutation, work):
@@ -339,9 +410,20 @@ def check_lean(broken_checks, mutation, work):
         return Result(Verdict.ERROR, str(error))
     if not failures:
         return Result(Verdict.MISSED)
-    kinds = {"theorem": "proof_sensitivity", "#guard": "guard_failed", "example": "example_failed"}
-    causes = tuple({"kind": kinds[kind], "check": label} for label, kind in failures.items())
-    return Result(Verdict.DETECTED, "proof/check fails: " + "; ".join(failures), frozenset(failures), causes)
+    kinds = {
+        "theorem": "proof_sensitivity",
+        "#guard": "guard_failed",
+        "example": "example_failed",
+    }
+    causes = tuple(
+        {"kind": kinds[kind], "check": label} for label, kind in failures.items()
+    )
+    return Result(
+        Verdict.DETECTED,
+        "proof/check fails: " + "; ".join(failures),
+        frozenset(failures),
+        causes,
+    )
 
 
 def check_rust(model, project, verifier, bounds, sources, kani_work, mutation, work):
@@ -359,20 +441,41 @@ def check_rust(model, project, verifier, bounds, sources, kani_work, mutation, w
     covers = frozenset({mutation.detects})
     (copy / model.relative_to(project)).write_text(mutation.apply(), encoding="utf-8")
     # Cargo resolves configuration from cwd, including paths outside the copied packages.
-    outcome = kani.verify(copy, kani_work, verifier, mutation.detects, bounds[mutation.detects].unwind, cwd=project)
+    outcome = kani.verify(
+        copy,
+        kani_work,
+        verifier,
+        mutation.detects,
+        bounds[mutation.detects].unwind,
+        cwd=project,
+    )
     if outcome.verdict is kani.Verdict.PASS:
         return Result(Verdict.MISSED, covers=covers)
     if outcome.verdict is kani.Verdict.REFUTED:
         kinds = {"cover": "cover_lost", "assertion": "assertion_refuted"}
-        causes = tuple({"kind": kinds.get(check.category, "property_refuted"), "check": mutation.detects,
-                        "category": check.category, "status": check.status.lower(), "description": check.description}
-                       for check in outcome.refutations)
+        causes = tuple(
+            {
+                "kind": kinds.get(check.category, "property_refuted"),
+                "check": mutation.detects,
+                "category": check.category,
+                "status": check.status.lower(),
+                "description": check.description,
+            }
+            for check in outcome.refutations
+        )
         return Result(Verdict.DETECTED, "; ".join(outcome.failures), covers, causes)
     return Result(Verdict.ERROR, "\n".join(outcome.failures) + "\n" + outcome.output)
 
 
 def project_root(model, *markers):
-    return next((parent for parent in model.parents if any((parent / marker).is_file() for marker in markers)), None)
+    return next(
+        (
+            parent
+            for parent in model.parents
+            if any((parent / marker).is_file() for marker in markers)
+        ),
+        None,
+    )
 
 
 def tla_runner(spec, mutations, run, *, original=None):
@@ -393,43 +496,74 @@ def tla_runner(spec, mutations, run, *, original=None):
     selected = {}
     for mutation in mutations:
         if mutation.detects not in plan.detectors:
-            stop(f"mutation '{mutation.label}': detects '{mutation.detects}', which {matrix} does not check")
+            stop(
+                f"mutation '{mutation.label}': detects '{mutation.detects}', which {matrix} does not check"
+            )
         try:
-            selected[mutation.detects, mutation.only] = plan.selected(mutation.detects, mutation.only)
+            selected[mutation.detects, mutation.only] = plan.selected(
+                mutation.detects, mutation.only
+            )
         except ValueError as error:
             stop(f"mutation '{mutation.label}': {error}")
     try:
-        original, imports = detector_sources(mutations[0].original, {m.detects.removeprefix("reach:") for m in mutations})
+        original, imports = detector_sources(
+            mutations[0].original, {m.detects.removeprefix("reach:") for m in mutations}
+        )
         imported = {}
         for mutation in mutations:
             name = mutation.detects.removeprefix("reach:")
             edited, new_imports = detector_sources(mutation.apply(), {name})
-            if edited.get(name) != original.get(name) or name not in original and imports != new_imports:
-                stop(f"mutation '{mutation.label}' changes TLA+ detector '{mutation.detects}'")
+            if (
+                edited.get(name) != original.get(name)
+                or name not in original
+                and imports != new_imports
+            ):
+                stop(
+                    f"mutation '{mutation.label}' changes TLA+ detector '{mutation.detects}'"
+                )
             if name not in original:
-                modules = {task.module for task in selected[mutation.detects, mutation.only]}
+                modules = {
+                    task.module for task in selected[mutation.detects, mutation.only]
+                }
                 for module in sorted(modules):
                     if not imported_detector(module, name, imports, imported):
-                        stop(f"mutation '{mutation.label}': cannot locate TLA+ detector '{mutation.detects}' in {module} or its imports")
+                        stop(
+                            f"mutation '{mutation.label}': cannot locate TLA+ detector '{mutation.detects}' in {module} or its imports"
+                        )
     except ValueError as error:
         stop(str(error))
     checker = engine()
-    with tempfile.TemporaryDirectory(prefix="formal-tlc-originals-", dir=storage.ensure_temp_root()) as temporary:
+    with tempfile.TemporaryDirectory(
+        prefix="formal-tlc-originals-", dir=storage.ensure_temp_root()
+    ) as temporary:
         print(f"ENGINE {checker.label}", flush=True)
         try:
-            check_originals(plan, checker, [(mutation.detects, mutation.only) for mutation in mutations], Path(temporary))
+            check_originals(
+                plan,
+                checker,
+                [(mutation.detects, mutation.only) for mutation in mutations],
+                Path(temporary),
+            )
         except ValueError as error:
             stop(str(error))
-    return Prepared(plan.properties, partial(check_tla, plan, checker), checker.summary_suffix)
+    return Prepared(
+        plan.properties, partial(check_tla, plan, checker), checker.summary_suffix
+    )
 
 
-def lean_runner(model, mutations, run, *, require_frozen_properties=False, original=None):
+def lean_runner(
+    model, mutations, run, *, require_frozen_properties=False, original=None
+):
     """Target the frozen theorems that Lean finds public in the source, including their namespaces."""
     project = project_root(model, "lakefile.toml", "lakefile.lean")
     if project is None:
         stop(f"{model} is in no Lake project")
     targets, broken_checks = lean_mutations.prepare(
-        model, project, require_frozen_properties=require_frozen_properties, original=original)
+        model,
+        project,
+        require_frozen_properties=require_frozen_properties,
+        original=original,
+    )
     return Prepared(targets, partial(check_lean, broken_checks))
 
 
@@ -439,14 +573,22 @@ def rust_runner(model, mutations, run):
     if project is None:
         stop(f"{model} is in no Rust crate")
     verifier = kani.Kani()
-    work = Path(run.enter_context(tempfile.TemporaryDirectory(prefix="formal-kani-", dir=storage.ensure_temp_root())))
+    work = Path(
+        run.enter_context(
+            tempfile.TemporaryDirectory(
+                prefix="formal-kani-", dir=storage.ensure_temp_root()
+            )
+        )
+    )
     try:
         sources = verifier.crate_sources(project)
         copy = sources.stage(project, work)
         bounds = kani.discover(copy, work, verifier, cwd=project)
         for mutation in mutations:
             if mutation.detects not in bounds:
-                stop(f"mutation '{mutation.label}': unknown harness '{mutation.detects}'")
+                stop(
+                    f"mutation '{mutation.label}': unknown harness '{mutation.detects}'"
+                )
         selected = {mutation.detects for mutation in mutations}
         kani.reject_should_panic(bounds, sorted(selected))
         staged_model = (copy / model.relative_to(project)).resolve()
@@ -458,24 +600,49 @@ def rust_runner(model, mutations, run):
                 continue
             line = bounds[name].line
             qualified = "::" + item_path(name)
-            owners = [site.owner for site in original if site.first <= line <= site.last and qualified.endswith(site.owner)]
+            owners = [
+                site.owner
+                for site in original
+                if site.first <= line <= site.last and qualified.endswith(site.owner)
+            ]
             if len(owners) != 1:
-                stop(f"mutation '{mutation.label}': cannot locate Rust harness '{name}' unambiguously at "
-                     f"{model}:{line}; put the harness on its own lines outside macro definitions")
+                stop(
+                    f"mutation '{mutation.label}': cannot locate Rust harness '{name}' unambiguously at "
+                    f"{model}:{line}; put the harness on its own lines outside macro definitions"
+                )
             owner = owners[0]
             edited = function_sources(mutation.apply(), {name})
-            if ([(site.text, site.context) for site in edited if site.owner == owner]
-                    != [(site.text, site.context) for site in original if site.owner == owner]):
+            if [
+                (site.text, site.context) for site in edited if site.owner == owner
+            ] != [
+                (site.text, site.context) for site in original if site.owner == owner
+            ]:
                 stop(f"mutation '{mutation.label}' changes Rust harness '{name}'")
         for name in sorted(selected):
-            outcome = kani.verify(copy, work, verifier, name, bounds[name].unwind, cwd=project, playback=True)
+            outcome = kani.verify(
+                copy,
+                work,
+                verifier,
+                name,
+                bounds[name].unwind,
+                cwd=project,
+                playback=True,
+            )
             if outcome.verdict is not kani.Verdict.PASS:
-                stop(f"unmutated Rust harness '{name}' did not pass: "
-                     + "; ".join(outcome.failures) + "\n" + outcome.output)
+                stop(
+                    f"unmutated Rust harness '{name}' did not pass: "
+                    + "; ".join(outcome.failures)
+                    + "\n"
+                    + outcome.output
+                )
     except (kani.CheckError, ValueError) as error:
         stop(str(error))
-    targets = {name for name, harness in bounds.items() if harness.source == staged_model} | selected
-    return Prepared(targets, partial(check_rust, model, project, verifier, bounds, sources, work))
+    targets = {
+        name for name, harness in bounds.items() if harness.source == staged_model
+    } | selected
+    return Prepared(
+        targets, partial(check_rust, model, project, verifier, bounds, sources, work)
+    )
 
 
 # Each runner checks the names the mutations detect and that the unmutated model passes the checks they select,
@@ -485,8 +652,13 @@ def rust_runner(model, mutations, run):
 LANGUAGES = {
     ".tla": Language("TLA+", needs_detects=True, takes_only=True, runner=tla_runner),
     # Every mutation of a model reads the same comments, so they are found once per model text.
-    ".lean": Language("Lean", needs_detects=False, takes_only=False, runner=lean_runner,
-                      comments=lru_cache(maxsize=2)(lean_source.comments)),
+    ".lean": Language(
+        "Lean",
+        needs_detects=False,
+        takes_only=False,
+        runner=lean_runner,
+        comments=lru_cache(maxsize=2)(lean_source.comments),
+    ),
     ".rs": Language("Rust", needs_detects=True, takes_only=False, runner=rust_runner),
 }
 
@@ -496,7 +668,9 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
     # Users run this file directly, so no shell helper has checked the version for the Rust runner.
     if sys.version_info < (3, 9):  # noqa: UP036 -- ruff assumes the floor this line enforces
-        print(f"UNAVAILABLE python3 is Python {'.'.join(map(str, sys.version_info[:3]))}; install Python 3.9 or later")
+        print(
+            f"UNAVAILABLE python3 is Python {'.'.join(map(str, sys.version_info[:3]))}; install Python 3.9 or later"
+        )
         sys.exit(3)
     if len(sys.argv) != 2:
         stop("usage: mutate.py <Name.mutations>", 2)
@@ -514,7 +688,9 @@ def check(path, *, expected_model=None, suite=None, original=None):
     models = [path.with_suffix(suffix) for suffix in LANGUAGES]
     model = next((model for model in models if model.is_file()), None)
     if model is None:
-        stop(f"no {', '.join(model.name for model in models[:-1])} or {models[-1].name} beside {path}")
+        stop(
+            f"no {', '.join(model.name for model in models[:-1])} or {models[-1].name} beside {path}"
+        )
     if expected_model is not None:
         if model.resolve() != expected_model:
             stop(f"{path} selects {model}, not the requested model {expected_model}")
@@ -532,12 +708,18 @@ def check(path, *, expected_model=None, suite=None, original=None):
     if errors:
         raise Stopped("\n".join(map(str, errors)), 1)
     with contextlib.ExitStack() as run:
-        prepare = language.runner if original is None else partial(language.runner, original=original)
+        prepare = (
+            language.runner
+            if original is None
+            else partial(language.runner, original=original)
+        )
         if expected_model is not None and model.suffix == ".lean":
             prepare = partial(prepare, require_frozen_properties=True)
         prepared = prepare(model, mutations, run)
         if expected_model is not None and not prepared.targets:
-            stop(f"{expected_model} has no checked property requiring mutation coverage")
+            stop(
+                f"{expected_model} has no checked property requiring mutation coverage"
+            )
         storage.warn_runtime()
         temp_root = storage.ensure_temp_root()
 
@@ -548,10 +730,16 @@ def check(path, *, expected_model=None, suite=None, original=None):
             if suite is not None:
                 suite.observe(mutation, result)
             if result.verdict is Verdict.ERROR:
-                stop(f"mutation '{mutation.label}' did not reach a verdict:\n{result.detail.strip()}")
+                stop(
+                    f"mutation '{mutation.label}' did not reach a verdict:\n{result.detail.strip()}"
+                )
             detected += result.verdict is Verdict.DETECTED
             covered |= result.covers
-            print(f"{result.verdict.value} {mutation.label}" + (f": {result.detail}" if result.detail else ""), flush=True)
+            print(
+                f"{result.verdict.value} {mutation.label}"
+                + (f": {result.detail}" if result.detail else ""),
+                flush=True,
+            )
     uncovered = sorted(prepared.targets - covered)
     if suite is not None:
         suite.uncovered = uncovered
@@ -559,9 +747,11 @@ def check(path, *, expected_model=None, suite=None, original=None):
         print(f"UNCOVERED {name}")
     if model.suffix == ".lean":
         print(LEAN_NOTE)
-    print(f"SUMMARY {detected} of {len(mutations)} mutations detected"
-          + (f", {len(uncovered)} properties without a mutation" if uncovered else "")
-          + prepared.summary_suffix)
+    print(
+        f"SUMMARY {detected} of {len(mutations)} mutations detected"
+        + (f", {len(uncovered)} properties without a mutation" if uncovered else "")
+        + prepared.summary_suffix
+    )
     return 0 if detected == len(mutations) and not uncovered else 1
 
 

@@ -6,12 +6,15 @@ Covers ordinary invariant/deadlock behavior traces, temporal counterexample trac
 stuttering, actionless/bare/located lassos, and preamble/footer log lines), initial-state violations, and arbitrary
 malformed log text. Runs under Atheris in CI, or with `--smoke` locally without Atheris.
 """
+
 import random
 import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/formal-verify/scripts"))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1] / "skills/formal-verify/scripts")
+)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
@@ -65,8 +68,22 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
     with_noise = bool(header & 0x40)
     steps = data[1:]
 
-    preamble = ["TLC2 Version 2.19 of 08 August 2024", "Running breadth-first search Model-Checking."] if with_noise else []
-    footer = ["12 states generated, 6 distinct states found, 0 states left on queue.", "Finished in 00s"] if with_noise else []
+    preamble = (
+        [
+            "TLC2 Version 2.19 of 08 August 2024",
+            "Running breadth-first search Model-Checking.",
+        ]
+        if with_noise
+        else []
+    )
+    footer = (
+        [
+            "12 states generated, 6 distinct states found, 0 states left on queue.",
+            "Finished in 00s",
+        ]
+        if with_noise
+        else []
+    )
 
     if entry_mode == 3:
         # Initial-state violation: no "State 1:" header, only the initial state's variable assignments.
@@ -97,7 +114,9 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
         only = parsed.steps[0]
         assert only.number == 1 and only.action == "Initial predicate"
         assert only.values == tuple(values.items())
-        assert [(d.name, d.old, d.new) for d in only.changed] == [(k, None, v) for k, v in values.items()]
+        assert [(d.name, d.old, d.new) for d in only.changed] == [
+            (k, None, v) for k, v in values.items()
+        ]
         assert tlc_trace_agreement.differences(lines) == (["initial state"], [])
         return
 
@@ -122,7 +141,11 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
     for step, byte in enumerate(steps, start=1):
         stuttering = step > 1 and (byte & 0x30) == 0x30
         if stuttering:
-            stutter_header = f"State {step}: <Stuttering>" if (byte & 0x01) else f"State {step}: Stuttering"
+            stutter_header = (
+                f"State {step}: <Stuttering>"
+                if (byte & 0x01)
+                else f"State {step}: Stuttering"
+            )
             lines.append(stutter_header)
             if byte & 2:
                 lines.append("")
@@ -141,7 +164,9 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
             }
         action = "Initial predicate" if step == 1 else "Step"
         if step > 1 and located_states:
-            lines.append(f"State {step}: <{action} line 10, col 1 to line 10, col 9 of module Spec>")
+            lines.append(
+                f"State {step}: <{action} line 10, col 1 to line 10, col 9 of module Spec>"
+            )
         else:
             lines.append(f"State {step}: <{action}>")
         expected.append(f"--- state {step}: {action}")
@@ -186,7 +211,11 @@ def check_trace(data, *, tlc_trace=None, tlc_trace_agreement=None):
     assert len(parsed.steps) == len(expected_changes)
     for parsed_step, want_changes in zip(parsed.steps, expected_changes):
         got_changes = [(diff.name, diff.old, diff.new) for diff in parsed_step.changed]
-        assert got_changes == want_changes, (parsed_step.number, got_changes, want_changes)
+        assert got_changes == want_changes, (
+            parsed_step.number,
+            got_changes,
+            want_changes,
+        )
     named, other = tlc_trace_agreement.differences(lines)
     assert other == [], other
     assert set(named) == expected_named, (named, expected_named)
@@ -206,16 +235,20 @@ def run_smoke(iterations=500):
         b"\x0c\x00\x30\x02",  # temporal counter-example + angle-bracket lasso
         b"\x54\x41\x30\x02",  # temporal counter-example + located lasso + noise
         b"\x5c\x00\x05\x02",  # actionless Back to state N lasso (lasso_mode=3)
-        b"\x46\x05",          # initial-state violation, 2-var with noise
-        b"\x07\x42",          # initial-state violation, 1-var multiline
-        b"\x06",              # empty initial-state violation
+        b"\x46\x05",  # initial-state violation, 2-var with noise
+        b"\x07\x42",  # initial-state violation, 1-var multiline
+        b"\x06",  # empty initial-state violation
     ]
     for sample in corpus:
-        check_trace(sample, tlc_trace=tlc_trace, tlc_trace_agreement=tlc_trace_agreement)
+        check_trace(
+            sample, tlc_trace=tlc_trace, tlc_trace_agreement=tlc_trace_agreement
+        )
     for _ in range(iterations):
         length = rng.randint(0, 24)
         sample = bytes(rng.getrandbits(8) for _ in range(length))
-        check_trace(sample, tlc_trace=tlc_trace, tlc_trace_agreement=tlc_trace_agreement)
+        check_trace(
+            sample, tlc_trace=tlc_trace, tlc_trace_agreement=tlc_trace_agreement
+        )
 
 
 if __name__ == "__main__":
@@ -229,7 +262,9 @@ if __name__ == "__main__":
         import tlc_trace_agreement as _tlc_trace_agreement
 
         def _fuzz(data):
-            check_trace(data, tlc_trace=_tlc_trace, tlc_trace_agreement=_tlc_trace_agreement)
+            check_trace(
+                data, tlc_trace=_tlc_trace, tlc_trace_agreement=_tlc_trace_agreement
+            )
 
         atheris.Setup(sys.argv, _fuzz)
         atheris.Fuzz()

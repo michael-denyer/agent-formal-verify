@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Read a JSON list of Rust sources on stdin and print, for each, whether the record_offset grader credits its `proofs::bounds`
 harness. A source the reader cannot parse reports the error text instead."""
+
 import json
 import sys
 from pathlib import Path

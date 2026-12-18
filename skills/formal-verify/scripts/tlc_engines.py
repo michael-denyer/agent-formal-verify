@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """TLC and everystate execution, progress and search summaries."""
+
 from __future__ import annotations
 
 import hashlib
@@ -26,17 +27,23 @@ from tla_source import IDENTIFIER, read_module
 # files it under, and the line of the expression TLC splits off when the step is not a whole definition.
 TLC_COVERAGE = re.compile(
     r"<(?P<step>(?P<name>\S+) line (?P<line>\d+), col (?P<column>\d+) to line \d+, col \d+ of module (?P<module>[^ >]+)"
-    r"(?: \((?P<split>\d+) \d+ \d+ \d+\))?)>: [\d,]+:(?P<generated>[\d,]+)")
+    r"(?: \((?P<split>\d+) \d+ \d+ \d+\))?)>: [\d,]+:(?P<generated>[\d,]+)"
+)
 # TLC's -tool output puts a marker with a message code and a severity before each message. The code 2772 is the
 # coverage of a next-state step, apart from 2773 for the initial predicate's, and the severity 1 is an error.
 TLC_NEXT_STEP = re.compile(r"^@!@!@STARTMSG 2772:\d+ @!@!@\r?\n(.*)", re.MULTILINE)
 TLC_ERROR = re.compile(r"^@!@!@STARTMSG \d+:1 @!@!@\r?\n", re.MULTILINE)
 # Both engines can print the success banner even when a model stops with states left to explore.
 # The final stats start with the number generated, unlike periodic Progress(...) lines.
-SEARCH_SUCCESS = re.compile(r"^Model checking completed\. No error has been found\.\r?$", re.MULTILINE)
+SEARCH_SUCCESS = re.compile(
+    r"^Model checking completed\. No error has been found\.\r?$", re.MULTILINE
+)
 STATE_COUNT = r"[0-9]+(?:,[0-9]{3})*"
-SEARCH_STATS = re.compile(rf"^{STATE_COUNT} states generated, ({STATE_COUNT}) distinct states found, "
-                          rf"({STATE_COUNT}) states left on queue\.\r?$", re.MULTILINE)
+SEARCH_STATS = re.compile(
+    rf"^{STATE_COUNT} states generated, ({STATE_COUNT}) distinct states found, "
+    rf"({STATE_COUNT}) states left on queue\.\r?$",
+    re.MULTILINE,
+)
 # The start of an unnamed INSTANCE statement, or of a definition such as I(y) == INSTANCE M.
 STATEMENT_HEAD = re.compile(r"INSTANCE\b|[A-Za-z0-9_]+\s*(?:\([^)]*\))?\s*==")
 EXISTS = re.compile(r"\\(?:E|exists)(?![A-Za-z0-9_])")
@@ -86,6 +93,7 @@ class Step:
     share it cannot be told apart; place then keeps them distinct. quantified marks a step that starts at an
     existential quantifier, and merged one that TLC counts together with every other step its INSTANCE brings in.
     """
+
     name: str
     module: str
     line: int
@@ -101,6 +109,7 @@ class Exploration:
 
     listed holds the Step objects of a listing. fired holds the seen_as of each step an exploration saw taken.
     """
+
     status: int
     log: str
     timed_out: bool
@@ -121,7 +130,7 @@ def _source_at(source, line, column):
     if not source.is_file():
         return None
     text = source.read_text(encoding="utf-8", errors="replace").split("\n")
-    return text[line - 1].expandtabs(8)[column - 1:] if line <= len(text) else None
+    return text[line - 1].expandtabs(8)[column - 1 :] if line <= len(text) else None
 
 
 def _quantified(source, line, column):
@@ -160,17 +169,32 @@ def _bounds(source, line, column):
     except ValueError:
         return None
     lines = raw.split("\n")
-    if module.conservative or line > len(lines) or (index := _index(lines[line - 1], column)) is None:
+    if (
+        module.conservative
+        or line > len(lines)
+        or (index := _index(lines[line - 1], column)) is None
+    ):
         return None
     code = module.code
-    start = sum(len(text) + 1 for text in lines[:line - 1]) + index - (len(raw) - len(module.source))
-    holder = next((found for found in module.declarations if found.definition and found.start <= start < found.end), None)
+    start = (
+        sum(len(text) + 1 for text in lines[: line - 1])
+        + index
+        - (len(raw) - len(module.source))
+    )
+    holder = next(
+        (
+            found
+            for found in module.declarations
+            if found.definition and found.start <= start < found.end
+        ),
+        None,
+    )
     if holder is None or (head := EXISTS.match(code, start)) is None:
         return None
     closing = []
     at = head.end()
     while at < holder.end:
-        pair = code[at:at + 2]
+        pair = code[at : at + 2]
         if code[at] == '"':
             at = STRING.match(code, at).end()
         elif (opener := "<<" if pair == "<<" else code[at]) in CLOSERS:
@@ -180,9 +204,18 @@ def _bounds(source, line, column):
             if not closing or closing.pop() != closer:
                 return None
             at += len(closer)
-        elif code[at] == ":" and not closing and code[at - 1] != ":" and code[at + 1:at + 2] not in (":", ">", "="):
-            bounds = code[head.end():at].strip()
-            return bounds if bounds and not _names(bounds) & _names(code[holder.start:start]) else None
+        elif (
+            code[at] == ":"
+            and not closing
+            and code[at - 1] != ":"
+            and code[at + 1 : at + 2] not in (":", ">", "=")
+        ):
+            bounds = code[head.end() : at].strip()
+            return (
+                bounds
+                if bounds and not _names(bounds) & _names(code[holder.start : start])
+                else None
+            )
         else:
             at += 1
     return None
@@ -212,9 +245,14 @@ def _defines_spec(path):
         parsed = read_module(runner.read_raw(path))
     except ValueError:
         return False
-    return any(declaration.depth == 1 and declaration.name == "Spec"
-               and re.match(r"[ \t]*Spec\s*(?:==|≜)", parsed.code[declaration.start:declaration.end])
-               for declaration in parsed.declarations)
+    return any(
+        declaration.depth == 1
+        and declaration.name == "Spec"
+        and re.match(
+            r"[ \t]*Spec\s*(?:==|≜)", parsed.code[declaration.start : declaration.end]
+        )
+        for declaration in parsed.declarations
+    )
 
 
 def _written_in(directory, module, line, column):
@@ -224,8 +262,12 @@ def _written_in(directory, module, line, column):
     them, so each is searched for a quantifier. Finding one in any counts, which can note a step but never pass it.
     """
     reached = _reached(directory, module)
-    quantifiers = [name for name in reached if _quantified(directory / f"{name}.tla", line, column)]
-    holders = quantifiers or [name for name in reached if _defines_spec(directory / f"{name}.tla")]
+    quantifiers = [
+        name for name in reached if _quantified(directory / f"{name}.tla", line, column)
+    ]
+    holders = quantifiers or [
+        name for name in reached if _defines_spec(directory / f"{name}.tla")
+    ]
     return holders[0] if len(holders) == 1 else module, bool(quantifiers)
 
 
@@ -236,14 +278,21 @@ def _merged(directory, step):
     step that no operator surrounds, which is filed at its formula and so starts neither a definition nor a statement.
     """
     name = step["name"]
-    text = _source_at(directory / f"{step['module']}.tla", int(step["line"]), int(step["column"]))
+    text = _source_at(
+        directory / f"{step['module']}.tla", int(step["line"]), int(step["column"])
+    )
     if name == "Action":
         return bool(text and STATEMENT_HEAD.match(text))
-    return "!" in name or text is None or not re.match(re.escape(name) + r"(?![A-Za-z0-9_])", text)
+    return (
+        "!" in name
+        or text is None
+        or not re.match(re.escape(name) + r"(?![A-Za-z0-9_])", text)
+    )
 
 
 class _Engine:
     """Shared timeout, worker, disk-warning and watched-run logic for TLA+ engines."""
+
     name = "TLC"
     log_tag = "tlc"
     summary_suffix = ""
@@ -256,23 +305,42 @@ class _Engine:
         self._isolated = isolated
         self._process_options = {}
         if isolated:
-            ambient = {"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "TLA_LIBRARY", "TLA_PATH"}
-            self._process_options["env"] = {name: value for name, value in os.environ.items() if name not in ambient}
+            ambient = {
+                "JAVA_TOOL_OPTIONS",
+                "JDK_JAVA_OPTIONS",
+                "_JAVA_OPTIONS",
+                "CLASSPATH",
+                "TLA_LIBRARY",
+                "TLA_PATH",
+            }
+            self._process_options["env"] = {
+                name: value for name, value in os.environ.items() if name not in ambient
+            }
         timeout_raw = os.environ.get("TLC_TIMEOUT", "").strip() or DEFAULT_TIMEOUT
-        self.limit, self.timeout_seconds = runner.parse_limit("TLC_TIMEOUT", timeout_raw, "run time limit", "sixty minutes")
+        self.limit, self.timeout_seconds = runner.parse_limit(
+            "TLC_TIMEOUT", timeout_raw, "run time limit", "sixty minutes"
+        )
         self.workers = os.environ.get("TLC_WORKERS", "").strip() or "auto"
-        if self.workers != "auto" and not (re.fullmatch(r"[1-9][0-9]{0,9}", self.workers) and int(self.workers) < 2**31):
-            raise runner.Unavailable(f"UNAVAILABLE TLC_WORKERS={self.workers!r} is not a worker count; set auto or a whole "
-                                     "number from 1 to 2147483647, or unset it for auto")
+        if self.workers != "auto" and not (
+            re.fullmatch(r"[1-9][0-9]{0,9}", self.workers) and int(self.workers) < 2**31
+        ):
+            raise runner.Unavailable(
+                f"UNAVAILABLE TLC_WORKERS={self.workers!r} is not a worker count; set auto or a whole "
+                "number from 1 to 2147483647, or unset it for auto"
+            )
         self._warned_disk = False
 
     def _executable(self, name):
         if not self._isolated:
             return name
         located = shutil.which(name)
-        return str(Path(located or name).absolute()) if located or os.sep in name else name
+        return (
+            str(Path(located or name).absolute()) if located or os.sep in name else name
+        )
 
-    def _run_listing(self, directory, module, config, token, definitions, progress_label, options=()):
+    def _run_listing(
+        self, directory, module, config, token, definitions, progress_label, options=()
+    ):
         """Run module through a wrapper named token whose state constraint nothing satisfies, so it explores no further than Init.
 
         definitions are more lines of the wrapper, which may use the operators of the TLC module under the name TLC<token>.
@@ -280,9 +348,18 @@ class _Engine:
         (directory / f"{token}.tla").write_text(
             f"---- MODULE {token} ----\nEXTENDS {module}\nLOCAL TLC{token} == INSTANCE TLC\n"
             # "=" needs no module, where "<" would need Naturals, which the spec may not extend. Levels start at 1.
-            f'NoStates{token} == TLC{token}!TLCGet("level") = 0\n{definitions}====\n', encoding="utf-8")
-        return self.run(directory, token, f"{config}CONSTRAINT NoStates{token}\n", reach=True, workers=self.workers,
-                        progress_label=progress_label, options=options)
+            f'NoStates{token} == TLC{token}!TLCGet("level") = 0\n{definitions}====\n',
+            encoding="utf-8",
+        )
+        return self.run(
+            directory,
+            token,
+            f"{config}CONSTRAINT NoStates{token}\n",
+            reach=True,
+            workers=self.workers,
+            progress_label=progress_label,
+            options=options,
+        )
 
     def quantifier_empty(self, step, directory, module, config, progress_label):
         """Return whether the quantifier that a listed step starts at ranges over no value under config, or None.
@@ -295,13 +372,29 @@ class _Engine:
         source, _, column = step.place.rpartition(" ")
         if source != module or not column.isdigit():
             return None
-        holders = [name for name in _reached(directory, module) if _quantified(directory / f"{name}.tla", step.line, int(column))]
-        if holders != [module] or (bounds := _bounds(directory / f"{module}.tla", step.line, int(column))) is None:
+        holders = [
+            name
+            for name in _reached(directory, module)
+            if _quantified(directory / f"{name}.tla", step.line, int(column))
+        ]
+        if (
+            holders != [module]
+            or (bounds := _bounds(directory / f"{module}.tla", step.line, int(column)))
+            is None
+        ):
             return None
         token = f"Bound{uuid.uuid4().hex}"
-        _, log, _ = self._run_listing(directory, module, config, token,
-                                      f'ASSUME TLC{token}!PrintT(<<"{token}", \\E {bounds} : TRUE>>)\n', progress_label)
-        printed = re.search(rf'^<<\s*"{token}",\s*(TRUE|FALSE)\s*>>$', log, re.MULTILINE)
+        _, log, _ = self._run_listing(
+            directory,
+            module,
+            config,
+            token,
+            f'ASSUME TLC{token}!PrintT(<<"{token}", \\E {bounds} : TRUE>>)\n',
+            progress_label,
+        )
+        printed = re.search(
+            rf'^<<\s*"{token}",\s*(TRUE|FALSE)\s*>>$', log, re.MULTILINE
+        )
         return printed[1] == "FALSE" if printed else None
 
     def preflight(self):
@@ -329,8 +422,16 @@ class _Engine:
                     if found:
                         latest = found
                     elapsed = int(now - start)
-                    prefix = f"[{self.log_tag}] {progress_label}: " if progress_label else f"[{self.log_tag}] "
-                    body = f"{elapsed}s elapsed: {latest}" if latest else f"{elapsed}s elapsed"
+                    prefix = (
+                        f"[{self.log_tag}] {progress_label}: "
+                        if progress_label
+                        else f"[{self.log_tag}] "
+                    )
+                    body = (
+                        f"{elapsed}s elapsed: {latest}"
+                        if latest
+                        else f"{elapsed}s elapsed"
+                    )
                     processes.report_progress(f"{prefix}{body}")
                     next_report = now + PROGRESS_INTERVAL
                 wait_for = min(remaining, max(0.05, next_report - time.monotonic()))
@@ -341,13 +442,18 @@ class _Engine:
                     continue
 
         with log.open("w", encoding="utf-8") as stream:
-            options = {**self._process_options, "cwd": log.parent} if self._isolated else {}
-            returncode, timed_out = processes.guarded(command, watch, stdout=stream, stderr=subprocess.STDOUT, **options)
+            options = (
+                {**self._process_options, "cwd": log.parent} if self._isolated else {}
+            )
+            returncode, timed_out = processes.guarded(
+                command, watch, stdout=stream, stderr=subprocess.STDOUT, **options
+            )
         return returncode, runner.read_raw(log), timed_out
 
 
 class Tlc(_Engine):
     """The pinned TLC, checked once. Nothing here downloads it."""
+
     version = "v1.7.4"
     sha256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
     release = f"https://github.com/tlaplus/tlaplus/releases/tag/{version}"
@@ -355,18 +461,25 @@ class Tlc(_Engine):
     @classmethod
     def cached_jar(cls):
         """Return the path where the pinned JAR must be saved, under TLC_CACHE."""
-        return Path(os.environ.get("TLC_CACHE") or Path.home() / ".cache/tla") / f"tla2tools-{cls.version}.jar"
+        return (
+            Path(os.environ.get("TLC_CACHE") or Path.home() / ".cache/tla")
+            / f"tla2tools-{cls.version}.jar"
+        )
 
     def __init__(self, *, isolated=False):
         super().__init__(isolated=isolated)
         self.java = self._executable(os.environ.get("JAVA") or "java")
         try:
             # The JVM prints in the platform encoding, which need not be UTF-8.
-            runtime = processes.run_captured([self.java, "-version"], errors="replace", **self._process_options).returncode
+            runtime = processes.run_captured(
+                [self.java, "-version"], errors="replace", **self._process_options
+            ).returncode
         except OSError:
             runtime = 127
         if runtime:
-            raise runner.Unavailable(f"UNAVAILABLE {self.java} has no runtime; install a JDK and set JAVA to its java binary")
+            raise runner.Unavailable(
+                f"UNAVAILABLE {self.java} has no runtime; install a JDK and set JAVA to its java binary"
+            )
         # A JAR the user supplies is trusted; the cached one must match the pin.
         supplied = os.environ.get("TLC_JAR")
         self.jar = supplied or str(self.cached_jar())
@@ -375,17 +488,29 @@ class Tlc(_Engine):
         if not supplied:
             self._check_pinned_jar()
         elif not Path(supplied).is_file():
-            raise runner.Unavailable(f"UNAVAILABLE supplied TLC_JAR {supplied} does not exist")
+            raise runner.Unavailable(
+                f"UNAVAILABLE supplied TLC_JAR {supplied} does not exist"
+            )
         try:
-            probe = processes.run_captured([self.java, "-cp", self.jar, "tlc2.TLC", "-help"], errors="replace", **self._process_options)
+            probe = processes.run_captured(
+                [self.java, "-cp", self.jar, "tlc2.TLC", "-help"],
+                errors="replace",
+                **self._process_options,
+            )
             status, output = probe.returncode, probe.stdout + probe.stderr
         except OSError as error:
             status, output = 127, str(error)
         if status and "TLC - provides model checking" not in output:
-            raise runner.Unavailable(f"UNAVAILABLE tlc2.TLC cannot run from {self.jar}; save a working JAR from {self.release} "
-                                     f"or set TLC_JAR\n{output.rstrip()}")
+            raise runner.Unavailable(
+                f"UNAVAILABLE tlc2.TLC cannot run from {self.jar}; save a working JAR from {self.release} "
+                f"or set TLC_JAR\n{output.rstrip()}"
+            )
         # The TLC version in the help banner and the tla2tools release tag use different numbering.
-        banner = re.search(r"^\s*(?:TLC - provides model checking[^\n]*? - Version |TLC2 Version )([0-9][\w.+-]*)", output, re.MULTILINE)
+        banner = re.search(
+            r"^\s*(?:TLC - provides model checking[^\n]*? - Version |TLC2 Version )([0-9][\w.+-]*)",
+            output,
+            re.MULTILINE,
+        )
         checker = f"TLC {banner[1]}" if banner else "TLC"
         jar_source = "custom JAR" if supplied else f"tla2tools {self.version}"
         if supplied and not banner:
@@ -397,66 +522,134 @@ class Tlc(_Engine):
         try:
             return hashlib.sha256(Path(self.jar).read_bytes()).hexdigest()
         except OSError as error:
-            raise runner.Unavailable(f"UNAVAILABLE cannot read {self.jar}; check its permissions") from error
+            raise runner.Unavailable(
+                f"UNAVAILABLE cannot read {self.jar}; check its permissions"
+            ) from error
 
     def _check_pinned_jar(self):
         if not Path(self.jar).is_file():
-            raise runner.Unavailable(f"UNAVAILABLE {self.jar} is missing; save tla2tools.jar from {self.release} there, or set TLC_JAR")
+            raise runner.Unavailable(
+                f"UNAVAILABLE {self.jar} is missing; save tla2tools.jar from {self.release} there, or set TLC_JAR"
+            )
         got = self._jar_digest()
         if got != self.sha256:
-            raise runner.Unavailable(f"UNAVAILABLE {self.jar} has sha256 {got}, want {self.sha256}")
+            raise runner.Unavailable(
+                f"UNAVAILABLE {self.jar} has sha256 {got}, want {self.sha256}"
+            )
 
     def preflight(self):
         """Check a one-state model, so that a sandbox that denies TLC its local port stops setup instead of the first model run."""
         with tempfile.TemporaryDirectory(dir=storage.ensure_temp_root()) as work:
             directory = Path(work)
-            (directory / "Preflight.tla").write_text("---- MODULE Preflight ----\nVARIABLE x\nInit == x = 0\nNext == UNCHANGED x\n====\n", encoding="utf-8")
+            (directory / "Preflight.tla").write_text(
+                "---- MODULE Preflight ----\nVARIABLE x\nInit == x = 0\nNext == UNCHANGED x\n====\n",
+                encoding="utf-8",
+            )
             # run raises Unavailable when TLC cannot listen; any other outcome is left for the model runs to report.
             # Setup reports free space after this, so the run's own low-space warning would repeat it.
             self._warned_disk = True
-            self.run(directory, "Preflight", "INIT Init\nNEXT Next\n", reach=False, workers="1")
+            self.run(
+                directory,
+                "Preflight",
+                "INIT Init\nNEXT Next\n",
+                reach=False,
+                workers="1",
+            )
 
     def list_actions(self, directory, module, config, progress_label):
         """List module's next-state steps under config, which holds no checks. TLC lists no step quantified over an empty set.
 
         Only -tool output tells them from the conjuncts of the initial predicate, which TLC counts one by one.
         """
-        status, log, timed_out = self._run_listing(directory, module, config, f"Actions{uuid.uuid4().hex}", "", progress_label,
-                                                   options=("-tool", "-coverage", "1"))
+        status, log, timed_out = self._run_listing(
+            directory,
+            module,
+            config,
+            f"Actions{uuid.uuid4().hex}",
+            "",
+            progress_label,
+            options=("-tool", "-coverage", "1"),
+        )
         log = TLC_ERROR.sub("Error: ", log)
-        listed = frozenset(Step(step["name"], step["module"], int(step["split"] or step["line"]), seen_as=step["step"],
-                                merged=_merged(directory, step)) for step in _coverage("\n".join(TLC_NEXT_STEP.findall(log))))
+        listed = frozenset(
+            Step(
+                step["name"],
+                step["module"],
+                int(step["split"] or step["line"]),
+                seen_as=step["step"],
+                merged=_merged(directory, step),
+            )
+            for step in _coverage("\n".join(TLC_NEXT_STEP.findall(log)))
+        )
         return Exploration(status, log, timed_out, listed=listed)
 
     def fired_actions(self, directory, module, config, progress_label):
         """Explore module's states under config, which holds no checks, and return the steps that fired."""
-        status, log, timed_out = self.run(directory, module, config, reach=True, workers=self.workers,
-                                          progress_label=progress_label, options=("-coverage", "1"))
-        fired = frozenset(step["step"] for step in _coverage(log) if step["generated"].strip("0,"))
+        status, log, timed_out = self.run(
+            directory,
+            module,
+            config,
+            reach=True,
+            workers=self.workers,
+            progress_label=progress_label,
+            options=("-coverage", "1"),
+        )
+        fired = frozenset(
+            step["step"] for step in _coverage(log) if step["generated"].strip("0,")
+        )
         return Exploration(status, log, timed_out, fired=fired)
 
-    def run(self, directory, module, config, reach, workers=None, progress_label="", options=()):
+    def run(
+        self,
+        directory,
+        module,
+        config,
+        reach,
+        workers=None,
+        progress_label="",
+        options=(),
+    ):
         """Run TLC on module in directory with config; return (exit_status, log, timed_out)."""
         log = directory / "tlc.log"
         (directory / "MC.cfg").write_text(config, encoding="utf-8")
-        chosen_workers = workers if workers is not None else ("1" if reach else self.workers)
+        chosen_workers = (
+            workers if workers is not None else ("1" if reach else self.workers)
+        )
         # TLC unpacks its standard modules into java.io.tmpdir and deletes them on exit, so concurrent runs must not share it.
         java_tmp = directory / "java"
         java_tmp.mkdir(exist_ok=True)
-        command = [self.java, "-XX:+UseParallelGC", f"-Djava.io.tmpdir={java_tmp}", "-cp", self.jar, "tlc2.TLC", "-workers", chosen_workers,
-                   *(["-deadlock"] if reach else []), "-cleanup", "-metadir", str(directory / "states"), *options,
-                   "-config", str(directory / "MC.cfg"), str(directory / f"{module}.tla")]
+        command = [
+            self.java,
+            "-XX:+UseParallelGC",
+            f"-Djava.io.tmpdir={java_tmp}",
+            "-cp",
+            self.jar,
+            "tlc2.TLC",
+            "-workers",
+            chosen_workers,
+            *(["-deadlock"] if reach else []),
+            "-cleanup",
+            "-metadir",
+            str(directory / "states"),
+            *options,
+            "-config",
+            str(directory / "MC.cfg"),
+            str(directory / f"{module}.tla"),
+        ]
         status, output, timed_out = self._run_watched(command, log, progress_label)
         # TLC's fingerprint set is an RMI object, so every run exports it on a local port, even on one machine.
         if "java.rmi.server.ExportException: Listen failed on port" in output:
-            raise runner.Unavailable("UNAVAILABLE TLC could not listen on a local port (java.rmi.server.ExportException), which it needs even on one machine; "
-                                     "run the check where processes may listen on localhost, such as outside a sandbox that denies network binding, "
-                                     "or with TLC_ENGINE=everystate, which opens no port")
+            raise runner.Unavailable(
+                "UNAVAILABLE TLC could not listen on a local port (java.rmi.server.ExportException), which it needs even on one machine; "
+                "run the check where processes may listen on localhost, such as outside a sandbox that denies network binding, "
+                "or with TLC_ENGINE=everystate, which opens no port"
+            )
         return status, output, timed_out
 
 
 class Everystate(_Engine):
     """The native everystate engine, checked once. Nothing here downloads it."""
+
     name = "everystate"
     log_tag = "everystate"
     # everystate builds a dump in memory: at 458,000 distinct states it took 2 GB and 24 times the run's own time.
@@ -471,25 +664,39 @@ class Everystate(_Engine):
 
     def __init__(self, *, isolated=False):
         super().__init__(isolated=isolated)
-        self.binary = self._executable(os.environ.get("EVERYSTATE", "").strip() or "everystate")
+        self.binary = self._executable(
+            os.environ.get("EVERYSTATE", "").strip() or "everystate"
+        )
         try:
-            probe = processes.run_captured([self.binary, "--version"], errors="replace", **self._process_options)
+            probe = processes.run_captured(
+                [self.binary, "--version"], errors="replace", **self._process_options
+            )
             status, stdout, stderr = probe.returncode, probe.stdout, probe.stderr
         except OSError as error:
-            raise runner.Unavailable(f"UNAVAILABLE {self.binary} cannot run: {error}; {self.remedy}") from error
+            raise runner.Unavailable(
+                f"UNAVAILABLE {self.binary} cannot run: {error}; {self.remedy}"
+            ) from error
         output = (stdout + stderr).strip()
         if status:
             detail = f"\n{output}" if output else ""
-            raise runner.Unavailable(f"UNAVAILABLE {self.binary} --version failed; {self.remedy}{detail}")
-        first_line = next((line.strip() for line in stdout.splitlines() if line.strip()), "")
+            raise runner.Unavailable(
+                f"UNAVAILABLE {self.binary} --version failed; {self.remedy}{detail}"
+            )
+        first_line = next(
+            (line.strip() for line in stdout.splitlines() if line.strip()), ""
+        )
         match = EVERYSTATE_VERSION.fullmatch(first_line)
         if not match:
             detail = f"\n{output}" if output else ""
-            raise runner.Unavailable(f"UNAVAILABLE {self.binary} did not report an everystate version; {self.remedy}{detail}")
+            raise runner.Unavailable(
+                f"UNAVAILABLE {self.binary} did not report an everystate version; {self.remedy}{detail}"
+            )
         parsed = tuple(int(part) for part in match.groups())
         self.version = ".".join(match.groups())
         if parsed < self.min_version:
-            raise runner.Unavailable(f"UNAVAILABLE {self.binary} is everystate {self.version}, want {self.min_version_text} or later; {self.remedy}")
+            raise runner.Unavailable(
+                f"UNAVAILABLE {self.binary} is everystate {self.version}, want {self.min_version_text} or later; {self.remedy}"
+            )
         self.resolved_binary = shutil.which(self.binary) or self.binary
         self.label = f"everystate {self.version}"
         self.summary_suffix = f" ({self.label})"
@@ -503,17 +710,42 @@ class Everystate(_Engine):
         """
         token = f"Actions{uuid.uuid4().hex}"
         tuples = f'<<a.name, a.location.beginLine, a.location.beginColumn, a.location.module>> : a \\in TLC{token}!TLCGet("spec").actions'
-        definitions = f'Listed{token} == TLC{token}!PrintT(<<"{token}", {{{tuples}}}>>)\n'
-        status, log, timed_out = self._run_listing(directory, module, f"{config}POSTCONDITION Listed{token}\n", token, definitions,
-                                                   progress_label)
+        definitions = (
+            f'Listed{token} == TLC{token}!PrintT(<<"{token}", {{{tuples}}}>>)\n'
+        )
+        status, log, timed_out = self._run_listing(
+            directory,
+            module,
+            f"{config}POSTCONDITION Listed{token}\n",
+            token,
+            definitions,
+            progress_label,
+        )
         # The releases print the set on one line; main wraps a long value as TLC does, so any space in it may be a newline.
-        printed = re.search(rf'^<<\s*"{token}",\s*\{{(.*?)\}}\s*>>$', log, re.MULTILINE | re.DOTALL)
+        printed = re.search(
+            rf'^<<\s*"{token}",\s*\{{(.*?)\}}\s*>>$', log, re.MULTILINE | re.DOTALL
+        )
         listed = []
-        for name, number, at, found in re.findall(r'<<\s*"([^"]+)",\s*(\d+),\s*(\d+),\s*"([^"]+)"\s*>>', printed[1] if printed else ""):
+        for name, number, at, found in re.findall(
+            r'<<\s*"([^"]+)",\s*(\d+),\s*(\d+),\s*"([^"]+)"\s*>>',
+            printed[1] if printed else "",
+        ):
             line, column = int(number), int(at)
-            source, quantified = (_written_in(directory, module, line, column) if found == token
-                                  else (found, _quantified(directory / f"{found}.tla", line, column)))
-            listed.append(Step(name, source, line, seen_as=name, place=f"{source} {column}", quantified=quantified))
+            source, quantified = (
+                _written_in(directory, module, line, column)
+                if found == token
+                else (found, _quantified(directory / f"{found}.tla", line, column))
+            )
+            listed.append(
+                Step(
+                    name,
+                    source,
+                    line,
+                    seen_as=name,
+                    place=f"{source} {column}",
+                    quantified=quantified,
+                )
+            )
         return Exploration(status, log, timed_out, listed=frozenset(listed))
 
     def fired_actions(self, directory, module, config, progress_label):
@@ -522,26 +754,52 @@ class Everystate(_Engine):
         everystate counts no coverage, so the labels of a dump's edges name the actions that fired.
         """
         graph = directory / "graph.dot"
-        status, log, timed_out = self.run(directory, module, config, reach=True, workers=self.workers,
-                                          progress_label=progress_label, options=("-dump", "dot,actionlabels", str(graph)))
+        status, log, timed_out = self.run(
+            directory,
+            module,
+            config,
+            reach=True,
+            workers=self.workers,
+            progress_label=progress_label,
+            options=("-dump", "dot,actionlabels", str(graph)),
+        )
         fired = frozenset()
         if graph.is_file():
             with graph.open(encoding="utf-8", errors="replace") as stream:
-                fired = frozenset(match[1].partition("(")[0] for match in map(DOT_EDGE.match, stream) if match)
+                fired = frozenset(
+                    match[1].partition("(")[0]
+                    for match in map(DOT_EDGE.match, stream)
+                    if match
+                )
         return Exploration(status, log, timed_out, fired=fired)
 
-    def run(self, directory, module, config, reach, workers=None, progress_label="", options=()):
+    def run(
+        self,
+        directory,
+        module,
+        config,
+        reach,
+        workers=None,
+        progress_label="",
+        options=(),
+    ):
         """Run everystate on module in directory with config; return (exit_status, log, timed_out)."""
         log = directory / "tlc.log"
         (directory / "MC.cfg").write_text(config, encoding="utf-8")
-        chosen_workers = workers if workers is not None else ("1" if reach else self.workers)
+        chosen_workers = (
+            workers if workers is not None else ("1" if reach else self.workers)
+        )
         # -lncheck final checks temporal properties once on the complete graph instead of at periodic checkpoints.
         command = [
-            self.binary, "-workers", chosen_workers,
+            self.binary,
+            "-workers",
+            chosen_workers,
             *(["-deadlock"] if reach else []),
-            "-lncheck", "final",
+            "-lncheck",
+            "final",
             *options,
-            "-config", str(directory / "MC.cfg"),
+            "-config",
+            str(directory / "MC.cfg"),
             str(directory / f"{module}.tla"),
         ]
         return self._run_watched(command, log, progress_label)
@@ -554,7 +812,9 @@ def engine(*, isolated=False):
         return Tlc(isolated=isolated)
     if raw == "everystate":
         return Everystate(isolated=isolated)
-    raise runner.Unavailable(f"UNAVAILABLE TLC_ENGINE={raw!r} is not supported; use 'tlc' or 'everystate'")
+    raise runner.Unavailable(
+        f"UNAVAILABLE TLC_ENGINE={raw!r} is not supported; use 'tlc' or 'everystate'"
+    )
 
 
 @contextmanager
@@ -587,6 +847,7 @@ class Search:
     distinct is the distinct state count as the engine printed it, or "" when the final statistics are missing.
     problem says why the search is incomplete, or is "" when it is complete.
     """
+
     distinct: str
     problem: str
 
@@ -605,4 +866,9 @@ def completed_search(log):
         return Search("", "final queue count is missing")
     states, queued = summaries[-1]
     queued_count = int(queued.replace(",", ""))
-    return Search(states, f"{queued} state{'s' if queued_count != 1 else ''} left on queue" if queued_count else "")
+    return Search(
+        states,
+        f"{queued} state{'s' if queued_count != 1 else ''} left on queue"
+        if queued_count
+        else "",
+    )
