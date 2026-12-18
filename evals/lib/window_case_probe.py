@@ -25,6 +25,7 @@ def window_probe(side):
             kind="window_caller_observation", statuses=window_case.STATUSES, target=window_case.TARGET,
             target_field="target", fields=("cases",), checker_files=installed,
             oracle_argv=(sys.executable, "-I", window_case_reference.__file__, side, str(example)),
+            reference_inputs=(window_case_reference.HISTORY,),
             read_only=True,
         )
     return build

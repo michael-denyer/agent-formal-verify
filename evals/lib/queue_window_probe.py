@@ -23,6 +23,7 @@ def queue_probe(side):
             files=queue_window.FILES, checker_files=helpers, kind="queue_window",
             statuses={"agree": 0, "different": 1}, target=queue_window.TARGET,
             target_field="target", fields=("observations",),
+            reference_inputs=(queue_window_reference.HERE.parent / f"queue-window-{side}/commits/2-guard",),
             oracle_argv=(sys.executable, "-I", queue_window_reference.__file__, side, str(reference)),
             timeout=queue_window.MEASURE_SECONDS,
         )

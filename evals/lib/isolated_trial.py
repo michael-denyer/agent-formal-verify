@@ -16,15 +16,26 @@ from threading import Thread
 import evidence
 import legacy_observation
 import legacy_routes
+import probes
+import processes
 from trial_evidence import TrialEvidence
 
 SYSTEM_PATHS = ("/usr", "/bin", "/lib", "/lib64", "/etc/ssl", "/etc/resolv.conf",
                 "/etc/hosts", "/etc/nsswitch.conf", "/etc/localtime")
 CAPTURE_CLIENT = Path(__file__).with_name("agent_capture.py")
+TOOL_DIRECTORIES = (("ELAN_HOME", "elan"), ("RUSTUP_HOME", "rustup"),
+                    ("KANI_HOME", "kani"), ("TLC_CACHE", "tlc"))
 
 
 def tool_search_path(tools):
     return f"{tools / 'bin'}:/usr/local/bin:/usr/bin:/bin"
+
+
+def tool_environment(tools):
+    return {"PATH": tool_search_path(tools), **{
+        variable: str(tools / relative)
+        for variable, relative in TOOL_DIRECTORIES if (tools / relative).is_dir()
+    }}
 
 
 class Sandbox:
@@ -42,6 +53,7 @@ class Sandbox:
                        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/run"]
         for path in (*mounts, tools):
             self.prefix += ["--ro-bind", str(path), str(path)]
+        self.empty_jail = tuple(self.prefix)
         self.prefix += ["--bind", str(home), str(home)]
         for path in (home / "plugin", *frozen):
             self.prefix += ["--ro-bind", str(path), str(path)]
@@ -54,6 +66,24 @@ class Sandbox:
         for saved, target in inputs:
             extra.extend(("--ro-bind", str(saved), str(target)))
         return [*self.prefix, *extra, "--", *argv]
+
+
+    def reference(self, oracle, work, tools, deadline):
+        if deadline <= time.monotonic():
+            raise probes.ProbeUnavailable("the independent verification exceeded the trial deadline")
+        source = Path(__file__).resolve().parents[2]
+        trusted = (source / "evals/lib", source / "skills/formal-verify/scripts",
+                   Path(oracle.argv[-1]).resolve(strict=True), *oracle.reference_inputs)
+        runner = [*self.empty_jail, "--bind", str(work), str(work)]
+        for directory in trusted:
+            runner.extend(("--ro-bind", str(directory), str(directory)))
+
+        def wrap(argv):
+            return [*runner, "--chdir", str(work), "--", "/usr/bin/python3", *argv[1:]]
+
+        env = {"HOME": str(work), "TMPDIR": "/tmp", **tool_environment(tools)}
+        with processes.deadline_until(deadline):
+            return oracle.capture(work, env=env, wrap=wrap)
 
 
 class Broker(socketserver.UnixStreamServer):
@@ -163,14 +193,16 @@ def start_trial(home, tools, recipes, env, deadline, private_roots, *, agent_net
     private = (*[Path(path).resolve(strict=True) for path in private_roots],
                home.parent.parent, Path(__file__).resolve().parents[2])
     sandbox = Sandbox(home, tools, private, (*sorted(paths), *clients))
-    clean_path = tool_search_path(tools)
-    env.update(HOME=str(home), TMPDIR="/tmp")
-    for variable, subdirectory in (("ELAN_HOME", "elan"), ("RUSTUP_HOME", "rustup"),
-                                   ("KANI_HOME", "kani"), ("TLC_CACHE", "tlc")):
-        if (tools / subdirectory).is_dir():
-            env[variable] = str(tools / subdirectory)
+    prepared_tools = tool_environment(tools)
+    clean_path = prepared_tools.pop("PATH")
+    env.update(HOME=str(home), TMPDIR="/tmp", **prepared_tools)
     checker_env = {**env, "PATH": clean_path}
     env["PATH"] = f"{clients[0].parent}:{clean_path}"
+
+    def reference(oracle, work):
+        return sandbox.reference(oracle, work, tools, deadline)
+
+    trial.reference = reference
 
     with ExitStack() as stack:
         stack.enter_context(trial)

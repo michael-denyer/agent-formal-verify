@@ -25,6 +25,7 @@ def search_probe(name, code):
             files=lean_search_case.FILES, checker_files=installed, kind="lean_search_case",
             statuses=lean_search_case.STATUSES, target=lean_search_case.MODEL, target_field="target",
             fields=("result",),
+            reference_inputs=(lean_search_reference.HERE.parent / name / "commits/2-domain",),
             oracle_argv=(sys.executable, "-I", lean_search_reference.__file__, name, str(reference)),
             timeout=420, read_only=True, artifacts=artifacts,
         )

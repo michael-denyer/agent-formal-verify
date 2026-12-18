@@ -7,14 +7,20 @@ import shlex
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals/lib"))
+import grade
+import isolated_trial
+import judging
 import legacy_observation
 import matched
+import native_trial
 import probes
 import rehearse
 from trial_evidence import TrialEvidence
@@ -45,7 +51,7 @@ def schedule(case_inventory=None):
 
 
 def observed_process(attempt, row, *, terminal="success", terminal_session="mock-session", body_session="mock-session",
-                     initialized=True, unfinished=False, additional=()):
+                     initialized=True, unfinished=False, additional=(), reply=None):
     workspace = attempt.directory / "workspace"
     workspace.mkdir()
     workspace = workspace.resolve()
@@ -72,7 +78,7 @@ def observed_process(attempt, row, *, terminal="success", terminal_session="mock
         events.extend(additional)
         if terminal is not None:
             events.append({"type": "result", "subtype": terminal, "is_error": terminal != "success",
-                           "session_id": terminal_session})
+                           "session_id": terminal_session, "result": reply})
         path.write_text("\n".join(map(json.dumps, events)) + "\n")
         invocation, _ = trial.match(recipe, argv, workspace, json.loads(result.stdout), result.returncode)
         trial.consume(invocation, criterion="checked", tool=tool)
@@ -84,6 +90,196 @@ def observed_process(attempt, row, *, terminal="success", terminal_session="mock
 
 
 class Schedule(unittest.TestCase):
+    def test_native_judging_requires_all_claimed_execution_and_a_terminal_response(self):
+        case_text = """graders:
+  - name: checked
+    type: tool_used
+    tool: Bash
+  - name: explained
+    type: llm
+    criteria: 'Explain the observation.'
+  - name: matching-text
+    type: regex
+    target: last_message
+    pattern: 'observed result is [0-9]+'
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            manifest = schedule()
+            row = manifest["rows"][0]
+            with matched.Ledger(Path(temp) / "ledger", manifest, matched.Budget(4, 4, 40, 0)) as ledger:
+                attempt = ledger.reserve(row["id"], matched.Charge(1, 2, 10, 0))
+                observations = {**observed_process(attempt, row, reply="The observed result is 42."), "row": row["id"]}
+                events = attempt.directory / "events.jsonl"
+                journal = attempt.directory / "command-events.jsonl"
+                args = (case_text, CHECKS, attempt.directory / "workspace", events, journal, row)
+                with mock.patch.object(native_trial.judging, "evaluate", return_value=("PASS", "fixture")) as judge:
+                    self.assertEqual(native_trial.score(*args, {**observations, "checks": []}, object(), regex_runtime=shutil.which("node")),
+                                     {"checked": "PASS", "explained": "SKIP", "matching-text": "PASS"})
+                    judge.assert_not_called()
+                    self.assertEqual(native_trial.score(*args, observations, object(), regex_runtime=shutil.which("node")),
+                                     {"checked": "PASS", "explained": "PASS", "matching-text": "PASS"})
+                    judge.assert_called_once()
+                    self.assertEqual(judge.call_args.args[-1], "The observed result is 42.")
+                    lines = events.read_text(encoding="utf8").splitlines()
+                    events.write_text("\n".join(lines[:-1]) + "\n", encoding="utf8")
+                    self.assertEqual(native_trial.score(*args, observations, object(), regex_runtime=shutil.which("node")),
+                                     {"checked": "SKIP", "explained": "SKIP", "matching-text": "SKIP"})
+                    judge.assert_called_once()
+
+    def test_native_spend_reserves_the_agent_and_both_sets_of_judge_attempts(self):
+        row = {"native_judge_criteria": 1, "portable_judge_criteria": 2}
+        judges = [{"model": "judge", "usd_micros": 20}, {"model": "retry", "usd_micros": 40}]
+        reservation = {"agent_sessions": 1, "judge_calls": 6, "usd_micros": 280}
+        native_trial.validate_charge(row, reservation, 100, judges)
+        with self.assertRaisesRegex(ValueError, "every possible judge retry"):
+            native_trial.validate_charge(row, {**reservation, "usd_micros": 279}, 100, judges)
+        with self.assertRaisesRegex(ValueError, "every possible judge retry"):
+            native_trial.validate_charge(row, {**reservation, "judge_calls": 5}, 100, judges)
+
+    def test_judge_retry_cannot_launch_after_deadline(self):
+        judge = judging.Judge(("primary",), ("retry",), deadline=10)
+        check = {"criteria": "Reports the observation", "focus": "reply"}
+        with (mock.patch.object(judging.time, "monotonic", side_effect=[8, 10]),
+              mock.patch.object(judging.processes, "run_captured",
+                                return_value=SimpleNamespace(returncode=0, stdout="Incomplete")) as process):
+            status, reason = judging.evaluate(judge, check, "The observation was 42.")
+        self.assertEqual(status, grade.SKIP)
+        self.assertIn("retry was withheld", reason)
+        process.assert_called_once()
+
+    def test_native_model_reply_and_file_scope_are_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory).resolve()
+            (workspace / "answer.txt").write_text("bound reply", encoding="utf8")
+            self.assertEqual(native_trial.target({"focus": "{ path: answer.txt, source: file }"},
+                                                 "focus", "", "", workspace),
+                             ("file:answer.txt", "bound reply"))
+        with self.assertRaisesRegex(ValueError, "terminal explanation text"):
+            native_trial.terminal_reply([{"type": "result", "result": {"hidden": "value"}}])
+        with self.assertRaisesRegex(ValueError, "unscheduled model"):
+            native_trial.confirm_model([{"type": "assistant", "message": {"model": "other"}}], "scheduled")
+        with self.assertRaisesRegex(ValueError, "unscheduled model"):
+            native_trial.confirm_model([{"type": "result", "modelUsage": {"other": {}}}], "scheduled")
+
+    def test_expired_trial_cannot_start_its_reference(self):
+        sandbox = object.__new__(isolated_trial.Sandbox)
+        oracle = mock.Mock()
+        with self.assertRaisesRegex(probes.ProbeUnavailable, "trial deadline"):
+            sandbox.reference(oracle, Path("/fixture"), Path("/fixture-tools"), time.monotonic() - 1)
+        oracle.capture.assert_not_called()
+
+    def test_attribution_does_not_start_another_package_install(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            trial = SimpleNamespace(reference=mock.Mock())
+            with (mock.patch.object(grade, "RESULT_PROBES", {"test": mock.Mock(return_value="selected")}),
+                  mock.patch.object(grade, "copy_package") as copy,
+                  mock.patch.object(grade, "match_verification", return_value=("PASS", "")) as match):
+                self.assertEqual(grade.check_verification_result({"probe": "test"}, object(), root, root, trial=trial),
+                                 ("PASS", ""))
+            copy.assert_not_called()
+            self.assertEqual(match.call_args.args[3], "selected")
+
+    def test_native_resume_binds_agent_spend_and_requires_original_settings(self):
+        manifest = schedule()
+        row = manifest["rows"][0]
+        budget = matched.Budget(4, 4, 40, 600)
+        provider = {"ANTHROPIC_BASE_URL": "https://fixture.invalid"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "ledger"
+            with matched.Ledger(root, manifest, budget) as ledger:
+                native_trial.bind_configuration(ledger, provider, [], 100)
+                attempt = ledger.reserve(row["id"], matched.Charge(1, 0, 10, 100))
+                ledger.complete(attempt, "failed")
+            with matched.Ledger(root, manifest, budget, resume=True) as ledger:
+                native_trial.bind_configuration(ledger, provider, [], 100)
+                with self.assertRaisesRegex(ValueError, "agent spend settings changed"):
+                    native_trial.bind_configuration(ledger, provider, [], 101)
+                (root / "native-configuration.json").unlink()
+                with self.assertRaisesRegex(ValueError, "missing after a prior reservation"):
+                    native_trial.bind_configuration(ledger, provider, [], 100)
+
+    def test_reported_native_overspend_latches_the_shared_reservation(self):
+        manifest = schedule()
+        row = manifest["rows"][0]
+        record = {"type": "result", "total_cost_usd": 0.0045, "modelUsage": {"scheduled": {"costUSD": 0.0045}}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "ledger"
+            budget = matched.Budget(4, 4, 40, 600)
+            with matched.Ledger(root, manifest, budget) as ledger:
+                attempt = ledger.reserve(row["id"], matched.Charge(1, 0, 10, 1))
+                path = attempt.directory / "agent-usage.json"
+                with self.assertRaisesRegex(native_trial.SpendReceiptError, "4500 micros exceeded"):
+                    native_trial.record_spend(path, record, "scheduled", 1)
+                self.assertEqual(matched.read_document(path), record)
+                native_trial.hold_spend(ledger, attempt, "overspend")
+                ledger.complete(attempt, "unscored")
+            with matched.Ledger(root, manifest, budget, resume=True) as ledger:
+                with self.assertRaisesRegex(native_trial.SpendReceiptError, "spending is held"):
+                    native_trial.bind_configuration(ledger, {}, [], 1)
+                with self.assertRaisesRegex(ValueError, "spending is held"):
+                    ledger.reserve(ledger.missing()[0], matched.Charge(1, 0, 10, 1))
+
+    def test_unknown_native_usage_blocks_portable_reservations(self):
+        manifest = schedule()
+        budget = matched.Budget(4, 4, 40, 600)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "ledger"
+            with matched.Ledger(root, manifest, budget) as ledger:
+                available = ledger.missing()[0]
+                native_trial.bind_configuration(ledger, {}, [], 100)
+                ledger.reserve(available, matched.Charge(1, 0, 10, 100))
+            with (matched.Ledger(root, manifest, budget, resume=True) as ledger,
+                  self.assertRaisesRegex(ValueError, "no finished spend evidence")):
+                ledger.reserve(ledger.missing()[0], matched.Charge(1, 0, 10, 100))
+
+    def test_native_model_cost_must_match_the_total(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "usage.json"
+            for usage in ({"scheduled": None}, {"scheduled": {"costUSD": 0.0045}}):
+                receipt = {"type": "result", "total_cost_usd": 0.000001, "modelUsage": usage}
+                with self.assertRaises(native_trial.SpendReceiptError):
+                    native_trial.record_spend(output, receipt, "scheduled", 1)
+
+    def test_incomplete_metered_judge_is_never_a_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            attempt = SimpleNamespace(directory=Path(directory))
+            judge = native_trial.bound_judge(attempt, Path("/tools"), {},
+                [{"model": "scheduled", "usd_micros": 100}], time.monotonic() + 10)
+            receipt = {"type": "result", "is_error": True, "stop_reason": "max_tokens",
+                       "subtype": "error_during_execution", "result": "PASS partial response",
+                       "total_cost_usd": 0.0001, "modelUsage": {"scheduled": {"costUSD": 0.0001}}}
+            with mock.patch.object(judging.processes, "run_captured",
+                                   return_value=SimpleNamespace(returncode=0, stdout=json.dumps(receipt))):
+                result, _ = judging.evaluate(judge, {"criteria": "Explain", "focus": "reply"}, "work")
+            self.assertEqual(result, grade.SKIP)
+            self.assertEqual(matched.read_document(attempt.directory / "judge-usage-1.json"), receipt)
+
+    def test_judge_receipt_write_failure_leaves_metering_uncertain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            attempt = SimpleNamespace(directory=Path(directory))
+            (attempt.directory / "judge-usage-1.json").mkdir()
+            judge = native_trial.bound_judge(attempt, Path("/tools"), {},
+                [{"model": "scheduled", "usd_micros": 100}], time.monotonic() + 10)
+            receipt = {"type": "result", "is_error": False, "stop_reason": "end_turn",
+                       "subtype": "success", "result": "PASS checked",
+                       "total_cost_usd": 0.0045, "modelUsage": {"scheduled": {"costUSD": 0.0045}}}
+            with (mock.patch.object(judging.processes, "run_captured",
+                                    return_value=SimpleNamespace(returncode=0, stdout=json.dumps(receipt))),
+                  self.assertRaisesRegex(native_trial.SpendReceiptError, "could not be saved")):
+                judging.evaluate(judge, {"criteria": "Explain", "focus": "reply"}, "work")
+
+    def test_native_command_preserves_case_scope_and_agent_spend_limit(self):
+        case = Path(__file__).resolve().parents[1] / "evals/window-base-north/case.yaml"
+        text = case.read_text(encoding="utf8")
+        command = native_trial.command("/usr/bin/claude", "/trial/plugin", text, "fixture", spend_micros=12345)
+        self.assertEqual(command[-1], rehearse.run.case_prompt(text).rstrip("\n"))
+        self.assertEqual(command[command.index("--plugin-dir") + 1], "/trial/plugin")
+        self.assertEqual(command[command.index("--max-budget-usd") + 1], "0.012345")
+        self.assertNotIn("--judge-model", command)
+        with self.assertRaisesRegex(ValueError, "positive agent spend limit"):
+            native_trial.command("/usr/bin/claude", "/trial/plugin", text, "fixture", spend_micros=0)
+
     def test_inventory_pins_installed_bytes_and_executable_modes(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
