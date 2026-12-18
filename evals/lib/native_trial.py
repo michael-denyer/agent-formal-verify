@@ -281,7 +281,7 @@ def execute(reservation, attempt, checkout, tools, provider_env, *, spend_micros
     workspace = home / "cwd"
     plugin = home / "plugin"
     workspace.mkdir(parents=True)
-    (home / ".local/bin").mkdir()
+    (home / ".local/bin").mkdir(parents=True)
     rehearse.stage_package(checkout, plugin, "claude", workspace, deadline)
     if matched.digest(evidence.inventory(plugin)) != row["package_digest"]:
         raise ValueError("native package changed after scheduling")
@@ -375,14 +375,18 @@ def run_reserved(
     )
     if planned > record["charge"]["judge_calls"]:
         raise ValueError("native trial does not reserve all possible judge invocations")
-    status, reason, observations = execute(
-        reservation,
-        attempt,
-        checkout,
-        tools,
-        provider_env,
-        spend_micros=spend_micros,
-    )
+    try:
+        status, reason, observations = execute(
+            reservation,
+            attempt,
+            checkout,
+            tools,
+            provider_env,
+            spend_micros=spend_micros,
+        )
+    except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired) as error:
+        reservation.complete(attempt, "failed")
+        return "failed", str(error)
     case = checkout / "evals" / row["case"]
     text = (case / "case.yaml").read_text(encoding="utf8")
     checks = grade.load_checks(case, strict=True)
