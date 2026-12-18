@@ -77,7 +77,16 @@ def digest_map(value):
     )
 
 
-def verify_journal(path, trial, events_path, events_digest, observations, expected):
+def verify_journal(
+    path,
+    trial,
+    events_path,
+    events_digest,
+    observations,
+    expected,
+    *,
+    recorded_journal=None,
+):
     """Accept passing observations only when the private journal ends with their seal."""
     from run import stream_status
 
@@ -127,12 +136,27 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
         raise ValueError(
             "command journal does not bind these observations, transcript and recorded events"
         )
+    prefix.update(previous)
+    marker = path.with_name("observation-commit.json")
+    # Legacy completed ledgers already bind the full journal in their raw evidence.
+    legacy = "publication" not in seal and recorded_journal == prefix.hexdigest()
+    if not legacy and (
+        seal.get("publication") != "atomic"
+        or marker.is_symlink()
+        or not marker.is_file()
+        or evidence.strict_object(marker.read_text(encoding="utf8"))
+        != {"journal": prefix.hexdigest()}
+    ):
+        raise ValueError("missing observation commit or changed sealed journal")
     committed = path.with_name("observations.json")
     original = {key: value for key, value in observations.items() if key != "row"}
     if (
         committed.is_symlink()
         or not committed.is_file()
-        or committed.read_bytes() != evidence.canonical_json(original) + b"\n"
+        or evidence.canonical_json(
+            evidence.strict_object(committed.read_text(encoding="utf8"))
+        )
+        != evidence.canonical_json(original)
     ):
         raise ValueError("missing or changed committed observations")
     workspace = events[0].get("workspace")
@@ -298,6 +322,10 @@ class TrialEvidence:
         assert self._journal is not None
         os.fsync(self._journal.fileno())
         save_document(self.directory / "observations.json", observations)
+        save_document(
+            self.directory / "observation-commit.json",
+            {"journal": self._journal_hash.hexdigest()},
+        )
 
     def _seal(self, transcript, observations):
         if observations["trial"] != self.trial_id:
@@ -305,6 +333,7 @@ class TrialEvidence:
         with self._lock:
             self._write(
                 "sealed",
+                publication="atomic",
                 transcript=evidence.file_sha256(transcript),
                 observations=observation_digest(observations),
                 journal_prefix=self._journal_hash.hexdigest(),

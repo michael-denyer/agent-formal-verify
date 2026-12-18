@@ -759,6 +759,42 @@ class Schedule(unittest.TestCase):
             [call.kwargs["timeout"] for call in launch.call_args_list], [5, 3]
         )
 
+    def test_legacy_indented_observation_requires_the_original_ledger_digest(self):
+        manifest = schedule(cases()[-1:])
+        row = manifest["rows"][0]
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            matched.Ledger(
+                Path(temp) / "wave", manifest, matched.Budget(1, 1, 100, 500)
+            ) as ledger,
+        ):
+            attempt = ledger.reserve(row["id"], matched.Charge(1, 1, 10, 50))
+            observed = observed_process(attempt, row)
+            root = attempt.directory
+            journal = root / "command-events.jsonl"
+            transcript = root / "events.jsonl"
+            prefix, last = journal.read_bytes().rstrip().rsplit(b"\n", 1)
+            seal = json.loads(last)
+            del seal["publication"]
+            journal.write_bytes(prefix + b"\n" + json.dumps(seal).encode() + b"\n")
+            (root / "observation-commit.json").unlink()
+            (root / "observations.json").write_text(
+                json.dumps(observed, indent=2) + "\n"
+            )
+            args = (
+                journal,
+                attempt.trial,
+                transcript,
+                matched.bytes_digest(transcript),
+                observed,
+                row,
+            )
+            with self.assertRaisesRegex(ValueError, "missing observation commit"):
+                matched.trial_evidence.verify_journal(*args)
+            matched.trial_evidence.verify_journal(
+                *args, recorded_journal=matched.bytes_digest(journal)
+            )
+
     def test_restart_reconciles_only_the_published_observation(self):
         manifest = schedule(cases()[-1:])
         row = manifest["rows"][0]
@@ -772,6 +808,33 @@ class Schedule(unittest.TestCase):
             with matched.Ledger(root, manifest, budget, resume=True) as ledger:
                 committed = attempt.directory / "observations.json"
                 observed = matched.read_document(committed)
+                journal = attempt.directory / "command-events.jsonl"
+                original = journal.read_bytes()
+                prefix, last = original.rstrip().rsplit(b"\n", 1)
+                seal = json.loads(last)
+                seal["time_ns"] += 1
+                journal.write_bytes(prefix + b"\n" + json.dumps(seal).encode() + b"\n")
+                with self.assertRaisesRegex(ValueError, "changed sealed journal"):
+                    ledger.complete(
+                        attempt,
+                        "completed",
+                        native=grades,
+                        portable=grades,
+                        observations=observed,
+                    )
+                journal.write_bytes(original)
+                marker = attempt.directory / "observation-commit.json"
+                saved = marker.read_bytes()
+                marker.unlink()
+                with self.assertRaisesRegex(ValueError, "missing observation commit"):
+                    ledger.complete(
+                        attempt,
+                        "completed",
+                        native=grades,
+                        portable=grades,
+                        observations=observed,
+                    )
+                marker.write_bytes(saved)
                 committed.unlink()
                 with self.assertRaisesRegex(ValueError, "committed observations"):
                     ledger.complete(
@@ -845,6 +908,12 @@ class Schedule(unittest.TestCase):
             saved = committed.read_bytes()
             committed.write_bytes(b"{}")
             with self.assertRaisesRegex(ValueError, "committed observations"):
+                ledger.reconcile(original, CHECKS)
+            # The original live runner wrote indented observations.
+            committed.write_text(json.dumps(json.loads(saved), indent=2) + "\n")
+            self.assertTrue(ledger.reconcile(original, CHECKS)["eligible"])
+            committed.write_text('{"trial":"wrong",' + saved.decode()[1:])
+            with self.assertRaisesRegex(ValueError, "duplicate JSON"):
                 ledger.reconcile(original, CHECKS)
             committed.write_bytes(saved)
             self.assertTrue(ledger.reconcile(original, CHECKS)["eligible"])

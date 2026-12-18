@@ -507,6 +507,7 @@ class Ledger:
                 record["transcript"],
                 raw["observations"],
                 row,
+                recorded_journal=raw["journal"],
             )
             if bytes_digest(journal) != raw["journal"]:
                 raise ValueError("command journal differs from the completed attempt")
