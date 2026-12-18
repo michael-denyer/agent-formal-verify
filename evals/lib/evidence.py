@@ -15,6 +15,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
@@ -186,8 +187,14 @@ class KaniEvidence:
         if not one_summary(lines):
             return None
         summary = KANI_SUMMARY.fullmatch(lines[-1])
-        harnesses = tuple(
-            match.groups() for line in lines if (match := HARNESS_PASS.fullmatch(line))
+        # HARNESS_PASS has three groups, none optional.
+        harnesses = cast(
+            "tuple[tuple[str, str, str], ...]",
+            tuple(
+                match.groups()
+                for line in lines
+                if (match := HARNESS_PASS.fullmatch(line))
+            ),
         )
         if (
             not summary

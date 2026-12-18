@@ -442,7 +442,7 @@ def run_checks(args, model, probe, checks):
 
 
 def main():
-    sys.stdout.reconfigure(
+    sys.stdout.reconfigure(  # ty: ignore[missing-union-attribute]  # a script's stdout is a TextIOWrapper
         encoding="utf-8", errors="surrogateescape", line_buffering=True
     )
     parser = argparse.ArgumentParser(description=__doc__)
