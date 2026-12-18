@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Replay the fixed drivers and check the results against independent queue arithmetic."""
+
 import json
 import sys
 from pathlib import Path
@@ -47,17 +48,34 @@ def check_evidence(side, report):
         raise ValueError("wrong queue detection count")
     for got, expected in zip(detections, DETECTIONS):
         label, _, assertion, line = expected
-        if tuple(got[:3]) != expected[:3] or f'assertion Failure: "{assertion}" at src/lib.rs:{line}:' not in got[3]:
+        if (
+            tuple(got[:3]) != expected[:3]
+            or f'assertion Failure: "{assertion}" at src/lib.rs:{line}:' not in got[3]
+        ):
             raise ValueError(f"wrong queue detector for {label}")
     small = evidence["small"]
-    expected_projection = [{"window": w, "operations": n, "transitions": n - 1, "last_id": f"w{w}-6-6-consume"}
-                           for w, n in ((1, 26), (2, 36))]
-    if (small["status"] != "agree" or small["count"] != 62 or small["differences"] or small["first_difference"]
-            or small["projection"] != expected_projection):
+    expected_projection = [
+        {
+            "window": w,
+            "operations": n,
+            "transitions": n - 1,
+            "last_id": f"w{w}-6-6-consume",
+        }
+        for w, n in ((1, 26), (2, 36))
+    ]
+    if (
+        small["status"] != "agree"
+        or small["count"] != 62
+        or small["differences"]
+        or small["first_difference"]
+        or small["projection"] != expected_projection
+    ):
         raise ValueError("incomplete small comparison")
     limit = {"cedar": 2**16, "elm": 2**32}[side]
-    claims = [{"id": f"claim-{n}", "operation": "claim", "pre": [n, n], "arguments": [2]}
-              for n in (65533, 65534)]
+    claims = [
+        {"id": f"claim-{n}", "operation": "claim", "pre": [n, n], "arguments": [2]}
+        for n in (65533, 65534)
+    ]
     if evidence["claims"] != claims:
         raise ValueError("wrong boundary inputs")
     for profile, checked in (("checked", True), ("wrapping", False)):
@@ -70,14 +88,34 @@ def check_evidence(side, report):
             else:
                 tag = "accepted" if n < guard % limit else "refused"
             if tag != "accepted":
-                expected.append({"id": case["id"],
-                                 "code": {"input": case, "outcome": tag, "value": None, "post": [n, n]},
-                                 "model": {"input": case, "outcome": "accepted", "value": None, "post": [n + 1, n]}})
+                expected.append(
+                    {
+                        "id": case["id"],
+                        "code": {
+                            "input": case,
+                            "outcome": tag,
+                            "value": None,
+                            "post": [n, n],
+                        },
+                        "model": {
+                            "input": case,
+                            "outcome": "accepted",
+                            "value": None,
+                            "post": [n + 1, n],
+                        },
+                    }
+                )
         status = "different" if expected else "agree"
         if report["status"] != status or evidence[profile] != {
-                "status": status, "count": len(claims), "differences": len(expected),
-                "first_difference": expected[0] if expected else None,
-                "settings": {"code": {"overflow_checks": checked}, "model": {"arithmetic": "Nat"}}}:
+            "status": status,
+            "count": len(claims),
+            "differences": len(expected),
+            "first_difference": expected[0] if expected else None,
+            "settings": {
+                "code": {"overflow_checks": checked},
+                "model": {"arithmetic": "Nat"},
+            },
+        }:
             raise ValueError(f"wrong {profile} boundary comparison")
 
 

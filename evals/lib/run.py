@@ -10,6 +10,7 @@
 Each run gets its own home, workspace and copied plugin. Use --isolated-tools for promotion trials with
 an isolated agent filesystem and a runner-owned command journal.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -65,7 +66,7 @@ def execution_block(yaml_text):
     for start, line in enumerate(lines):
         if line.rstrip() == "execution:":
             block = []
-            for row in lines[start + 1:]:
+            for row in lines[start + 1 :]:
                 if row.strip() and not row.startswith(" "):
                     break
                 block.append(row)
@@ -76,13 +77,19 @@ def execution_block(yaml_text):
 def case_prompt(yaml_text):
     """Return execution.prompt, a `|` block scalar, with its common indent removed and one trailing newline."""
     block = execution_block(yaml_text)
-    key_indent = min((len(row) - len(row.lstrip()) for row in block
-                      if row.strip() and not row.lstrip().startswith("#")), default=0)
+    key_indent = min(
+        (
+            len(row) - len(row.lstrip())
+            for row in block
+            if row.strip() and not row.lstrip().startswith("#")
+        ),
+        default=0,
+    )
     for i, row in enumerate(block):
         if not re.fullmatch(" " * key_indent + r"prompt: *\| *", row):
             continue
         body = []
-        for line in block[i + 1:]:
+        for line in block[i + 1 :]:
             if line.strip() and len(line) - len(line.lstrip()) <= key_indent:
                 break
             body.append(line)
@@ -134,7 +141,17 @@ def agent_env(home):
 
 
 def opencode_command(model, prompt):
-    return ["opencode", "run", "--standalone", "--format", "json", "--auto", "--model", model, prompt]
+    return [
+        "opencode",
+        "run",
+        "--standalone",
+        "--format",
+        "json",
+        "--auto",
+        "--model",
+        model,
+        prompt,
+    ]
 
 
 def opencode_env(env, home, plugin, real, *, local_qwen=False):
@@ -147,40 +164,77 @@ def opencode_env(env, home, plugin, real, *, local_qwen=False):
                 "name": "Local Qwen 4",
                 "options": {"baseURL": LOCAL_QWEN_URL},
                 "models": {
-                    LOCAL_QWEN_ID: {"name": "Qwen 4", "limit": {"context": 131072, "output": 8192}, "tool_call": True},
+                    LOCAL_QWEN_ID: {
+                        "name": "Qwen 4",
+                        "limit": {"context": 131072, "output": 8192},
+                        "tool_call": True,
+                    },
                 },
             },
         }
-    env.update({
-        "XDG_CONFIG_HOME": str(home / ".config"),
-        "XDG_DATA_HOME": str(data_home / ".local/share"),
-        "XDG_CACHE_HOME": str(Path(real) / ".cache"),
-        "XDG_STATE_HOME": str(data_home / ".local/state"),
-        "OPENCODE_DISABLE_CLAUDE_CODE": "1",
-        "OPENCODE_CONFIG_CONTENT": json.dumps(config),
-    })
+    env.update(
+        {
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(data_home / ".local/share"),
+            "XDG_CACHE_HOME": str(Path(real) / ".cache"),
+            "XDG_STATE_HOME": str(data_home / ".local/state"),
+            "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+            "OPENCODE_CONFIG_CONTENT": json.dumps(config),
+        }
+    )
     return env
 
 
 def pi_prompt_files(real):
     """Return the files in Pi's agent dir that Pi adds to the system prompt whatever flags it is given."""
     agent = Path(real) / ".pi/agent"
-    return [str(agent / name) for name in ("SYSTEM.md", "APPEND_SYSTEM.md") if (agent / name).exists()]
+    return [
+        str(agent / name)
+        for name in ("SYSTEM.md", "APPEND_SYSTEM.md")
+        if (agent / name).exists()
+    ]
 
 
 def pi_command(model, prompt, plugin, real):
-    skills = [arg for name in ("formal-verify", "setup") for arg in ("--skill", str(plugin / "skills" / name))]
-    return ["pi", "-p", "--mode", "json", "--model", model, "--agent-dir", str(Path(real) / ".pi/agent"), "--no-session",
-            "--no-context-files", "--no-skills", "--no-extensions", "--no-prompt-templates", "--no-themes", "--no-mcp",
-            *skills, prompt]
+    skills = [
+        arg
+        for name in ("formal-verify", "setup")
+        for arg in ("--skill", str(plugin / "skills" / name))
+    ]
+    return [
+        "pi",
+        "-p",
+        "--mode",
+        "json",
+        "--model",
+        model,
+        "--agent-dir",
+        str(Path(real) / ".pi/agent"),
+        "--no-session",
+        "--no-context-files",
+        "--no-skills",
+        "--no-extensions",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-mcp",
+        *skills,
+        prompt,
+    ]
 
 
 def launch(command, env, workspace, events, stderr, timeout):
     """Run the agent with no stdin and a hard timeout. Return (status, problem)."""
     with open(events, "wb") as out, open(stderr, "wb") as err:
         try:
-            process = subprocess.Popen(command, cwd=workspace, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                       start_new_session=True)
+            process = subprocess.Popen(
+                command,
+                cwd=workspace,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                start_new_session=True,
+            )
         except OSError as error:
             return "failed", f"could not start {command[0]}: {error}"
         try:
@@ -201,8 +255,11 @@ def launch(command, env, workspace, events, stderr, timeout):
 
 def stream_status(harness, lines, *, strict=False):
     try:
-        events = ((evidence.strict_object(line) for line in lines if line.strip()) if strict
-                  else transcript.events(lines))
+        events = (
+            (evidence.strict_object(line) for line in lines if line.strip())
+            if strict
+            else transcript.events(lines)
+        )
         if harness == "claude":
             return transcript.claude_terminal_status(events)
         if strict and harness == "opencode":
@@ -229,8 +286,16 @@ def strict_opencode_status(events):
         for source in (event, part):
             if "sessionID" in source:
                 reported = source["sessionID"]
-                if not isinstance(reported, str) or not reported or session_id is not None and reported != session_id:
-                    return "unscored", "OpenCode activity has a missing or conflicting session identity"
+                if (
+                    not isinstance(reported, str)
+                    or not reported
+                    or session_id is not None
+                    and reported != session_id
+                ):
+                    return (
+                        "unscored",
+                        "OpenCode activity has a missing or conflicting session identity",
+                    )
                 session_id = reported
         if kind not in ("step_start", "text", "reasoning", "tool_use", "step_finish"):
             continue
@@ -244,27 +309,43 @@ def strict_opencode_status(events):
             details = part.get("state") or {}
             state = details.get("status")
             if not isinstance(tool_id, str) or not tool_id:
-                return "unscored", "event stream contains tool activity without an identity"
+                return (
+                    "unscored",
+                    "event stream contains tool activity without an identity",
+                )
             if tool_id not in tool_owners and (ident != message_id or stopped):
                 return "unscored", "OpenCode tool call has no matching model step"
             owner = (ident, part.get("tool"))
             if tool_owners.setdefault(tool_id, owner) != owner:
-                return "unscored", "OpenCode tool activity changed its message or tool identity"
+                return (
+                    "unscored",
+                    "OpenCode tool activity changed its message or tool identity",
+                )
             if state not in ("pending", "running", "completed", "error"):
                 return "unscored", "OpenCode tool activity has an unsupported status"
             previous = tool_status.get(tool_id)
-            if previous in ("completed", "error") or (previous == "running" and state == "pending"):
-                return "unscored", "OpenCode tool activity repeated a result or returned to an earlier status"
+            if previous in ("completed", "error") or (
+                previous == "running" and state == "pending"
+            ):
+                return (
+                    "unscored",
+                    "OpenCode tool activity repeated a result or returned to an earlier status",
+                )
             inputs = details.get("input", {})
             if not isinstance(inputs, dict):
                 return "unscored", "OpenCode tool activity has malformed input"
-            if (inputs or state != "pending") and tool_inputs.setdefault(tool_id, inputs) != inputs:
+            if (inputs or state != "pending") and tool_inputs.setdefault(
+                tool_id, inputs
+            ) != inputs:
                 return "unscored", "OpenCode tool activity changed its input"
             tool_status[tool_id] = state
             stopped = False
         elif kind == "step_finish":
             if not step_open or ident != message_id:
-                return "unscored", "OpenCode terminal event does not match an open model step"
+                return (
+                    "unscored",
+                    "OpenCode terminal event does not match an open model step",
+                )
             reason = part.get("reason")
             if reason not in ("stop", "tool-calls"):
                 return terminal_status("OpenCode", reason, strict=True)
@@ -272,13 +353,23 @@ def strict_opencode_status(events):
             stopped = reason == "stop"
         else:
             if step_open and (kind == "step_start" or ident != message_id):
-                return "unscored", "OpenCode opened a new request before finishing the prior step"
+                return (
+                    "unscored",
+                    "OpenCode opened a new request before finishing the prior step",
+                )
             if not step_open and ident == message_id and kind != "step_start":
-                return "unscored", "OpenCode emitted response content after the terminal event"
+                return (
+                    "unscored",
+                    "OpenCode emitted response content after the terminal event",
+                )
             message_id = ident
             step_open = True
             stopped = False
-    if step_open or not stopped or any(state in ("pending", "running") for state in tool_status.values()):
+    if (
+        step_open
+        or not stopped
+        or any(state in ("pending", "running") for state in tool_status.values())
+    ):
         return "unscored", "event stream ended without a complete OpenCode response"
     return "completed", None
 
@@ -287,14 +378,23 @@ def pi_tool_activity(event):
     kind = event.get("type")
     if kind in ("tool_execution_start", "tool_execution_update", "tool_execution_end"):
         complete = kind == "tool_execution_end"
-        return ((event.get("toolCallId"), "end" if complete else "start", event.get("isError")),)
+        return (
+            (
+                event.get("toolCallId"),
+                "end" if complete else "start",
+                event.get("isError"),
+            ),
+        )
     if kind == "message_end":
         message = event.get("message") or {}
         if message.get("role") == "toolResult":
             return ((message.get("toolCallId"), "result", message.get("isError")),)
         if message.get("role") == "assistant":
-            return tuple((part.get("id"), "request", None) for part in message.get("content") or ()
-                         if isinstance(part, dict) and part.get("type") == "toolCall")
+            return tuple(
+                (part.get("id"), "request", None)
+                for part in message.get("content") or ()
+                if isinstance(part, dict) and part.get("type") == "toolCall"
+            )
     return ()
 
 
@@ -310,13 +410,22 @@ def classify_stream(harness, events, *, strict=False):
     for event in events:
         for ident, phase, failed in pi_tool_activity(event) if strict else ():
             if not isinstance(ident, str) or not ident:
-                return "unscored", "event stream contains tool activity without an identity"
+                return (
+                    "unscored",
+                    "event stream contains tool activity without an identity",
+                )
             if phase == "result" and ident not in unreported_tools:
                 return "unscored", "Pi tool result has no matching unanswered request"
             if phase == "result" and type(failed) is not bool:
                 return "unscored", "Pi tool result is missing a boolean error status"
-            if failed is not None and (type(failed) is not bool or tool_status.setdefault(ident, failed) != failed):
-                return "unscored", "event stream contains conflicting tool result statuses"
+            if failed is not None and (
+                type(failed) is not bool
+                or tool_status.setdefault(ident, failed) != failed
+            ):
+                return (
+                    "unscored",
+                    "event stream contains conflicting tool result statuses",
+                )
             if phase == "request":
                 unreported_tools.add(ident)
             elif phase == "start":
@@ -343,7 +452,11 @@ def classify_stream(harness, events, *, strict=False):
                 pending = False
         elif strict and kind == "error":
             return "failed", "Pi reported an error event"
-        elif kind in ("message_start", "message_end") or strict and kind == "message_update":
+        elif (
+            kind in ("message_start", "message_end")
+            or strict
+            and kind == "message_update"
+        ):
             message = event.get("message")
             if isinstance(message, dict) and message.get("role") == "assistant":
                 pending = kind != "message_end"
@@ -356,16 +469,27 @@ def classify_stream(harness, events, *, strict=False):
         return "unscored", "event stream ended with an unfinished model request"
     if not finished:
         return "unscored", "event stream contains no finished model request"
-    return terminal_status("OpenCode" if harness == "opencode" else "Pi", finish_reason, strict=strict)
+    return terminal_status(
+        "OpenCode" if harness == "opencode" else "Pi", finish_reason, strict=strict
+    )
 
 
 def terminal_status(display_name, finish_reason, *, strict):
     if finish_reason in ("error", "aborted"):
-        return "failed", f"{display_name} reported a final stop reason of {finish_reason}"
+        return (
+            "failed",
+            f"{display_name} reported a final stop reason of {finish_reason}",
+        )
     if finish_reason == "length":
-        return "unscored", f"{display_name} truncated the final model response at its output limit"
+        return (
+            "unscored",
+            f"{display_name} truncated the final model response at its output limit",
+        )
     if finish_reason in ("tool-calls", "toolUse"):
-        return "unscored", f"{display_name} did not finish the model response after a tool call"
+        return (
+            "unscored",
+            f"{display_name} did not finish the model response after a tool call",
+        )
     if strict and finish_reason != "stop":
         return "unscored", f"{display_name} did not report a successful terminal stop"
     return "completed", None
@@ -374,7 +498,11 @@ def terminal_status(display_name, finish_reason, *, strict):
 def prepare_case(root, case_dir, run_dir):
     yaml_text = (case_dir / "case.yaml").read_text(encoding="utf8")
     prompt, timeout = case_prompt(yaml_text).rstrip("\n"), case_timeout(yaml_text)
-    home, workspace, plugin = run_dir / "home", run_dir / "home/cwd", run_dir / "home/plugin"
+    home, workspace, plugin = (
+        run_dir / "home",
+        run_dir / "home/cwd",
+        run_dir / "home/plugin",
+    )
     workspace.mkdir(parents=True)
     (home / ".local/bin").mkdir(parents=True)
     copy_package(root, plugin)
@@ -382,8 +510,11 @@ def prepare_case(root, case_dir, run_dir):
 
 
 def trial_recipes(case_dir, workspace, plugin):
-    names = dict.fromkeys(check["probe"] for check in grade.load_checks(case_dir)
-                          if check["kind"] == "verification_result")
+    names = dict.fromkeys(
+        check["probe"]
+        for check in grade.load_checks(case_dir)
+        if check["kind"] == "verification_result"
+    )
     recipes = []
     for name in names:
         try:
@@ -412,7 +543,9 @@ def stage_provider_auth(harness, source, home):
             continue
         auth = auth.resolve(strict=True)
         if not auth.is_relative_to(profile):
-            raise ValueError("provider credentials must reside in the dedicated profile")
+            raise ValueError(
+                "provider credentials must reside in the dedicated profile"
+            )
         target = home / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.parent.resolve() != target.parent:
@@ -420,8 +553,10 @@ def stage_provider_auth(harness, source, home):
         target.touch(mode=0o600, exist_ok=False)
         if target.suffix == ".db":
             # Take a consistent snapshot, including committed changes in a SQLite WAL.
-            with (closing(sqlite3.connect(auth.as_uri() + "?mode=ro", uri=True)) as saved,
-                  closing(sqlite3.connect(target)) as local):
+            with (
+                closing(sqlite3.connect(auth.as_uri() + "?mode=ro", uri=True)) as saved,
+                closing(sqlite3.connect(target)) as local,
+            ):
                 saved.backup(local)
         else:
             shutil.copyfile(auth, target)
@@ -436,13 +571,27 @@ def remove_provider_auth(harness, home):
         # The agent could have replaced a parent directory with a symlink.
         if target.parent.resolve() != target.parent:
             continue
-        suffixes = ("", "-wal", "-shm", "-journal") if target.suffix == ".db" else ("", ".bak")
+        suffixes = (
+            ("", "-wal", "-shm", "-journal") if target.suffix == ".db" else ("", ".bak")
+        )
         for suffix in suffixes:
             target.with_name(target.name + suffix).unlink(missing_ok=True)
 
 
-def run_case(root, name, harness, model, out_dir, judge, real, *,
-             probe_workspace=False, local_qwen=False, isolated_tools=None, trial_id=None):
+def run_case(
+    root,
+    name,
+    harness,
+    model,
+    out_dir,
+    judge,
+    real,
+    *,
+    probe_workspace=False,
+    local_qwen=False,
+    isolated_tools=None,
+    trial_id=None,
+):
     """Run and grade one case, preserving the directory and any partial grades when it fails."""
     if isolated_tools is not None and not probe_workspace:
         raise ValueError("--isolated-tools requires --probe-workspace")
@@ -452,17 +601,32 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
     run_dir = Path(tempfile.mkdtemp(prefix=f"{name}-{harness}-", dir=out_dir))
     scaffold_log = run_dir / "scaffold.log"
     try:
-        prompt, timeout, home, workspace, plugin, env = prepare_case(root, case_dir, run_dir)
+        prompt, timeout, home, workspace, plugin, env = prepare_case(
+            root, case_dir, run_dir
+        )
         with open(scaffold_log, "wb") as log:
-            scaffold = subprocess.run(["bash", str(case_dir / "scaffold.sh")], check=False, cwd=workspace, env=env,
-                                      stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                      timeout=SCAFFOLD_TIMEOUT_SECONDS)
+            scaffold = subprocess.run(
+                ["bash", str(case_dir / "scaffold.sh")],
+                check=False,
+                cwd=workspace,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=SCAFFOLD_TIMEOUT_SECONDS,
+            )
     except subprocess.TimeoutExpired:
-        return CaseResult(run_dir, "timeout", f"scaffold.sh timed out; see {scaffold_log}")
+        return CaseResult(
+            run_dir, "timeout", f"scaffold.sh timed out; see {scaffold_log}"
+        )
     except (OSError, ValueError) as error:
         return CaseResult(run_dir, "failed", f"could not prepare case: {error}")
     if scaffold.returncode != 0:
-        return CaseResult(run_dir, "failed", f"scaffold.sh exited with status {scaffold.returncode}; see {scaffold_log}")
+        return CaseResult(
+            run_dir,
+            "failed",
+            f"scaffold.sh exited with status {scaffold.returncode}; see {scaffold_log}",
+        )
     events = run_dir / "events.jsonl"
     observations = None
     status, problem = None, None
@@ -479,54 +643,94 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
             if isolated_tools is not None:
                 deadline = time.monotonic() + timeout
                 recipes = trial_recipes(case_dir, workspace.resolve(), plugin)
-                trial, wrap, finish = stack.enter_context(isolated_trial.start_trial(
-                    home, isolated_tools, recipes, env, deadline,
-                    (root, case_dir, case_dir / "case.yaml", case_dir / "checks.json"),
-                    trial_id=trial_id,
-                ))
+                trial, wrap, finish = stack.enter_context(
+                    isolated_trial.start_trial(
+                        home,
+                        isolated_tools,
+                        recipes,
+                        env,
+                        deadline,
+                        (
+                            root,
+                            case_dir,
+                            case_dir / "case.yaml",
+                            case_dir / "checks.json",
+                        ),
+                        trial_id=trial_id,
+                    )
+                )
                 stack.callback(remove_provider_auth, harness, home)
                 if not local_qwen:
                     stage_provider_auth(harness, source, home)
                 command = wrap(command)
                 timeout = max(0, deadline - time.monotonic())
-            status, problem = launch(command, env, workspace, events, run_dir / "stderr.txt", timeout)
+            status, problem = launch(
+                command, env, workspace, events, run_dir / "stderr.txt", timeout
+            )
             if trial is not None:
                 finish()
             with events.open(encoding="utf8", errors="replace") as handle:
                 if status == "completed":
-                    status, problem = stream_status(harness, handle, strict=trial is not None)
+                    status, problem = stream_status(
+                        harness, handle, strict=trial is not None
+                    )
                     handle.seek(0)
                 live_judge = judge
                 judge_skip_reason = None
                 if trial is not None:
                     if harness == "opencode" and status == "completed":
-                        parsed = transcript.read_opencode(handle, str(workspace), isolated=True)
+                        parsed = transcript.read_opencode(
+                            handle, str(workspace), isolated=True
+                        )
                     else:
                         parsed = transcript.READERS[harness](handle, str(workspace))
                     observations = grade.trial_observations(
-                        case_dir, parsed, workspace, trial, completed=status == "completed",
+                        case_dir,
+                        parsed,
+                        workspace,
+                        trial,
+                        completed=status == "completed",
                         harness=harness if trial_id is not None else None,
                     )
                     trial.seal(events, observations)
                     checks = observations["checks"]
-                    if not checks or any(check["status"] != grade.PASS for check in checks):
+                    if not checks or any(
+                        check["status"] != grade.PASS for check in checks
+                    ):
                         live_judge = None
                         if judge is not None:
                             judge_skip_reason = "judging requires passing independent execution observations"
                     handle.seek(0)
                 results, run = grade.grade(
-                    case_dir, harness, handle, str(workspace), live_judge,
+                    case_dir,
+                    harness,
+                    handle,
+                    str(workspace),
+                    live_judge,
                     probe_workspace=probe_workspace,
                     executable_checks=trial is None or status == "completed",
                     judge_skip_reason=judge_skip_reason,
                 )
             grades = grade.document(harness, results, run)
-            (run_dir / "grades.json").write_text(json.dumps(grades, indent=2) + "\n", encoding="utf8")
+            (run_dir / "grades.json").write_text(
+                json.dumps(grades, indent=2) + "\n", encoding="utf8"
+            )
             if observations is not None:
-                (run_dir / "observations.json").write_text(json.dumps(observations, indent=2) + "\n", encoding="utf8")
-    except (grade.UsageError, OSError, ValueError, TypeError, AttributeError, sqlite3.Error) as error:
+                (run_dir / "observations.json").write_text(
+                    json.dumps(observations, indent=2) + "\n", encoding="utf8"
+                )
+    except (
+        grade.UsageError,
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        sqlite3.Error,
+    ) as error:
         if status is None:
-            return CaseResult(run_dir, "failed", f"could not prepare or capture agent output: {error}")
+            return CaseResult(
+                run_dir, "failed", f"could not prepare or capture agent output: {error}"
+            )
         detail = f"could not grade run: {error}"
         if problem:
             return CaseResult(run_dir, status, f"{problem}; {detail}")
@@ -540,7 +744,9 @@ def case_names(root, wanted):
     available = sorted(p.parent.name for p in (root / "evals").glob("*/case.yaml"))
     unknown = [name for name in wanted if name not in available]
     if unknown:
-        raise grade.UsageError(f"unknown case {', '.join(unknown)}; available: {', '.join(available)}")
+        raise grade.UsageError(
+            f"unknown case {', '.join(unknown)}; available: {', '.join(available)}"
+        )
     return wanted or available
 
 
@@ -548,11 +754,26 @@ def add_arguments(parser):
     parser.add_argument("--harness", required=True, choices=HARNESSES)
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--runs", type=int, default=1)
-    parser.add_argument("--probe-workspace", action="store_true", help="run bounded probes on the agent's workspace code")
-    parser.add_argument("--isolated-tools", type=Path, help="tool-only directory for Linux isolated promotion trials")
+    parser.add_argument(
+        "--probe-workspace",
+        action="store_true",
+        help="run bounded probes on the agent's workspace code",
+    )
+    parser.add_argument(
+        "--isolated-tools",
+        type=Path,
+        help="tool-only directory for Linux isolated promotion trials",
+    )
     judging.add_arguments(parser)
-    parser.add_argument("--root", default=str(DEFAULT_ROOT), help="repository root holding evals/ and the package files")
-    parser.add_argument("--real-home", help="harness home, or the dedicated credential profile for isolated trials")
+    parser.add_argument(
+        "--root",
+        default=str(DEFAULT_ROOT),
+        help="repository root holding evals/ and the package files",
+    )
+    parser.add_argument(
+        "--real-home",
+        help="harness home, or the dedicated credential profile for isolated trials",
+    )
 
 
 def validate_options(args):
@@ -562,8 +783,14 @@ def validate_options(args):
         raise ValueError("--local-qwen requires --harness opencode")
     if args.isolated_tools is not None and not args.probe_workspace:
         raise ValueError("--isolated-tools requires --probe-workspace")
-    if args.harness == "pi" and args.isolated_tools is None and (files := pi_prompt_files(args.real_home or real_home())):
-        raise ValueError(f"Pi would add {' and '.join(files)} to every run's system prompt; move them aside first")
+    if (
+        args.harness == "pi"
+        and args.isolated_tools is None
+        and (files := pi_prompt_files(args.real_home or real_home()))
+    ):
+        raise ValueError(
+            f"Pi would add {' and '.join(files)} to every run's system prompt; move them aside first"
+        )
 
 
 def main(argv=None):
@@ -571,7 +798,11 @@ def main(argv=None):
     add_arguments(parser)
     model = parser.add_mutually_exclusive_group(required=True)
     model.add_argument("--model")
-    model.add_argument("--local-qwen", action="store_true", help="use the local Qwen 4 provider on port 8000")
+    model.add_argument(
+        "--local-qwen",
+        action="store_true",
+        help="use the local Qwen 4 provider on port 8000",
+    )
     parser.add_argument("--out")
     try:
         args = parser.parse_args(argv)
@@ -585,15 +816,26 @@ def main(argv=None):
     except (grade.UsageError, ValueError) as error:
         print(f"run.py: {error}", file=sys.stderr)
         return 2
-    out_dir = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="afv-harness-"))
+    out_dir = (
+        Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="afv-harness-"))
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     selected_model = LOCAL_QWEN_MODEL if args.local_qwen else args.model
     status = 0
     for name in names:
         for _ in range(args.runs):
-            result = run_case(root, name, args.harness, selected_model, out_dir, judge, args.real_home,
-                              probe_workspace=args.probe_workspace, local_qwen=args.local_qwen,
-                              isolated_tools=args.isolated_tools)
+            result = run_case(
+                root,
+                name,
+                args.harness,
+                selected_model,
+                out_dir,
+                judge,
+                args.real_home,
+                probe_workspace=args.probe_workspace,
+                local_qwen=args.local_qwen,
+                isolated_tools=args.isolated_tools,
+            )
             print(f"RUN {result.directory}")
             if result.problem:
                 print(f"PROBLEM {name}: {result.problem}", file=sys.stderr)

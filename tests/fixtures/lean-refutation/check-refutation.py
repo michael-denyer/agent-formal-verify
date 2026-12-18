@@ -8,7 +8,9 @@ import shutil
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "skills/formal-verify/scripts"))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[3] / "skills/formal-verify/scripts")
+)
 import lean
 import lean_mutations
 import runner
@@ -45,7 +47,9 @@ def queue_controls(template, work, pin):
     source = template / "Model/BoundedQueue.lean"
     baseline = work / "checked original"
     original = copy_project(template, baseline, source.name, source.read_bytes())
-    shutil.copyfile(source.with_suffix(".statements"), original.with_suffix(".statements"))
+    shutil.copyfile(
+        source.with_suffix(".statements"), original.with_suffix(".statements")
+    )
     snapshot = lean.Original.capture(baseline, original)
     checked(baseline, original)
     edit = select_edit(original, source.with_suffix(".mutations"), QUEUE_MUTATION)
@@ -56,40 +60,118 @@ def queue_controls(template, work, pin):
     retained_original, retained_mutant = check_projection(pin, original, mutant, edit)
     inputs = ("Model.BoundedQueue", QUEUE, json.dumps(TUPLE))
     library = baseline / ".lake/build/lib/lean"
-    opposite, proposed = json.loads(fixture_tool(pin, "derive", *inputs, library=library))
+    opposite, proposed = json.loads(
+        fixture_tool(pin, "derive", *inputs, library=library)
+    )
     keys = json.loads(fixture_tool(pin, "keys", *inputs, library=library))
-    original_env = source_environment(pin, original, work / "queue-original.json", original=True)
-    mutant_env = source_environment(pin, mutant, work / "queue-mutant.json", original=False)
+    original_env = source_environment(
+        pin, original, work / "queue-original.json", original=True
+    )
+    mutant_env = source_environment(
+        pin, mutant, work / "queue-mutant.json", original=False
+    )
     if lean.Original.capture(baseline, original) != snapshot:
         raise Rejected("original model inputs changed")
 
     control = work / "fresh control"
-    certificate(template, control, source.name, retained_original, opposite, environment=original_env, expected_key=keys[0])
-    certificate(template, work / "fresh mutant", source.name, retained_mutant, proposed,
-                environment=mutant_env, expected_key=keys[1])
+    certificate(
+        template,
+        control,
+        source.name,
+        retained_original,
+        opposite,
+        environment=original_env,
+        expected_key=keys[0],
+    )
+    certificate(
+        template,
+        work / "fresh mutant",
+        source.name,
+        retained_mutant,
+        proposed,
+        environment=mutant_env,
+        expected_key=keys[1],
+    )
     print(f"PASS replayed control and counterexample for {QUEUE}: {proposed}")
 
-    must_reject("unrelated theorem", "target has no proof sensitivity", lambda: require_attribution(
-        original, mutant, edit, "BoundedQueue.consume_keeps_invariant", baseline, pin))
+    must_reject(
+        "unrelated theorem",
+        "target has no proof sensitivity",
+        lambda: require_attribution(
+            original,
+            mutant,
+            edit,
+            "BoundedQueue.consume_keeps_invariant",
+            baseline,
+            pin,
+        ),
+    )
     edited_header = work / "wrong header" / source.name
     edited_header.parent.mkdir()
-    edited_header.write_text(edit.apply().replace("(hs : Invariant w s)", "(hs : True)"), encoding="utf-8")
-    must_reject("changed hypothesis", "changes the theorem statement", lambda: require_attribution(
-        original, edited_header, edit, QUEUE, baseline, pin))
-    missing = b"\n".join(line for line in retained_mutant.splitlines()
-                         if not line.startswith((b"def Invariant", b"instance (w : Nat)")))
-    must_reject("missing declaration", "Unknown identifier `Invariant`", lambda: certificate(
-        template, work / "missing definition", source.name, missing, proposed, environment=mutant_env, expected_key=keys[1]))
+    edited_header.write_text(
+        edit.apply().replace("(hs : Invariant w s)", "(hs : True)"), encoding="utf-8"
+    )
+    must_reject(
+        "changed hypothesis",
+        "changes the theorem statement",
+        lambda: require_attribution(
+            original, edited_header, edit, QUEUE, baseline, pin
+        ),
+    )
+    missing = b"\n".join(
+        line
+        for line in retained_mutant.splitlines()
+        if not line.startswith((b"def Invariant", b"instance (w : Nat)"))
+    )
+    must_reject(
+        "missing declaration",
+        "Unknown identifier `Invariant`",
+        lambda: certificate(
+            template,
+            work / "missing definition",
+            source.name,
+            missing,
+            proposed,
+            environment=mutant_env,
+            expected_key=keys[1],
+        ),
+    )
     if not (control / ".lake/build/lib/lean/Model/BoundedQueue.olean").is_file():
         raise Rejected("stale-module test has no compiled control")
-    must_reject("stale compiled module", "File exists", lambda: certificate(
-        template, control, source.name, retained_mutant, proposed, environment=mutant_env, expected_key=keys[1]))
-    must_reject("unfinished proof", "declaration uses", lambda: certificate(
-        template, work / "unfinished proof", source.name, retained_mutant, proposed,
-        environment=mutant_env, expected_key=keys[1], tactic="sorry"))
+    must_reject(
+        "stale compiled module",
+        "File exists",
+        lambda: certificate(
+            template,
+            control,
+            source.name,
+            retained_mutant,
+            proposed,
+            environment=mutant_env,
+            expected_key=keys[1],
+        ),
+    )
+    must_reject(
+        "unfinished proof",
+        "declaration uses",
+        lambda: certificate(
+            template,
+            work / "unfinished proof",
+            source.name,
+            retained_mutant,
+            proposed,
+            environment=mutant_env,
+            expected_key=keys[1],
+            tactic="sorry",
+        ),
+    )
     imported = work / "Imported.lean"
     imported.write_bytes(b"import Lean\n" + source.read_bytes())
-    must_reject("explicit import", "explicit imports are outside", lambda: projection(pin, imported))
+    must_reject(
+        "explicit import",
+        "explicit imports are outside",
+        lambda: projection(pin, imported),
+    )
 
 
 def vacuous_control(template, work, pin):
@@ -112,13 +194,35 @@ end Step
     _, retained = check_projection(pin, original, mutant, edit)
     inputs = ("Model.Step", "Step.vacuous", "[0]")
     library = baseline / ".lake/build/lib/lean"
-    opposite, proposed = json.loads(fixture_tool(pin, "derive", *inputs, library=library))
+    opposite, proposed = json.loads(
+        fixture_tool(pin, "derive", *inputs, library=library)
+    )
     keys = json.loads(fixture_tool(pin, "keys", *inputs, library=library))
-    mutant_env = source_environment(pin, mutant, work / "vacuous-mutant.json", original=False)
-    must_reject("vacuous premise", "proposition", lambda: certificate(
-        template, work / "vacuous mutant", "Step.lean", retained, proposed, environment=mutant_env, expected_key=keys[1]))
-    certificate(template, work / "vacuous opposite", "Step.lean", retained, opposite,
-                environment=mutant_env, expected_key=keys[0])
+    mutant_env = source_environment(
+        pin, mutant, work / "vacuous-mutant.json", original=False
+    )
+    must_reject(
+        "vacuous premise",
+        "proposition",
+        lambda: certificate(
+            template,
+            work / "vacuous mutant",
+            "Step.lean",
+            retained,
+            proposed,
+            environment=mutant_env,
+            expected_key=keys[1],
+        ),
+    )
+    certificate(
+        template,
+        work / "vacuous opposite",
+        "Step.lean",
+        retained,
+        opposite,
+        environment=mutant_env,
+        expected_key=keys[0],
+    )
 
 
 def main():
@@ -128,7 +232,9 @@ def main():
     if status:
         raise Rejected(errors)
     if not (Path(prefix.strip()) / "bin/leanchecker").is_file():
-        raise runner.Unavailable(f"UNAVAILABLE kernel replay: {pin} ships no leanchecker")
+        raise runner.Unavailable(
+            f"UNAVAILABLE kernel replay: {pin} ships no leanchecker"
+        )
     queue_controls(template, work, pin)
     vacuous_control(template, work, pin)
     return 0

@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Validate a mailbox capture and run its target-owned mapping."""
+
 import argparse
 import re
 import subprocess
@@ -8,7 +9,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-RECORD = re.compile(r"(issued|observed) ([1-9][0-9]{0,9}) (put|take)(?: (-?[0-9]{1,10}))?")
+RECORD = re.compile(
+    r"(issued|observed) ([1-9][0-9]{0,9}) (put|take)(?: (-?[0-9]{1,10}))?"
+)
 COMMIT = re.compile(r"committed ([1-9][0-9]{0,9}) ([1-9][0-9]{0,9})")
 WAIT = re.compile(r"waiting ([1-9][0-9]{0,9})")
 
@@ -37,7 +40,9 @@ def observations(capture, items, concurrent):
         if concurrent and (commit := COMMIT.fullmatch(line)):
             sequence, operation_id = map(int, commit.groups())
             if sequence != len(committed) + 1:
-                raise ValueError(f"missing or out-of-order commit sequence at {sequence}")
+                raise ValueError(
+                    f"missing or out-of-order commit sequence at {sequence}"
+                )
             if operation_id not in issued or operation_id in committed:
                 raise ValueError(f"unexpected commit for operation {operation_id}")
             committed[operation_id] = sequence
@@ -64,21 +69,31 @@ def observations(capture, items, concurrent):
                 # Each kind belongs to one caller thread in this fixture.
                 previous = last_issued.get(kind)
                 if previous is not None and previous not in returned:
-                    raise ValueError(f"issued {kind} {operation_id} before {kind} {previous} returned")
+                    raise ValueError(
+                        f"issued {kind} {operation_id} before {kind} {previous} returned"
+                    )
                 last_issued[kind] = operation_id
             elif len(issued) != len(returned):
-                raise ValueError(f"missing observation for issued operation {len(issued)}")
+                raise ValueError(
+                    f"missing observation for issued operation {len(issued)}"
+                )
             if operation_id != len(issued) + 1:
                 raise ValueError(f"out-of-order issued identifier {operation_id}")
         else:
             if operation_id not in issued or issued[operation_id][0] != kind:
-                raise ValueError(f"observation {operation_id} has no matching issued operation")
+                raise ValueError(
+                    f"observation {operation_id} has no matching issued operation"
+                )
             if concurrent and operation_id not in committed:
                 raise ValueError(f"missing commit order for operation {operation_id}")
             if value is None or not -(2**31) <= value < 2**31:
-                raise ValueError(f"observation {operation_id} needs a signed 32-bit value")
+                raise ValueError(
+                    f"observation {operation_id} needs a signed 32-bit value"
+                )
             if kind == "put" and value != issued[operation_id][1]:
-                raise ValueError(f"observed put argument differs from issued argument for operation {operation_id}")
+                raise ValueError(
+                    f"observed put argument differs from issued argument for operation {operation_id}"
+                )
         records[operation_id] = (kind, value)
     missing = min(issued.keys() - returned.keys(), default=None)
     if missing is not None:
@@ -112,7 +127,11 @@ def main():
     parser.add_argument("adapter", type=Path)
     parser.add_argument("checker", type=Path)
     parser.add_argument("items", type=int)
-    parser.add_argument("--concurrent", action="store_true", help="require each operation's commit sequence")
+    parser.add_argument(
+        "--concurrent",
+        action="store_true",
+        help="require each operation's commit sequence",
+    )
     args = parser.parse_args()
 
     try:
@@ -134,8 +153,16 @@ def main():
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             copy_modules(args.adapter, work)
-            (work / "MailboxObservations.tla").write_text(observation_module(events), encoding="ascii")
-            command = [sys.executable, args.checker, work / args.adapter.name, str(len(events)), f"Items={args.items}"]
+            (work / "MailboxObservations.tla").write_text(
+                observation_module(events), encoding="ascii"
+            )
+            command = [
+                sys.executable,
+                args.checker,
+                work / args.adapter.name,
+                str(len(events)),
+                f"Items={args.items}",
+            ]
             return subprocess.run(command, check=False).returncode
     except (ImportError, OSError) as error:
         print(f"INCONCLUSIVE {error}")

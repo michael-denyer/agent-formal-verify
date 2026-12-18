@@ -28,9 +28,11 @@ FEATURES = {
         ("lean-step-east", "lean-step-west"),
     ),
     "callers": (
-        ("examples/receive-window-contract/observed-probe.py",
-         "examples/receive-window-contract/observed-cases.json",
-         "examples/kani-caller/src/lib.rs"),
+        (
+            "examples/receive-window-contract/observed-probe.py",
+            "examples/receive-window-contract/observed-cases.json",
+            "examples/kani-caller/src/lib.rs",
+        ),
         ("observed-probe.py", "observed-cases.json", "kani-caller"),
         ("window-base-north", "window-base-south"),
     ),
@@ -91,10 +93,21 @@ PROMOTIONS = ".github/promotions/"
 LEGACY_FEATURES = frozenset({"lean", "callers", "comparison"})
 COMMON_FIELDS = {"base", "candidate", "added", "checks", "review", "evidence"}
 ROUTES = ("skills/", "opencode.mjs", "package.json", "README.md", "CHANGES.md")
-PACKAGE_ROOT = frozenset({"package.json", "README.md", "CHANGES.md", "LICENSE", "opencode.mjs"})
+PACKAGE_ROOT = frozenset(
+    {"package.json", "README.md", "CHANGES.md", "LICENSE", "opencode.mjs"}
+)
 EXECUTE_BITS = 0o111
-GIT_ROUTES = (*ROUTES, "evals/", "docs/", "GLOSSARY.md", "LICENSE", ".claude-plugin/",
-              ".codex-plugin/", ".antigravity-plugin/", ".agents/plugins/")
+GIT_ROUTES = (
+    *ROUTES,
+    "evals/",
+    "docs/",
+    "GLOSSARY.md",
+    "LICENSE",
+    ".claude-plugin/",
+    ".codex-plugin/",
+    ".antigravity-plugin/",
+    ".agents/plugins/",
+)
 
 
 def git(*args):
@@ -103,12 +116,16 @@ def git(*args):
 
 def require_paths(label, actual, expected):
     if actual.keys() != expected.keys():
-        raise SystemExit(f"{label} inventory differs: {sorted(actual.keys() ^ expected.keys())}")
+        raise SystemExit(
+            f"{label} inventory differs: {sorted(actual.keys() ^ expected.keys())}"
+        )
 
 
 def tracked_package(tracked):
     entries = {}
-    for name in sorted(PACKAGE_ROOT | {path for path in tracked if path.startswith("skills/")}):
+    for name in sorted(
+        PACKAGE_ROOT | {path for path in tracked if path.startswith("skills/")}
+    ):
         if name not in tracked:
             raise SystemExit(f"missing tracked package file: {name}")
         mode, kind, oid = tracked[name].split(b"\t", 1)[0].split()
@@ -153,11 +170,22 @@ def installed_inventory(expected):
 
 
 def npm_inventory(work, expected, *args):
-    listing = json.loads(check_output([
-        "npm", "pack", "--offline", "--ignore-scripts", "--json", "--cache", str(work), *args,
-    ]))
+    listing = json.loads(
+        check_output(
+            [
+                "npm",
+                "pack",
+                "--offline",
+                "--ignore-scripts",
+                "--json",
+                "--cache",
+                str(work),
+                *args,
+            ]
+        )
+    )
     # npm 12 indexes the listing by package name. Earlier versions return an array.
-    package, = listing.values() if isinstance(listing, dict) else listing
+    (package,) = listing.values() if isinstance(listing, dict) else listing
     packed = {}
     for entry in package["files"]:
         name, mode = entry["path"], entry["mode"]
@@ -199,7 +227,9 @@ def archive_inventory(archive, expected):
                 for member in tar:
                     name = member.name.removeprefix("package/")
                     if member.name == name or name in members or not member.isfile():
-                        raise SystemExit(f"npm archive member is not a unique regular file: {member.name}")
+                        raise SystemExit(
+                            f"npm archive member is not a unique regular file: {member.name}"
+                        )
                     members[name] = member
                 require_paths("npm archive", members, expected)
                 # npm's tar reader treats a single zero block as padding and
@@ -207,25 +237,39 @@ def archive_inventory(archive, expected):
                 payload.seek(tar.offset)
                 end = b"\0" * (2 * BLOCKSIZE)
                 if payload.read(len(end)) != end or any(
-                        chunk.strip(b"\0") for chunk in iter(lambda: payload.read(65536), b"")):
-                    raise TarError("missing tar terminator or nonzero data follows the terminator")
+                    chunk.strip(b"\0")
+                    for chunk in iter(lambda: payload.read(65536), b"")
+                ):
+                    raise TarError(
+                        "missing tar terminator or nonzero data follows the terminator"
+                    )
                 for name, member in members.items():
                     if member.mode & EXECUTE_BITS != expected[name][0]:
                         raise SystemExit(f"npm archive executable mode differs: {name}")
                     path = root / name
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    with tar.extractfile(member) as source, path.open("xb") as extracted:
+                    with (
+                        tar.extractfile(member) as source,
+                        path.open("xb") as extracted,
+                    ):
                         copyfileobj(source, extracted)
                     path.chmod(0o644 | expected[name][0])
                     checked_bytes(path, "npm archive", expected[name])
     except (EOFError, OSError, TarError, ZlibError) as error:
-        raise SystemExit(f"could not verify npm archive {archive.name}: {error}") from None
+        raise SystemExit(
+            f"could not verify npm archive {archive.name}: {error}"
+        ) from None
 
 
 def inventory(tracked, archive=False):
     expected = tracked_package(tracked)
-    installed_inventory({name: entry for name, entry in expected.items() if name.startswith("skills/")})
-    files = {path: checked_bytes(Path(path), "package source", entry) for path, entry in expected.items()}
+    installed_inventory(
+        {name: entry for name, entry in expected.items() if name.startswith("skills/")}
+    )
+    files = {
+        path: checked_bytes(Path(path), "package source", entry)
+        for path, entry in expected.items()
+    }
     with TemporaryDirectory() as directory:
         work = Path(directory)
         npm_inventory(work, expected, "--dry-run")
@@ -251,7 +295,9 @@ def tree_at(commit):
 
 
 def digest(tree, record):
-    return hashlib.sha256(b"".join(row for file, row in tree.items() if file != record)).hexdigest()
+    return hashlib.sha256(
+        b"".join(row for file, row in tree.items() if file != record)
+    ).hexdigest()
 
 
 def group_digest(tree, group):
@@ -278,7 +324,11 @@ def names(raw):
 
 def changed(base, head, *paths, added=False):
     args = ["--diff-filter=A"] if added else []
-    return names(git("diff", "--no-renames", "--name-only", "-z", *args, base, head, "--", *paths))
+    return names(
+        git(
+            "diff", "--no-renames", "--name-only", "-z", *args, base, head, "--", *paths
+        )
+    )
 
 
 def parent(commit):
@@ -314,8 +364,11 @@ def read_record(commit, path):
 
 
 def path_set(paths, path, field):
-    if (not isinstance(paths, list) or any(not isinstance(item, str) for item in paths)
-            or paths != sorted(set(paths))):
+    if (
+        not isinstance(paths, list)
+        or any(not isinstance(item, str) for item in paths)
+        or paths != sorted(set(paths))
+    ):
         raise SystemExit(f"{path}: expected sorted unique strings in {field}")
     return set(paths)
 
@@ -332,8 +385,22 @@ def matching_paths(head, markers, scopes):
     if not scopes:
         return []
     args = [arg for marker in markers for arg in ("-e", marker)]
-    result = run(["git", "--literal-pathspecs", "grep", "-l", "-z", "-F", *args, head, "--", *scopes],
-                 check=False, capture_output=True)
+    result = run(
+        [
+            "git",
+            "--literal-pathspecs",
+            "grep",
+            "-l",
+            "-z",
+            "-F",
+            *args,
+            head,
+            "--",
+            *scopes,
+        ],
+        check=False,
+        capture_output=True,
+    )
     if result.returncode not in (0, 1):
         raise SystemExit(result.stderr.decode().strip())
     return [path.removeprefix(head + ":") for path in names(result.stdout)]
@@ -341,17 +408,26 @@ def matching_paths(head, markers, scopes):
 
 def check_dependencies(name, head, protected_paths, owned_paths):
     _, _, pair = FEATURES[name]
-    scopes = sorted(owned_paths | {path for path in protected_paths if path.startswith("evals/")})
+    scopes = sorted(
+        owned_paths | {path for path in protected_paths if path.startswith("evals/")}
+    )
     scopes.extend(f"evals/{case}/" for case in pair)
     for other, (required, markers, _) in FEATURES.items():
         if other == name or not matching_paths(head, (*markers, *required), scopes):
             continue
         needed = {"skills/formal-verify/" + path for path in required}
         if missing := needed - protected_paths:
-            raise SystemExit(f"{approval_path(name)}: missing protected dependency {sorted(missing)}")
+            raise SystemExit(
+                f"{approval_path(name)}: missing protected dependency {sorted(missing)}"
+            )
         path = approval_path(other)
-        if path not in tree_at(head) or read_record(head, path).get("status") == "retired":
-            raise SystemExit(f"{approval_path(name)}: dependency {other} needs an active approval")
+        if (
+            path not in tree_at(head)
+            or read_record(head, path).get("status") == "retired"
+        ):
+            raise SystemExit(
+                f"{approval_path(name)}: dependency {other} needs an active approval"
+            )
 
 
 def check_unchanged(name, record, approved, head, extended=False):
@@ -360,8 +436,11 @@ def check_unchanged(name, record, approved, head, extended=False):
     scopes = () if modern else ("skills/", "evals/")
     protected_paths = protected(record)
     for file in changed(approved, head, *scopes):
-        if (file in protected_paths or any(marker in file for marker in markers)
-                or any(file.startswith(f"evals/{case}/") for case in pair)):
+        if (
+            file in protected_paths
+            or any(marker in file for marker in markers)
+            or any(file.startswith(f"evals/{case}/") for case in pair)
+        ):
             raise SystemExit(f"stale approval for {file}")
     # Shared files may change independently. Recheck edits to the lines that
     # expose a command or a verdict, including a reference that disappeared.
@@ -369,7 +448,18 @@ def check_unchanged(name, record, approved, head, extended=False):
         markers = (*markers, *pair)
     pattern = "|".join(re.escape(marker) for marker in markers)
     routes = GIT_ROUTES if modern or extended else ROUTES
-    hits = git("diff", "--no-renames", "--name-only", "-z", "-G", pattern, approved, head, "--", *routes)
+    hits = git(
+        "diff",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        "-G",
+        pattern,
+        approved,
+        head,
+        "--",
+        *routes,
+    )
     if hits:
         raise SystemExit(f"stale approval for entry point in {names(hits)[0]}")
 
@@ -377,10 +467,14 @@ def check_unchanged(name, record, approved, head, extended=False):
 def check_common(path, record, base, candidate, added):
     if record["checks"] != "passed" or record["review"] != "approved":
         raise SystemExit(f"{path}: checks and review must pass")
-    if not isinstance(record["evidence"], str) or not re.fullmatch("[0-9a-f]{64}", record["evidence"]):
+    if not isinstance(record["evidence"], str) or not re.fullmatch(
+        "[0-9a-f]{64}", record["evidence"]
+    ):
         raise SystemExit(f"{path}: expected the SHA-256 of the reviewed evidence")
     if record["base"] != base or record["candidate"] != candidate:
-        raise SystemExit(f"{path}: stale promotion for base {base}, candidate {candidate}")
+        raise SystemExit(
+            f"{path}: stale promotion for base {base}, candidate {candidate}"
+        )
     if record["added"] != added:
         raise SystemExit(f"{path}: added skill files differ from the reviewed list")
 
@@ -391,8 +485,12 @@ def check_active(name, record, tracked):
     if not isinstance(record["cases"], dict) or set(record["cases"]) != set(pair):
         raise SystemExit(f"{path}: expected both cases {pair}")
     for case, runs in record["cases"].items():
-        if (not isinstance(runs, list) or len(runs) != 3 or runs.count("correct") < 2
-                or any(run not in ("correct", "partial") for run in runs)):
+        if (
+            not isinstance(runs, list)
+            or len(runs) != 3
+            or runs.count("correct") < 2
+            or any(run not in ("correct", "partial") for run in runs)
+        ):
             raise SystemExit(f"{path}: insufficient evidence for {case}")
 
     for source in required:
@@ -412,7 +510,8 @@ def route_names(name):
 def exposure(head, markers):
     for path in tree_at(head):
         if any(marker in path for marker in markers) and any(
-            path.startswith(route) if route.endswith("/") else path == route for route in GIT_ROUTES
+            path.startswith(route) if route.endswith("/") else path == route
+            for route in GIT_ROUTES
         ):
             return path
     return next(iter(matching_paths(head, markers, GIT_ROUTES)), None)
@@ -426,14 +525,31 @@ def require_history():
 
 def historical_records(base):
     require_history()
-    return set(names(git("log", "--first-parent", "--diff-merges=first-parent", "--format=",
-                         "--name-only", "-z", base, "--", PROMOTIONS)))
+    return set(
+        names(
+            git(
+                "log",
+                "--first-parent",
+                "--diff-merges=first-parent",
+                "--format=",
+                "--name-only",
+                "-z",
+                base,
+                "--",
+                PROMOTIONS,
+            )
+        )
+    )
 
 
 @cache
 def previous_approval(base, path):
     require_history()
-    return git("log", "--first-parent", "-1", "--format=%H", base, "--", path).decode().strip()
+    return (
+        git("log", "--first-parent", "-1", "--format=%H", base, "--", path)
+        .decode()
+        .strip()
+    )
 
 
 def verify_record(name, head, base):
@@ -447,7 +563,13 @@ def verify_record(name, head, base):
         if set(record) != COMMON_FIELDS | {"cases"}:
             raise SystemExit(f"{path}: incomplete or unexpected promotion fields")
         tracked = tree_at(head)
-        check_common(path, record, base, digest(tracked, path), sorted(changed(base, head, "skills/", added=True)))
+        check_common(
+            path,
+            record,
+            base,
+            digest(tracked, path),
+            sorted(changed(base, head, "skills/", added=True)),
+        )
         check_active(name, record, tracked)
     return record
 
@@ -467,9 +589,13 @@ def check_retirement_absence(name, head, removed):
             if basename(path) not in basenames:
                 continue
             local = normpath(join(dirname(route), path))
-            hosted = path.startswith("//") and any(path.endswith("/" + file) for file in removed)
+            hosted = path.startswith("//") and any(
+                path.endswith("/" + file) for file in removed
+            )
             if path.lstrip("/") in removed or local in removed or hosted:
-                raise SystemExit(f"retired {name} inventory linked from {route}: {token}")
+                raise SystemExit(
+                    f"retired {name} inventory linked from {route}: {token}"
+                )
 
 
 def verify_unchanged(name, base, head, extended=False):
@@ -489,7 +615,12 @@ def check_retired(name, record, old, base, head, group):
     if old is None or old.get("status") == "retired":
         raise SystemExit(f"{path}: retirement requires an active prior approval")
     rollback = record["rollback"]
-    if not isinstance(rollback, dict) or set(rollback) != {"previous", "reason", "removed", "survivors"}:
+    if not isinstance(rollback, dict) or set(rollback) != {
+        "previous",
+        "reason",
+        "removed",
+        "survivors",
+    }:
         raise SystemExit(f"{path}: incomplete or unexpected rollback fields")
     if rollback["previous"] != hashlib.sha256(record_bytes(base, path)).hexdigest():
         raise SystemExit(f"{path}: rollback must bind the prior approval")
@@ -513,7 +644,9 @@ def check_retired(name, record, old, base, head, group):
         if read_record(head, other_path).get("status") != "retired":
             survivors.append(member)
     if rollback["survivors"] != sorted(survivors):
-        raise SystemExit(f"{path}: rollback survivors differ from the shared-path owners")
+        raise SystemExit(
+            f"{path}: rollback survivors differ from the shared-path owners"
+        )
 
 
 @cache
@@ -533,7 +666,14 @@ def verify_group(base, head):
     for path, record in records.items():
         name = path.removeprefix(PROMOTIONS).removesuffix(".json")
         status = record.get("status")
-        fields = COMMON_FIELDS | {"version", "feature", "status", "group", "owned", "protected"}
+        fields = COMMON_FIELDS | {
+            "version",
+            "feature",
+            "status",
+            "group",
+            "owned",
+            "protected",
+        }
         if status not in ("active", "retired") or set(record) != fields | (
             {"cases"} if status == "active" else {"rollback"}
         ):
@@ -541,7 +681,9 @@ def verify_group(base, head):
         if type(record["version"]) is not int or record["version"] != 2:
             raise SystemExit(f"{path}: unsupported promotion version")
         if record["feature"] != name or record["group"] != group:
-            raise SystemExit(f"{path}: promotion feature or group differs from the first-parent diff")
+            raise SystemExit(
+                f"{path}: promotion feature or group differs from the first-parent diff"
+            )
         check_common(path, record, base, candidate, added)
         owned_paths = path_set(record["owned"], path, "owned")
         protected_paths = path_set(record["protected"], path, "protected")
@@ -552,37 +694,51 @@ def verify_group(base, head):
 
         if status == "retired":
             if owned_paths or protected_paths:
-                raise SystemExit(f"{path}: retirement must relinquish ownership and protection")
+                raise SystemExit(
+                    f"{path}: retirement must relinquish ownership and protection"
+                )
             check_retired(name, record, old, base, head, group)
             continue
 
         check_active(name, record, tracked)
         if retiring and (old is None or old.get("status") == "retired"):
-            raise SystemExit(f"{path}: rollback may only renew existing active approvals")
+            raise SystemExit(
+                f"{path}: rollback may only renew existing active approvals"
+            )
         if old is not None and (lost := protected(old) - protected_paths):
             raise SystemExit(f"{path}: lost prior protected paths {sorted(lost)}")
         if old is not None and owned(old) - owned_paths:
             raise SystemExit(f"{path}: lost prior owned paths")
         prior_owned = owned(old) if old is not None else set()
         if claimed := owned_paths - prior_owned - new_files:
-            raise SystemExit(f"{path}: new ownership must cover newly added paths: {sorted(claimed)}")
+            raise SystemExit(
+                f"{path}: new ownership must cover newly added paths: {sorted(claimed)}"
+            )
         if not owned_paths <= protected_paths or group_owned & owned_paths:
             raise SystemExit(f"{path}: invalid or overlapping ownership")
         required = {"skills/formal-verify/" + file for file in FEATURES[name][0]}
         if missing := required - owned_paths:
-            raise SystemExit(f"{path}: required paths must be owned by their feature: {sorted(missing)}")
-        if not protected_paths <= tracked.keys() or any(file.startswith(PROMOTIONS) for file in protected_paths):
+            raise SystemExit(
+                f"{path}: required paths must be owned by their feature: {sorted(missing)}"
+            )
+        if not protected_paths <= tracked.keys() or any(
+            file.startswith(PROMOTIONS) for file in protected_paths
+        ):
             raise SystemExit(f"{path}: named protected paths differ from the tree")
         check_dependencies(name, head, protected_paths, owned_paths)
         group_owned.update(owned_paths)
     if unowned := set(added) - group_owned:
-        raise SystemExit(f"promotion group has added skill files without ownership: {sorted(unowned)}")
+        raise SystemExit(
+            f"promotion group has added skill files without ownership: {sorted(unowned)}"
+        )
     for name in FEATURES:
         path = approval_path(name)
         if path in tree_at(base) and path not in records:
             unchanged_owned = verify_unchanged(name, base, head, extended=True)
             if group_owned & unchanged_owned:
-                raise SystemExit(f"{path}: overlapping ownership with the promotion group")
+                raise SystemExit(
+                    f"{path}: overlapping ownership with the promotion group"
+                )
 
 
 def check(base):
@@ -599,7 +755,10 @@ def check(base):
             raise SystemExit(f"unknown promotion record {path}")
     records = {path: read_record(head, path) for path in sorted(known & tracked.keys())}
     modern = any("version" in records[path] for path in group)
-    files = inventory(tracked, archive=any(record.get("status") == "retired" for record in records.values()))
+    files = inventory(
+        tracked,
+        archive=any(record.get("status") == "retired" for record in records.values()),
+    )
     held = {name for name in FEATURES if approval_path(name) not in records}
     historical = historical_records(base) if held else set()
     routed = held - LEGACY_FEATURES
@@ -614,8 +773,10 @@ def check(base):
         path = approval_path(name)
         candidate = digest(tracked, path)
         if path in records:
-            print(f"Checking {path} against base {base}, candidate "
-                  f"{group_digest(tracked, group) if path in group and modern else candidate}")
+            print(
+                f"Checking {path} against base {base}, candidate "
+                f"{group_digest(tracked, group) if path in group and modern else candidate}"
+            )
             if path in group:
                 if not modern:
                     verify_record(name, head, base)
@@ -627,18 +788,26 @@ def check(base):
             raise SystemExit(f"removed promotion record {path}")
         for file, data in sorted(files.items()):
             if any(marker in file or marker.encode() in data for marker in markers):
-                raise SystemExit(f"held {name} feature in {file} (base {base}, candidate {candidate})")
+                raise SystemExit(
+                    f"held {name} feature in {file} (base {base}, candidate {candidate})"
+                )
         for case in pair:
             if any(file.startswith(f"evals/{case}/") for file in tracked):
                 raise SystemExit(f"held {name} case {case}")
-        if held_route and name in routed and (route := exposure(head, route_names(name))):
+        if (
+            held_route
+            and name in routed
+            and (route := exposure(head, route_names(name)))
+        ):
             raise SystemExit(f"held {name} feature in {route}")
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--rehearse-inventories"]:
         files = inventory(tree_at("HEAD"), archive=True)
-        print(f"Verified copied and packed inventories for {sum(name.startswith('skills/') for name in files)} skill files")
+        print(
+            f"Verified copied and packed inventories for {sum(name.startswith('skills/') for name in files)} skill files"
+        )
     elif len(sys.argv) == 3 and sys.argv[1] == "--verify-archive":
         archive = Path(sys.argv[2])
         archive_inventory(archive, tracked_package(tree_at("HEAD")))
@@ -646,4 +815,6 @@ if __name__ == "__main__":
     elif len(sys.argv) == 2:
         check(sys.argv[1])
     else:
-        raise SystemExit("provide a full base commit, --rehearse-inventories, or --verify-archive PATH")
+        raise SystemExit(
+            "provide a full base commit, --rehearse-inventories, or --verify-archive PATH"
+        )

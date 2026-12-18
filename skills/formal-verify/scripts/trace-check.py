@@ -13,6 +13,7 @@ of the full history after validation.
 Exits 0 on MATCH, 1 on MISMATCH, 2 on a usage error, 3 when the engine is
 unavailable and 4 on any other INCONCLUSIVE result.
 """
+
 import argparse
 import sys
 import tempfile
@@ -37,9 +38,18 @@ class InvalidWitness(ValueError):
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("adapter", type=Path, help="TLA+ adapter for the validated history")
-    parser.add_argument("count", type=int, help="number of operations in the validated history")
-    parser.add_argument("constants", nargs="*", metavar="Name=Value", help="the capture's model bindings")
+    parser.add_argument(
+        "adapter", type=Path, help="TLA+ adapter for the validated history"
+    )
+    parser.add_argument(
+        "count", type=int, help="number of operations in the validated history"
+    )
+    parser.add_argument(
+        "constants",
+        nargs="*",
+        metavar="Name=Value",
+        help="the capture's model bindings",
+    )
     args = parser.parse_args()
     if args.adapter.suffix != ".tla" or tlc_matrix.operator_problem(args.adapter.stem):
         parser.error("adapter must be a .tla file with a TLA+ module name")
@@ -48,7 +58,9 @@ def arguments():
     bindings = {}
     for raw in args.constants:
         if not raw.isprintable():
-            parser.error(f"constant {raw!r} contains a control character or non-printable whitespace")
+            parser.error(
+                f"constant {raw!r} contains a control character or non-printable whitespace"
+            )
         name, _, value = raw.partition("=")
         if problem := tlc_matrix.name_problem(name) or tlc_matrix.value_problem(value):
             parser.error(f"constant {raw!r} {problem}")
@@ -98,7 +110,9 @@ def report_rejection(check, count, label):
     if rejected - possible == 1:
         print(f"First incompatible operation: {rejected}")
     else:
-        print(f"First incompatible operation is between {possible + 1} and {rejected}; diagnostic search incomplete")
+        print(
+            f"First incompatible operation is between {possible + 1} and {rejected}; diagnostic search incomplete"
+        )
     return 1
 
 
@@ -121,19 +135,32 @@ def main():
             copy_modules(adapter, snapshot)
 
             def check(length):
-                run = tlc_matrix.Run(f"operations={length}", (*bindings, ("TraceLength", str(length))))
-                task = tlc_matrix.Task(adapter.name, snapshot / adapter.name, run, reach=tlc_matrix.Reach("TraceConsumed", ""))
+                run = tlc_matrix.Run(
+                    f"operations={length}", (*bindings, ("TraceLength", str(length)))
+                )
+                task = tlc_matrix.Task(
+                    adapter.name,
+                    snapshot / adapter.name,
+                    run,
+                    reach=tlc_matrix.Reach("TraceConsumed", ""),
+                )
                 result = run_task(checker, task, work)
                 if result.outcome is Outcome.WITNESS:
                     transitions = result.transitions
                     if transitions is None:
-                        raise InvalidWitness(f"Missing transition count for a witness of prefix length {length}.")
+                        raise InvalidWitness(
+                            f"Missing transition count for a witness of prefix length {length}."
+                        )
                     steps = f"{transitions} transition{'s' if transitions != 1 else ''}"
                     if length == 0 and transitions:
-                        raise InvalidWitness(f"The empty prefix needs an initial-state witness. It was reached after {steps}.")
+                        raise InvalidWitness(
+                            f"The empty prefix needs an initial-state witness. It was reached after {steps}."
+                        )
                     if transitions < length:
                         operations = f"{length} operation{'s' if length != 1 else ''}"
-                        raise InvalidWitness(f"Witness for {operations} has only {steps}.")
+                        raise InvalidWitness(
+                            f"Witness for {operations} has only {steps}."
+                        )
                 return result
 
             result = check(count)

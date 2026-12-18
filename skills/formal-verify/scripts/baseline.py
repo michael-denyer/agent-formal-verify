@@ -40,6 +40,7 @@ the new file, and with --module renames the recorded Kani owners under module
 OLD to sit under NEW. Exit codes: 0 unchanged, 1 changed or a record or model
 file that fails to parse, 2 usage error.
 """
+
 import argparse
 import difflib
 import fcntl
@@ -80,7 +81,10 @@ def lean_surface(path):
     if record["format"] != LEGACY_LEAN_FORMAT:
         surface.add("statements-format", str(record["format"]))
     for entry in record["declarations"]:
-        surface.add(f"declaration {entry['name']}", f"{entry['kind']} {entry['typeHash']} {entry['valueHash'] or '-'}")
+        surface.add(
+            f"declaration {entry['name']}",
+            f"{entry['kind']} {entry['typeHash']} {entry['valueHash'] or '-'}",
+        )
     return surface
 
 
@@ -128,13 +132,17 @@ def tla_module_surface(directory, spec, operators):
                 continue
             key = (path, unit.name)
             whole_modules |= key in bodies
-            bodies[key] = tla_text(module.code[unit.start:unit.end])
+            bodies[key] = tla_text(module.code[unit.start : unit.end])
             scope[unit.name] = key
             if not (IDENTIFIER.fullmatch(unit.name) or INFIX_NAME.fullmatch(unit.name)):
                 # The reference scan below cannot find a use of a symbolic operator such as ++, so record it regardless.
                 required.add(key)
         scopes[path] = scope
-        exports[path] = {name: key for name, key in scope.items() if not re.match(r"LOCAL\s", bodies[key])}
+        exports[path] = {
+            name: key
+            for name, key in scope.items()
+            if not re.match(r"LOCAL\s", bodies[key])
+        }
         visiting.remove(path)
         return exports[path]
 
@@ -145,7 +153,9 @@ def tla_module_surface(directory, spec, operators):
         if name in scopes[root]:
             required.add(scopes[root][name])
         elif name.rpartition("!")[2] not in fallback_names:
-            raise ValueError(f"{name} is named in the {spec} section but no definition was found in it or its local imports")
+            raise ValueError(
+                f"{name} is named in the {spec} section but no definition was found in it or its local imports"
+            )
     if whole_modules:
         # Preserve substitutions and dependencies whose operator scope cannot be resolved.
         for path, text in texts.items():
@@ -187,11 +197,15 @@ def tla_surface(path):
         surface.add(f"unfired {spec} {action}")
     for task in tasks:
         if task.reach:
-            item = surface.add(f"reach {task.spec} {task.reach.operator} | {collapse(task.reach.match)}",
-                               {"run": collapse(task.run.label), "constants": task.run.constants})
+            item = surface.add(
+                f"reach {task.spec} {task.reach.operator} | {collapse(task.reach.match)}",
+                {"run": collapse(task.run.label), "constants": task.run.constants},
+            )
             specs[task.spec].add(task.reach.operator)
         else:
-            item = surface.add(f"run {task.spec} {collapse(task.run.label)}", task.run.constants)
+            item = surface.add(
+                f"run {task.spec} {collapse(task.run.label)}", task.run.constants
+            )
             for check in task.checks:
                 for name in check.names:
                     surface.add(f"check {task.spec} {check.kind} {name} | [{item}]")
@@ -216,7 +230,11 @@ class LeanKind:
         return model_entry(self.name, lean_surface(path)), None
 
     def changes(self, entry, path):
-        return differences(entry["surface"], lean_surface(path), ("statements-format",)), [], False
+        return (
+            differences(entry["surface"], lean_surface(path), ("statements-format",)),
+            [],
+            False,
+        )
 
     def valid(self, entry):
         return entry.keys() <= ENTRY_FIELDS
@@ -238,7 +256,13 @@ class TlaKind:
         # A record without the "TLA+ layout version" line predates the current layout, so the added line asks for
         # a fresh baseline. differences matches the first word of a key, so any later key that starts with TLA+
         # counts too.
-        return differences(entry["surface"], tla_surface(path), ("symmetry", "unfired", "TLA+")), [], False
+        return (
+            differences(
+                entry["surface"], tla_surface(path), ("symmetry", "unfired", "TLA+")
+            ),
+            [],
+            False,
+        )
 
     def valid(self, entry):
         return entry.keys() <= ENTRY_FIELDS
@@ -257,7 +281,11 @@ def kani_references(surface):
             code = re.sub(r" #\d+$", "", item.partition(" ")[2])
         else:
             continue
-        names.update(re.findall(r"(?:r#)?([^\W\d]\w*)", rust_masks(code).without_comments_or_strings))
+        names.update(
+            re.findall(
+                r"(?:r#)?([^\W\d]\w*)", rust_masks(code).without_comments_or_strings
+            )
+        )
     return names
 
 
@@ -297,7 +325,14 @@ def module_differences(old, new):
         if before is not None and normalized(before) == normalized(new[name]):
             continue
         lines.append(f"  {'added' if before is None else 'changed'} {name}")
-        diff = difflib.unified_diff(code_lines(before or ""), code_lines(new[name]), "recorded", "now", lineterm="", n=2)
+        diff = difflib.unified_diff(
+            code_lines(before or ""),
+            code_lines(new[name]),
+            "recorded",
+            "now",
+            lineterm="",
+            n=2,
+        )
         lines += [f"    {line}" for line in diff]
     return lines
 
@@ -314,9 +349,16 @@ class KaniKind:
         try:
             problems, names, copies = compiled_problems(path, surface)
         except ValueError as error:
-            return model_entry(self.name, surface, unchecked=True), f"  not checked against Kani: {error}"
+            return model_entry(
+                self.name, surface, unchecked=True
+            ), f"  not checked against Kani: {error}"
         if problems:
-            raise ValueError(f"{path}: " + "; ".join(problem.strip().removeprefix("FAIL ") for problem in problems))
+            raise ValueError(
+                f"{path}: "
+                + "; ".join(
+                    problem.strip().removeprefix("FAIL ") for problem in problems
+                )
+            )
         if names == [] and any(name.startswith("harness ") for name in surface):
             # Kani builds no target that compiles the file's harnesses, so compare asks Kani again, as without Kani.
             note = f"  not checked against Kani: Kani compiles none of this file's harnesses in {cargo_package(path)}"
@@ -329,21 +371,42 @@ class KaniKind:
         recorded = entry["surface"]
         surface = kani_surface(path)
         # An added harness changes what the others check only through its name, so its module is compared without it.
-        added = [name.removeprefix("harness ") for name in surface if name.startswith("harness ") and name not in recorded]
+        added = [
+            name.removeprefix("harness ")
+            for name in surface
+            if name.startswith("harness ") and name not in recorded
+        ]
         if added:
             surface = kani_surface(path, omit=set(added))
-        lines = differences(*({name: value for name, value in part.items() if not name.startswith("module ")} for part in (recorded, surface)),
-                            ("assume", "stub"))
+        lines = differences(
+            *(
+                {
+                    name: value
+                    for name, value in part.items()
+                    if not name.startswith("module ")
+                }
+                for part in (recorded, surface)
+            ),
+            ("assume", "stub"),
+        )
         lines += module_differences(recorded, surface)
         if added:
             # An added harness can shadow a function that recorded code calls or takes as a value.
             references = kani_references(recorded)
-            lines += [f"  added harness {owner}" for owner in added
-                      if unsuffixed(owner.rsplit("::", 1)[-1]).removeprefix("r#") in references]
-        unchecked = ("  not checked against Kani at record, so compare cannot tell a harness that "
-                     "stopped compiling from one that never compiled")
+            lines += [
+                f"  added harness {owner}"
+                for owner in added
+                if unsuffixed(owner.rsplit("::", 1)[-1]).removeprefix("r#")
+                in references
+            ]
+        unchecked = (
+            "  not checked against Kani at record, so compare cannot tell a harness that "
+            "stopped compiling from one that never compiled"
+        )
         try:
-            problems, names, _ = compiled_problems(path, surface, entry.get("compiled"), entry.get("copies"))
+            problems, names, _ = compiled_problems(
+                path, surface, entry.get("compiled"), entry.get("copies")
+            )
         except ValueError as error:
             if require_checked and isinstance(error.__cause__, runner.Unavailable):
                 if not lines:
@@ -354,20 +417,32 @@ class KaniKind:
                 return [*lines, f"  FAIL {error}"], [], not lines
             return lines, [unchecked, f"  {error}"], False
         if names is None:
-            notes = [unchecked] if entry.get("unchecked") or entry.get("partial") else []
+            notes = (
+                [unchecked] if entry.get("unchecked") or entry.get("partial") else []
+            )
             return lines + problems, notes, False
         if "compiled" in entry and not entry.get("partial"):
             return lines + problems, [], False
         # Name each recorded harness that Kani does not compile now; a harness behind a feature that is not a
         # default never compiles, so this cannot count as a change.
-        recorded_harnesses = {item for item in recorded if item.startswith("harness ") and item in surface}
-        missing = sorted(recorded_harnesses - set(names) - set(entry.get("compiled", ())))
-        return lines + problems, [unchecked, *(f"  not compiled now {item}" for item in missing)], False
+        recorded_harnesses = {
+            item for item in recorded if item.startswith("harness ") and item in surface
+        }
+        missing = sorted(
+            recorded_harnesses - set(names) - set(entry.get("compiled", ()))
+        )
+        return (
+            lines + problems,
+            [unchecked, *(f"  not compiled now {item}" for item in missing)],
+            False,
+        )
 
     def valid(self, entry):
         if entry.keys() - ENTRY_FIELDS - {"compiled", "copies", "partial", "unchecked"}:
             return False
-        if "unchecked" in entry and (entry["unchecked"] is not True or "compiled" in entry):
+        if "unchecked" in entry and (
+            entry["unchecked"] is not True or "compiled" in entry
+        ):
             return False
         if "compiled" not in entry:
             return "copies" not in entry and "partial" not in entry
@@ -375,23 +450,38 @@ class KaniKind:
             return False
         compiled = entry["compiled"]
         if not isinstance(compiled, list) or any(
-            not isinstance(item, str) or not item.startswith("harness ") or item not in entry["surface"] for item in compiled
+            not isinstance(item, str)
+            or not item.startswith("harness ")
+            or item not in entry["surface"]
+            for item in compiled
         ):
             return False
         if "copies" not in entry:
             return True
         copies = entry["copies"]
-        return (isinstance(copies, dict)
-                and all(isinstance(names, list) and names and all(isinstance(name, str) for name in names)
-                        for names in copies.values())
-                and sorted(item for item, names in copies.items() for _ in names) == sorted(compiled))
+        return (
+            isinstance(copies, dict)
+            and all(
+                isinstance(names, list)
+                and names
+                and all(isinstance(name, str) for name in names)
+                for names in copies.values()
+            )
+            and sorted(item for item, names in copies.items() for _ in names)
+            == sorted(compiled)
+        )
 
     def moved(self, entry, module, new, existing):
         surface, compiled = entry["surface"], entry.get("compiled")
         if module:
             surface = renamed(surface, *module)
             # Rename each copy of a harness that Kani compiles more than once.
-            names = {before: after for after, before in renamed({name: name for name in compiled or ()}, *module).items()}
+            names = {
+                before: after
+                for after, before in renamed(
+                    {name: name for name in compiled or ()}, *module
+                ).items()
+            }
             compiled = compiled and [names[name] for name in compiled]
         if existing is not None:
             merged, overlap = Surface(existing["surface"]), []
@@ -416,7 +506,11 @@ class KaniKind:
             other = existing.get("compiled") if existing["kind"] == self.name else None
             partial = partial or other is None or existing.get("partial", False)
             unchecked = unchecked or existing.get("unchecked", False)
-            compiled = None if compiled is None and other is None else [*(other or []), *(compiled or [])]
+            compiled = (
+                None
+                if compiled is None and other is None
+                else [*(other or []), *(compiled or [])]
+            )
         # Kani names each copy by the module path that loads the file, which a move changes, so the moved entry drops
         # those names and counts the copies of each harness until the file is recorded again.
         evidence = {}
@@ -440,9 +534,16 @@ def entry_digest(entry):
     if "compiled" in identity:
         identity["compiled"] = sorted(identity["compiled"])
     if "copies" in identity:
-        identity["copies"] = {item: sorted(names) for item, names in identity["copies"].items()}
-    encoded = json.dumps({"format": FORMAT, "entry": identity}, sort_keys=True, separators=(",", ":"),
-                         ensure_ascii=False, allow_nan=False)
+        identity["copies"] = {
+            item: sorted(names) for item, names in identity["copies"].items()
+        }
+    encoded = json.dumps(
+        {"format": FORMAT, "entry": identity},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
@@ -464,13 +565,22 @@ def read_record(path, kinds):
     record = json.loads(path.read_text(encoding="utf-8"))
     models = record.get("models") if isinstance(record, dict) else None
     if not isinstance(models, dict) or record.get("format") != FORMAT:
-        raise ValueError(f"{path}: unsupported record format; run record with a new record file from trusted pre-edit inputs")
+        raise ValueError(
+            f"{path}: unsupported record format; run record with a new record file from trusted pre-edit inputs"
+        )
     for model, entry in models.items():
-        if (not isinstance(entry, dict) or not isinstance(entry.get("kind"), str) or entry["kind"] not in kinds
-                or not isinstance(entry.get("surface"), dict) or not kinds[entry["kind"]].valid(entry)):
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("kind"), str)
+            or entry["kind"] not in kinds
+            or not isinstance(entry.get("surface"), dict)
+            or not kinds[entry["kind"]].valid(entry)
+        ):
             raise ValueError(f"{path}: malformed entry for {model}")
         if entry.get("digest") != entry_digest(entry):
-            raise ValueError(f"{path}: digest mismatch for {model}; restore the saved entry")
+            raise ValueError(
+                f"{path}: digest mismatch for {model}; restore the saved entry"
+            )
     return models
 
 
@@ -484,7 +594,16 @@ def locked_models(path, kinds):
 
 
 def write_record(path, models):
-    runner.atomic_write(path, json.dumps({"format": FORMAT, "models": models}, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+    runner.atomic_write(
+        path,
+        json.dumps(
+            {"format": FORMAT, "models": models},
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+    )
 
 
 def record(record_path, files):
@@ -492,7 +611,9 @@ def record(record_path, files):
     by_suffix = {kind.suffix: kind for kind in kinds.values()}
     for file in files:
         if file.suffix not in by_suffix:
-            print(f"usage: {file} has no model surface; expected one of {', '.join(by_suffix)}")
+            print(
+                f"usage: {file} has no model surface; expected one of {', '.join(by_suffix)}"
+            )
             return 2
     updates, notes = {}, {}
     for file in files:
@@ -514,18 +635,22 @@ def record(record_path, files):
 
 def renamed(surface, old_module, new_module):
     """Rewrite each Kani owner under old_module to sit under new_module, where `crate` is the file's root."""
-    old, new = ([] if path == "crate" else path.split("::") for path in (old_module, new_module))
+    old, new = (
+        [] if path == "crate" else path.split("::") for path in (old_module, new_module)
+    )
     result = {}
     for name, value in surface.items():
         if (item := KANI_KEY.fullmatch(name)) is None:
             if name.startswith(KANI_FORM):
                 result[name] = value
                 continue
-            raise ValueError(f"cannot rename the recorded item '{name}', which is not a Kani harness, module, assume, cover or stub")
+            raise ValueError(
+                f"cannot rename the recorded item '{name}', which is not a Kani harness, module, assume, cover or stub"
+            )
         head, owner, duplicate = item.groups()
         parts = [] if owner == "crate" else owner.split("::")
-        if parts[:len(old)] == old:
-            owner = "::".join(new + parts[len(old):]) or "crate"
+        if parts[: len(old)] == old:
+            owner = "::".join(new + parts[len(old) :]) or "crate"
         result[f"{head}{owner}{duplicate or ''}"] = value
     if len(result) != len(surface):
         raise ValueError(f"renaming {old_module} to {new_module} merges recorded items")
@@ -559,8 +684,16 @@ def differences(old, new, narrowing):
         if name not in new:
             lines.append(f"  removed {name}")
         elif old[name] != new[name]:
-            lines += [f"  changed {name}", f"    old: {old[name]}", f"    new: {new[name]}"]
-    lines += [f"  added {name}" for name in new if name not in old and name.split(" ", 1)[0] in narrowing]
+            lines += [
+                f"  changed {name}",
+                f"    old: {old[name]}",
+                f"    new: {new[name]}",
+            ]
+    lines += [
+        f"  added {name}"
+        for name in new
+        if name not in old and name.split(" ", 1)[0] in narrowing
+    ]
     return lines
 
 
@@ -582,7 +715,9 @@ def compare_models(kinds, models, *, require_checked=False, observed=None):
                 lines, notes = ["  file is missing"], []
                 outcome = "missing"
             elif entry["kind"] == "kani":
-                lines, notes, comparison_error = kinds["kani"].changes(entry, Path(model), require_checked=require_checked)
+                lines, notes, comparison_error = kinds["kani"].changes(
+                    entry, Path(model), require_checked=require_checked
+                )
                 if comparison_error:
                     outcome = "error"
             else:
@@ -604,28 +739,47 @@ def compare_models(kinds, models, *, require_checked=False, observed=None):
         if lines or notes:
             print("\n".join(lines + notes))
     not_checked = f", {unchecked} not checked" if unchecked else ""
-    print(f"SUMMARY {len(models) - changed - unchecked} unchanged, {changed} changed{not_checked}")
+    print(
+        f"SUMMARY {len(models) - changed - unchecked} unchanged, {changed} changed{not_checked}"
+    )
     return int(bool(changed or require_checked and unchecked))
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     commands = parser.add_subparsers(dest="command", required=True)
-    recording = commands.add_parser("record", help="record or update the entries for these model files")
+    recording = commands.add_parser(
+        "record", help="record or update the entries for these model files"
+    )
     recording.add_argument("record_file", type=Path)
     recording.add_argument("models", nargs="+", type=Path)
-    commands.add_parser("compare", help="compare every recorded model with its file").add_argument("record_file", type=Path)
-    moving = commands.add_parser("move", help="move a model's recorded entry to the file it moved to")
+    commands.add_parser(
+        "compare", help="compare every recorded model with its file"
+    ).add_argument("record_file", type=Path)
+    moving = commands.add_parser(
+        "move", help="move a model's recorded entry to the file it moved to"
+    )
     moving.add_argument("record_file", type=Path)
     moving.add_argument("old_file", type=Path)
     moving.add_argument("new_file", type=Path)
-    moving.add_argument("--module", nargs=2, metavar=("OLD", "NEW"),
-                        help="the Kani harnesses moved from module OLD to NEW; crate names the file's root")
+    moving.add_argument(
+        "--module",
+        nargs=2,
+        metavar=("OLD", "NEW"),
+        help="the Kani harnesses moved from module OLD to NEW; crate names the file's root",
+    )
     arguments = parser.parse_args()
     if arguments.command == "record":
         return record(arguments.record_file, arguments.models)
     if arguments.command == "move":
-        return move(arguments.record_file, arguments.old_file, arguments.new_file, arguments.module)
+        return move(
+            arguments.record_file,
+            arguments.old_file,
+            arguments.new_file,
+            arguments.module,
+        )
     return compare(arguments.record_file)
 
 
