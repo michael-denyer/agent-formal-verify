@@ -454,6 +454,15 @@ def _claude_call(block):
 OPENCODE_EDITS = {"edit", "write", "multiedit", "patch", "apply_patch"}
 
 
+def opencode_tool_identity(part):
+    """Read the provider call identity from either recorded OpenCode envelope."""
+    if "callID" in part:
+        return tool_id(part["callID"])
+    ident = tool_id(part.get("id"))
+    part_id = tool_id(part.get("partID"))
+    return ident if part_id is not None and ident != part_id else None
+
+
 def read_opencode(lines, workspace=None, *, isolated=False):
     """Read `opencode run --format json`. Events carry no cwd, so the workspace is passed in.
 
@@ -478,7 +487,7 @@ def read_opencode(lines, workspace=None, *, isolated=False):
             issued = position
             if isolated:
                 state = part.get("state") or {}
-                ident = part.get("callID")
+                ident = opencode_tool_identity(part)
                 issued = tool_positions.setdefault(ident, position)
                 start = (state.get("time") or {}).get("start")
                 if isinstance(start, (int, float)):

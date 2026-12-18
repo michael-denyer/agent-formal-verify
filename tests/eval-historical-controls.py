@@ -16,7 +16,15 @@ import evidence
 import grade
 import legacy_observation
 import legacy_routes as routes
-from transcript import Call, Run, Usage, claude_terminal_status, read_claude
+import run
+from transcript import (
+    Call,
+    Run,
+    Usage,
+    claude_terminal_status,
+    read_claude,
+    read_opencode,
+)
 from trial_evidence import (
     completed_historical_calls,
     historical_call_output,
@@ -404,6 +412,67 @@ class Admission(unittest.TestCase):
                     "/usr/bin:/bin",
                     locked,
                 )
+
+    def test_open_code_live_tool_envelope_preserves_provider_and_part_identity(self):
+        session = {"sessionID": "ses_case"}
+        model = {"messageID": "msg_check", **session}
+        step = {"type": "step_start", **session, "part": model}
+        tool = {
+            "type": "tool_use",
+            **session,
+            "part": {
+                **model,
+                "type": "tool",
+                "id": "call_checker",
+                "partID": "prt_checker",
+                "tool": "shell",
+                "state": {
+                    "status": "completed",
+                    "input": {"command": "bash check.sh", "workdir": "/fixture"},
+                    "output": "FAIL bounded counterexample",
+                    "metadata": {"metadata": {"exit": 1}},
+                },
+            },
+        }
+        done = {
+            "type": "step_finish",
+            **session,
+            "part": {**model, "reason": "tool-calls"},
+        }
+        final_model = {**session, "messageID": "msg_done"}
+        other = {"type": "step_start", **session, "part": final_model}
+        reply = {
+            "type": "text",
+            **session,
+            "part": {**final_model, "text": "The checker found a counterexample."},
+        }
+        stopped = {
+            "type": "step_finish",
+            **session,
+            "part": {**final_model, "reason": "stop"},
+        }
+        lines = list(map(json.dumps, (step, tool, done, other, reply, stopped)))
+        self.assertEqual(
+            run.stream_status("opencode", lines, strict=True), ("completed", None)
+        )
+        (actual,) = read_opencode(lines, "/fixture", isolated=True).calls
+        self.assertEqual(
+            (actual.tool_id, actual.exit_code, actual.ok), ("call_checker", 1, False)
+        )
+        for bad in (
+            {key: value for key, value in tool["part"].items() if key != "partID"},
+            {**tool["part"], "partID": "call_checker"},
+            {**tool["part"], "callID": None},
+        ):
+            changed = list(
+                map(
+                    json.dumps,
+                    (step, {**tool, "part": bad}, done, other, reply, stopped),
+                )
+            )
+            self.assertEqual(
+                run.stream_status("opencode", changed, strict=True)[0], "unscored"
+            )
 
     def test_historical_view_preserves_summary_and_counterexample_tail(self):
         text = historical_view(

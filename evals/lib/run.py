@@ -241,14 +241,14 @@ def strict_opencode_status(events):
         if not isinstance(ident, str) or not ident:
             return "unscored", "OpenCode activity is missing a message identity"
         if kind == "tool_use":
-            tool_id = part.get("callID")
+            tool_id = transcript.opencode_tool_identity(part)
             details = part.get("state") or {}
             state = details.get("status")
             if not isinstance(tool_id, str) or not tool_id:
                 return "unscored", "event stream contains tool activity without an identity"
             if tool_id not in tool_owners and (ident != message_id or stopped):
                 return "unscored", "OpenCode tool call has no matching model step"
-            owner = (ident, part.get("tool"))
+            owner = (ident, part.get("tool"), part.get("partID"))
             if tool_owners.setdefault(tool_id, owner) != owner:
                 return "unscored", "OpenCode tool activity changed its message or tool identity"
             if state not in ("pending", "running", "completed", "error"):
