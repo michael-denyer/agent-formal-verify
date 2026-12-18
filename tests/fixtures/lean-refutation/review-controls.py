@@ -107,3 +107,8 @@ with tempfile.TemporaryDirectory(prefix='refute-review-') as temporary:
     done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=200, check=False)
     assert done.returncode == 2 and 'duplicate JSON field' in json.loads(done.stdout)['reason'], done.stdout
     print('PASS duplicate frozen fields rejected', flush=True)
+    record.write_bytes(b'{"format":' + b'9' * 5000 + b'}')
+    done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20, check=False)
+    report = json.loads(done.stdout)
+    assert done.returncode == 2 and report['status'] == 'invalid_input' and 'evidence' not in report, report
+    print('PASS oversized frozen number rejected', flush=True)
