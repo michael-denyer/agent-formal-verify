@@ -1,10 +1,14 @@
 Use case: GitHub repository social preview and Open Graph social media banner.
 Asset type: a finished 2:1 landscape social media preview card (1280 x 640 px), opaque dark background.
-Style reference: formal-verify-header.png (exact visual identity, midnight-navy ink canvas, faint local grid, sleek chamfered electric-blue outer perimeter frame with generous safe margins for rounded social crops, luminous cyan wires and hollow check circles, and restrained warm-amber highlights).
-Composition: balanced 2:1 social card optimized for legibility at feed-thumbnail scale. Left half holds crisp, generously spaced typography with clean horizontal clearance before the illustration. Right half holds the header's cohesive illustration: folded source-code document (cyan, cool blue-gray, and one warm-amber line) feeding three smooth luminous cyan curved wires into three stacked chamfered navy panels (4-node directed state graph with one amber node, crisp white sigma with tidy aligned horizontal proof lines, and steel-navy blue-outlined gear framing warm-amber curly braces), each ending in an identical hollow glowing cyan circled check mark.
+Style references: formal-verify-header.png and formal-verify-what-it-does.png (exact visual identity, midnight-navy ink canvas, faint local grid, sleek chamfered electric-blue outer perimeter frame with generous safe margins for rounded social crops, luminous cyan wires and hollow check circles, and restrained warm-amber highlights).
+Composition: balanced 2:1 social card fusing plain-English outcomes on the left with the source-to-engines flow on the right, optimized for legibility at feed-thumbnail scale. Left half holds crisp, generously spaced typography with clean horizontal clearance before the illustration. Right half holds the folded source-code document (cyan, cool blue-gray, and one warm-amber stroke) feeding three smooth luminous cyan curved wires into three stacked chamfered navy cards, each pairing its engine glyph (4-node directed state graph with one amber node, crisp white sigma, and steel-navy gear framing warm-amber curly braces) with its engine name and plain-English role, and ending on the far right in an identical hollow glowing cyan circled check mark.
 Text, verbatim:
 Large title: "agent-formal-verify"
-Subtitle in two lines: "Model protocols. Prove invariants." and "Check bounded Rust."
-Tool line with luminous cyan bullets: "TLA+ / TLC  •  Lean 4  •  Kani"
+Subtitle in two lines: "Find hidden bugs." and "Prove critical rules. Add lasting checks."
+Cyan subline: "Formal verification skills for coding agents"
 Subtle host line below it: "Claude Code  •  Codex  •  Pi  •  OpenCode  •  Antigravity"
-Constraints: render only the supplied words and described symbols. Keep generous safe margins inside the outer border. No URLs, watermarks, shields, padlocks, or extra slogans.
+Right cards:
+- "TLA+ / TLC" / "Concurrency & protocols"
+- "Lean 4" / "Math & state proofs"
+- "Kani" / "Production Rust checks"
+Constraints: render only the supplied words and described symbols. Keep generous safe margins inside the outer border with no letterbox stripes. No URLs, watermarks, shields, padlocks, or extra slogans.
