@@ -37,9 +37,20 @@ repos:
         args: [--isolated]
       - id: ruff-format
         args: [--isolated]
-        # Files a promotion record approves stay as approved; reformat them with their next review.
-        # comparison_tla.py pins projection.py by SHA-256.
-        exclude: ^skills/formal-verify/(scripts/(refute|compare-steps|search-lean|extract-lean|caller-inventory|generate-drivers|check-history|check-rc11)\.py|examples/(receive-window-contract/observed-probe|durable-register/check|queue-comparison/projection)\.py)$
+        # .github/check-promotion.py fails an approval when a file it covers changes, so files
+        # a promotion record approves, their paired cases, and files whose lines name a feature's
+        # entry points keep their approved bytes until the feature's next review.
+        # comparison_tla.py also pins projection.py by SHA-256.
+        exclude: |
+          (?x)^(
+            skills/formal-verify/scripts/(refute|compare-steps|search-lean|extract-lean|caller-inventory
+              |generate-drivers|check-history|check-rc11|comparison_driver|comparison_tla)\.py
+            |skills/formal-verify/examples/(receive-window-contract/observed-probe|durable-register/check)\.py
+            |skills/formal-verify/examples/queue-comparison/[^/]+\.py
+            |evals/lib/queue-window/1-inputs/queue-comparison/[^/]+\.py
+            |evals/lib/(lean_step_probe|queue_window|queue_window_probe)\.py
+            |tests/(kani-callers|queue-comparison)\.py
+          )$
   - repo: https://github.com/rhysd/actionlint
     rev: 914e7df21a07ef503a81201c76d2b11c789d3fca # frozen: v1.7.12
     hooks:
