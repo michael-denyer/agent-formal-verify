@@ -603,37 +603,37 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
         deadline,
         (*private_roots, *hidden),
         agent_network=False,
-    ) as (trial, wrap, finish):
-        required = [
-            "/usr/bin/python3",
-            "-I",
-            "-c",
-            CHECKER_INVENTORY,
-            json.dumps(checkers),
-            harness,
-            str(deadline),
-            isolated_trial.tool_search_path(tools),
-        ]
-        runtime = evidence.strict_object(
-            command(
-                wrap(required),
-                cwd=workspace,
-                env=env,
-                deadline=deadline,
-                error_type=Unavailable,
+    ) as capture:
+        with capture as (trial, wrap):
+            required = [
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                CHECKER_INVENTORY,
+                json.dumps(checkers),
+                harness,
+                str(deadline),
+                isolated_trial.tool_search_path(tools),
+            ]
+            runtime = evidence.strict_object(
+                command(
+                    wrap(required),
+                    cwd=workspace,
+                    env=env,
+                    deadline=deadline,
+                    error_type=Unavailable,
+                )
             )
-        )
-        mock = [
-            "/usr/bin/python3",
-            "-I",
-            "-c",
-            MOCK_AGENT,
-            harness,
-            str(deadline),
-            *map(str, hidden),
-        ]
-        events = command(wrap(mock), cwd=workspace, env=env, deadline=deadline)
-        finish()
+            mock = [
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                MOCK_AGENT,
+                harness,
+                str(deadline),
+                *map(str, hidden),
+            ]
+            events = command(wrap(mock), cwd=workspace, env=env, deadline=deadline)
         lines = events.splitlines()
         if run.stream_status(harness, lines, strict=True)[0] != "completed":
             raise TimeoutError(f"mocked {harness} stream did not complete")

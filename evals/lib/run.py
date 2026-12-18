@@ -25,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -632,7 +632,7 @@ def run_case(
     status, problem = None, None
     try:
         with ExitStack() as stack:
-            trial = None
+            capture = nullcontext((None, None))
             source = real
             real = home if isolated_tools is not None else real or real_home()
             if harness == "opencode":
@@ -643,7 +643,7 @@ def run_case(
             if isolated_tools is not None:
                 deadline = time.monotonic() + timeout
                 recipes = trial_recipes(case_dir, workspace.resolve(), plugin)
-                trial, wrap, finish = stack.enter_context(
+                capture = stack.enter_context(
                     isolated_trial.start_trial(
                         home,
                         isolated_tools,
@@ -662,13 +662,13 @@ def run_case(
                 stack.callback(remove_provider_auth, harness, home)
                 if not local_qwen:
                     stage_provider_auth(harness, source, home)
-                command = wrap(command)
-                timeout = max(0, deadline - time.monotonic())
-            status, problem = launch(
-                command, env, workspace, events, run_dir / "stderr.txt", timeout
-            )
-            if trial is not None:
-                finish()
+            with capture as (trial, wrap):
+                if wrap is not None:
+                    command = wrap(command)
+                    timeout = max(0, deadline - time.monotonic())
+                status, problem = launch(
+                    command, env, workspace, events, run_dir / "stderr.txt", timeout
+                )
             with events.open(encoding="utf8", errors="replace") as handle:
                 if status == "completed":
                     status, problem = stream_status(

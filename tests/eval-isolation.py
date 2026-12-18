@@ -89,24 +89,20 @@ def main():
         env = {"LANG": "C.UTF-8"}
         with isolated_trial.start_trial(
             home, profile, [probe], env, time.monotonic() + 30, (private,)
-        ) as (
-            trial,
-            wrap,
-            finish,
-        ):
-            result = subprocess.run(
-                wrap(("python3", "-I", "agent.py", *map(str, denied))),
-                cwd=workspace,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
-            if result.returncode:
-                raise SystemExit(result.stderr or result.stdout)
-            finish()
+        ) as capture:
+            with capture as (trial, wrap):
+                result = subprocess.run(
+                    wrap(("python3", "-I", "agent.py", *map(str, denied))),
+                    cwd=workspace,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                if result.returncode:
+                    raise SystemExit(result.stderr or result.stdout)
             invocation, exit_code = trial.match(
                 probe,
                 command,
