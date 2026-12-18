@@ -486,7 +486,7 @@ def rehearse_runner(
             case, case_checks, harness, plugin, case_digest=definition.row.digest
         )
         observations = {"trial": trial.trial_id, "checks": [observation], **identity}
-        trial.seal(event_path, observations)
+        trial.publish(event_path, observations)
         journal = scratch / "command-events.jsonl"
         trial_evidence.verify_journal(
             journal,

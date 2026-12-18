@@ -174,7 +174,7 @@ def observed_process(
             **identity,
             "checks": [{"name": "checked", "status": "PASS", "reason": ""}],
         }
-        trial.seal(path, observations)
+        trial.publish(path, observations)
     return observations
 
 
@@ -764,6 +764,130 @@ class Schedule(unittest.TestCase):
             [call.kwargs["timeout"] for call in launch.call_args_list], [5, 3]
         )
 
+    def test_legacy_ledger_with_and_without_separate_observations(self):
+        manifest = schedule(cases()[-1:])
+        row = manifest["rows"][0]
+        budget = matched.Budget(1, 1, 100, 500)
+        grades = {"checked": "PASS", "explained": "PASS"}
+        with tempfile.TemporaryDirectory() as temp:
+            wave = Path(temp) / "wave"
+            with matched.Ledger(wave, manifest, budget) as ledger:
+                attempt = ledger.reserve(row["id"], matched.Charge(1, 1, 10, 50))
+                observed = observed_process(attempt, row)
+                root = attempt.directory
+                journal = root / "command-events.jsonl"
+                prefix, last = journal.read_bytes().rstrip().rsplit(b"\n", 1)
+                seal = json.loads(last)
+                del seal["publication"]
+                journal.write_bytes(prefix + b"\n" + json.dumps(seal).encode() + b"\n")
+                (root / "observation-commit.json").unlink()
+                sidecar = root / "observations.json"
+                sidecar.unlink()
+                # Construct a ledger as written before observation publication.
+                with mock.patch.object(matched.trial_evidence, "verify_journal"):
+                    ledger.complete(
+                        attempt,
+                        "completed",
+                        native=grades,
+                        portable=grades,
+                        observations=observed,
+                    )
+            with matched.Ledger(wave, manifest, budget, resume=True) as ledger:
+                self.assertTrue(ledger.reconcile(attempt, CHECKS)["eligible"])
+                sidecar.write_text(json.dumps(observed, indent=2) + "\n")
+                self.assertTrue(ledger.reconcile(attempt, CHECKS)["eligible"])
+                sidecar.write_text("{}")
+                with self.assertRaisesRegex(ValueError, "committed observations"):
+                    ledger.reconcile(attempt, CHECKS)
+
+    def test_restart_reconciles_only_the_published_observation(self):
+        manifest = schedule(cases()[-1:])
+        row = manifest["rows"][0]
+        budget = matched.Budget(1, 1, 100, 500)
+        grades = {"checked": "PASS", "explained": "PASS"}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "wave"
+            with matched.Ledger(root, manifest, budget) as ledger:
+                attempt = ledger.reserve(row["id"], matched.Charge(1, 1, 10, 50))
+                observed_process(attempt, row)
+            with matched.Ledger(root, manifest, budget, resume=True) as ledger:
+                committed = attempt.directory / "observations.json"
+                observed = matched.read_document(committed)
+                journal = attempt.directory / "command-events.jsonl"
+                original = journal.read_bytes()
+                prefix, last = original.rstrip().rsplit(b"\n", 1)
+                seal = json.loads(last)
+                seal["time_ns"] += 1
+                journal.write_bytes(prefix + b"\n" + json.dumps(seal).encode() + b"\n")
+                with self.assertRaisesRegex(ValueError, "changed sealed journal"):
+                    ledger.complete(
+                        attempt,
+                        "completed",
+                        native=grades,
+                        portable=grades,
+                        observations=observed,
+                    )
+                journal.write_bytes(original)
+                marker = attempt.directory / "observation-commit.json"
+                saved = marker.read_bytes()
+                marker.unlink()
+                with self.assertRaisesRegex(ValueError, "missing observation commit"):
+                    ledger.complete(
+                        attempt,
+                        "completed",
+                        native=grades,
+                        portable=grades,
+                        observations=observed,
+                    )
+                marker.write_bytes(saved)
+                committed.unlink()
+                with self.assertRaisesRegex(ValueError, "committed observations"):
+                    ledger.complete(
+                        attempt,
+                        "completed",
+                        native=grades,
+                        portable=grades,
+                        observations=observed,
+                    )
+                matched.save_document(committed, observed)
+                ledger.complete(
+                    attempt,
+                    "completed",
+                    native=grades,
+                    portable=grades,
+                    observations=observed,
+                )
+            with matched.Ledger(root, manifest, budget, resume=True) as ledger:
+                self.assertTrue(ledger.reconcile(attempt, CHECKS)["eligible"])
+
+    def test_interrupted_observations_are_never_eligible(self):
+        manifest = schedule(cases()[-1:])
+        row = manifest["rows"][0]
+        for target in (
+            "trial_evidence.TrialEvidence._seal",
+            "trial_evidence.save_document",
+            "pathlib.Path.replace",
+        ):
+            with (
+                self.subTest(target=target),
+                tempfile.TemporaryDirectory() as temp,
+                matched.Ledger(
+                    Path(temp) / "wave", manifest, matched.Budget(1, 1, 100, 500)
+                ) as ledger,
+            ):
+                attempt = ledger.reserve(row["id"], matched.Charge(1, 1, 10, 50))
+                with (
+                    mock.patch(target, side_effect=InterruptedError),
+                    self.assertRaises(InterruptedError),
+                ):
+                    observed_process(attempt, row)
+                self.assertTrue(
+                    (attempt.directory / "command-events.jsonl").stat().st_size
+                )
+                self.assertFalse((attempt.directory / "observations.json").exists())
+                with self.assertRaises(ValueError):
+                    ledger.reconcile(attempt, CHECKS)
+
     def test_grade_correction_requires_exact_trial_criterion_and_evidence(self):
         manifest = schedule(cases()[-1:])
         row = manifest["rows"][0]
@@ -785,6 +909,18 @@ class Schedule(unittest.TestCase):
                 portable=portable,
                 observations=original_observation,
             )
+            committed = original.directory / "observations.json"
+            saved = committed.read_bytes()
+            committed.write_bytes(b"{}")
+            with self.assertRaisesRegex(ValueError, "committed observations"):
+                ledger.reconcile(original, CHECKS)
+            # The original live runner wrote indented observations.
+            committed.write_text(json.dumps(json.loads(saved), indent=2) + "\n")
+            self.assertTrue(ledger.reconcile(original, CHECKS)["eligible"])
+            committed.write_text('{"trial":"wrong",' + saved.decode()[1:])
+            with self.assertRaisesRegex(ValueError, "duplicate JSON"):
+                ledger.reconcile(original, CHECKS)
+            committed.write_bytes(saved)
             self.assertTrue(ledger.reconcile(original, CHECKS)["eligible"])
             attempt = ledger.reserve(
                 row["id"], charge, reason="independent diagnostic repeat"
