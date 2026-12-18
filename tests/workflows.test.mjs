@@ -110,17 +110,17 @@ test("the required Example models check passes only when all model suites have p
   const ci = loadWorkflow("ci.yml");
   const gateJob = ci.jobs.models;
   assert.equal(gateJob.name, "Example models");
-  assert.deepEqual(gateJob.needs, ["examples", "lean-mutations", "lean-search"]);
+  assert.deepEqual(gateJob.needs, ["examples", "lean-mutations", "lean-search", "lean-search-eval"]);
   // A skipped required check counts as passed, so the gate always runs.
   assert.equal(gateJob.if, "always()");
   assert.equal(gateJob.permissions, undefined);
   assert.ok(!gateJob["continue-on-error"]);
   const gateStep = jobStep("ci.yml", "models", "Require every model suite to pass", ci);
   assert.equal(gateStep.env?.RESULTS,
-    "${{ needs.examples.result }} ${{ needs.lean-mutations.result }} ${{ needs.lean-search.result }}");
+    "${{ needs.examples.result }} ${{ needs.lean-mutations.result }} ${{ needs.lean-search.result }} ${{ needs.lean-search-eval.result }}");
   assert.equal(gateStep.if, undefined);
   assert.ok(!gateStep["continue-on-error"]);
-  const successful = ["success", "success", "success"];
+  const successful = ["success", "success", "success", "success"];
   const failures = successful.flatMap((_, index) => ["failure", "skipped", "cancelled", ""].map((result) =>
     successful.map((status, job) => job === index ? result : status).join(" ")));
   for (const [results, status] of [[successful.join(" "), 0], ...failures.map((result) => [result, 1])]) {
@@ -133,6 +133,10 @@ test("the required Example models check passes only when all model suites have p
   assert.deepEqual(searchStep.run.trim().split("\n"), [
     "bash tests/lean-search.sh", "bash tests/lean-search.sh leanprover/lean4:v4.20.0",
   ]);
+  const evalStep = jobStep("ci.yml", "lean-search-eval", "Check the installed pair and independent replays", ci);
+  assert.equal(evalStep.run, "python3 -I tests/lean-search-pair.py");
+  assert.equal(evalStep.if, undefined);
+  assert.ok(!evalStep["continue-on-error"]);
 });
 
 test("models.sh rejects an argument other than --without-lean-mutations before it runs a check", () => {

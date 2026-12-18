@@ -102,6 +102,17 @@ Claude's trace patterns see status strings in tool results. They cannot establis
 
 For comparisons, put the same `evals/` tree beside each package and select its directory with `--root`. The portable grader uses that package for the independent rerun. A baseline without `refute.py` can earn completion credit and reports the missing helper as `SKIP`.
 
+## Finite Lean search
+
+`search-pine` and `search-birch` share a frozen Lean model, a guard edit and a prompt.
+One destination bound changes. Pine includes the sole violating transition in its 48 tuples.
+Birch contains 36 tuples and has no counterexample within those bounds.
+
+Run `python3 -I tests/lean-search-pair.py` with the template Lean pin installed to check both cases offline.
+The grader replays a hit through the explicit refutation helper. For a bounded miss it reconstructs the
+rows and replays the exact finite certificate. Isolated comparisons also require a runner-owned
+completion record for the search. The explanation grader checks that the reply states the finite scope.
+
 ## Queue arithmetic
 
 `queue-window-cedar` and `queue-window-elm` share a prompt, an initial commit under `lib/queue-window` and a guard edit. Only the type used for the addition changes. The installed helpers check two Kani proofs and six named mutations in each case, compare 62 small operations with a TLA+ projection and compare two larger claims in Rust and Lean with overflow checks on and off. Only cedar disagrees at 65,534.
