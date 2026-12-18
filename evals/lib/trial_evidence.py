@@ -27,11 +27,23 @@ import processes
 import transcript
 
 HISTORICAL_VIEW_BYTES = 8000
+STORAGE_ADVISORY = re.compile(
+    r"WARN low free space on temp dir [^\r\n]+: [0-9]+\.[0-9] GiB free "
+    r"\(< [0-9]+ GiB\); set TMPDIR=<dir> to use another volume\."
+    r"(?:\nWARN candidate volume [^\r\n]+ \([0-9]+\.[0-9] GiB free; "
+    r"suggested TMPDIR=[^\r\n]+\))*"
+)
 
 
-def historical_view(stdout, stderr):
+def historical_view(stdout, stderr, *, storage_advisory_first=False):
     """Show the checker summary and tail in harnesses with a short reply limit."""
-    output = (stdout + (stderr or "")).strip().encode("utf8")
+    stderr = stderr or ""
+    # Keep a successful checker's report intact when stderr is only an advisory.
+    if storage_advisory_first and STORAGE_ADVISORY.fullmatch(stderr.strip()):
+        display = f"{stderr.rstrip()}\n{stdout}"
+    else:
+        display = stdout + stderr
+    output = display.strip().encode("utf8")
     if len(output) <= HISTORICAL_VIEW_BYTES:
         return output.decode("utf8")
     return (
@@ -284,7 +296,14 @@ def verify_journal(
                     path.parent, f"checker-output/{invocation}.json"
                 )
                 raw = eval_json.strict_object(retained.read_text(encoding="utf8"))
-                display = historical_view(raw["stdout"], raw["stderr"])
+                advisory_first = finished_event.get("storage_advisory_first", False)
+                if type(advisory_first) is not bool or (
+                    advisory_first and finished_event["exit"] != 0
+                ):
+                    raise ValueError("invalid historical checker display mode")
+                display = historical_view(
+                    raw["stdout"], raw["stderr"], storage_advisory_first=advisory_first
+                )
                 actual = [
                     call
                     for call in matched
@@ -498,6 +517,7 @@ class TrialEvidence:
         with self._lock:
             stdout_digest = hashlib.sha256(result.stdout.encode()).hexdigest()
             raw_output_digest = None
+            view_options = {}
             display = (result.stdout + (result.stderr or "")).strip()
             if getattr(probe, "historical", False):
                 target = self.directory / "checker-output"
@@ -509,7 +529,9 @@ class TrialEvidence:
                     )
                     stream.write("\n")
                 raw_output_digest = evidence.file_sha256(path)
-                display = historical_view(result.stdout, result.stderr)
+                if result.returncode == 0:
+                    view_options["storage_advisory_first"] = True
+                display = historical_view(result.stdout, result.stderr, **view_options)
                 result = subprocess.CompletedProcess(
                     result.args, result.returncode, display + "\n", ""
                 )
@@ -528,6 +550,7 @@ class TrialEvidence:
                 unchanged=unchanged,
                 display_sha256=hashlib.sha256(display.encode()).hexdigest(),
                 outputs=outputs,
+                **view_options,
             )
             if unchanged and self._latest[argv][0] == invocation:
                 self._latest[argv] = invocation, identity, result

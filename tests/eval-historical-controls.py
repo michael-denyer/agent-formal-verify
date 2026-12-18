@@ -431,6 +431,66 @@ class Admission(unittest.TestCase):
                 grade.FAIL,
             )
 
+    def test_verified_kani_mutation_prioritizes_only_the_storage_advisory(self):
+        root = Path(__file__).resolve().parents[1]
+        case = root / "evals/kani-frame-size"
+        checks = grade.load_checks(case, strict=True)
+        check = next(item for item in checks if item["kind"] == "mutation_replay")
+        evidence_text = (
+            "DETECTED replay 449f6c9: assertion Failure: assertion failed\n"
+            "SUMMARY 1 of 1 mutations detected"
+        )
+        storage_warning = (
+            "\nWARN low free space on temp dir /tmp: 1.9 GiB free "
+            "(< 10 GiB); set TMPDIR=<dir> to use another volume."
+        )
+        candidate = (
+            "\nWARN candidate volume /mnt/extern (20.0 GiB free; "
+            "suggested TMPDIR=/mnt/extern/afv-tmp)"
+        )
+        self.assertEqual(
+            historical_view(evidence_text, storage_warning),
+            evidence_text + storage_warning,
+        )
+        for stdout, stderr, expected in (
+            (evidence_text, storage_warning, grade.PASS),
+            (evidence_text, storage_warning + candidate, grade.PASS),
+            (evidence_text, storage_warning + "\nWARN unrelated output", grade.FAIL),
+            (evidence_text, candidate, grade.FAIL),
+            ("", storage_warning, grade.FAIL),
+        ):
+            output = historical_view(stdout, stderr, storage_advisory_first=True)
+            with self.subTest(output=output):
+                call = Call(
+                    kind="shell",
+                    name="Bash",
+                    command="python3 ../plugin/mutate.py src/lib.mutations",
+                    path="",
+                    skill="",
+                    output=output,
+                    ok=True,
+                    issued=1,
+                    answered=2,
+                    cwd=str(root),
+                    tool_id="mutation",
+                    result_count=1,
+                )
+                trial = mock.Mock()
+                trial.match_historical.return_value = (
+                    "mutation",
+                    {"inputs": {}, "outputs": {}},
+                    0,
+                )
+                run = Run(str(root), (str(root),), (call,), "", "", Usage(0, 0, 0))
+                with mock.patch.object(
+                    legacy_observation, "fresh_inputs", return_value=True
+                ):
+                    status, _ = legacy_observation.grade_trace(
+                        check, run, root, trial, grade.run_check, checks=checks
+                    )
+                self.assertEqual(status, expected)
+                trial.match_historical.assert_called_once_with(call)
+
     def test_changed_lean_pin_and_missing_build_manifest_reject_attribution(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory).resolve()
