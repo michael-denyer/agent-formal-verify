@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from contextlib import nullcontext, redirect_stdout
 from dataclasses import dataclass, field
 from enum import Enum
+from io import TextIOWrapper
 from os.path import realpath
 from pathlib import Path
 
@@ -381,6 +382,8 @@ def main():
     if args.baseline and not re.fullmatch(r"[0-9a-f]{64}", args.baseline[1]):
         parser.error("--baseline requires the 64-digit digest printed by baseline.py record")
     checks = {name: {} for name in STAGES if name != "reach" or model.suffix == ".tla"}
+    if args.json and isinstance(sys.stderr, TextIOWrapper):
+        sys.stderr.reconfigure(errors="backslashreplace")
     with redirect_stdout(sys.stderr) if args.json else nullcontext():
         status, stages = run_checks(args, model, probe, checks)
     if not args.json:
