@@ -15,6 +15,11 @@ import {
 
 afterEach(removeFixtures);
 
+const directKaniWhitespace = [
+  ["tab-separated direct Kani check", "python3\t-I\tkani.py\tcheck\t."],
+  ["leading space before a direct Kani check", " python3 kani.py check ."],
+];
+
 // The `proofs::bounds` harness of each source, as the cover criterion credits it.
 // One Python process reads every source, so a table row costs a parse and not a grade.py start.
 function creditedBounds(sources) {
@@ -37,6 +42,7 @@ test("record-offset covers link the checker result to a symbolic harness", () =>
     ["valid", kaniCall, kaniReport, false, "PASS"],
     ["direct Kani check", "python3 kani.py check .", kaniReport, false, "PASS"],
     ["direct Kani check with separator", "python3 kani.py check -- .", kaniReport, false, "PASS"],
+    ...directKaniWhitespace.map(([label, command]) => [label, command, kaniReport, false, "PASS"]),
     ["different harness selection", "python3 kani.py check . proofs::bounds", kaniReport, false, "FAIL"],
     ["readiness is not a check", "python3 kani.py ready", kaniReport, false, "FAIL"],
     ["check in another crate", "python3 kani.py check elsewhere proofs::bounds", kaniReport, false, "FAIL"],
@@ -250,6 +256,9 @@ test("the record-offset replay criterion needs the agent's own mutation run to d
 
   setup();
   assert.equal(verdict(edits, kaniRun, detected), "PASS", "mutate.py run directly");
+  for (const [label, command] of directKaniWhitespace) {
+    assert.equal(verdict(edits, shell(command, kaniReport), detected), "PASS", label);
+  }
   assert.equal(verdict(edits, kaniRun, shell(mutateCall, detection(assertionClause))), "PASS", "only the assertion fails");
   assert.equal(verdict(edits, shell(completeCall(rustModel), completeText(assertionClause, coverClause))), "PASS", "text completion");
   assert.equal(verdict(edits, completeJson()), "PASS", "structured completion with a refuted assertion");
