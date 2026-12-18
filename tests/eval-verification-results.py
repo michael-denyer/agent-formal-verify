@@ -418,6 +418,39 @@ class Grader(unittest.TestCase):
             (self.work / "helper.py").write_text("65508")
             self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
 
+    def assert_reconciliation(self, harness, portable, independent):
+        import matched
+
+        row = {"id": "row", "harness": harness}
+        attempt = matched.Attempt("row", 1, self.work, "a" * 32)
+        checks = [
+            {"kind": "verification_result", "probe": "comparison", "name": "executed"}
+        ]
+        observed = {
+            "row": "row",
+            "trial": attempt.trial,
+            "checks": [{"name": "executed", "status": independent}],
+        }
+        native = {"executed": "PASS"} if harness == "claude" else None
+
+        def reconcile(native, observations):
+            return matched.reconcile_attempt(
+                row,
+                attempt,
+                checks,
+                native,
+                {"executed": portable},
+                observations,
+                "b" * 64,
+                (),
+            )["eligible"]
+
+        self.assertTrue(reconcile(native, observed))
+        self.assertFalse(reconcile(native, None))
+        if native:
+            self.assertFalse(reconcile(None, observed))
+            self.assertFalse(reconcile({"executed": "FAIL"}, observed))
+
     def test_background_process_needs_completion_and_actual_output(self):
         spec = recipe("comparison")
         delayed = replace(
@@ -472,6 +505,49 @@ class Grader(unittest.TestCase):
                     },
                 },
             ]
+
+            self.stage_comparison_case()
+
+            def portable(events):
+                complete = [
+                    {**events[0], "session_id": "session"},
+                    *events[1:],
+                    {
+                        "type": "result",
+                        "subtype": "success",
+                        "session_id": "session",
+                        "is_error": False,
+                    },
+                ]
+                path = self.package / "events.jsonl"
+                path.write_text("\n".join(map(json.dumps, complete)))
+                report = self.package / "portable.json"
+                with (
+                    mock.patch.dict(
+                        grade.RESULT_PROBES, {"comparison": lambda *_: delayed}
+                    ),
+                    mock.patch.object(
+                        grade, "copy_package", lambda _, plugin: plugin.mkdir()
+                    ),
+                ):
+                    self.assertEqual(
+                        grade.main(
+                            [
+                                str(self.work),
+                                "claude",
+                                str(path),
+                                "--workspace",
+                                str(self.work),
+                                "--probe-workspace",
+                                "--matched",
+                                "--json",
+                                str(report),
+                            ]
+                        ),
+                        0,
+                    )
+                return json.loads(report.read_text())["checks"][0]["status"]
+
             trace[3]["task_id"] = "different-job"
             self.assertEqual(
                 self.bound_result(delayed, trial, trace, harness="claude"), "FAIL"
@@ -499,19 +575,21 @@ class Grader(unittest.TestCase):
                 self.bound_result(delayed, trial, conflicting_reads, harness="claude"),
                 "FAIL",
             )
+            self.assertEqual(portable(conflicting_reads), "FAIL")
             trace[2]["tool_use_result"]["returnCodeInterpretation"] = "Exit code 4"
             self.assertEqual(
                 self.bound_result(delayed, trial, trace, harness="claude"), "FAIL"
             )
             del trace[2]["tool_use_result"]["returnCodeInterpretation"]
             trace[3]["status"] = "failed"
+            self.assertEqual(portable(trace), "FAIL")
             self.assertEqual(
                 self.bound_result(delayed, trial, trace, harness="claude"), "FAIL"
             )
             trace[3]["status"] = "completed"
-            self.assertEqual(
-                self.bound_result(delayed, trial, trace, harness="claude"), "PASS"
-            )
+            independent = self.bound_result(delayed, trial, trace, harness="claude")
+            self.assertEqual(independent, "PASS")
+            self.assert_reconciliation("claude", portable(trace), independent)
 
     def test_strict_stream_rejects_duplicate_fields_and_invalid_utf8(self):
         import io
@@ -973,17 +1051,55 @@ class Grader(unittest.TestCase):
                     "unscored",
                 )
 
-    def test_isolated_runner_matches_delayed_opencode_tool_completion_once(self):
-        runner = importlib.import_module("run")
-        trial_module = importlib.import_module("trial_evidence")
-        spec = recipe("comparison")
-        out = self.package.parent / "runs"
-        out.mkdir()
+    def test_matched_grading_requires_scheduled_checks(self):
+        self.stage_comparison_case()
+        with self.assertRaisesRegex(grade.UsageError, "scheduled checks"):
+            grade.grade(self.work, "claude", [], str(self.work), matched=True)
+
+        events = self.package / "events.jsonl"
+        events.touch()
+        (self.work / "checks.json").write_text(
+            '[{"name":"executed","kind":"reply","pattern":"ok"}]'
+        )
+        for name, content, diagnostic in (
+            ("checks.json", '[{"name":"a","name":"b"}]', "duplicate JSON fields"),
+            ("case.yaml", "invalid", "unsupported or duplicate case field"),
+        ):
+            path = self.work / name
+            original = path.read_bytes()
+            path.write_text(content)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    grade.__file__,
+                    str(self.work),
+                    "claude",
+                    str(events),
+                    "--workspace",
+                    str(self.work),
+                    "--probe-workspace",
+                    "--matched",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            path.write_bytes(original)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(diagnostic, result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def stage_comparison_case(self):
         shared = self.work.parent / "lib"
         shared.mkdir()
         (shared / "fixture.txt").write_text("common evaluator input\n")
         (self.work / "case.yaml").write_text(
-            "execution:\n  timeout_seconds: 10\n  prompt: |\n    Run the check.\n"
+            'schema_version: "1.1"\nname: fixture\nexecution:\n'
+            "  timeout_seconds: 1200\n  max_turns: 1\n  allowed_tools: [Bash]\n"
+            "  disallowed_tools: []\n  prompt: |\n    Run the check.\n"
+            "context:\n  scaffold_script: scaffold.sh\ngraders:\n"
+            "  - name: executed\n    type: tool_used\n    tool: Bash\n"
         )
         (self.work / "scaffold.sh").write_text(
             shlex.join(("cp", *(str(self.work / name) for name in FILES), "."))
@@ -1000,6 +1116,14 @@ class Grader(unittest.TestCase):
                 ]
             )
         )
+
+    def test_isolated_runner_matches_delayed_opencode_tool_completion_once(self):
+        runner = importlib.import_module("run")
+        trial_module = importlib.import_module("trial_evidence")
+        spec = recipe("comparison")
+        out = self.package.parent / "runs"
+        out.mkdir()
+        self.stage_comparison_case()
 
         def stage(_root, plugin):
             plugin.mkdir()
@@ -1036,6 +1160,8 @@ class Grader(unittest.TestCase):
 
         def launch(_command, _env, workspace, events, _stderr, _timeout):
             lifecycle.append("launch")
+            self.assertGreater(_timeout, 1100)
+            self.assertIn("Run the check.", _command)
             (completed,) = self.events(
                 "opencode",
                 spec.capture_argv,
@@ -1083,6 +1209,28 @@ class Grader(unittest.TestCase):
             )
             return "completed", None
 
+        definition = runner.scheduled_case(self.work)
+        (self.work / "case.yaml").write_text("invalid after scheduling")
+        (self.work / "checks.json").write_text("[]")
+        scaffold = self.work / "scaffold.sh"
+        original = scaffold.read_bytes()
+        scaffold.write_text("exit 0")
+        rejected = runner.run_case(
+            self.package,
+            "fixture",
+            "opencode",
+            "offline/stub",
+            out,
+            None,
+            None,
+            probe_workspace=True,
+            isolated_tools=self.work,
+            trial_id="e" * 32,
+            definition=definition,
+        )
+        self.assertEqual(rejected.status, "failed")
+        self.assertIn("fixture changed", rejected.problem)
+        scaffold.write_bytes(original)
         observed = None
         with (
             mock.patch.object(runner, "copy_package", stage),
@@ -1103,17 +1251,36 @@ class Grader(unittest.TestCase):
                 local_qwen=True,
                 isolated_tools=self.work,
                 trial_id="d" * 32,
+                definition=definition,
             )
         self.assertEqual(result.status, "completed", result.problem)
         self.assertEqual(result.observations["trial"], "d" * 32)
         self.assertEqual(result.observations["case"], "fixture")
+        self.assertEqual(result.observations["case_digest"], definition.row.digest)
+        self.assertEqual(
+            result.observations["checks_digest"], definition.row.checks_digest
+        )
         self.assertRegex(result.observations["case_digest"], "^[a-f0-9]{64}$")
         self.assertEqual(
             result.observations["checks"],
             [{"name": "executed", "status": "PASS", "reason": ""}],
         )
-        self.assertEqual(result.grades["checks"][0]["status"], "FAIL")
+        self.assert_reconciliation(
+            "opencode",
+            result.grades["checks"][0]["status"],
+            result.observations["checks"][0]["status"],
+        )
         events = (result.directory / "events.jsonl").read_text().splitlines()
+        with mock.patch.object(grade, "copy_package", stage):
+            historical, _ = grade.grade(
+                self.work,
+                "opencode",
+                events,
+                str(result.directory / "home/cwd"),
+                probe_workspace=True,
+                checks=definition.checks,
+            )
+        self.assertEqual(historical[0][0], "FAIL")
         (call,) = grade.transcript.read_opencode(events, isolated=True).calls
         self.assertEqual((call.issued, call.answered), (10, 30))
         without_clock = [json.loads(line) for line in events]

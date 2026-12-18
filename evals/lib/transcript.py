@@ -17,6 +17,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 
+import eval_json
 import shell
 
 
@@ -77,6 +78,7 @@ class Run:
     text: str
     reply: str
     usage: Usage
+    validated_completion: bool = False
 
 
 def events(lines):
@@ -856,14 +858,12 @@ def read_stream(harness, lines, workspace=None, *, strict):
     records = []
     malformed = False
     if strict:
-        from evidence import strict_object
-
         try:
             for line in lines:
                 if isinstance(line, bytes):
                     line = line.decode("utf8")
                 if line.strip():
-                    records.append(strict_object(line))
+                    records.append(eval_json.strict_object(line))
         except (TypeError, ValueError, RecursionError):
             malformed = True
     else:
@@ -896,6 +896,8 @@ def read_stream(harness, lines, workspace=None, *, strict):
             "unscored",
             "event stream contains an incomplete or malformed record",
         )
+    if status == "completed" and attribution is not None:
+        attribution = replace(attribution, validated_completion=True)
     return Stream(status, problem, legacy, attribution)
 
 
