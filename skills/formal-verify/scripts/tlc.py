@@ -75,6 +75,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from typing import cast
 
 sys.dont_write_bytecode = True
 import runner
@@ -298,7 +299,8 @@ def check_matrix(
             tlc_report.write_html(
                 report_path,
                 Path(matrix).name,
-                matrix_runner.results,
+                # A report path makes the runner keep its results.
+                cast(list, matrix_runner.results),
                 summary_line,
                 only=only,
                 engine=checker.label,

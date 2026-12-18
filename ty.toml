@@ -1,0 +1,27 @@
+# The scripts import their siblings by directory, and Python 3.9 is the oldest
+# release the skill supports.
+[environment]
+python-version = "3.9"
+extra-paths = ["skills/formal-verify/scripts", "evals/lib"]
+
+[src]
+# tests/ is left out: its scripts build loosely typed fixtures.
+include = [".github", "evals", "skills"]
+# .github/check-promotion.py fails an approval when a file it covers changes, so
+# these keep their approved bytes until the feature's next review, as in the
+# ruff-format hook.
+exclude = [
+    "skills/formal-verify/examples/lean-template/.lake/",
+    "skills/formal-verify/scripts/refute.py",
+    "skills/formal-verify/scripts/compare-steps.py",
+    "skills/formal-verify/scripts/comparison_driver.py",
+    "skills/formal-verify/scripts/comparison_tla.py",
+    "skills/formal-verify/examples/receive-window-contract/observed-probe.py",
+    "skills/formal-verify/examples/queue-comparison/*.py",
+    "evals/lib/queue-window/1-inputs/queue-comparison/*.py",
+]
+
+[analysis]
+# atheris is installed only in the fuzzing job. window is the target
+# repository's module, beside which the receive-window probe is copied.
+allowed-unresolved-imports = ["atheris", "window"]

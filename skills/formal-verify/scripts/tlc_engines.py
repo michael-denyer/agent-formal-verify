@@ -12,9 +12,11 @@ import subprocess
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
 import processes
 import runner
@@ -196,7 +198,8 @@ def _bounds(source, line, column):
     while at < holder.end:
         pair = code[at : at + 2]
         if code[at] == '"':
-            at = STRING.match(code, at).end()
+            # TLC has already parsed the module, so every string is closed.
+            at = cast(re.Match, STRING.match(code, at)).end()
         elif (opener := "<<" if pair == "<<" else code[at]) in CLOSERS:
             closing.append(CLOSERS[opener])
             at += len(opener)
@@ -309,6 +312,8 @@ def run_engine(checker, directory, module, cfg, expected, **options):
 
 class _Engine:
     """Shared timeout, worker, disk-warning and watched-run logic for TLA+ engines."""
+
+    run: Callable[..., Any]
 
     name = "TLC"
     log_tag = "tlc"
