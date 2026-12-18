@@ -5,6 +5,7 @@
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
@@ -72,7 +73,7 @@ def check_evidence(side, report):
     ):
         raise ValueError("incomplete small comparison")
     limit = {"cedar": 2**16, "elm": 2**32}[side]
-    claims = [
+    claims: list[dict[str, Any]] = [
         {"id": f"claim-{n}", "operation": "claim", "pre": [n, n], "arguments": [2]}
         for n in (65533, 65534)
     ]

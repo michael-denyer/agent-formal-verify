@@ -239,7 +239,7 @@ def read(text):
                 )
             )
             continue
-        if under:
+        if under and current is not None:
             current[2].append(stripped)
             continue
         found = heading(line)

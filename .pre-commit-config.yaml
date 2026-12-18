@@ -46,6 +46,17 @@ repos:
             |skills/formal-verify/examples/receive-window-contract/observed-probe\.py
             |(skills/formal-verify/examples|evals/lib/queue-window/1-inputs)/queue-comparison/[^/]+\.py
           )$
+  - repo: local
+    hooks:
+      # ty.toml sets the checked roots, the sibling import paths and Python 3.9, and
+      # leaves out the files whose promotion approvals pin their bytes.
+      - id: ty
+        name: ty type check
+        entry: ty check --error-on-warning
+        language: python
+        additional_dependencies: [ty==1.4.0]
+        pass_filenames: false
+        files: ^((\.github|evals|skills)/.*\.py|ty\.toml|\.pre-commit-config\.yaml)$
   - repo: https://github.com/rhysd/actionlint
     rev: 914e7df21a07ef503a81201c76d2b11c789d3fca # frozen: v1.7.12
     hooks:

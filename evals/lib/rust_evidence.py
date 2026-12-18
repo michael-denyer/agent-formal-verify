@@ -6,6 +6,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import cast
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
@@ -149,7 +150,10 @@ class Block:
 
     def read_block_statement(self, text, inner):
         """Read a statement that ends in a block and return the jump that ends this block early, if any."""
-        label, text = LABELED.fullmatch(re.sub(r"^else\s+(?=if\b)", "", text)).groups()
+        # LABELED matches any text.
+        label, text = cast(
+            re.Match, LABELED.fullmatch(re.sub(r"^else\s+(?=if\b)", "", text))
+        ).groups()
         if never_runs(text):
             return None
         if binding := re.fullmatch(
@@ -179,9 +183,9 @@ class Block:
             self.nested(inner, forgetting=loop[1] or loop[2] or "")
         elif text.startswith("let "):
             _, *initializer = INITIALIZER.split(text, maxsplit=1)
-            if initializer and (value := LABELED.fullmatch(initializer[0].strip()))[
-                2
-            ] in ("", "loop"):
+            if initializer and (
+                value := cast(re.Match, LABELED.fullmatch(initializer[0].strip()))
+            )[2] in ("", "loop"):
                 jump = self.nested(inner)
                 if escapes(jump, value[1]) and not value[2]:
                     return jump

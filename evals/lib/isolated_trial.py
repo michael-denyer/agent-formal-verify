@@ -12,6 +12,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import Thread
+from typing import cast
 
 import evidence
 from trial_evidence import TrialEvidence
@@ -140,7 +141,9 @@ class CaptureRequest(socketserver.StreamRequestHandler):
             data = self.rfile.readline(16384)
             if not data.endswith(b"\n"):
                 raise ValueError("incomplete or oversized verification request")
-            result = self.server.capture(evidence.strict_object(data.decode("utf-8")))
+            result = cast(Broker, self.server).capture(
+                evidence.strict_object(data.decode("utf-8"))
+            )
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             result = {
                 "exit": 4,

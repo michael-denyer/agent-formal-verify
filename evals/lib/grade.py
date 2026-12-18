@@ -470,7 +470,12 @@ def checker_arguments(call, pattern, *, leading_json=False, script=None):
         leading, raw = ["--json"], rest[1]
     argument = CHECKER_TARGET.match(raw)
     path = checker_path(argument["path"], cwd) if argument else None
-    if path is None or path.startswith("-") or (not cwd and not posixpath.isabs(path)):
+    if (
+        argument is None
+        or path is None
+        or path.startswith("-")
+        or (not cwd and not posixpath.isabs(path))
+    ):
         return None
     rest = raw[argument.end() :]
     if "$" in rest or "\x60" in rest:
