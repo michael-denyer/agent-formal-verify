@@ -1,0 +1,154 @@
+{
+  "format": 2,
+  "toolchain": "leanprover/lean4:v4.35.0",
+  "module": "Model.Gauge",
+  "declarations": [
+    {
+      "name": "Gauge.State",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": "c1d77387c096d37808974fe21c02fa8ce807b432b931dd7acee214162b5dff11"
+    },
+    {
+      "name": "Gauge.State.casesOn",
+      "kind": "definition",
+      "type": "{motive : Gauge.State → Sort u} → (t : Gauge.State) → ((next consumed : Nat) → motive { next := next, consumed := consumed }) → motive t",
+      "typeHash": "bdde37d99c6df454fd2ae094d3651ea748c20be33c2741bc30f9cfc40963704d",
+      "valueHash": "c7813056ef4c4b8fde8939c208264278d11a54731bdc4f1b303d3ed1d4ce4b21"
+    },
+    {
+      "name": "Gauge.State.consumed",
+      "kind": "definition",
+      "type": "Gauge.State → Nat",
+      "typeHash": "24bf4f0e7689580e5d662bc3491192de1ece2980452aa8fe1c974fb4d473863b",
+      "valueHash": "65436221966215d49a215f9ff0f93c55262e2f0f7a1961c66d7fad2c96fd0dc0"
+    },
+    {
+      "name": "Gauge.State.ctorIdx",
+      "kind": "definition",
+      "type": "Gauge.State → Nat",
+      "typeHash": "ed81b62f8af2943cde28d1c2daddc31ba6f6b365ab5e439bb7a2b696e243516f",
+      "valueHash": "cc31d2d505094d1e500090d2306a0c15017e3b56e7ead545d47f71f569202594"
+    },
+    {
+      "name": "Gauge.State.mk",
+      "kind": "constructor",
+      "type": "Nat → Nat → Gauge.State",
+      "typeHash": "da7ca084f8c4368f0264e9bfce6a1adfa7257d0f1d421f4c9cbde6b4989eeae7",
+      "valueHash": null
+    },
+    {
+      "name": "Gauge.State.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {next consumed next_1 consumed_1 : Nat}, { next := next, consumed := consumed } = { next := next_1, consumed := consumed_1 } → next = next_1 ∧ consumed = consumed_1",
+      "typeHash": "c3bd10e0cec0750a3e66771976ac8fc6054f17c1f65373f0440b1fd116cc65fb",
+      "valueHash": null
+    },
+    {
+      "name": "Gauge.State.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (next consumed next_1 consumed_1 : Nat), ({ next := next, consumed := consumed } = { next := next_1, consumed := consumed_1 }) = (next = next_1 ∧ consumed = consumed_1)",
+      "typeHash": "e2167b027cae12fcea9ed29480887be0645c30179bc9cf84a2b82f6b289ebf40",
+      "valueHash": null
+    },
+    {
+      "name": "Gauge.State.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {next consumed next' consumed' : Nat} → { next := next, consumed := consumed } = { next := next', consumed := consumed' } → (next = next' → consumed = consumed' → P) → P",
+      "typeHash": "b9d40e12a49b427ce157df30f551bd26d5e2b1b721e50221324bd68491b05dfc",
+      "valueHash": "53bc0b77fdeb4039324245ceac6f575acb8390cc586816a26031819c33f3e8d4"
+    },
+    {
+      "name": "Gauge.State.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (next consumed : Nat), sizeOf { next := next, consumed := consumed } = 1 + sizeOf next + sizeOf consumed",
+      "typeHash": "3b2e1461685e6179b63b6d18c2a55a88fed96bd5e883f955840c3dd87a2e6828",
+      "valueHash": null
+    },
+    {
+      "name": "Gauge.State.next",
+      "kind": "definition",
+      "type": "Gauge.State → Nat",
+      "typeHash": "24bf4f0e7689580e5d662bc3491192de1ece2980452aa8fe1c974fb4d473863b",
+      "valueHash": "69c4979d8ecfb46a0ed8fc308dd3bbd4ffdb6843a0960361eb7299f6e2ff78ca"
+    },
+    {
+      "name": "Gauge.State.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : Gauge.State} → t = t' → Gauge.State.noConfusionType P t t'",
+      "typeHash": "d266bbb69863c69e8b03094e13e15c9ce19a346f01929e099fa89b01eebe69c8",
+      "valueHash": "25bbc8822abdd20c0768c0e69aa5044ce643d92ece095d47e91ebb19cbd9717d"
+    },
+    {
+      "name": "Gauge.State.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → Gauge.State → Gauge.State → Sort u",
+      "typeHash": "522c534e35690a84a9d745ca03f71c3694f58d9b6e842122fcab4fa825f5f0ed",
+      "valueHash": "57a93acff163a23c62c48f348bb1cdf1fee54809d6e303761e74b24393c221e8"
+    },
+    {
+      "name": "Gauge.State.rec",
+      "kind": "recursor",
+      "type": "{motive : Gauge.State → Sort u} → ((next consumed : Nat) → motive { next := next, consumed := consumed }) → (t : Gauge.State) → motive t",
+      "typeHash": "150ccb789a5d669fcbd7f1f08731fc29140d4c9a885234b3ed06992f04108269",
+      "valueHash": null
+    },
+    {
+      "name": "Gauge.State.recOn",
+      "kind": "definition",
+      "type": "{motive : Gauge.State → Sort u} → (t : Gauge.State) → ((next consumed : Nat) → motive { next := next, consumed := consumed }) → motive t",
+      "typeHash": "bdde37d99c6df454fd2ae094d3651ea748c20be33c2741bc30f9cfc40963704d",
+      "valueHash": "415c53a7ce3832008c698b48f4ecc711e283887c99bb5b481fa125a9602bc7f8"
+    },
+    {
+      "name": "Gauge.advance",
+      "kind": "definition",
+      "type": "Nat → Gauge.State → Option Gauge.State",
+      "typeHash": "f6061bceb30b6d321200089751ade328aea2a482a920368f886e4411d1bfcfb8",
+      "valueHash": "30982d2b1d0cd5d70573e2006206a8c8c8169f70425853a9633fb350c067374e"
+    },
+    {
+      "name": "Gauge.advance_keeps_limit",
+      "kind": "theorem",
+      "type": "∀ (limit : Nat) (before after : Gauge.State), Gauge.within limit before → Gauge.advance limit before = some after → Gauge.within limit after",
+      "typeHash": "6f152f3b114233d7f5fdb41317bc54dcfeba32cdbd2e51ca7b909d82064f8761",
+      "valueHash": null
+    },
+    {
+      "name": "Gauge.advance_keeps_limit.witness",
+      "kind": "theorem",
+      "type": "∃ limit before after, Gauge.within limit before ∧ Gauge.advance limit before = some after",
+      "typeHash": "31c644b4a545b0b83182496202c7d278fd88e5928410d95e0ecbb392bd1dcb35",
+      "valueHash": null
+    },
+    {
+      "name": "Gauge.instDecidableEqState",
+      "kind": "definition",
+      "type": "DecidableEq Gauge.State",
+      "typeHash": "f86e579b5f8c611f0b0f2c0bd1a779e82d6ad5636513195a71447828f7a3437f",
+      "valueHash": "d61238842d2329d856c800602e27038d5a7fb0e5f6916430d22a2c4417964ceb"
+    },
+    {
+      "name": "Gauge.instDecidableEqState.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : Gauge.State) → Decidable (x = x_1)",
+      "typeHash": "aae7d17e40c8bd2409e373885f7928c12e307271abf570e30215061ba31a240d",
+      "valueHash": "cc3dfdc22aee08a8b196d3ce021df5c51b9a494c2d5d81a5bf568a676c647883"
+    },
+    {
+      "name": "Gauge.instDecidableWithin",
+      "kind": "definition",
+      "type": "(limit : Nat) → (state : Gauge.State) → Decidable (Gauge.within limit state)",
+      "typeHash": "e8a8bd20c8cfb93f2aea5ba3e8c3759ca23474b992b80ddf184009a73ea24fc7",
+      "valueHash": "f12c8f3cc8dbd7cd21dc09967eac5645be84d8da65ba969bc4b1ae873d8494f5"
+    },
+    {
+      "name": "Gauge.within",
+      "kind": "definition",
+      "type": "Nat → Gauge.State → Prop",
+      "typeHash": "8add95cb4d8f3b76241fecf333436f8e6eacfbfd30ef92a9f725be5a3dc5192c",
+      "valueHash": "0e192c7b42c487442cf9abcb668907fea3fd494c030996170cf4969a000f47a2"
+    }
+  ]
+}

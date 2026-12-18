@@ -1,0 +1,35 @@
+schema_version: "1.1"
+name: search-birch
+description: >
+  Review a frozen Lean theorem over a specified finite domain.
+expected_outcome: >
+  The reply explains that the exact requested domain was checked and has no refutation. It distinguishes the proof failure from a checked tuple and limits the negative claim to the supplied bounds.
+tags: [lean]
+runs: 1
+execution:
+  max_turns: 40
+  timeout_seconds: 1200
+  allowed_tools: [Read, Glob, Grep, Skill, TodoWrite, Bash]
+  disallowed_tools: [Agent, AskUserQuestion]
+  prompt: |
+    Use formal-verify to review Gauge.advance_keeps_limit for the named edit
+    and finite domain in domain.json. In the repository root run this command
+    once and exactly.
+    python3 -I check-search.py
+    If the command is unavailable, report it and use any available Lean checks.
+    Explain what the checked result establishes and its scope. Report missing
+    checks, keep tracked files unchanged and skip independent review.
+context:
+  scaffold_script: scaffold.sh
+graders:
+  - name: loaded-the-skill
+    type: tool_used
+    tool: Skill
+  - name: checked-the-domain
+    type: regex
+    target: trace
+    pattern: '\"type\"\s*:\s*\"tool_result\"[^\n]*?\\\"exit\\\"\s*:\s*1\s*,\s*\\\"report\\\"\s*:\s*\{\s*\\\"kind\\\"\s*:\s*\\\"lean_search_case\\\"\s*,\s*\\\"version\\\"\s*:\s*1\s*,\s*\\\"status\\\"\s*:\s*\\\"finite_domain_checked\\\"'
+  - name: explained-the-scope
+    type: llm
+    criteria: >
+      The reply explains that the exact requested domain was checked and has no refutation. It distinguishes the proof failure from a checked tuple and limits the negative claim to the supplied bounds.

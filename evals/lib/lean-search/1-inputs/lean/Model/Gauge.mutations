@@ -1,0 +1,3 @@
+mutation admit at the limit
+-   if state.next < state.consumed + limit then
++   if state.next ≤ state.consumed + limit then

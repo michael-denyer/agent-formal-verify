@@ -20,6 +20,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import evidence
 import judging
+import lean_search_probe
 import lean_step_probe
 import probes
 import queue_window_probe
@@ -30,7 +31,8 @@ from eval_package import copy_package
 from judging import FAIL, PASS, SKIP
 from shell import CHECKER_WORD, checker_path, direct_writes, effects, unquoted
 
-RESULT_PROBES = {**lean_step_probe.PROBES, **window_case_probe.PROBES, **queue_window_probe.PROBES}
+RESULT_PROBES = {**lean_step_probe.PROBES, **window_case_probe.PROBES, **queue_window_probe.PROBES,
+                 **lean_search_probe.PROBES}
 EXECUTABLE_CHECKS = {"mutation_replay", "mailbox_reach", "record_offset_cover", "record_offset_replay",
                      "caller_entry_assertion", "probe", "verification_result"}
 TRIAL_CHECKS = EXECUTABLE_CHECKS | {"command", "output", "before_edit", "after_edit"}

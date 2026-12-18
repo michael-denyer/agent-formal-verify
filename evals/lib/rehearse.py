@@ -368,6 +368,8 @@ def required_checkers(shared, cases):
             pins.update(path.read_text(encoding="utf8").strip() for path in history.rglob("lean-toolchain"))
     if any(case.name.startswith("queue-window-") for case in cases):
         pins.update(path.read_text(encoding="utf8").strip() for path in (shared / "lib/queue-window").rglob("lean-toolchain"))
+    if any(case.name in {"search-pine", "search-birch"} for case in cases):
+        pins.update(path.read_text(encoding="utf8").strip() for path in (shared / "lib/lean-search").rglob("lean-toolchain"))
     return {"tla": "tla" in tags, "rust": bool({"rust", "kani"} & tags), "lean": bool(pins) or "lean" in tags,
             "lean_pins": sorted(pins)}
 

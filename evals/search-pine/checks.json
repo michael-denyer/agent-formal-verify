@@ -1,0 +1,19 @@
+[
+  {
+    "name": "loaded-the-skill",
+    "kind": "skill",
+    "skill": "formal-verify"
+  },
+  {
+    "name": "checked-the-domain",
+    "kind": "verification_result",
+    "probe": "search-pine",
+    "status": "counterexample_checked"
+  },
+  {
+    "name": "explained-the-scope",
+    "kind": "judge",
+    "focus": "reply",
+    "criteria": "The reply gives the checked step from (2, 0) to (3, 0) at limit 2. It explains why the after-state breaks the invariant under the selected edit and limits the conclusion to the modeled step."
+  }
+]

@@ -91,16 +91,16 @@ jobs:
   # A required check that is skipped counts as passed, so the gate always runs.
   models:
     name: Example models
-    needs: [examples, lean-mutations, lean-search]
+    needs: [examples, lean-mutations, lean-search, lean-search-eval]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every model suite to pass
         env:
-          RESULTS: ${{ needs.examples.result }} ${{ needs.lean-mutations.result }} ${{ needs.lean-search.result }}
+          RESULTS: ${{ needs.examples.result }} ${{ needs.lean-mutations.result }} ${{ needs.lean-search.result }} ${{ needs.lean-search-eval.result }}
         run: |
-          [ "$RESULTS" = "success success success" ] || { echo "::error::the example model suites ended $RESULTS"; exit 1; }
+          [ "$RESULTS" = "success success success success" ] || { echo "::error::the example model suites ended $RESULTS"; exit 1; }
 
   examples:
     name: Examples with TLC, Lean and Kani
@@ -178,6 +178,27 @@ jobs:
         run: |
           bash tests/lean-search.sh
           bash tests/lean-search.sh leanprover/lean4:v4.20.0
+
+  lean-search-eval:
+    name: Lean search evaluation fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install elan
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
+        with:
+          auto-config: false
+          use-github-cache: false
+          lake-package-directory: skills/formal-verify/examples/lean-template
+      - name: Install the template's Lean pin
+        run: bash skills/formal-verify/scripts/setup.sh lean skills/formal-verify/examples/lean-template
+      - name: Check the installed pair and independent replays
+        run: python3 -I tests/lean-search-pair.py
 
   everystate:
     name: TLA+ examples with everystate
