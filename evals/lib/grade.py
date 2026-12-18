@@ -1071,11 +1071,13 @@ def grade(
     probe_workspace=False,
     executable_checks=True,
     judge_skip_reason=None,
+    checks=None,
 ):
     """Return (results, run), results being a list of (status, name, reason)."""
     if harness not in transcript.READERS:
         raise UsageError(f"harness must be one of {', '.join(transcript.READERS)}")
-    checks = load_checks(case_dir)
+    if checks is None:
+        checks = load_checks(case_dir)
     # A shared evals/ symlink must not select a different revision's package.
     package_root = Path(case_dir).absolute().parent.parent.resolve()
     run = transcript.READERS[harness](lines, workspace)
@@ -1102,10 +1104,21 @@ def grade(
     return results, run
 
 
-def trial_observations(case_dir, run, workspace, trial, *, completed, harness=None):
+def trial_observations(
+    case_dir,
+    run,
+    workspace,
+    trial,
+    *,
+    completed,
+    harness=None,
+    checks=None,
+    case_digest=None,
+):
     """Report attribution separately from the unchanged transcript and judge grades."""
     package_root = Path(case_dir).absolute().parent.parent.resolve()
-    checks = load_checks(case_dir, strict=harness is not None)
+    if checks is None:
+        checks = load_checks(case_dir, strict=harness is not None)
     results = []
     for check in checks:
         if check["kind"] not in TRIAL_CHECKS:
@@ -1138,6 +1151,7 @@ def trial_observations(case_dir, run, workspace, trial, *, completed, harness=No
             checks,
             harness,
             Path(workspace).parent / "plugin",
+            case_digest=case_digest,
         )
     )
     return {"trial": trial.trial_id, "checks": results, **identity}

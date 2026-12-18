@@ -509,11 +509,9 @@ def prepare_case(root, case_dir, run_dir):
     return prompt, timeout, home, workspace, plugin, agent_env(home)
 
 
-def trial_recipes(case_dir, workspace, plugin):
+def trial_recipes(checks, workspace, plugin):
     names = dict.fromkeys(
-        check["probe"]
-        for check in grade.load_checks(case_dir)
-        if check["kind"] == "verification_result"
+        check["probe"] for check in checks if check["kind"] == "verification_result"
     )
     recipes = []
     for name in names:
@@ -591,6 +589,7 @@ def run_case(
     local_qwen=False,
     isolated_tools=None,
     trial_id=None,
+    checks=None,
 ):
     """Run and grade one case, preserving the directory and any partial grades when it fails."""
     if isolated_tools is not None and not probe_workspace:
@@ -631,6 +630,13 @@ def run_case(
     observations = None
     status, problem = None, None
     try:
+        if checks is None or trial_id is not None:
+            checks = grade.load_checks(case_dir, strict=trial_id is not None)
+        case_digest = (
+            evidence.case_sha256(case_dir, history=evidence.fixture_history(case_dir))
+            if trial_id is not None
+            else None
+        )
         with ExitStack() as stack:
             trial = None
             source = real
@@ -642,7 +648,7 @@ def run_case(
                 command = pi_command(model, prompt, plugin, real)
             if isolated_tools is not None:
                 deadline = time.monotonic() + timeout
-                recipes = trial_recipes(case_dir, workspace.resolve(), plugin)
+                recipes = trial_recipes(checks, workspace.resolve(), plugin)
                 trial, wrap, finish = stack.enter_context(
                     isolated_trial.start_trial(
                         home,
@@ -689,13 +695,15 @@ def run_case(
                         parsed,
                         workspace,
                         trial,
+                        checks=checks,
+                        case_digest=case_digest,
                         completed=status == "completed",
                         harness=harness if trial_id is not None else None,
                     )
                     trial.seal(events, observations)
-                    checks = observations["checks"]
-                    if not checks or any(
-                        check["status"] != grade.PASS for check in checks
+                    observed = observations["checks"]
+                    if not observed or any(
+                        check["status"] != grade.PASS for check in observed
                     ):
                         live_judge = None
                         if judge is not None:
@@ -710,6 +718,7 @@ def run_case(
                     probe_workspace=probe_workspace,
                     executable_checks=trial is None or status == "completed",
                     judge_skip_reason=judge_skip_reason,
+                    checks=checks,
                 )
             grades = grade.document(harness, results, run)
             (run_dir / "grades.json").write_text(

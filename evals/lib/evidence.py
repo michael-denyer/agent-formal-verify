@@ -638,12 +638,11 @@ def fixture_history(case):
     return None
 
 
-def case_sha256(case, shared=None):
+def case_sha256(case, *, history, shared=None):
     """Include the common fixture drivers and the reviewed history they share."""
     if shared is None:
         shared = inventory(case.parent / "lib", ignored=("__pycache__",))
     source = {"case": inventory(case, ignored=("__pycache__",)), "shared": shared}
-    history = fixture_history(case)
     if history is not None:
         source["history"] = inventory(history, ignored=("__pycache__",))
     return json_sha256(source)

@@ -218,6 +218,7 @@ def compare(args, root, models, checks_by_case, judge):
                     probe_workspace=args.probe_workspace,
                     local_qwen=args.local_qwen and model == run.LOCAL_QWEN_MODEL,
                     isolated_tools=args.isolated_tools,
+                    checks=checks,
                 )
                 row = result_row(
                     model,

@@ -15,7 +15,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -400,6 +400,30 @@ def case_metadata(case, checks):
     return timeout, tags, native_judges
 
 
+@dataclass(frozen=True)
+class CaseDefinition:
+    row: matched.Case
+    checks: list
+    tags: tuple
+    history: Path | None
+
+
+def scheduled_case(case, common, repeats=1):
+    checks = grade.load_checks(case, strict=True)
+    timeout, tags, native_judges = case_metadata(case, checks)
+    history = evidence.fixture_history(case)
+    row = matched.Case(
+        case.name,
+        evidence.case_sha256(case, shared=common, history=history),
+        repeats,
+        sum(check["kind"] == "judge" for check in checks),
+        native_judges,
+        timeout,
+        matched.digest(checks),
+    )
+    return CaseDefinition(row, checks, tuple(tags), history)
+
+
 def select_cases(shared, requested, additions, renewals):
     """Require named new and renewed cases while retaining the whole existing registry."""
     available = {path.parent.name for path in shared.glob("*/case.yaml")}
@@ -418,28 +442,18 @@ def select_cases(shared, requested, additions, renewals):
     uncovered = {}
     cases = []
     for name in sorted(selected):
-        case = shared / name
-        checks = grade.load_checks(case, strict=True)
-        timeout, _, native_judges = case_metadata(case, checks)
+        definition = scheduled_case(
+            shared / name, common, 3 if name in additions or name in renewals else 1
+        )
         blocked = [
             check["name"]
-            for check in checks
+            for check in definition.checks
             if check["kind"] in grade.TRIAL_CHECKS
             and check["kind"] != "verification_result"
         ]
         if blocked:
             uncovered[name] = blocked
-        cases.append(
-            matched.Case(
-                name,
-                evidence.case_sha256(case, common),
-                3 if name in additions or name in renewals else 1,
-                sum(check["kind"] == "judge" for check in checks),
-                native_judges,
-                timeout,
-                matched.digest(checks),
-            )
-        )
+        cases.append(definition)
     return cases, uncovered
 
 
@@ -447,11 +461,8 @@ def required_checkers(shared, cases):
     tags = set()
     pins = set()
     for case in cases:
-        directory = shared / case.name
-        _, declared, _ = case_metadata(
-            directory, grade.load_checks(directory, strict=True)
-        )
-        tags.update(declared)
+        directory = shared / case.row.name
+        tags.update(case.tags)
         scaffold = (directory / "scaffold.sh").read_text(encoding="utf8")
         for invocation in re.findall(
             r"(?m)^\s*provide_tools +((?:(?:lean|rust|tla)\b[ \t]*)+)\s*$", scaffold
@@ -461,13 +472,13 @@ def required_checkers(shared, cases):
             path.read_text(encoding="utf8").strip()
             for path in directory.rglob("lean-toolchain")
         )
-        history = evidence.fixture_history(directory)
+        history = case.history
         if history is not None:
             pins.update(
                 path.read_text(encoding="utf8").strip()
                 for path in history.rglob("lean-toolchain")
             )
-    if any(case.name.startswith("queue-window-") for case in cases):
+    if any(case.row.name.startswith("queue-window-") for case in cases):
         pins.update(
             path.read_text(encoding="utf8").strip()
             for path in (shared / "lib/queue-window").rglob("lean-toolchain")
@@ -555,7 +566,9 @@ def confirm_package(harness, sandbox, tools, workspace, plugin, env, deadline):
     return sorted(SKILLS)
 
 
-def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, deadline):
+def rehearse_runner(
+    source, definition, harness, tools, scratch, private_roots, checkers, deadline
+):
     case = source / "evals" / PROBE_CASE
     scratch.mkdir(mode=0o700)
     home = scratch / "home"
@@ -588,8 +601,8 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
     confirmed = confirm_package(
         harness, sandbox, tools, workspace, plugin, env, deadline
     )
-    recipes = run.trial_recipes(case, workspace, plugin)
-    case_checks = grade.load_checks(case, strict=True)
+    case_checks = definition.checks
+    recipes = run.trial_recipes(case_checks, workspace, plugin)
     checks = [check for check in case_checks if check["kind"] == "verification_result"]
     if len(checks) != 1 or len(recipes) != 1:
         raise Unavailable("the rehearsal fixture requires its one registered observer")
@@ -651,7 +664,7 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
         event_path = scratch / "events.jsonl"
         event_path.write_text(events, encoding="utf8")
         identity = trial_evidence.observation_identity(
-            case, case_checks, harness, plugin
+            case, case_checks, harness, plugin, case_digest=definition.row.digest
         )
         observations = {"trial": trial.trial_id, "checks": [observation], **identity}
         trial.seal(event_path, observations)
@@ -695,13 +708,20 @@ def dry_run(
         for name in matched.REVISIONS:
             (root / name / "evals").symlink_to(shared, target_is_directory=True)
         controller_digest = confirm_controller(shared, root / "candidate")
-        cases, uncovered = select_cases(shared, requested, additions, renewals)
-        checkers = required_checkers(shared, cases)
+        definitions, uncovered = select_cases(shared, requested, additions, renewals)
+        checkers = required_checkers(shared, definitions)
+        cases = [definition.row for definition in definitions]
+        fixture = next(
+            (item for item in definitions if item.row.name == PROBE_CASE), None
+        )
+        if fixture is None:
+            fixture = scheduled_case(shared / PROBE_CASE, None)
         installed = {harness: {} for harness in matched.HARNESSES}
         for harness in matched.HARNESSES:
             for revision in matched.REVISIONS:
                 installed[harness][revision] = rehearse_runner(
                     root / revision,
+                    fixture,
                     harness,
                     tools,
                     root / f"{harness}-{revision}",

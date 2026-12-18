@@ -24,10 +24,12 @@ def observation_digest(observations):
     )
 
 
-def observation_identity(case, checks, harness, installed):
+def observation_identity(case, checks, harness, installed, *, case_digest=None):
     return {
         "case": case.name,
-        "case_digest": evidence.case_sha256(case),
+        "case_digest": case_digest
+        if case_digest is not None
+        else evidence.case_sha256(case, history=evidence.fixture_history(case)),
         "checks_digest": evidence.json_sha256(checks),
         "harness": harness,
         "package_digest": evidence.json_sha256(
