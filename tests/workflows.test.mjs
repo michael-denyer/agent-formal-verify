@@ -106,26 +106,33 @@ test("the Bash 3.2 job falls back to ftp.gnu.org over HTTPS when ftpmirror.gnu.o
   assert.equal(allCorrupt.tempPresent, false);
 });
 
-test("the required Example models check passes only when both halves of models.sh have passed", () => {
+test("the required Example models check passes only when all model suites have passed", () => {
   const ci = loadWorkflow("ci.yml");
   const gateJob = ci.jobs.models;
   assert.equal(gateJob.name, "Example models");
-  assert.deepEqual(gateJob.needs, ["examples", "lean-mutations"]);
-  // A skipped required check counts as passed, so the gate runs whatever the halves ended with.
+  assert.deepEqual(gateJob.needs, ["examples", "lean-mutations", "lean-search"]);
+  // A skipped required check counts as passed, so the gate always runs.
   assert.equal(gateJob.if, "always()");
   assert.equal(gateJob.permissions, undefined);
   assert.ok(!gateJob["continue-on-error"]);
-  const gateStep = jobStep("ci.yml", "models", "Require both halves to pass", ci);
-  assert.equal(gateStep.env?.RESULTS, "${{ needs.examples.result }} ${{ needs.lean-mutations.result }}");
+  const gateStep = jobStep("ci.yml", "models", "Require every model suite to pass", ci);
+  assert.equal(gateStep.env?.RESULTS,
+    "${{ needs.examples.result }} ${{ needs.lean-mutations.result }} ${{ needs.lean-search.result }}");
   assert.equal(gateStep.if, undefined);
   assert.ok(!gateStep["continue-on-error"]);
-  for (const [results, status] of [["success success", 0], ["success failure", 1], ["failure success", 1],
-    ["success skipped", 1], ["cancelled success", 1], ["success ", 1]]) {
+  const successful = ["success", "success", "success"];
+  const failures = successful.flatMap((_, index) => ["failure", "skipped", "cancelled", ""].map((result) =>
+    successful.map((status, job) => job === index ? result : status).join(" ")));
+  for (const [results, status] of [[successful.join(" "), 0], ...failures.map((result) => [result, 1])]) {
     const run = spawnSync("bash", ["-eo", "pipefail", "-c", gateStep.run], { encoding: "utf8", env: { ...process.env, RESULTS: results } });
     assert.equal(run.status, status, `${results}: ${run.stdout}${run.stderr}`);
   }
   assert.ok(ci.jobs.examples.steps.some((step) => step.run === "bash tests/models.sh --without-lean-mutations"));
   assert.ok(ci.jobs["lean-mutations"].steps.some((step) => step.run === "bash tests/lean-mutations.sh"));
+  const searchStep = jobStep("ci.yml", "lean-search", "Check finite search certificates and oldest pin diagnostics", ci);
+  assert.deepEqual(searchStep.run.trim().split("\n"), [
+    "bash tests/lean-search.sh", "bash tests/lean-search.sh leanprover/lean4:v4.20.0",
+  ]);
 });
 
 test("models.sh rejects an argument other than --without-lean-mutations before it runs a check", () => {

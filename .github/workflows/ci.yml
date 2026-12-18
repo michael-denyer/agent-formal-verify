@@ -87,21 +87,20 @@ jobs:
           chown -R node:node .
           su node -c "node --test 'tests/*.test.mjs'"
 
-  # tests/models.sh runs in two halves that take about as long as each other,
-  # and the required Example models check passes only when both have passed.
+  # CI runs the example suites in parallel and combines their results.
   # A required check that is skipped counts as passed, so the gate always runs.
   models:
     name: Example models
-    needs: [examples, lean-mutations]
+    needs: [examples, lean-mutations, lean-search]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require both halves to pass
+      - name: Require every model suite to pass
         env:
-          RESULTS: ${{ needs.examples.result }} ${{ needs.lean-mutations.result }}
+          RESULTS: ${{ needs.examples.result }} ${{ needs.lean-mutations.result }} ${{ needs.lean-search.result }}
         run: |
-          [ "$RESULTS" = "success success" ] || { echo "::error::the halves of the example models ended $RESULTS"; exit 1; }
+          [ "$RESULTS" = "success success success" ] || { echo "::error::the example model suites ended $RESULTS"; exit 1; }
 
   examples:
     name: Examples with TLC, Lean and Kani
@@ -154,6 +153,31 @@ jobs:
         run: bash skills/formal-verify/scripts/setup.sh lean skills/formal-verify/examples/lean-template
       - name: Check Lean declaration discovery, freezing and mutation coverage
         run: bash tests/lean-mutations.sh
+
+  lean-search:
+    name: Lean bounded search
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install elan
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
+        with:
+          auto-config: false
+          use-github-cache: false
+          lake-package-directory: skills/formal-verify/examples/lean-template
+      - name: Install the template and oldest supported Lean pins
+        run: |
+          bash skills/formal-verify/scripts/setup.sh lean skills/formal-verify/examples/lean-template
+          elan toolchain install leanprover/lean4:v4.20.0
+      - name: Check finite search certificates and oldest pin diagnostics
+        run: |
+          bash tests/lean-search.sh
+          bash tests/lean-search.sh leanprover/lean4:v4.20.0
 
   everystate:
     name: TLA+ examples with everystate
