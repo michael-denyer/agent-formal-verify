@@ -402,7 +402,8 @@ def execute(reservation, attempt, checkout, tools, provider_env, *, spend_micros
     recipes = run.trial_recipes(case, workspace, plugin)
     events_path = attempt.directory / "events.jsonl"
     with isolated_trial.start_trial(
-        home, tools, recipes, env, deadline, (checkout, case), trial_id=attempt.trial
+        home, tools, recipes, env, deadline, (checkout, case), trial_id=attempt.trial,
+        historical_case=row["case"],
     ) as (trial, wrap, finish):
         cases = [
             matched.Case(**item) for item in reservation.manifest["inputs"]["cases"]

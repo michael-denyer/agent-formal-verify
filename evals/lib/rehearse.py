@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import evidence
 import grade
 import isolated_trial
+import legacy_observation
 import matched
 import processes
 import run
@@ -97,9 +98,9 @@ def fingerprint(executable, args=None, path=None):
         identity['version'] = result.stdout.splitlines()[0]
     return identity
 
-tools = {name: fingerprint(name, ['--version']) for name in (harness, 'bash', 'git', 'node', 'npm')}
+tools = {name: fingerprint(name, ['--version'], path=checker_path) for name in (harness, 'bash', 'git', 'node', 'npm')}
 if harness == 'claude':
-    tools['bun'] = fingerprint('bun', ['--version'])
+    tools['bun'] = fingerprint('bun', ['--version'], path=checker_path)
 tools['recorder-python3'] = fingerprint('/usr/bin/python3', ['--version'])
 tools['checker-python3'] = fingerprint('python3', ['--version'], path=checker_path)
 if config['tla']:
@@ -347,7 +348,8 @@ def select_cases(shared, requested, additions, renewals):
         checks = grade.load_checks(case, strict=True)
         timeout, _, native_judges = case_metadata(case, checks)
         blocked = [check["name"] for check in checks
-                   if check["kind"] in grade.TRIAL_CHECKS and check["kind"] != "verification_result"]
+                   if check["kind"] in grade.TRIAL_CHECKS and check["kind"] != "verification_result"
+                   and not legacy_observation.supports(name, check)]
         if blocked:
             uncovered[name] = blocked
         cases.append(matched.Case(name, evidence.case_sha256(case, common),

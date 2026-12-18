@@ -99,11 +99,15 @@ def claude_terminal_status(events):
     session = None
     pending, seen = set(), set()
     bash, jobs, completed_jobs = {}, {}, {}
+    started_tasks, foreground = set(), {}
     for event in events:
         kind = event.get("type")
         if kind == "error":
             return "failed", "Claude Code reported an error event"
-        if finished and kind in ("assistant", "user", "stream_event", "result"):
+        if finished and (
+            kind in ("assistant", "user", "stream_event", "result")
+            or kind == "system" and event.get("subtype") in ("task_started", "task_notification")
+        ):
             return "unscored", "Claude Code emitted trial activity after the terminal result"
         if "session_id" in event:
             ident = event["session_id"]
@@ -119,12 +123,22 @@ def claude_terminal_status(events):
             initialized = True
         if not initialized and kind in ("assistant", "user", "stream_event", "result"):
             return "unscored", "Claude Code emitted trial activity before its session start"
+        if kind == "system" and event.get("subtype") == "task_started":
+            owner, task = tool_id(event.get("tool_use_id")), tool_id(event.get("task_id"))
+            if (
+                owner not in bash or not task or owner in started_tasks or owner in completed_jobs
+                or owner not in pending and jobs.get(owner) != task or jobs.get(owner, task) != task
+                or any(other != owner and existing == task for other, existing in jobs.items())
+            ):
+                return "unscored", "Claude Code background task start is unmatched or repeated"
+            jobs[owner] = task
+            started_tasks.add(owner)
         if kind == "system" and event.get("subtype") == "task_notification":
             owner, task = tool_id(event.get("tool_use_id")), tool_id(event.get("task_id"))
-            if (owner not in bash or not task or owner in completed_jobs
-                    or event.get("status") not in ("completed", "failed", "stopped")):
+            outcome = event.get("status")
+            if not task or jobs.get(owner) != task or owner in completed_jobs or outcome not in ("completed", "failed"):
                 return "unscored", "Claude Code background task notification is unmatched or incomplete"
-            completed_jobs[owner] = task
+            completed_jobs[owner] = (task, outcome)
         if kind in ("assistant", "user"):
             content = (event.get("message") or {}).get("content")
             if isinstance(content, list):
@@ -154,9 +168,16 @@ def claude_terminal_status(events):
                             failed = block.get("is_error", False)
                             if task is None and failed is True:
                                 continue
-                            if ident not in bash or failed is not False or not tool_id(task) or task in jobs.values():
+                            if (ident not in bash or failed is not False or not tool_id(task)
+                                    or jobs.get(ident, task) != task
+                                    or any(other != ident and existing == task for other, existing in jobs.items())):
                                 return "unscored", "Claude Code background task launch lacks a unique identity"
                             jobs[ident] = task
+                        elif ident in bash:
+                            failed = block.get("is_error", False)
+                            if type(failed) is not bool:
+                                return "unscored", "Claude Code shell tool reported a malformed exit status"
+                            foreground[ident] = "failed" if failed else "completed"
         if kind != "result":
             continue
         subtype = event.get("subtype")
@@ -171,8 +192,10 @@ def claude_terminal_status(events):
         finished = True
     if not finished:
         return "unscored", "Claude Code did not emit a terminal result"
-    if jobs != completed_jobs:
+    if jobs != {owner: task for owner, (task, _) in completed_jobs.items()}:
         return "unscored", "Claude Code did not emit matching completion for every background task"
+    if any(owner in foreground and foreground[owner] != status for owner, (_, status) in completed_jobs.items()):
+        return "unscored", "Claude Code foreground and background outcomes disagree"
     return "completed", None
 
 
@@ -334,6 +357,12 @@ def read_claude(lines, workspace=None):
                     if call["kind"] == "shell" and isinstance(report, dict) and isinstance(report.get("stdout"), str):
                         call["reported_stdout"] = report["stdout"]
                     call["output"] = _text_of(block.get("content"))
+                    if (
+                        call["kind"] == "shell" and ident not in background
+                        and block.get("is_error") is True
+                        and (status := _claude_error_exit(report, call["output"])) is not None
+                    ):
+                        call.update(exit_code=status, invalid_reply=False)
                     if ident not in background or block.get("is_error"):
                         call.update(ok=not block.get("is_error"), answered=position)
                     if call["issued"] in exited:
@@ -374,6 +403,14 @@ def _typed_foreground_reply(report):
     return (isinstance(report, dict) and report.get("interrupted", False) is False
             and report.get("backgroundTaskId", "") == "" and report.get("returnCodeInterpretation", "") == ""
             and isinstance(report.get("stdout", ""), str))
+
+
+def _claude_error_exit(report, output):
+    """Read a foreground nonzero exit only when both native result fields agree."""
+    if not isinstance(report, str) or not report.startswith("Error: ") or report[7:] != output:
+        return None
+    match = re.match(r"Exit code ([1-9][0-9]*)\n", output)
+    return int(match[1]) if match else None
 
 
 def _shell_directories(run, exited, working):
@@ -417,6 +454,19 @@ def _claude_call(block):
 OPENCODE_EDITS = {"edit", "write", "multiedit", "patch", "apply_patch"}
 
 
+def opencode_tool_identity(part):
+    """Read the provider call identity from either recorded OpenCode envelope."""
+    if "partID" not in part:
+        return tool_id(part.get("callID"))
+    ident = tool_id(part.get("id"))
+    part_id = tool_id(part.get("partID"))
+    if ident is None or part_id is None or ident == part_id:
+        return None
+    if "callID" in part and tool_id(part["callID"]) != ident:
+        return None
+    return ident
+
+
 def read_opencode(lines, workspace=None, *, isolated=False):
     """Read `opencode run --format json`. Events carry no cwd, so the workspace is passed in.
 
@@ -441,7 +491,7 @@ def read_opencode(lines, workspace=None, *, isolated=False):
             issued = position
             if isolated:
                 state = part.get("state") or {}
-                ident = part.get("callID")
+                ident = opencode_tool_identity(part)
                 issued = tool_positions.setdefault(ident, position)
                 start = (state.get("time") or {}).get("start")
                 if isinstance(start, (int, float)):

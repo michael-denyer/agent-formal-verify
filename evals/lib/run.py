@@ -35,6 +35,7 @@ import evidence
 import grade
 import isolated_trial
 import judging
+import legacy_routes
 import transcript
 from eval_package import copy_package
 from probes import ProbeUnavailable
@@ -220,6 +221,7 @@ def strict_opencode_status(events):
     session_id = None
     tool_status = {}
     tool_owners = {}
+    part_owners = {}
     tool_inputs = {}
     for event in events:
         kind = event.get("type")
@@ -240,14 +242,17 @@ def strict_opencode_status(events):
         if not isinstance(ident, str) or not ident:
             return "unscored", "OpenCode activity is missing a message identity"
         if kind == "tool_use":
-            tool_id = part.get("callID")
+            tool_id = transcript.opencode_tool_identity(part)
             details = part.get("state") or {}
             state = details.get("status")
             if not isinstance(tool_id, str) or not tool_id:
                 return "unscored", "event stream contains tool activity without an identity"
             if tool_id not in tool_owners and (ident != message_id or stopped):
                 return "unscored", "OpenCode tool call has no matching model step"
-            owner = (ident, part.get("tool"))
+            part_id = part.get("partID")
+            if part_id is not None and part_owners.setdefault(part_id, tool_id) != tool_id:
+                return "unscored", "OpenCode tool part was shared by different calls"
+            owner = (ident, part.get("tool"), part_id)
             if tool_owners.setdefault(tool_id, owner) != owner:
                 return "unscored", "OpenCode tool activity changed its message or tool identity"
             if state not in ("pending", "running", "completed", "error"):
@@ -479,10 +484,11 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
             if isolated_tools is not None:
                 deadline = time.monotonic() + timeout
                 recipes = trial_recipes(case_dir, workspace.resolve(), plugin)
+                historical = {"historical_case": name} if name in legacy_routes.ROUTES else {}
                 trial, wrap, finish = stack.enter_context(isolated_trial.start_trial(
                     home, isolated_tools, recipes, env, deadline,
                     (root, case_dir, case_dir / "case.yaml", case_dir / "checks.json"),
-                    trial_id=trial_id,
+                    trial_id=trial_id, **historical,
                 ))
                 stack.callback(remove_provider_auth, harness, home)
                 if not local_qwen:
@@ -519,6 +525,7 @@ def run_case(root, name, harness, model, out_dir, judge, real, *,
                     probe_workspace=probe_workspace,
                     executable_checks=trial is None or status == "completed",
                     judge_skip_reason=judge_skip_reason,
+                    historical_oracle=getattr(trial, "historical_oracle", None),
                 )
             grades = grade.document(harness, results, run)
             (run_dir / "grades.json").write_text(json.dumps(grades, indent=2) + "\n", encoding="utf8")
