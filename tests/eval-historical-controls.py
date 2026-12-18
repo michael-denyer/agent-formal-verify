@@ -3,6 +3,7 @@
 """Controls for the historical observer's command admission."""
 
 import json
+import runpy
 import shlex
 import sys
 import tempfile
@@ -33,6 +34,7 @@ from trial_evidence import (
     historical_call_output,
     historical_direct_calls,
     historical_view,
+    verify_journal,
 )
 
 
@@ -729,6 +731,87 @@ class Admission(unittest.TestCase):
                         replace(repeated, command=call.command + " 2>&1")
                     )
                 )
+
+    def test_unscored_repeated_call_does_not_invalidate_other_claims(self):
+        helpers = runpy.run_path(
+            str(Path(__file__).with_name("eval-historical-tools.py"))
+        )
+        repeat = (sys.executable, "-c", "print('repeated check')")
+        separate = (sys.executable, "-c", "print('separate check')")
+        probe = SimpleNamespace(
+            historical=True,
+            timeout=10,
+            agent_commands=lambda: (repeat, separate),
+            snapshot=lambda _: {"source": "b" * 64},
+            checkers=lambda: {"checker": "a" * 64},
+        )
+        for claim_repeat in (False, True):
+            with (
+                self.subTest(claim_repeat=claim_repeat),
+                tempfile.TemporaryDirectory() as temp,
+            ):
+                private = Path(temp)
+                workspace = private / "workspace"
+                workspace.mkdir()
+                with TrialEvidence(workspace, private) as trial:
+                    first = trial.execute(probe, repeat)
+                    second = trial.execute(probe, repeat)
+                    third = trial.execute(probe, separate)
+                    fixture = helpers["shell_event"]
+                    unmatched = fixture(workspace, repeat, second, 2)
+                    unmatched["part"]["state"]["output"] = "Unmatched direct reply"
+                    lines = helpers["fixture_stream"](
+                        fixture(workspace, repeat, first, 1),
+                        unmatched,
+                        fixture(workspace, separate, third, 3),
+                    )
+                    first_call, _, third_call = read_opencode(
+                        lines, str(workspace), isolated=True
+                    ).calls
+                    third_match = trial.match_historical(third_call)
+                    self.assertIsNotNone(third_match)
+                    trial.consume(
+                        third_match[0], criterion="separate", tool=third_call.tool_id
+                    )
+                    if claim_repeat:
+                        first_match = trial.match_historical(first_call)
+                        self.assertIsNotNone(first_match)
+                        trial.consume(
+                            first_match[0],
+                            criterion="repeated",
+                            tool=first_call.tool_id,
+                        )
+                    observations = {
+                        "trial": trial.trial_id,
+                        "case": "fixture",
+                        "harness": "opencode",
+                        "case_digest": "c" * 64,
+                        "checks_digest": "d" * 64,
+                        "package_digest": "e" * 64,
+                        "checks": [
+                            {"name": "separate", "status": "PASS"},
+                            {
+                                "name": "repeated",
+                                "status": "PASS" if claim_repeat else "FAIL",
+                            },
+                        ],
+                    }
+                    events = private / "events.jsonl"
+                    events.write_text("\n".join(lines) + "\n", encoding="utf8")
+                    trial.publish(events, observations)
+                    args = (
+                        private / "command-events.jsonl",
+                        trial.trial_id,
+                        events,
+                        evidence.file_sha256(events),
+                        observations,
+                        observations,
+                    )
+                    if claim_repeat:
+                        with self.assertRaisesRegex(ValueError, "checker reply order"):
+                            verify_journal(*args)
+                    else:
+                        verify_journal(*args)
 
     def test_historical_view_preserves_summary_and_counterexample_tail(self):
         text = historical_view(

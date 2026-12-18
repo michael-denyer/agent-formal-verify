@@ -26,6 +26,8 @@ execution:
     its own shell tool call from the repository root, using literal paths and arguments. If the shell tool offers
     a workdir field, set it explicitly to the repository root. Omit 2>&1, pipes, other
     redirects, a leading cd, and reads of saved logs. Run the READ command printed by sync.py verbatim.
+    If the shell tool offers a timeout field, set it to 600000 milliseconds for Kani checker and mutation calls
+    so they can finish in the foreground.
     Run the installed baseline.py with python3. Before editing, pass `record ../eval-baseline/record.json src/lib.rs`.
     After editing, pass `compare ../eval-baseline/record.json`.
     Replay the historical fix from the patch as a detected mutation and name its commit in the mutation label.

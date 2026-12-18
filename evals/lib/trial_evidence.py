@@ -166,7 +166,7 @@ def historical_event_view(path, started, finished):
 
 def historical_event_calls(calls, started, finished, display):
     argv = tuple(started["argv"])
-    workspace = Path(started["workspace"])
+    workspace = Path(started["workspace"]).resolve()
     return [
         call
         for call in calls
@@ -330,6 +330,7 @@ def verify_journal(
     historical_starts = Counter()
     historical_stamped = set()
     historical_events = defaultdict(list)
+    claimed_historical = set()
     receipt_version = events[0].get("historical_receipts", 0)
     if type(receipt_version) is not int or receipt_version not in (0, 1):
         raise ValueError("invalid historical checker receipt version")
@@ -412,6 +413,7 @@ def verify_journal(
                     raise ValueError(
                         "historical command output disagrees with the observed process"
                     )
+                claimed_historical.add(tuple(launch["argv"]))
             else:
                 matched = [
                     call
@@ -433,18 +435,24 @@ def verify_journal(
             claimed.add(criterion)
         else:
             raise ValueError("command journal contains an unmatched or repeated event")
-    direct = historical_direct_calls(parsed, Path(workspace))
+    direct = historical_direct_calls(parsed, Path(workspace).resolve())
     for command, group in historical_events.items():
         if receipt_version == 0 or historical_starts[command] < 2:
             continue
+        has_claim = command in claimed_historical
         matches = []
         for launch, completion in group:
             display = historical_event_view(path, launch, completion)
-            for call in historical_event_calls(
-                historical_calls, launch, completion, display
-            ):
-                matches.append((call, (launch["time_ns"], completion["time_ns"])))
-        if conflicting_historical_calls(matches, direct=direct, repeated=(command,)):
+            # A mismatched reply can explain a failed criterion. Its raw receipt still
+            # needs to verify, while reply chronology is required for positive claims.
+            if has_claim:
+                for call in historical_event_calls(
+                    historical_calls, launch, completion, display
+                ):
+                    matches.append((call, (launch["time_ns"], completion["time_ns"])))
+        if has_claim and conflicting_historical_calls(
+            matches, direct=direct, repeated=(command,)
+        ):
             raise ValueError(
                 "historical checker reply order disagrees with the observed processes"
             )
