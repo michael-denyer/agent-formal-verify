@@ -59,6 +59,7 @@ class ResultProbe:
     timeout: int = 60
     read_only: bool = False
     artifacts: tuple = ()
+    reference_inputs: tuple = ()
 
     def snapshot(self, workspace):
         root = Path(workspace).resolve()
@@ -74,13 +75,14 @@ class ResultProbe:
         return {str(Path(name).resolve(strict=True)): hashlib.sha256(Path(name).read_bytes()).hexdigest()
                 for name in self.checker_files}
 
-    def capture(self, workspace, *, env=None):
+    def capture(self, workspace, *, env=None, wrap=None):
         """Run the fixed checker, capturing its real exit and parsed stdout together."""
         root = Path(workspace).resolve()
         before = self.snapshot(root)
         checkers = self.checkers()
         try:
-            done = processes.run_captured(self.argv, cwd=root, env=env, timeout=self.timeout, stdin=subprocess.DEVNULL,
+            command = wrap(self.argv) if wrap is not None else self.argv
+            done = processes.run_captured(command, cwd=root, env=env, timeout=self.timeout, stdin=subprocess.DEVNULL,
                                           encoding="utf-8", errors="strict")
         except subprocess.TimeoutExpired as error:
             raise ProbeUnavailable("verification recheck timed out") from error
@@ -90,6 +92,8 @@ class ResultProbe:
             raise ValueError("verification inputs changed during capture")
         if done.returncode in (3, 4):
             raise ProbeUnavailable("verification recheck is unavailable or inconclusive")
+        if not done.stdout.strip():
+            raise ValueError(f"verification recheck returned no receipt: {done.stderr.strip()[-500:]}")
         return {"kind": "verification-process", "version": 1, "exit": done.returncode,
                 "argv": list(self.argv), "workspace": str(root), "inputs": before, "checkers": checkers,
                 "report": evidence.strict_object(done.stdout)}
@@ -116,7 +120,7 @@ class ResultProbe:
             raise ValueError("verification report lacks case evidence")
         return status, json.dumps([report[field] for field in self.fields], sort_keys=True, allow_nan=False)
 
-    def recheck(self, workspace):
+    def recheck(self, workspace, *, reference=None):
         """Run the case's independent reference command in a fresh root."""
         if not self.oracle_argv or self.oracle_argv == self.argv:
             raise ValueError("verification probe needs a separate reference command")
@@ -133,10 +137,13 @@ class ResultProbe:
                 shutil.copyfile(evidence.source_path(workspace, name), path)
             if self.snapshot(work) != expected or self.artifact_snapshot(work) != artifacts:
                 raise ValueError("verification inputs changed during staging")
-            env = probe_env(work)
-            elan_home = os.environ.get("ELAN_HOME") or Path.home() / ".elan"
-            env["ELAN_HOME"] = str(Path(elan_home).expanduser().resolve())
-            receipt = oracle.capture(work, env=env)
+            if reference is None:
+                env = probe_env(work)
+                elan_home = os.environ.get("ELAN_HOME") or Path.home() / ".elan"
+                env["ELAN_HOME"] = str(Path(elan_home).expanduser().resolve())
+                receipt = oracle.capture(work, env=env)
+            else:
+                receipt = reference(oracle, work)
             answer = oracle.validate_capture(receipt, work)
             if self.artifact_snapshot(work) != artifacts:
                 raise ValueError("staged verification artifacts changed during recheck")

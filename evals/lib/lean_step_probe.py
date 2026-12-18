@@ -24,6 +24,7 @@ def step_probe(side, action):
             capture_argv=("python3", "-I", "check-step.py", action),
             files=lean_step.FILES, checker_files=installed, kind="lean_step", statuses=statuses,
             target=lean_step.MODEL, target_field="target", fields=("result",),
+            reference_inputs=(lean_step_reference.HERE.parent / f"lean-step-{side}/commits",),
             oracle_argv=(sys.executable, "-I", lean_step_reference.__file__, side, action, str(reference)), timeout=420,
         )
     return build
