@@ -4,9 +4,11 @@
 
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
+import tempfile
 import time
 import uuid
 from collections import Counter
@@ -16,6 +18,27 @@ from threading import Lock
 import evidence
 import processes
 import transcript
+
+
+def save_document(path, document):
+    """Publish one durable JSON document by replacing a sibling temporary file."""
+    with tempfile.NamedTemporaryFile(
+        dir=path.parent, prefix=".matched-", delete=False
+    ) as handle:
+        pending = Path(handle.name)
+        try:
+            handle.write(evidence.canonical_json(document) + b"\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+            handle.close()
+            pending.replace(path)
+            directory = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            pending.unlink(missing_ok=True)
 
 
 def observation_digest(observations):
@@ -104,6 +127,14 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
         raise ValueError(
             "command journal does not bind these observations, transcript and recorded events"
         )
+    committed = path.with_name("observations.json")
+    original = {key: value for key, value in observations.items() if key != "row"}
+    if (
+        committed.is_symlink()
+        or not committed.is_file()
+        or committed.read_bytes() != evidence.canonical_json(original) + b"\n"
+    ):
+        raise ValueError("missing or changed committed observations")
     workspace = events[0].get("workspace")
     if not isinstance(workspace, str) or not Path(workspace).is_absolute():
         raise ValueError("command journal has no trial workspace")
@@ -259,7 +290,16 @@ class TrialEvidence:
         self._journal.flush()  # ty: ignore[missing-union-attribute]
         self._journal_hash.update(line.encode("utf8"))
 
-    def seal(self, transcript, observations):
+    def publish(self, transcript, observations):
+        """Commit observations only after the transcript and sealed journal are durable."""
+        with transcript.open("rb") as source:
+            os.fsync(source.fileno())
+        self._seal(transcript, observations)
+        assert self._journal is not None
+        os.fsync(self._journal.fileno())
+        save_document(self.directory / "observations.json", observations)
+
+    def _seal(self, transcript, observations):
         if observations["trial"] != self.trial_id:
             raise ValueError("the trial can only seal its own observations")
         with self._lock:

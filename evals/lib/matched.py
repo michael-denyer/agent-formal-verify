@@ -8,7 +8,6 @@ import fcntl
 import json
 import os
 import re
-import tempfile
 import time
 import uuid
 from dataclasses import asdict, dataclass
@@ -18,6 +17,7 @@ from typing import Any, cast
 import evidence
 import grade
 import trial_evidence
+from trial_evidence import save_document
 
 HARNESSES = ("claude", "opencode")
 REVISIONS = ("baseline", "candidate")
@@ -199,27 +199,6 @@ class Attempt:
 
 def read_document(path):
     return evidence.strict_object(path.read_text(encoding="utf8"))
-
-
-def save_document(path, document):
-    """Persist a complete reservation before a caller can launch a process."""
-    with tempfile.NamedTemporaryFile(
-        dir=path.parent, prefix=".matched-", delete=False
-    ) as handle:
-        pending = Path(handle.name)
-        try:
-            handle.write(canonical(document) + b"\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-            handle.close()
-            pending.replace(path)
-            directory = os.open(path.parent, os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        finally:
-            pending.unlink(missing_ok=True)
 
 
 class Ledger:

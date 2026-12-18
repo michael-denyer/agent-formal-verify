@@ -692,7 +692,6 @@ def run_case(
                         completed=status == "completed",
                         harness=harness if trial_id is not None else None,
                     )
-                    trial.seal(events, observations)
                     checks = observations["checks"]
                     if not checks or any(
                         check["status"] != grade.PASS for check in checks
@@ -715,10 +714,8 @@ def run_case(
             (run_dir / "grades.json").write_text(
                 json.dumps(grades, indent=2) + "\n", encoding="utf8"
             )
-            if observations is not None:
-                (run_dir / "observations.json").write_text(
-                    json.dumps(observations, indent=2) + "\n", encoding="utf8"
-                )
+            if trial is not None and observations is not None:
+                trial.publish(events, observations)
     except (
         grade.UsageError,
         OSError,
