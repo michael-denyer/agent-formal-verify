@@ -75,6 +75,16 @@ def portable():
         proof.write_bytes(b"changed certificate bytes")
         report = {"evidence": [proof.name], "evidence_sha256": {proof.name: reviewed}}
         rejected(refute.Rejected, lambda: API["evidence_files"](work, report), "staged evidence changed")
+        mutations = work / "Model.mutations"
+        mutations.touch()
+        cycle = work / "cycle.json"
+        cycle.symlink_to(cycle.name)
+        invalid = run_cli(mutations, cycle, work / "cyclic-result", 2, "invalid_input")
+        assert "cannot resolve search inputs" in invalid["reason"], invalid
+        deep = work / "deep.json"
+        deep.write_text('{"version":1,"mutation":"edit","theorem":"Model.property","inputs":'
+                        + "[" * 1500 + "0" + "]" * 1500 + "}", encoding="utf-8")
+        run_cli(mutations, deep, work / "deep-result", 2, "invalid_input")
     test_group_cleanup()
 
 
@@ -115,6 +125,7 @@ def run_cli(mutations, request, output, code, status, *args):
         capture_output=True, text=True, timeout=135, check=False,
     )
     assert child.returncode == code, (child.returncode, child.stdout, child.stderr)
+    assert "Traceback (most recent call last)" not in child.stderr, child.stderr
     result = json.loads(child.stdout)
     assert result["status"] == status, result
     if code in (0, 1):
@@ -297,6 +308,21 @@ def test_completion_report(mutations, request, files, result):
                  "did not enumerate the exact domain")
     finally:
         rows_file.write_bytes(raw_rows)
+
+    payload = API["evidence_files"](files, result)
+    validated = request.read_bytes()
+    output = files.parent / "stale-publication"
+
+    def changed_at_save():
+        request.write_bytes(validated + b"\n")
+        API["verify_publication_inputs"](result, mutations, request, result["paths"], None)
+
+    try:
+        rejected(refute.Rejected, lambda: API["publish"](output, payload, result, time.monotonic() + 15, changed_at_save),
+                 "inputs changed before evidence could be saved")
+        assert not output.exists()
+    finally:
+        request.write_bytes(validated)
 
 
 def test_finite_binding(prepared, work, inputs):

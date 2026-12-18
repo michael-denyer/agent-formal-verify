@@ -60,7 +60,7 @@ STATUSES = {
 def read_document(raw):
     try:
         return json.loads(raw, object_pairs_hook=refute.unique_object)
-    except (ValueError, UnicodeError) as error:
+    except (ValueError, UnicodeError, RecursionError) as error:
         raise refute.BadInput(f"invalid search JSON: {error}") from error
 
 
@@ -73,7 +73,8 @@ def nat_range(bounds):
 
 
 def parse_domain(document):
-    if not isinstance(document, dict) or not isinstance(document.get("inputs"), list):
+    if (not isinstance(document, dict) or set(document) != {"version", "mutation", "theorem", "inputs"}
+            or not isinstance(document["inputs"], list)):
         raise refute.BadInput("expected a versioned search request with an inputs array")
     # The existing candidate schema checks the common version, label and name.
     refute.load_candidate(json.dumps({**document, "inputs": []}))
@@ -267,7 +268,7 @@ def bind_explicit_proofs(prepared, report, theorem, values):
             or any(not isinstance(item, str) or not item for item in result)):
         raise refute.Rejected("invalid declaration-derived replay propositions")
     for kind, source, proposition in zip(("original_opposite", "mutant"),
-                                         (prepared.original_source, prepared.mutant_source), result, strict=True):
+                                         (prepared.original_source, prepared.mutant_source), result):
         proof = report["evidence"][kind]
         expected_source = refute.certificate_source(source, proposition)
         if proof["proposition"] != proposition or proof["source_sha256"] != refute.digest(expected_source):
@@ -373,7 +374,7 @@ def evidence_files(work, report):
     return data
 
 
-def publish(destination, files, report, deadline):
+def publish(destination, files, report, deadline, verify_inputs):
     destination.mkdir(mode=0o700)
     created = []
     try:
@@ -382,6 +383,7 @@ def publish(destination, files, report, deadline):
             with path.open("xb") as stream:
                 created.append(path)
                 stream.write(data)
+        verify_inputs()
         if time.monotonic() >= deadline:
             raise refute.Rejected("deadline before evidence could be saved")
         runner.atomic_write(destination / "result.json", json.dumps(report, sort_keys=True) + "\n")
@@ -439,11 +441,31 @@ def validate_identity(report):
         raise refute.Rejected("worker did not identify the exact Lean toolchain")
 
 
-def verified_completion(work, report, code, mutation_path, request_path, limit):
+def live_model(report, mutation_path, request_path):
     model = mutation_path.with_suffix(".lean")
     project = mutate.project_root(model, "lean-toolchain")
     if project is None or report["digests"] != refute.snapshot(project, model, mutation_path, request_path):
         raise refute.Rejected("inputs changed before evidence could be saved")
+    return model, project
+
+
+def verify_publication_inputs(report, mutation_path, request_path, locations, env):
+    toolchain = report["toolchain"]
+    pin = toolchain["pin"]
+    if not lean.installed(pin):
+        raise refute.Rejected("checked Lean toolchain disappeared before publication")
+    status, prefix, _ = lean.step(["elan", "run", pin, "lean", "--print-prefix"], merge=False, env=env)
+    version_status, version, _ = lean.step(["elan", "run", pin, "lean", "--version"], merge=False, env=env)
+    if (status or version_status or version.strip() != toolchain["version"]
+            or any(refute.digest((Path(prefix.strip()) / "bin" / name).read_bytes()) != fingerprint
+                   for name, fingerprint in toolchain["executables"].items())):
+        raise refute.Rejected("checked Lean toolchain changed before publication")
+    verify_locations(locations)
+    live_model(report, mutation_path, request_path)
+
+
+def verified_completion(work, report, code, mutation_path, request_path, limit):
+    model, project = live_model(report, mutation_path, request_path)
     if (report["target"] != str(model) or report["mutation_file"] != str(mutation_path)
             or report["max_tuples"] != limit or report["toolchain"]["pin"] != lean.pin(project)):
         raise refute.Rejected("completed search does not identify the selected model, toolchain and limits")
@@ -469,7 +491,7 @@ def verified_completion(work, report, code, mutation_path, request_path, limit):
         names = re.findall(rb"(?m)^theorem search_no_refutation_([0-9]+) : ", files["finite-certificate.lean"])
         if names != [str(index).encode("ascii") for index in range(len(rows))]:
             raise refute.Rejected("saved certificate lacks a theorem for each finite row")
-    context = publication_context(work, report, model, mutation_path, document["mutation"])
+    context = publication_context(work, report, model, document["mutation"])
     if checked is not None:
         explicit, values = checked
         bind_explicit_proofs(context, explicit, document["theorem"], values)
@@ -481,14 +503,20 @@ def verified_completion(work, report, code, mutation_path, request_path, limit):
     return files
 
 
-def publication_context(work, report, model, mutation_path, label):
+def publication_context(work, report, model, label):
     original = work / "original/Model" / model.name
     mutant = work / model.name
     library = work / "original/.lake/build/lib/lean"
     if (not original.is_file() or refute.digest(original.read_bytes()) != report["digests"][str(model)]
             or compilation_digest(library) != report["original_compilation_sha256"]):
         raise refute.Rejected("staged original differs from the checked Lean model")
-    edit = refute.select_edit(original, mutation_path, label)
+    mutation = work / "selected.mutations"
+    if not mutation.is_file() or refute.digest(mutation.read_bytes()) != report["digests"][report["mutation_file"]]:
+        raise refute.Rejected("staged mutation differs from the checked edit")
+    try:
+        edit = refute.select_edit(original, mutation, label)
+    except mutate.Stopped as error:
+        raise refute.Rejected(f"staged mutation changed before publication: {error.reason}") from error
     if edit_identity(edit) != report["edit"] or mutant.read_text(encoding="utf-8") != edit.apply():
         raise refute.Rejected("staged mutant differs from the checked edit")
     pin = report["toolchain"]["pin"]
@@ -514,36 +542,56 @@ def verify_saved_miss(replay, filename, context, theorem, rows, certificate, com
         raise refute.Rejected("kernel-checked staged certificate changed before publication")
 
 
-def run_search(args, deadline):
+def launch_paths(args):
     inputs = [args.mutations.absolute(), args.domain.absolute()]
-    lexical = [*inputs, *(path.resolve() for path in inputs)]
-    for mutation in (inputs[0], inputs[0].resolve()):
-        model = mutation.with_suffix(".lean")
-        lexical.extend((model, model.with_suffix(".statements")))
-        project = mutate.project_root(model, "lean-toolchain")
-        if project is not None:
-            lexical.extend(project / name for name in (*refute.PROJECT_FILES, "lakefile.lean"))
-    locations = {str(path): str(path.resolve()) for path in lexical}
+    try:
+        resolved = [path.resolve(strict=True) for path in inputs]
+        lexical = [*inputs, *resolved]
+        for mutation in (inputs[0], resolved[0]):
+            model = mutation.with_suffix(".lean")
+            lexical.extend((model, model.with_suffix(".statements")))
+            project = mutate.project_root(model, "lean-toolchain")
+            if project is not None:
+                lexical.extend(project / name for name in (*refute.PROJECT_FILES, "lakefile.lean"))
+        locations = {str(path): str(path.resolve()) for path in lexical}
+    except (OSError, RuntimeError) as error:
+        raise refute.BadInput(f"cannot resolve search inputs: {error}") from error
+    return resolved, locations
+
+
+def verify_locations(locations):
+    try:
+        observed = {name: str(Path(name).resolve()) for name in locations}
+    except (OSError, RuntimeError) as error:
+        raise refute.Rejected("lexical launch paths changed during search") from error
+    if observed != locations:
+        raise refute.Rejected("lexical launch paths changed during search")
+
+
+def run_search(args, deadline):
+    (mutation_path, request_path), locations = launch_paths(args)
     with tempfile.TemporaryDirectory(prefix="afv-lean-search-") as temporary:
         env = {key: value for key, value in os.environ.items() if not key.startswith(("LEAN_", "LAKE_"))}
         env["TMPDIR"] = temporary
         env["LEAN_ANALYSIS_CACHE"] = str(Path(temporary) / "analysis")
         command = [sys.executable, "-E", "-S", "-B", str(Path(__file__).resolve()), "--worker",
-                   *(locations[str(path)] for path in inputs), temporary, str(args.max_tuples), str(deadline)]
+                   str(mutation_path), str(request_path), temporary, str(args.max_tuples), str(deadline)]
         done = processes.run_captured(command, timeout=max(0, deadline - time.monotonic()), env=env, encoding="utf-8")
         if done.stderr:
             print(done.stderr, end="", file=sys.stderr)
         report = json.loads(done.stdout, object_pairs_hook=refute.unique_object)
         validate_worker_report(report, done.returncode)
-        if any(str(path.resolve()) != locations[str(path)] for path in lexical):
-            raise refute.Rejected("lexical launch paths changed during search")
+        verify_locations(locations)
         if done.returncode in (0, 1):
-            mutation_path, request_path = (Path(locations[str(path)]) for path in inputs)
             with processes.deadline_until(deadline):
-                files = verified_completion(Path(temporary), report, done.returncode, mutation_path,
-                                            request_path, args.max_tuples)
-            report["paths"] = locations
-            publish(args.out, files, report, deadline)
+                try:
+                    files = verified_completion(Path(temporary), report, done.returncode, mutation_path,
+                                                request_path, args.max_tuples)
+                except refute.BadInput as error:
+                    raise refute.Rejected(f"invalid staged search evidence: {error}") from error
+                report["paths"] = locations
+                publish(args.out, files, report, deadline,
+                        lambda: verify_publication_inputs(report, mutation_path, request_path, locations, env))
     return report
 
 
@@ -564,7 +612,10 @@ def main():
     else:
         try:
             report = run_search(args, time.monotonic() + args.timeout)
-        except (ValueError, OSError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+        except refute.BadInput as error:
+            report = incomplete("invalid_input", error)
+        except (ValueError, OSError, KeyError, TypeError, RecursionError, subprocess.TimeoutExpired,
+                lean.CheckError, runner.Unavailable) as error:
             report = incomplete("inconclusive", error)
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     return STATUSES[report["status"]]
