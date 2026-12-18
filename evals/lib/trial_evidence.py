@@ -278,6 +278,7 @@ def completed_historical_calls(run):
         if (
             copy.background_read
             and copy.background_exit in (0, 1)
+            and copy.ok == (copy.background_exit == 0)
             and len(readers) == 1
             and readers[0].kind == "read"
             and readers[0].ok

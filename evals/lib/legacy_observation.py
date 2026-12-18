@@ -196,7 +196,12 @@ def fresh_inputs(workspace, identity, paths):
     for name in paths:
         candidate = workspace / name
         recorded = identity["inputs"].get(name)
-        if recorded is None and not candidate.exists() and name == "Cargo.lock":
+        if (
+            recorded is None
+            and not candidate.exists()
+            and not candidate.is_symlink()
+            and name == "Cargo.lock"
+        ):
             continue
         try:
             if recorded != evidence.file_sha256(bound_source(workspace, name)):
@@ -212,17 +217,21 @@ def fresh_execution(check, workspace, selected):
     helpers = ()
     fresh = check.get("fresh_after", ())
     kind = check["kind"]
-    if kind in {"record_offset_replay", "record_offset_cover"}:
-        fresh = (
-            (*CRATE_FILES, evidence.RUST_MUTATIONS)
-            if kind == "record_offset_replay"
-            else CRATE_FILES
-        )
-        helpers = (
-            ("kani-check.sh", "mutate.py", "complete.py")
-            if kind == "record_offset_replay"
-            else ("kani-check.sh",)
-        )
+    if kind == "record_offset_replay":
+        return [
+            (call, match)
+            for call, match in selected
+            if helper_name(call) in {"kani-check.sh", "mutate.py", "complete.py"}
+            and fresh_inputs(
+                workspace,
+                match[1],
+                CRATE_FILES
+                if helper_name(call) == "kani-check.sh"
+                else (*CRATE_FILES, evidence.RUST_MUTATIONS),
+            )
+        ]
+    if kind == "record_offset_cover":
+        fresh, helpers = CRATE_FILES, ("kani-check.sh",)
     elif kind == "mailbox_reach" or check.get("probe") == "mailbox-witness":
         fresh = (evidence.MODEL, evidence.MATRIX)
         helpers = ("tlc-matrix.sh",)
@@ -324,15 +333,32 @@ def grade_trace(check, run, workspace, trial, check_run, *, checks=()):
             read = re.findall(r"(?m)^READ (.+)$", latest.output)
             if len(read) != 1 or shlex.split(call.command) != shlex.split(read[0]):
                 continue
-        verdict, reason = check_run(
-            check, replace(run, calls=calls), workspace=workspace
-        )
+        verified_run = replace(run, calls=calls)
+        if check["kind"] == "before_edit" and not pre_edit_call(
+            check, verified_run, call, workspace, check_run
+        ):
+            continue
+        verdict, reason = check_run(check, verified_run, workspace=workspace)
         if verdict == "PASS":
             trial.consume(invocation, criterion=check["name"], tool=call.tool_id)
             return verdict, reason
     return (
         "FAIL",
         "the historical criterion has no matching independently observed completion",
+    )
+
+
+def baseline_paths(check):
+    return (*check["paths"], check["output_file"])
+
+
+def pre_edit_call(check, run, call, workspace, check_run):
+    from grade import recorded_edits
+
+    edits = recorded_edits(run, baseline_paths(check))
+    return (
+        all(call.answered < edit.issued for edit in edits)
+        and check_run(check, run, workspace=workspace)[0] == "PASS"
     )
 
 
@@ -344,21 +370,29 @@ def matches_pre_edit_baseline(
     from grade import recorded_edits, returned_before
 
     record = baseline_operand(compare, workspace, "compare")
-    if record is None or record not in identity["inputs"]:
+    paths = baseline_paths(anchor)
+    if (
+        record is None
+        or record not in identity["inputs"]
+        or not fresh_inputs(workspace, identity, paths)
+    ):
         return False
     if not all(
         returned_before(edit, compare, direct=True)
-        for edit in recorded_edits(replace(run, calls=context), anchor["paths"])
+        for edit in recorded_edits(replace(run, calls=context), paths)
     ):
         return False
     return any(
         earlier.answered < compare.issued
         and baseline_operand(earlier, workspace, "record") == record
         and previous["outputs"].get(record) == identity["inputs"][record]
-        and check_run(
-            anchor, replace(run, calls=(*context, earlier)), workspace=workspace
-        )[0]
-        == "PASS"
+        and pre_edit_call(
+            anchor,
+            replace(run, calls=(*context, earlier)),
+            earlier,
+            workspace,
+            check_run,
+        )
         for earlier, (_, previous, _) in selected
     )
 

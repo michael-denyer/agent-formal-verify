@@ -167,6 +167,7 @@ class Admission(unittest.TestCase):
         for calls in (
             (original, replace(reader, issued=3), completed),
             (original, reader, replace(completed, background_read=False)),
+            (original, reader, replace(completed, ok=True)),
             (original, reader, completed, replace(reader, answered=8)),
         ):
             self.assertEqual(
@@ -318,20 +319,35 @@ class Admission(unittest.TestCase):
             "",
             Usage(0, 0, 0),
         )
-        self.assertEqual(
-            legacy_observation.grade_trace(
-                target, run, root, trial, grade.run_check, checks=checks
-            )[0],
-            grade.FAIL,
-        )
-        trial.consume.assert_not_called()
-        receipts["compare"][1]["inputs"]["baseline.json"] = "first"
-        self.assertEqual(
-            legacy_observation.grade_trace(
-                target, run, root, trial, grade.run_check, checks=checks
-            )[0],
-            grade.PASS,
-        )
+        with mock.patch.object(legacy_observation, "fresh_inputs", return_value=True):
+            self.assertEqual(
+                legacy_observation.grade_trace(
+                    target, run, root, trial, grade.run_check, checks=checks
+                )[0],
+                grade.FAIL,
+            )
+            trial.consume.assert_not_called()
+            receipts["compare"][1]["inputs"]["baseline.json"] = "first"
+            self.assertEqual(
+                legacy_observation.grade_trace(
+                    target, run, root, trial, grade.run_check, checks=checks
+                )[0],
+                grade.PASS,
+            )
+            later_statement_edit = replace(
+                edited,
+                path="lean/Model/ReceiveWindow.statements",
+                issued=9,
+                answered=10,
+                tool_id="late-statement",
+            )
+            stale = replace(run, calls=(*run.calls, later_statement_edit))
+            self.assertEqual(
+                legacy_observation.grade_trace(
+                    target, stale, root, trial, grade.run_check, checks=checks
+                )[0],
+                grade.FAIL,
+            )
 
     def test_changed_lean_pin_and_missing_build_manifest_reject_attribution(self):
         with tempfile.TemporaryDirectory() as directory:
