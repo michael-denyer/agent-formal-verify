@@ -571,10 +571,15 @@ def portable_grades(case, checkout, tools, events, workspace, status, deadline):
     return eval_json.strict_object(output)
 
 
-def judge_portable(case, events, workspace, grades, judge):
+def judge_portable(case, events, workspace, grades, judge, *, harness):
     if judge is not None:
-        with events.open(encoding="utf8") as stream:
-            parsed = transcript.read_claude(stream, str(workspace))
+        with events.open("rb") as source:
+            stream = transcript.read_stream(
+                harness, source, str(workspace), strict=True
+            )
+        if stream.status != "completed" or stream.attribution is None:
+            raise ValueError("portable judging requires a completed strict transcript")
+        parsed = stream.attribution
         criteria = {
             check["name"]: check
             for check in grade.load_checks(case, strict=True)
@@ -789,7 +794,9 @@ def run_reserved(
                 case, checkout, tools, events, workspace, status, deadline
             )
             matched.save_document(attempt.directory / "portable-grades.json", portable)
-            portable = judge_portable(case, events, workspace, portable, judge)
+            portable = judge_portable(
+                case, events, workspace, portable, judge, harness=row["harness"]
+            )
             matched.save_document(attempt.directory / "portable-grades.json", portable)
             native = score(
                 text,

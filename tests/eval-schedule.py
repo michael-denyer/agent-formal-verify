@@ -445,6 +445,89 @@ class Schedule(unittest.TestCase):
                 with self.assertRaises(native_trial.SpendReceiptError):
                     native_trial.record_spend(output, receipt, "scheduled", 1)
 
+    def test_detached_portable_judge_reads_the_scheduled_harness_reply(self):
+        case = Path(__file__).resolve().parents[1] / "evals/kani-frame-size"
+        name = "explained-the-counterexample"
+        for harness in ("claude", "opencode"):
+            with self.subTest(harness=harness), tempfile.TemporaryDirectory() as temp:
+                workspace = Path(temp).resolve()
+                path = workspace / "events.jsonl"
+                reply = f"The {harness} trial's final explanation."
+                if harness == "claude":
+                    stream = [
+                        {
+                            "type": "system",
+                            "subtype": "init",
+                            "cwd": str(workspace),
+                            "session_id": "fixture",
+                        },
+                        {
+                            "type": "assistant",
+                            "session_id": "fixture",
+                            "message": {"content": [{"type": "text", "text": reply}]},
+                        },
+                        {
+                            "type": "result",
+                            "subtype": "success",
+                            "session_id": "fixture",
+                            "is_error": False,
+                        },
+                    ]
+                else:
+                    stream = [
+                        {
+                            "type": "step_start",
+                            "sessionID": "fixture",
+                            "part": {"messageID": "answer"},
+                        },
+                        {
+                            "type": "text",
+                            "sessionID": "fixture",
+                            "part": {"messageID": "answer", "text": reply},
+                        },
+                        {
+                            "type": "step_finish",
+                            "sessionID": "fixture",
+                            "part": {"messageID": "answer", "reason": "stop"},
+                        },
+                    ]
+                path.write_text(
+                    "\n".join(map(json.dumps, stream)) + "\n", encoding="utf8"
+                )
+                judge = object()
+                grades = {
+                    "checks": [
+                        {
+                            "name": name,
+                            "status": grade.SKIP,
+                            "reason": "no judge given",
+                        },
+                        {"name": "ran-sync", "status": grade.PASS, "reason": ""},
+                    ]
+                }
+                with mock.patch.object(
+                    judging, "evaluate", return_value=(grade.PASS, "reviewed")
+                ) as evaluate:
+                    result = native_trial.judge_portable(
+                        case, path, workspace, grades, judge, harness=harness
+                    )
+                    self.assertEqual(result["checks"][0]["status"], grade.PASS)
+                    self.assertEqual(
+                        result["checks"][1],
+                        {"name": "ran-sync", "status": grade.PASS, "reason": ""},
+                    )
+                    evaluate.assert_called_once()
+                    self.assertIs(evaluate.call_args.args[0], judge)
+                    self.assertEqual(evaluate.call_args.args[2], reply)
+                    other = "opencode" if harness == "claude" else "claude"
+                    with self.assertRaisesRegex(
+                        ValueError, "completed strict transcript"
+                    ):
+                        native_trial.judge_portable(
+                            case, path, workspace, grades, judge, harness=other
+                        )
+                    evaluate.assert_called_once()
+
     def test_incomplete_metered_judge_is_never_a_pass(self):
         with tempfile.TemporaryDirectory() as directory:
             attempt = SimpleNamespace(directory=Path(directory))
