@@ -12,6 +12,7 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
 )
 import kani_reader
+import rust_source
 from rust_source import rust_masks
 from rust_statements import (
     ASSERT,
@@ -278,12 +279,12 @@ def qualifies(body, scope):
 
 def named_functions(functions, name):
     """Include duplicate definitions, which the source reader disambiguates with a numeric suffix."""
-    return [f for f in functions if kani_reader.unsuffixed(f.name) == name]
+    return [f for f in functions if rust_source.unsuffixed(f.name) == name]
 
 
 def record_harnesses(text):
     source = rust_masks(text)
-    functions, modules, _ = kani_reader.rust_functions(source)
+    functions, modules, _ = rust_source.rust_functions(source)
     production = named_functions(functions, "record_offset")
     if len(production) != 1:
         return set()

@@ -87,3 +87,11 @@ test("normalized ignores rustfmt spacing between separate operators in ordinary 
     ["tokens!(= &)", "tokens!(=&)"], ["tokens! { nested[= &] }", "tokens! { nested[=&] }"],
   ]) assert.notEqual(normalized(apart), normalized(joined), apart);
 });
+
+test("Rust item scanning distinguishes free functions and methods without loading Kani", () => {
+  const source = "mod m { /// free\n #[cfg(test)] fn r#run() {} impl T { fn run() {} } }";
+  assert.deepEqual(python(source,
+    "[[input[f.keyword:f.body].strip(), f.method] for f in rust_source.rust_functions(rust_source.rust_masks(input))[0]]"),
+  [["fn r#run()", false], ["fn run()", true]]);
+  assert.deepEqual(python(null, "sorted({'kani', 'kani_reader', 'storage'} & sys.modules.keys())"), []);
+});

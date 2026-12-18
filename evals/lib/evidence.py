@@ -20,10 +20,10 @@ from typing import cast
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
 )
-import kani_reader
 import lean_ledger
 import mutate
 import rust_evidence
+import rust_source
 import tlc_matrix
 from rust_source import PUNCTUATION, rust_masks
 
@@ -441,7 +441,7 @@ def replay_mutation(workspace, replay):
             f"the replay of {commit} does not apply to the current {RUST_SOURCE}: {error}"
         ) from None
     source = rust_masks(text)
-    functions, _, _ = kani_reader.rust_functions(source)
+    functions, _, _ = rust_source.rust_functions(source)
     function = rust_function(functions, replay["function"])
     if (
         not function.body < mutation.start

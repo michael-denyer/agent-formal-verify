@@ -148,8 +148,13 @@ def remaining(deadline):
     return seconds
 
 
-def command(argv, *, cwd, deadline, env=None, error_type=ValueError):
-    result = processes.run_captured(argv, cwd=cwd, env=env, timeout=remaining(deadline))
+def command(argv, *, cwd, deadline, env=None, error_type=ValueError, event_path=None):
+    result = processes.run_captured(
+        argv, cwd=cwd, env=env, timeout=remaining(deadline), text=event_path is None
+    )
+    if event_path is not None:
+        event_path.write_bytes(result.stdout)
+        result.stderr = result.stderr.decode("utf8", errors="replace")
     if result.returncode:
         if (
             result.returncode < 0
@@ -359,10 +364,21 @@ def confirm_package(harness, sandbox, tools, workspace, plugin, env, deadline):
 
 
 def rehearse_runner(
-    source, definition, harness, tools, scratch, private_roots, checkers, deadline
+    source,
+    harness,
+    tools,
+    scratch,
+    private_roots,
+    checkers,
+    deadline,
+    *,
+    definition=None,
 ):
     case = source / "evals" / PROBE_CASE
-    definition.validate_launch(case)
+    if definition is None:
+        definition = scheduled_case(case)
+    else:
+        definition.validate_launch(case)
     scratch.mkdir(mode=0o700)
     home = scratch / "home"
     workspace, plugin = home / "cwd", home / "plugin"
@@ -438,12 +454,16 @@ def rehearse_runner(
             str(deadline),
             *map(str, hidden),
         ]
-        events = command(wrap(mock), cwd=workspace, env=env, deadline=deadline)
+        event_path = scratch / "events.jsonl"
+        command(
+            wrap(mock), cwd=workspace, env=env, deadline=deadline, event_path=event_path
+        )
         finish()
-        lines = events.splitlines()
-        if run.stream_status(harness, lines, strict=True)[0] != "completed":
+        with event_path.open("rb") as lines:
+            stream = transcript.read_stream(harness, lines, str(workspace), strict=True)
+        if stream.status != "completed":
             raise TimeoutError(f"mocked {harness} stream did not complete")
-        parsed = transcript.READERS[harness](lines, str(workspace))
+        parsed = stream.attribution
         bounded = replace(recipe, timeout=min(recipe.timeout, remaining(deadline)))
         status, reason = grade.match_verification(
             check, parsed, workspace, bounded, trial=trial
@@ -454,8 +474,6 @@ def rehearse_runner(
                 f"independent fixture observation failed for {harness}: {reason}"
             )
         observation = {"name": check["name"], "status": status, "reason": reason}
-        event_path = scratch / "events.jsonl"
-        event_path.write_text(events, encoding="utf8")
         identity = trial_evidence.observation_identity(
             case, case_checks, harness, plugin, case_digest=definition.row.digest
         )
@@ -514,13 +532,13 @@ def dry_run(
             for revision in matched.REVISIONS:
                 installed[harness][revision] = rehearse_runner(
                     root / revision,
-                    fixture,
                     harness,
                     tools,
                     root / f"{harness}-{revision}",
                     (root, out.resolve()),
                     checkers,
                     deadline,
+                    definition=fixture,
                 )
         inventories = {
             harness: {

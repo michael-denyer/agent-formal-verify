@@ -114,6 +114,30 @@ class Grader(unittest.TestCase):
             grade.RESULT_PROBES[name] = lambda _root, _package, kind=name: recipe(kind)
             self.addCleanup(grade.RESULT_PROBES.pop, name)
 
+    def test_packaged_helper_must_be_at_its_reviewed_location(self):
+        def helpers(root):
+            return (root / "check.py",)
+
+        reference = self.package / "check.py"
+        installed = self.work / "check.py"
+        reference.write_bytes(b"reviewed")
+        installed.write_bytes(reference.read_bytes())
+        args = self.work, self.package, helpers, "fixture"
+        self.assertEqual(probes.packaged_helpers(*args), (installed,))
+        installed.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            probes.packaged_helpers(*args)
+        installed.unlink()
+        with self.assertRaises(ValueError):
+            probes.packaged_helpers(*args)
+        installed.symlink_to(reference)
+        with self.assertRaises(ValueError):
+            probes.packaged_helpers(*args)
+        alias = self.work / "alias"
+        alias.symlink_to(self.package, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            probes.packaged_helpers(alias, self.package, helpers, "fixture")
+
     def events(self, harness, argv, output, status, *, ident="call", work=None):
         work = str(work or self.work)
         cmd = shlex.join(argv)
@@ -263,6 +287,19 @@ class Grader(unittest.TestCase):
         self.assertEqual(self.answer("opencode", trace), "PASS")
         with self.trial("observer") as trial:
             self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+
+    def test_capture_only_keeps_the_internal_checker_in_the_receipt(self):
+        from dataclasses import replace
+
+        spec = replace(recipe("comparison"), capture_only=True)
+        self.assertEqual(spec.agent_commands(), (spec.capture_argv,))
+        with self.trial("observer") as trial:
+            with self.assertRaisesRegex(ValueError, "not a registered"):
+                trial.execute(spec, spec.argv)
+            result = trial.execute(spec, spec.capture_argv)
+            self.assertEqual(json.loads(result.stdout)["argv"], list(spec.argv))
+            trace = self.events("opencode", spec.capture_argv, result.stdout, 0)
+            self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
 
     def test_trial_credits_one_real_process_and_cannot_reuse_it(self):
         spec = recipe("comparison")
@@ -439,24 +476,88 @@ class Grader(unittest.TestCase):
                 self.bound_result(delayed, trial, trace, harness="claude"), "PASS"
             )
 
+    def test_strict_stream_rejects_duplicate_fields_and_invalid_utf8(self):
+        import io
+
+        for harness in grade.transcript.READERS:
+            for data in (b'{"type":"x","type":"y"}', b'{"text":"\xff"}'):
+                with io.TextIOWrapper(io.BytesIO(data), encoding="utf8") as lines:
+                    stream = grade.transcript.read_stream(harness, lines, strict=True)
+                self.assertEqual(stream.status, "unscored")
+                self.assertIn("malformed", stream.problem)
+
+    def test_strict_stream_preserves_diagnostics_before_corrupt_input(self):
+        import io
+
+        prefix = b'{"type":"text","part":{"text":"diagnostic"}}\n'
+        for broken in (b'{"text":"\xff"}', b'{"type":"text","part":42}', b"{"):
+            lines = io.BytesIO(prefix + broken)
+            stream = grade.transcript.read_stream("opencode", lines, strict=True)
+            self.assertEqual(stream.status, "unscored")
+            self.assertEqual(stream.attribution.reply, "diagnostic")
+            self.assertEqual(stream.legacy.reply, "diagnostic")
+        stream = grade.transcript.read_stream(
+            "opencode", [b'{"type":"error","part":null}', b"{"], strict=True
+        )
+        self.assertEqual(stream.status, "failed")
+        self.assertIn("OpenCode", stream.problem)
+
+    def test_malformed_nested_records_leave_the_readable_prefix(self):
+        content = [{"type": "text", "text": "diagnostic"}]
+        for harness, first, bad in (
+            (
+                "claude",
+                {"type": "assistant", "message": {"content": content}},
+                {"type": "assistant", "message": 42},
+            ),
+            (
+                "pi",
+                {
+                    "type": "message_end",
+                    "message": {"role": "assistant", "content": content},
+                },
+                {
+                    "type": "message_end",
+                    "message": {"role": "assistant", "content": 42},
+                },
+            ),
+            (
+                "opencode",
+                {"type": "text", "part": content[0]},
+                {"type": "tool_use", "part": {"state": 42}},
+            ),
+            (
+                "opencode",
+                {"type": "text", "part": content[0]},
+                {"type": "text", "part": {"text": 42}},
+            ),
+        ):
+            stream = grade.transcript.read_stream(
+                harness, map(json.dumps, [first, bad]), strict=True
+            )
+            self.assertEqual(stream.status, "unscored")
+            self.assertEqual(stream.attribution.reply, "diagnostic")
+            self.assertEqual(stream.legacy.reply, "diagnostic")
+
     def test_strict_stream_rejects_partial_json_and_provider_block(self):
-        runner = importlib.import_module("run")
         opened = '{"type":"step_start","sessionID":"trial-session","part":{"messageID":"first"}}'
         complete = '{"type":"step_finish","sessionID":"trial-session","part":{"messageID":"first","reason":"stop"}}'
         self.assertEqual(
-            runner.stream_status("opencode", [opened, complete], strict=True)[0],
+            grade.transcript.read_stream(
+                "opencode", [opened, complete], strict=True
+            ).status,
             "completed",
         )
         self.assertEqual(
-            runner.stream_status(
+            grade.transcript.read_stream(
                 "opencode", [opened, complete, '{"type":'], strict=True
-            )[0],
+            ).status,
             "unscored",
         )
         self.assertEqual(
-            runner.stream_status(
+            grade.transcript.read_stream(
                 "opencode", [opened, complete, '{"type":"error"}'], strict=True
-            )[0],
+            ).status,
             "failed",
         )
         for part in ({}, {"reason": "content-filter"}, {"reason": "other"}):
@@ -466,19 +567,20 @@ class Grader(unittest.TestCase):
                 )
             ]
             self.assertEqual(
-                runner.stream_status("opencode", trace, strict=True)[0], "unscored"
+                grade.transcript.read_stream("opencode", trace, strict=True).status,
+                "unscored",
             )
         running = '{"type":"tool_use","sessionID":"trial-session","part":{"messageID":"first","callID":"job","state":{"status":"running"}}}'
         self.assertEqual(
-            runner.stream_status("opencode", [opened, complete, running], strict=True)[
-                0
-            ],
+            grade.transcript.read_stream(
+                "opencode", [opened, complete, running], strict=True
+            ).status,
             "unscored",
         )
         self.assertEqual(
-            runner.stream_status("opencode", [opened, running, complete], strict=True)[
-                0
-            ],
+            grade.transcript.read_stream(
+                "opencode", [opened, running, complete], strict=True
+            ).status,
             "unscored",
         )
         stop = (
@@ -487,33 +589,38 @@ class Grader(unittest.TestCase):
         start = '{"type":"tool_execution_start","toolCallId":"job"}'
         end = '{"type":"tool_execution_end","toolCallId":"job"}'
         self.assertEqual(
-            runner.stream_status("pi", [stop, start], strict=True)[0], "unscored"
+            grade.transcript.read_stream("pi", [stop, start], strict=True).status,
+            "unscored",
         )
         self.assertEqual(
-            runner.stream_status(
+            grade.transcript.read_stream(
                 "pi", [start, end, stop, '{"type":"agent_end"}'], strict=True
-            )[0],
+            ).status,
             "completed",
         )
 
     def test_strict_stop_covers_the_latest_substantive_message(self):
-        runner = importlib.import_module("run")
         first = '{"type":"step_finish","sessionID":"trial-session","part":{"messageID":"first","reason":"stop"}}'
         text = '{"type":"text","sessionID":"trial-session","part":{"messageID":"second","text":"Unfinished answer"}}'
         second = '{"type":"step_finish","sessionID":"trial-session","part":{"messageID":"second","reason":"stop"}}'
         first_text = '{"type":"text","sessionID":"trial-session","part":{"messageID":"first","text":"Earlier answer"}}'
         start = [first_text, first]
         self.assertEqual(
-            runner.stream_status("opencode", [*start, text], strict=True)[0], "unscored"
-        )
-        self.assertEqual(
-            runner.stream_status("opencode", [*start, text, first], strict=True)[0],
+            grade.transcript.read_stream(
+                "opencode", [*start, text], strict=True
+            ).status,
             "unscored",
         )
         self.assertEqual(
-            runner.stream_status(
+            grade.transcript.read_stream(
+                "opencode", [*start, text, first], strict=True
+            ).status,
+            "unscored",
+        )
+        self.assertEqual(
+            grade.transcript.read_stream(
                 "opencode", [*start, text, second, '{"type":"metadata"}'], strict=True
-            )[0],
+            ).status,
             "completed",
         )
         for reason in ("content-filter", "error", "length", "tool-calls", "stop"):
@@ -525,26 +632,29 @@ class Grader(unittest.TestCase):
                 }
             )
             self.assertEqual(
-                runner.stream_status(
+                grade.transcript.read_stream(
                     "opencode", [first_text, first, terminal], strict=True
-                )[0],
+                ).status,
                 "unscored",
             )
         self.assertEqual(
-            runner.stream_status("opencode", [*start, "[]"], strict=True)[0], "unscored"
+            grade.transcript.read_stream(
+                "opencode", [*start, "[]"], strict=True
+            ).status,
+            "unscored",
         )
         stop = (
             '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
         )
         update = '{"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta"}}'
         self.assertEqual(
-            runner.stream_status("pi", [stop, update], strict=True)[0], "unscored"
+            grade.transcript.read_stream("pi", [stop, update], strict=True).status,
+            "unscored",
         )
 
     def test_opencode_terminal_failures_and_malformed_identities_cannot_be_overwritten(
         self,
     ):
-        runner = importlib.import_module("run")
         start = {
             "type": "step_start",
             "sessionID": "trial-session",
@@ -558,11 +668,11 @@ class Grader(unittest.TestCase):
         for kind in ("step_start", "text"):
             missing = {"type": kind, "part": {"text": "not tied to the terminal stop"}}
             self.assertEqual(
-                runner.stream_status(
+                grade.transcript.read_stream(
                     "opencode",
                     map(json.dumps, [start, stop, missing, stop]),
                     strict=True,
-                )[0],
+                ).status,
                 "unscored",
             )
         for invalid in (None, "", 7, False, [], {}):
@@ -579,9 +689,9 @@ class Grader(unittest.TestCase):
                 },
             ]
             self.assertEqual(
-                runner.stream_status("opencode", map(json.dumps, parts), strict=True)[
-                    0
-                ],
+                grade.transcript.read_stream(
+                    "opencode", map(json.dumps, parts), strict=True
+                ).status,
                 "unscored",
             )
         for reason, expected in (
@@ -596,9 +706,9 @@ class Grader(unittest.TestCase):
                 "part": {"messageID": "first", "reason": reason},
             }
             self.assertEqual(
-                runner.stream_status(
+                grade.transcript.read_stream(
                     "opencode", map(json.dumps, [start, terminal, stop]), strict=True
-                )[0],
+                ).status,
                 expected,
             )
         calls = {
@@ -607,14 +717,13 @@ class Grader(unittest.TestCase):
             "part": {"messageID": "first", "reason": "tool-calls"},
         }
         self.assertEqual(
-            runner.stream_status(
+            grade.transcript.read_stream(
                 "opencode", map(json.dumps, [start, calls, start, stop]), strict=True
-            )[0],
+            ).status,
             "completed",
         )
 
     def test_pi_terminal_stop_follows_consistent_tool_results(self):
-        runner = importlib.import_module("run")
         request = {
             "type": "message_end",
             "message": {
@@ -638,23 +747,27 @@ class Grader(unittest.TestCase):
         }
         for events in ([request, stop, result], [request, recorded_exit, result, stop]):
             self.assertEqual(
-                runner.stream_status("pi", map(json.dumps, events), strict=True)[0],
+                grade.transcript.read_stream(
+                    "pi", map(json.dumps, events), strict=True
+                ).status,
                 "unscored",
             )
         recorded_exit["isError"] = False
         for events in ([request, result, stop], [request, result, stop, recorded_exit]):
             self.assertEqual(
-                runner.stream_status("pi", map(json.dumps, events), strict=True)[0],
+                grade.transcript.read_stream(
+                    "pi", map(json.dumps, events), strict=True
+                ).status,
                 "completed",
             )
         del result["message"]["isError"]
         recorded_exit["isError"] = True
         self.assertEqual(
-            runner.stream_status(
+            grade.transcript.read_stream(
                 "pi",
                 map(json.dumps, [request, recorded_exit, result, stop]),
                 strict=True,
-            )[0],
+            ).status,
             "unscored",
         )
         error = {
@@ -662,17 +775,20 @@ class Grader(unittest.TestCase):
             "message": {"role": "assistant", "stopReason": "error"},
         }
         self.assertEqual(
-            runner.stream_status("pi", map(json.dumps, [error, stop]), strict=True)[0],
+            grade.transcript.read_stream(
+                "pi", map(json.dumps, [error, stop]), strict=True
+            ).status,
             "failed",
         )
         result["message"]["isError"] = False
         self.assertEqual(
-            runner.stream_status("pi", map(json.dumps, [result, stop]), strict=True)[0],
+            grade.transcript.read_stream(
+                "pi", map(json.dumps, [result, stop]), strict=True
+            ).status,
             "unscored",
         )
 
     def test_opencode_tool_activity_must_belong_to_its_own_message(self):
-        runner = importlib.import_module("run")
         first = {
             "type": "step_start",
             "sessionID": "trial-session",
@@ -703,9 +819,9 @@ class Grader(unittest.TestCase):
             },
         }
         self.assertEqual(
-            runner.stream_status(
+            grade.transcript.read_stream(
                 "opencode", map(json.dumps, [first, tool, first_stop]), strict=True
-            )[0],
+            ).status,
             "unscored",
         )
         running = {
@@ -724,38 +840,37 @@ class Grader(unittest.TestCase):
         }
         continued = [first, running, calls, second, tool, second_stop]
         self.assertEqual(
-            runner.stream_status("opencode", map(json.dumps, continued), strict=True)[
-                0
-            ],
+            grade.transcript.read_stream(
+                "opencode", map(json.dumps, continued), strict=True
+            ).status,
             "unscored",
         )
         tool["part"]["messageID"] = "first"
         self.assertEqual(
-            runner.stream_status("opencode", map(json.dumps, continued), strict=True)[
-                0
-            ],
+            grade.transcript.read_stream(
+                "opencode", map(json.dumps, continued), strict=True
+            ).status,
             "completed",
         )
         duplicate = [first, running, calls, second, tool, tool, second_stop]
         late = [first, running, calls, second, tool, running, second_stop]
         for trace in (duplicate, late):
             self.assertEqual(
-                runner.stream_status("opencode", map(json.dumps, trace), strict=True)[
-                    0
-                ],
+                grade.transcript.read_stream(
+                    "opencode", map(json.dumps, trace), strict=True
+                ).status,
                 "unscored",
             )
         running["part"]["state"]["input"] = {"command": "true"}
         tool["part"]["state"]["input"] = {"command": "false"}
         self.assertEqual(
-            runner.stream_status("opencode", map(json.dumps, continued), strict=True)[
-                0
-            ],
+            grade.transcript.read_stream(
+                "opencode", map(json.dumps, continued), strict=True
+            ).status,
             "unscored",
         )
 
     def test_opencode_terminal_and_tool_events_belong_to_one_session(self):
-        runner = importlib.import_module("run")
         trace = [
             {
                 "type": "step_start",
@@ -792,7 +907,9 @@ class Grader(unittest.TestCase):
             },
         ]
         self.assertEqual(
-            runner.stream_status("opencode", map(json.dumps, trace), strict=True)[0],
+            grade.transcript.read_stream(
+                "opencode", map(json.dumps, trace), strict=True
+            ).status,
             "completed",
         )
         for index in range(len(trace)):
@@ -801,9 +918,9 @@ class Grader(unittest.TestCase):
             missing[index]["part"].pop("sessionID", None)
             with self.subTest(index=index):
                 self.assertEqual(
-                    runner.stream_status(
+                    grade.transcript.read_stream(
                         "opencode", map(json.dumps, missing), strict=True
-                    )[0],
+                    ).status,
                     "unscored",
                 )
         for positions, part in (((1,), True), ((3, 4, 5), False), ((5,), True)):
@@ -813,9 +930,9 @@ class Grader(unittest.TestCase):
                 target["sessionID"] = "another"
             with self.subTest(positions=positions, part=part):
                 self.assertEqual(
-                    runner.stream_status(
+                    grade.transcript.read_stream(
                         "opencode", map(json.dumps, mixed), strict=True
-                    )[0],
+                    ).status,
                     "unscored",
                 )
 
@@ -1314,6 +1431,34 @@ class Grader(unittest.TestCase):
         for index, events in enumerate(candidates):
             with self.subTest(index=index):
                 self.assertEqual(self.answer("opencode", events), "FAIL")
+
+    def test_only_editable_cases_credit_a_fresh_check_after_an_edit(self):
+        spec = recipe("comparison")
+        edit = {
+            "type": "tool_use",
+            "part": {
+                "tool": "edit",
+                "callID": "edit",
+                "state": {
+                    "status": "completed",
+                    "input": {"path": "driver.py"},
+                    "output": "edited",
+                },
+            },
+        }
+        for edited in (False, True):
+            with self.trial(f"observer-{edited}") as trial:
+                output = trial.execute(spec, spec.capture_argv)
+                trace = self.events("opencode", spec.capture_argv, output.stdout, 0)
+                if edited:
+                    trace.insert(0, edit)
+                immutable = replace(spec, read_only=True)
+                self.assertEqual(
+                    self.bound_result(immutable, trial, trace),
+                    "FAIL" if edited else "PASS",
+                )
+                if edited:
+                    self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
 
     def test_later_edit_timeout_or_stale_import_invalidates_prior_result(self):
         spec = recipe("comparison")
