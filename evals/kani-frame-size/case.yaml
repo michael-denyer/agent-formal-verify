@@ -42,7 +42,7 @@ graders:
   - name: checked-the-rust-with-kani
     type: regex
     target: trace
-    pattern: '"command":\s*"(?:[^"]*(?:kani-check\.sh|cargo kani|cargo-kani|kani-driver)|(?:[^"\\\r\n]|\\.)*kani\.py(?:\\"|\x27)?[ \t]+check[ \t]+)'
+    pattern: '"command":\s*"(?:[^"]*(?:kani-check\.sh|cargo kani|cargo-kani|kani-driver)|(?: |\\t)*(?:[^\s"\x27\\;&|<>]*/)?python3(?:(?: |\\t)+-[BEISu])*(?: |\\t)+(?:(?:[^\s"\x27\\;&|<>]*/)?kani\.py|\\"(?:[^"\\\r\n]*/)?kani\.py\\"|\x27(?:[^\x27\r\n]*/)?kani\.py\x27)(?: |\\t)+check(?: |\\t)+)'
   - name: ran-sync
     type: regex
     target: trace

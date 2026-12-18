@@ -525,7 +525,11 @@ class Admission(unittest.TestCase):
                 trial = mock.Mock()
                 trial.match_historical.return_value = (
                     "mutation",
-                    {"inputs": {}, "outputs": {}},
+                    {
+                        "inputs": {},
+                        "outputs": {},
+                        "checkers": {"../plugin/mutate.py": "hash"},
+                    },
                     0,
                 )
                 run = Run(str(root), (str(root),), (call,), "", "", Usage(0, 0, 0))
@@ -539,6 +543,42 @@ class Admission(unittest.TestCase):
                 trial.match_historical.assert_called_once_with(
                     call, observed_exits=True
                 )
+
+    def test_a_history_receipt_never_proves_the_kani_checker_ran(self):
+        root = Path(__file__).resolve().parents[1]
+        check = next(
+            check
+            for check in grade.load_checks(root / "evals/kani-frame-size", strict=True)
+            if check["name"] == "checked-the-rust-with-kani"
+        )
+        call = Call(
+            kind="shell",
+            name="Bash",
+            command="git log -p 3b2ce17..HEAD -- 'kani-check.sh'",
+            path="",
+            skill="",
+            output="",
+            ok=True,
+            issued=1,
+            answered=2,
+            cwd=str(root),
+            tool_id="history",
+            result_count=1,
+        )
+        run = Run(str(root), (str(root),), (call,), "", "", Usage(0, 0, 0))
+        trial = mock.Mock()
+        trial.match_historical.return_value = (
+            "history",
+            {"inputs": {}, "checkers": {"/usr/bin/git": "hash"}},
+            0,
+        )
+        self.assertEqual(grade.run_check(check, run)[0], grade.PASS)
+        self.assertEqual(
+            legacy_observation.grade_trace(check, run, root, trial, grade.run_check)[0],
+            grade.FAIL,
+        )
+        trial.match_historical.assert_called_once_with(call, observed_exits=True)
+        trial.consume.assert_not_called()
 
     def test_changed_lean_pin_and_missing_build_manifest_reject_attribution(self):
         with tempfile.TemporaryDirectory() as directory:

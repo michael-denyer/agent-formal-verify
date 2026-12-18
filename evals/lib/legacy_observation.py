@@ -186,18 +186,16 @@ def supports(case, check):
     return CRITERIA.get(case, {}).get(check["name"]) == check["kind"]
 
 
-def helper_name(call):
-    for word in shlex.split(call.command)[1:]:
-        name = Path(word).name
-        if (
-            name
-            in legacy_routes.LEAN
-            | legacy_routes.KANI
-            | legacy_routes.TLA
-            | legacy_routes.HISTORY
-        ):
-            return name
-    return None
+def helper_name(identity):
+    """Read the helper identity from the matched broker receipt."""
+    registered = (
+        legacy_routes.LEAN
+        | legacy_routes.KANI
+        | legacy_routes.TLA
+        | legacy_routes.HISTORY
+    )
+    names = {Path(path).name for path in identity.get("checkers", {})} & registered
+    return names.pop() if len(names) == 1 else None
 
 
 def fresh_inputs(workspace, identity, paths):
@@ -229,7 +227,7 @@ def fresh_execution(check, workspace, selected):
         return [
             (call, match)
             for call, match in selected
-            if (helper := helper_name(call))
+            if (helper := helper_name(match[1]))
             in legacy_routes.KANI_CHECKERS | {"mutate.py", "complete.py"}
             and fresh_inputs(
                 workspace,
@@ -239,7 +237,9 @@ def fresh_execution(check, workspace, selected):
                 else (*CRATE_FILES, evidence.RUST_MUTATIONS),
             )
         ]
-    if kind == "record_offset_cover":
+    if check["name"] == "checked-the-rust-with-kani":
+        helpers = legacy_routes.KANI_CHECKERS
+    elif kind == "record_offset_cover":
         fresh, helpers = CRATE_FILES, legacy_routes.KANI_CHECKERS
     elif kind == "mailbox_reach" or check.get("probe") == "mailbox-witness":
         fresh = (evidence.MODEL, evidence.MATRIX)
@@ -264,7 +264,7 @@ def fresh_execution(check, workspace, selected):
     return [
         (call, match)
         for call, match in selected
-        if (not helpers or helper_name(call) in helpers)
+        if (not helpers or helper_name(match[1]) in helpers)
         and fresh_inputs(workspace, match[1], fresh)
     ]
 
@@ -312,12 +312,12 @@ def grade_trace(check, run, workspace, trial, check_run, *, checks=()):
             )
         for call, (invocation, identity, _) in reversed(selected):
             if check["kind"] == "record_offset_replay":
-                if helper_name(call) not in {"mutate.py", "complete.py"}:
+                if helper_name(identity) not in {"mutate.py", "complete.py"}:
                     continue
                 same_inputs = [
                     observed
-                    for observed, _ in selected
-                    if helper_name(observed) in legacy_routes.KANI_CHECKERS
+                    for observed, match in selected
+                    if helper_name(match[1]) in legacy_routes.KANI_CHECKERS
                 ]
             else:
                 same_inputs = []
