@@ -71,7 +71,7 @@ KINDS = {
 }
 
 
-class UsageError(Exception):
+class UsageError(ValueError):
     pass
 
 
@@ -1081,6 +1081,8 @@ def grade(
     if harness not in transcript.READERS:
         raise UsageError(f"harness must be one of {', '.join(transcript.READERS)}")
     if checks is None:
+        if matched:
+            raise UsageError("matched grading requires scheduled checks")
         checks = load_checks(case_dir)
     # A shared evals/ symlink must not select a different revision's package.
     package_root = Path(case_dir).absolute().parent.parent.resolve()
@@ -1240,6 +1242,11 @@ def main(argv=None):
         print(f"grade.py: {error}", file=sys.stderr)
         return 2
     try:
+        checks = None
+        if args.matched:
+            from case_definition import scheduled_case
+
+            checks = scheduled_case(Path(args.case_dir)).checks
         with (
             open(args.events, "rb")
             if args.matched
@@ -1260,8 +1267,9 @@ def main(argv=None):
                 judge,
                 probe_workspace=args.probe_workspace,
                 matched=args.matched,
+                checks=checks,
             )
-    except (UsageError, OSError) as error:
+    except (ValueError, OSError) as error:
         print(f"grade.py: {error}", file=sys.stderr)
         return 2
     print("\n".join(report(results, run)))

@@ -469,6 +469,8 @@ class Grader(unittest.TestCase):
                 },
             ]
 
+            self.stage_comparison_case()
+
             def portable(events):
                 complete = [
                     {**events[0], "session_id": "session"},
@@ -483,18 +485,6 @@ class Grader(unittest.TestCase):
                 path = self.package / "events.jsonl"
                 path.write_text("\n".join(map(json.dumps, complete)))
                 report = self.package / "portable.json"
-                (self.work / "checks.json").write_text(
-                    json.dumps(
-                        [
-                            {
-                                "kind": "verification_result",
-                                "name": "executed",
-                                "probe": "comparison",
-                                "status": "different",
-                            }
-                        ]
-                    )
-                )
                 with (
                     mock.patch.dict(
                         grade.RESULT_PROBES, {"comparison": lambda *_: delayed}
@@ -1024,12 +1014,46 @@ class Grader(unittest.TestCase):
                     "unscored",
                 )
 
-    def test_isolated_runner_matches_delayed_opencode_tool_completion_once(self):
-        runner = importlib.import_module("run")
-        trial_module = importlib.import_module("trial_evidence")
-        spec = recipe("comparison")
-        out = self.package.parent / "runs"
-        out.mkdir()
+    def test_matched_grading_requires_scheduled_checks(self):
+        self.stage_comparison_case()
+        with self.assertRaisesRegex(grade.UsageError, "scheduled checks"):
+            grade.grade(self.work, "claude", [], str(self.work), matched=True)
+
+        events = self.package / "events.jsonl"
+        events.touch()
+        (self.work / "checks.json").write_text(
+            '[{"name":"executed","kind":"reply","pattern":"ok"}]'
+        )
+        for name, content, diagnostic in (
+            ("checks.json", '[{"name":"a","name":"b"}]', "duplicate JSON fields"),
+            ("case.yaml", "invalid", "unsupported or duplicate case field"),
+        ):
+            path = self.work / name
+            original = path.read_bytes()
+            path.write_text(content)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    grade.__file__,
+                    str(self.work),
+                    "claude",
+                    str(events),
+                    "--workspace",
+                    str(self.work),
+                    "--probe-workspace",
+                    "--matched",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            path.write_bytes(original)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(diagnostic, result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def stage_comparison_case(self):
         shared = self.work.parent / "lib"
         shared.mkdir()
         (shared / "fixture.txt").write_text("common evaluator input\n")
@@ -1055,6 +1079,14 @@ class Grader(unittest.TestCase):
                 ]
             )
         )
+
+    def test_isolated_runner_matches_delayed_opencode_tool_completion_once(self):
+        runner = importlib.import_module("run")
+        trial_module = importlib.import_module("trial_evidence")
+        spec = recipe("comparison")
+        out = self.package.parent / "runs"
+        out.mkdir()
+        self.stage_comparison_case()
 
         def stage(_root, plugin):
             plugin.mkdir()
