@@ -284,8 +284,9 @@ def _merged(directory, step):
 
 
 class _Engine:
-    run: Callable[..., Any]
     """Shared timeout, worker, disk-warning and watched-run logic for TLA+ engines."""
+
+    run: Callable[..., Any]
 
     name = "TLC"
     log_tag = "tlc"

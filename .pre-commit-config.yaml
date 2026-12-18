@@ -56,7 +56,7 @@ repos:
         language: python
         additional_dependencies: [ty==1.4.0]
         pass_filenames: false
-        files: ^((\.github|evals|skills)/.*\.py|ty\.toml)$
+        files: ^((\.github|evals|skills)/.*\.py|ty\.toml|\.pre-commit-config\.yaml)$
   - repo: https://github.com/rhysd/actionlint
     rev: 914e7df21a07ef503a81201c76d2b11c789d3fca # frozen: v1.7.12
     hooks:
