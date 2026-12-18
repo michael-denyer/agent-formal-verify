@@ -60,6 +60,7 @@ Usage: tlc.py ready
   or later for everystate), then reports the temporary directory's free space as storage.py report does.
   setup.sh tla runs it.
 """
+
 from __future__ import annotations
 
 import signal
@@ -88,9 +89,13 @@ from tlc_tasks import run_task
 class Runner:
     """Run the selected tasks and report each result to emit."""
 
-    def __init__(self, tlc, only, emit, work, keep_results=False, *, expected_modules=None):
+    def __init__(
+        self, tlc, only, emit, work, keep_results=False, *, expected_modules=None
+    ):
         self.tlc, self.only, self.emit, self.work = tlc, only, emit, work
-        self.runs_total = self.passed = self.states = self.reach_total = self.reached = self.never_fired = 0
+        self.runs_total = self.passed = self.states = self.reach_total = (
+            self.reached
+        ) = self.never_fired = 0
         self.failed = False
         # HTML reports and opt-in typed observers consume the traces.
         self.results = [] if keep_results else None
@@ -124,11 +129,20 @@ class Runner:
             self.reach_total += 1
         else:
             self.runs_total += 1
-        result = run_task(self.tlc, task, self.work, traces=self.results is not None, expected_modules=self.expected_modules)
+        result = run_task(
+            self.tlc,
+            task,
+            self.work,
+            traces=self.results is not None,
+            expected_modules=self.expected_modules,
+        )
         if result.outcome is Outcome.PASS:
             self.passed += 1
             self.states += result.states
-            self.passing.setdefault(module, {})[task.run.bindings, task.symmetry] = (task, result.states)
+            self.passing.setdefault(module, {})[task.run.bindings, task.symmetry] = (
+                task,
+                result.states,
+            )
         elif result.outcome is Outcome.WITNESS:
             self.reached += 1
         elif not task.reach:
@@ -145,8 +159,13 @@ class Runner:
         for module, runs in self.passing.items():
             if module in self.unjudged:
                 continue
-            for result in action_verdicts(self.tlc, list(runs.values()), exempt.get(module, set()), self.work,
-                                          expected_modules=self.expected_modules):
+            for result in action_verdicts(
+                self.tlc,
+                list(runs.values()),
+                exempt.get(module, set()),
+                self.work,
+                expected_modules=self.expected_modules,
+            ):
                 self.never_fired += bool(result.operator)
                 self.report(result)
 
@@ -164,7 +183,9 @@ def validate_report_path(raw: str) -> Path | None:
         return None
 
     def unavailable(problem):
-        return runner.Unavailable(f"UNAVAILABLE TLC_HTML_REPORT={trimmed!r} {problem}; {REPORT_REMEDY}")
+        return runner.Unavailable(
+            f"UNAVAILABLE TLC_HTML_REPORT={trimmed!r} {problem}; {REPORT_REMEDY}"
+        )
 
     seps = tuple(dict.fromkeys(s for s in ("/", os.sep, os.altsep) if s))
     dot_suffixes = tuple(f"{sep}." for sep in seps) + tuple(f"{sep}.." for sep in seps)
@@ -208,7 +229,16 @@ def main():
     return check_matrix(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else "")
 
 
-def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None, traces=False, expected_modules=None):
+def check_matrix(
+    matrix,
+    only="",
+    *,
+    observed=None,
+    planned=None,
+    evidence=None,
+    traces=False,
+    expected_modules=None,
+):
     """Run the matrix, optionally sending typed results and requested traces to an observer."""
     evidence = {} if evidence is None else evidence
     if not Path(matrix).is_file():
@@ -235,8 +265,14 @@ def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None,
 
     with tempfile.TemporaryDirectory(dir=storage.ensure_temp_root()) as work:
         print(f"ENGINE {checker.label}", flush=True)
-        matrix_runner = Runner(checker, only, emit, Path(work), keep_results=report_path is not None or traces,
-                               expected_modules=expected_modules)
+        matrix_runner = Runner(
+            checker,
+            only,
+            emit,
+            Path(work),
+            keep_results=report_path is not None or traces,
+            expected_modules=expected_modules,
+        )
         for task in plan:
             matrix_runner.check(task)
         matrix_runner.check_actions(plan)
@@ -246,7 +282,9 @@ def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None,
         evidence["reason"] = message
         print(f"FAIL {message}")
         return 1
-    summary = f"SUMMARY {matrix_runner.passed} of {matrix_runner.runs_total} runs passed"
+    summary = (
+        f"SUMMARY {matrix_runner.passed} of {matrix_runner.runs_total} runs passed"
+    )
     if matrix_runner.reach_total:
         summary += f", {matrix_runner.reached} of {matrix_runner.reach_total} reach checks passed"
     count = matrix_runner.never_fired
@@ -257,7 +295,14 @@ def check_matrix(matrix, only="", *, observed=None, planned=None, evidence=None,
         import tlc_report
 
         try:
-            tlc_report.write_html(report_path, Path(matrix).name, matrix_runner.results, summary_line, only=only, engine=checker.label)
+            tlc_report.write_html(
+                report_path,
+                Path(matrix).name,
+                matrix_runner.results,
+                summary_line,
+                only=only,
+                engine=checker.label,
+            )
         except OSError as error:
             # A failed run's status wins over a report that could not be written.
             message = f"UNAVAILABLE TLC_HTML_REPORT={str(report_path)!r} could not be written: {error}; {REPORT_REMEDY}"

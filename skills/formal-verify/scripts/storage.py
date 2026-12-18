@@ -8,6 +8,7 @@ Usage: storage.py report | storage.py warn
           and larger writable local volumes as EXTERNAL_VOLUME lines with a suggested TMPDIR
   warn    print one warning to stderr when the temporary directory is critically low
 """
+
 from __future__ import annotations
 
 import os
@@ -48,9 +49,13 @@ def ensure_temp_root():
         try:
             path.mkdir(parents=True, exist_ok=True)
         except OSError as error:
-            raise TempDirError(f"FAIL TMPDIR={configured!r} cannot be created: {error}") from error
+            raise TempDirError(
+                f"FAIL TMPDIR={configured!r} cannot be created: {error}"
+            ) from error
         if not path.is_dir() or not os.access(path, os.W_OK):
-            raise TempDirError(f"FAIL TMPDIR={configured!r} is not a writable directory")
+            raise TempDirError(
+                f"FAIL TMPDIR={configured!r} is not a writable directory"
+            )
         return path.resolve()
     return Path(tempfile.gettempdir()).resolve()
 
@@ -67,7 +72,10 @@ def _min_free_gib(default):
 def _skipped_mount(mount):
     if mount == "/":
         return True
-    return any(mount == prefix or mount.startswith(prefix + "/") for prefix in SKIP_MOUNT_PREFIXES)
+    return any(
+        mount == prefix or mount.startswith(prefix + "/")
+        for prefix in SKIP_MOUNT_PREFIXES
+    )
 
 
 def parse_df_mounts(
@@ -127,12 +135,16 @@ def inspect_storage(default_min_gib=DEFAULT_PREFLIGHT_MIN_GIB):
     min_gib = _min_free_gib(default_min_gib)
     candidates = []
     try:
-        done = subprocess.run(["df", "-lkP"], capture_output=True, text=True, check=False)
+        done = subprocess.run(
+            ["df", "-lkP"], capture_output=True, text=True, check=False
+        )
         if done.returncode == 0 and done.stdout:
             candidates = parse_df_mounts(done.stdout, temp_root, root_path)
     except OSError:
         candidates = []
-    return StorageReport(temp_root, temp_free, root_free, same_device, min_gib, tuple(candidates))
+    return StorageReport(
+        temp_root, temp_free, root_free, same_device, min_gib, tuple(candidates)
+    )
 
 
 def _suggested_tmpdir(mount):
@@ -148,7 +160,9 @@ def format_report(report):
     # Warn on / only when TMPDIR still shares the root device; once TMPDIR moves off /,
     # a low root volume should not repeat an unclearable warning.
     low_temp = report.min_gib > 0 and report.temp_free < threshold
-    low_root = report.same_device and report.min_gib > 0 and report.root_free < threshold
+    low_root = (
+        report.same_device and report.min_gib > 0 and report.root_free < threshold
+    )
     if low_temp or low_root:
         lines.append(
             f"WARN low free space (< {report.min_gib} GiB): temp dir {report.temp_root} has "
@@ -156,7 +170,9 @@ def format_report(report):
             "TLC disk queues or Kani build dirs may exhaust disk space. Set TMPDIR=<dir> to choose another volume."
         )
     for mount, free in report.candidates:
-        lines.append(f"EXTERNAL_VOLUME {mount} ({free / GIB:.1f} GiB free; suggested TMPDIR={_suggested_tmpdir(mount)})")
+        lines.append(
+            f"EXTERNAL_VOLUME {mount} ({free / GIB:.1f} GiB free; suggested TMPDIR={_suggested_tmpdir(mount)})"
+        )
     return lines
 
 
@@ -183,7 +199,9 @@ def warn_runtime():
         f"(< {report.min_gib} GiB); set TMPDIR=<dir> to use another volume.\n"
     )
     for mount, free in report.candidates:
-        sys.stderr.write(f"WARN candidate volume {mount} ({free / GIB:.1f} GiB free; suggested TMPDIR={_suggested_tmpdir(mount)})\n")
+        sys.stderr.write(
+            f"WARN candidate volume {mount} ({free / GIB:.1f} GiB free; suggested TMPDIR={_suggested_tmpdir(mount)})\n"
+        )
     sys.stderr.flush()
 
 

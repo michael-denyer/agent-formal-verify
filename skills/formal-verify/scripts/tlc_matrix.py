@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Validate matrix directives and resolve tasks, including mutation selections, without starting an engine."""
+
 from __future__ import annotations
 
 import re
@@ -12,19 +13,92 @@ from runner import read_raw
 CHECK_KINDS = ("INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES")
 REACH = re.compile(r"([^\s|]+)\s*\|\s*(.*\S)\s*")
 # The words that start a cfg statement: TLC's (tla2tools 1.7.4, with ALIAS and POSTCONDITION from later TLC) and everystate's.
-CFG_KEYWORDS = frozenset({
-    "ACTION_CONSTRAINT", "ACTION_CONSTRAINTS", "ALIAS", "CHECK_DEADLOCK", "CONSTANT", "CONSTANTS", "CONSTRAINT",
-    "CONSTRAINTS", "INIT", "INVARIANT", "INVARIANTS", "NEXT", "POSTCONDITION", "POSTCONDITIONS", "PROPERTIES",
-    "PROPERTY", "SPECIFICATION", "SYMMETRY", "TYPE", "TYPE_CONSTRAINT", "VIEW", "_PERIODIC", "_POSSIBLE", "_RL_REWARD",
-})
+CFG_KEYWORDS = frozenset(
+    {
+        "ACTION_CONSTRAINT",
+        "ACTION_CONSTRAINTS",
+        "ALIAS",
+        "CHECK_DEADLOCK",
+        "CONSTANT",
+        "CONSTANTS",
+        "CONSTRAINT",
+        "CONSTRAINTS",
+        "INIT",
+        "INVARIANT",
+        "INVARIANTS",
+        "NEXT",
+        "POSTCONDITION",
+        "POSTCONDITIONS",
+        "PROPERTIES",
+        "PROPERTY",
+        "SPECIFICATION",
+        "SYMMETRY",
+        "TYPE",
+        "TYPE_CONSTRAINT",
+        "VIEW",
+        "_PERIODIC",
+        "_POSSIBLE",
+        "_RL_REWARD",
+    }
+)
 # TLA+'s reserved words. IDENTIFIER rejects the prefixes WF_ and SF_.
-RESERVED_WORDS = frozenset({
-    "ACTION", "ASSUME", "ASSUMPTION", "AXIOM", "BY", "CASE", "CHOOSE", "CONSTANT", "CONSTANTS", "COROLLARY", "DEF",
-    "DEFINE", "DEFS", "DOMAIN", "ELSE", "ENABLED", "EXCEPT", "EXTENDS", "HAVE", "HIDE", "IF", "IN", "INSTANCE", "LAMBDA",
-    "LEMMA", "LET", "LOCAL", "MODULE", "NEW", "OBVIOUS", "OMITTED", "ONLY", "OTHER", "PICK", "PROOF", "PROPOSITION",
-    "PROVE", "QED", "RECURSIVE", "STATE", "SUBSET", "SUFFICES", "TAKE", "TEMPORAL", "THEN", "THEOREM", "UNCHANGED",
-    "UNION", "USE", "VARIABLE", "VARIABLES", "WITH", "WITNESS",
-})
+RESERVED_WORDS = frozenset(
+    {
+        "ACTION",
+        "ASSUME",
+        "ASSUMPTION",
+        "AXIOM",
+        "BY",
+        "CASE",
+        "CHOOSE",
+        "CONSTANT",
+        "CONSTANTS",
+        "COROLLARY",
+        "DEF",
+        "DEFINE",
+        "DEFS",
+        "DOMAIN",
+        "ELSE",
+        "ENABLED",
+        "EXCEPT",
+        "EXTENDS",
+        "HAVE",
+        "HIDE",
+        "IF",
+        "IN",
+        "INSTANCE",
+        "LAMBDA",
+        "LEMMA",
+        "LET",
+        "LOCAL",
+        "MODULE",
+        "NEW",
+        "OBVIOUS",
+        "OMITTED",
+        "ONLY",
+        "OTHER",
+        "PICK",
+        "PROOF",
+        "PROPOSITION",
+        "PROVE",
+        "QED",
+        "RECURSIVE",
+        "STATE",
+        "SUBSET",
+        "SUFFICES",
+        "TAKE",
+        "TEMPORAL",
+        "THEN",
+        "THEOREM",
+        "UNCHANGED",
+        "UNION",
+        "USE",
+        "VARIABLE",
+        "VARIABLES",
+        "WITH",
+        "WITNESS",
+    }
+)
 IDENTIFIER = re.compile(r"(?!WF_|SF_)[A-Za-z0-9_]*[A-Za-z][A-Za-z0-9_]*")
 # Single non-string cfg atoms accepted identically by TLC 1.7.4 and everystate 0.4.6:
 # unsigned 32-bit decimal integers (0..2147483647) and model values with at most one leading digit (everystate splits >=2).
@@ -90,6 +164,7 @@ class Malformed:
 @dataclass(frozen=True)
 class Rejected:
     """A matrix line whose name or value could change the cfg beyond itself."""
+
     line: int
     message: str
 
@@ -132,7 +207,11 @@ def _is_single_cfg_value(tokens):
                 depth -= 1
                 expect_value = False
                 just_opened = False
-            elif tok.startswith('"') or CFG_INT.fullmatch(tok) or CFG_MODEL_VALUE.fullmatch(tok):
+            elif (
+                tok.startswith('"')
+                or CFG_INT.fullmatch(tok)
+                or CFG_MODEL_VALUE.fullmatch(tok)
+            ):
                 expect_value = False
                 just_opened = False
             else:
@@ -186,7 +265,10 @@ def value_problem(value):
     if not _is_single_cfg_value(raw_tokens):
         return "is not a single cfg constant value (integer, string, model value, or set of them)"
     # int() raises on more than 4300 digits, so read only the first 11 significant ones: more than 10 are over the limit.
-    if any(CFG_INT.fullmatch(token) and int(token.lstrip("0")[:11] or "0") > CFG_INT_MAX for token in raw_tokens):
+    if any(
+        CFG_INT.fullmatch(token) and int(token.lstrip("0")[:11] or "0") > CFG_INT_MAX
+        for token in raw_tokens
+    ):
         return f"holds an integer outside TLC's 32-bit range (0..{CFG_INT_MAX})"
     return None
 
@@ -206,14 +288,23 @@ def _parse_run(number, label, constants):
     for token in constants.split():
         name, _, value = token.partition("=")
         if not name or not value:
-            yield Malformed(f"malformed constant {token!r} in run {label!r}: expected Name=Value")
+            yield Malformed(
+                f"malformed constant {token!r} in run {label!r}: expected Name=Value"
+            )
             return
         bindings.append((name, value))
     problems = [_binding_problem(label, name, value) for name, value in bindings]
     names = [name for name, _ in bindings]
-    repeated = dict.fromkeys(name for index, name in enumerate(names) if name in names[:index])
-    problems += [f"constant name '{name}' in run '{label}' is set more than once" for name in repeated]
-    yield from [Rejected(number, problem) for problem in problems if problem] or [Run(label, tuple(bindings))]
+    repeated = dict.fromkeys(
+        name for index, name in enumerate(names) if name in names[:index]
+    )
+    problems += [
+        f"constant name '{name}' in run '{label}' is set more than once"
+        for name in repeated
+    ]
+    yield from [Rejected(number, problem) for problem in problems if problem] or [
+        Run(label, tuple(bindings))
+    ]
 
 
 def _bad_whitespace_or_control(line):
@@ -234,7 +325,9 @@ def _directives(lines):
         line = raw.removesuffix("\r").split("#", 1)[0]
         bad = _bad_whitespace_or_control(line)
         if bad is not None:
-            yield Rejected(number, f"line holds control or non-ASCII whitespace U+{ord(bad):04X}")
+            yield Rejected(
+                number, f"line holds control or non-ASCII whitespace U+{ord(bad):04X}"
+            )
             continue
         if not line.strip():
             continue
@@ -252,18 +345,30 @@ def _directives(lines):
             else:
                 parsed_names = tuple(names.split())
                 problems = [(name, name_problem(name)) for name in parsed_names]
-                yield from ([Rejected(number, f"check name '{name}' {problem}") for name, problem in problems if problem]
-                            or [Check(f"{kind} {' '.join(parsed_names)}", kind, parsed_names)])
+                yield from (
+                    [
+                        Rejected(number, f"check name '{name}' {problem}")
+                        for name, problem in problems
+                        if problem
+                    ]
+                    or [Check(f"{kind} {' '.join(parsed_names)}", kind, parsed_names)]
+                )
         elif keyword == "reach":
             match = REACH.fullmatch(rest)
             if not seen_spec:
                 yield Malformed(f"reach '{rest}' before any spec line")
             elif not match:
-                yield Malformed(f"malformed reach '{rest}': expected reach <Operator> | <label-substring>")
+                yield Malformed(
+                    f"malformed reach '{rest}': expected reach <Operator> | <label-substring>"
+                )
             else:
                 # The reach check names its operator in a wrapper module, not in the cfg.
                 problem = operator_problem(match[1])
-                yield Rejected(number, f"reach operator '{match[1]}' {problem}") if problem else Reach(match[1], match[2])
+                yield (
+                    Rejected(number, f"reach operator '{match[1]}' {problem}")
+                    if problem
+                    else Reach(match[1], match[2])
+                )
         elif keyword == "symmetry":
             if not seen_spec:
                 yield Malformed(f"symmetry '{rest}' before any spec line")
@@ -271,13 +376,19 @@ def _directives(lines):
                 yield Malformed("malformed symmetry '': expected symmetry <Operator>")
             else:
                 problem = name_problem(rest)
-                yield Rejected(number, f"symmetry operator '{rest}' {problem}") if problem else Symmetry(rest)
+                yield (
+                    Rejected(number, f"symmetry operator '{rest}' {problem}")
+                    if problem
+                    else Symmetry(rest)
+                )
         elif keyword == "unfired":
             # The name only picks an action out of the engine's own list, so it never reaches the cfg.
             if not seen_spec:
                 yield Malformed(f"unfired '{rest}' before any spec line")
             elif not ACTION_NAME.fullmatch(rest):
-                yield Malformed(f"malformed unfired '{rest}': expected unfired <Action>")
+                yield Malformed(
+                    f"malformed unfired '{rest}': expected unfired <Action>"
+                )
             else:
                 yield Unfired(rest)
         elif keyword == "run":
@@ -317,7 +428,11 @@ class Task:
 
     @property
     def identity(self):
-        identity = {**module_identity(self.module), "run": self.run.label, "constants": self.run.constants}
+        identity = {
+            **module_identity(self.module),
+            "run": self.run.label,
+            "constants": self.run.constants,
+        }
         if self.symmetry:
             identity["symmetry"] = self.symmetry
         return identity
@@ -375,10 +490,17 @@ class _Section:
         if len(symmetries) > 1:
             refusal = f"symmetry lines {', '.join(symmetries)} in one {spec} section, which runs without symmetry; give it one symmetry line"
         elif liveness:
-            refusal = (f"symmetry {symmetries[0]} in the {spec} section, which checks {'; '.join(liveness)}: TLC can miss "
-                       "a liveness violation under symmetry, so the section runs without it; check the properties in a section without symmetry")
+            refusal = (
+                f"symmetry {symmetries[0]} in the {spec} section, which checks {'; '.join(liveness)}: TLC can miss "
+                "a liveness violation under symmetry, so the section runs without it; check the properties in a section without symmetry"
+            )
         else:
-            self.tasks = [replace(task, symmetry=symmetries[0]) if isinstance(task, Task) else task for task in self.tasks]
+            self.tasks = [
+                replace(task, symmetry=symmetries[0])
+                if isinstance(task, Task)
+                else task
+                for task in self.tasks
+            ]
             return
         self.tasks.insert(0, Malformed(refusal))
 
@@ -403,7 +525,10 @@ class MatrixPlan:
         if rejected:
             raise MatrixError(rejected)
         sections.append((spec, body))
-        self._sections = [_Section(spec, self.module_path(spec) if spec else None, body) for spec, body in sections]
+        self._sections = [
+            _Section(spec, self.module_path(spec) if spec else None, body)
+            for spec, body in sections
+        ]
 
     def module_path(self, spec):
         """Resolve the directory of the entry module, keeping the path of any final spec link for its imports."""
@@ -421,7 +546,11 @@ class MatrixPlan:
     @property
     def unfired(self):
         """The (spec, action) of each unfired line."""
-        return [(section.spec, action) for section in self._sections for action in section.unfired]
+        return [
+            (section.spec, action)
+            for section in self._sections
+            for action in section.unfired
+        ]
 
     def checked_tasks(self):
         """A baseline needs every task to be resolved, including every reach."""
@@ -437,8 +566,11 @@ class MatrixPlan:
         problem = next((item for item in self if isinstance(item, Malformed)), None)
         if problem is not None:
             raise ValueError(f"{self.path}: {problem.message}")
-        sections = [section for section in self._sections
-                    if section.module is not None and section.module.resolve() == spec]
+        sections = [
+            section
+            for section in self._sections
+            if section.module is not None and section.module.resolve() == spec
+        ]
         return MutationPlan(sections)
 
 
@@ -447,7 +579,9 @@ class MutationPlan:
 
     def __init__(self, sections):
         self.properties = {name for section in sections for name in section.properties}
-        self.detectors = self.properties | {name for section in sections for name in section.reaches}
+        self.detectors = self.properties | {
+            name for section in sections for name in section.reaches
+        }
         self._tasks = [task for section in sections for task in section.tasks]
 
     def _select(self, detector):
@@ -456,11 +590,19 @@ class MutationPlan:
                 if f"reach:{task.reach.operator}" == detector:
                     yield task
             else:
-                checks = tuple(Check(f"{check.kind} {detector}", check.kind, (detector,))
-                               for check in task.checks if detector in check.names)
+                checks = tuple(
+                    Check(f"{check.kind} {detector}", check.kind, (detector,))
+                    for check in task.checks
+                    if detector in check.names
+                )
                 if checks:
-                    yield replace(task, checks=checks,
-                                  check_deadlock=not any(check.kind.startswith("PROPERT") for check in checks))
+                    yield replace(
+                        task,
+                        checks=checks,
+                        check_deadlock=not any(
+                            check.kind.startswith("PROPERT") for check in checks
+                        ),
+                    )
 
     def selected(self, detector, only):
         """Return the tasks that check a mutation naming detector and only; raise ValueError when none can."""

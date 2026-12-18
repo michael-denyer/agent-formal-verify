@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Prompts and command-line protocols for the eval harness's model judges."""
+
 from __future__ import annotations
 
 import re
@@ -10,7 +11,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts"))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
+)
 import processes
 
 PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
@@ -36,11 +39,22 @@ class Judge:
 
 
 def add_arguments(parser):
-    parser.add_argument("--judge", metavar="CMD", help="command that receives each judge prompt on stdin")
-    parser.add_argument("--judge-protocol", choices=("verdict-first", "evidence-first"), default="verdict-first",
-                        help="judge output format (default: verdict-first)")
-    parser.add_argument("--judge-retry", metavar="CMD",
-                        help="larger-budget command required by the evidence-first protocol")
+    parser.add_argument(
+        "--judge",
+        metavar="CMD",
+        help="command that receives each judge prompt on stdin",
+    )
+    parser.add_argument(
+        "--judge-protocol",
+        choices=("verdict-first", "evidence-first"),
+        default="verdict-first",
+        help="judge output format (default: verdict-first)",
+    )
+    parser.add_argument(
+        "--judge-retry",
+        metavar="CMD",
+        help="larger-budget command required by the evidence-first protocol",
+    )
 
 
 def command_words(command, option):
@@ -56,19 +70,25 @@ def command_words(command, option):
 def from_args(args):
     evidence_first = args.judge_protocol == "evidence-first"
     if evidence_first and (args.judge is None or args.judge_retry is None):
-        raise ValueError("--judge-protocol evidence-first requires --judge and --judge-retry")
+        raise ValueError(
+            "--judge-protocol evidence-first requires --judge and --judge-retry"
+        )
     if not evidence_first and args.judge_retry is not None:
         raise ValueError("--judge-retry requires --judge-protocol evidence-first")
     if args.judge is None:
         return None
-    return Judge(command_words(args.judge, "--judge"),
-                 command_words(args.judge_retry, "--judge-retry") if evidence_first else None)
+    return Judge(
+        command_words(args.judge, "--judge"),
+        command_words(args.judge_retry, "--judge-retry") if evidence_first else None,
+    )
 
 
 def verdict_prompt(check, subject):
-    return (f"You grade one criterion for an agent's work. Criterion:\n{check['criteria']}\n\n"
-            f"Work to grade ({check['focus']}):\n{subject}\n\n"
-            "Answer with PASS or FAIL as the first word, then one sentence of reason.\n")
+    return (
+        f"You grade one criterion for an agent's work. Criterion:\n{check['criteria']}\n\n"
+        f"Work to grade ({check['focus']}):\n{subject}\n\n"
+        "Answer with PASS or FAIL as the first word, then one sentence of reason.\n"
+    )
 
 
 def parse_verdict_first(output):
@@ -113,14 +133,21 @@ def evaluate(judge, check, subject):
         attempts = [("judge", judge.command)]
         missing = "gave no PASS or FAIL"
     else:
-        prompt = EVIDENCE_PROMPT.format(criterion=check["criteria"], focus=check["focus"], subject=subject)
+        prompt = EVIDENCE_PROMPT.format(
+            criterion=check["criteria"], focus=check["focus"], subject=subject
+        )
         parse = parse_evidence_first
         attempts = [("judge", judge.command), ("judge retry", judge.retry)]
         missing = "gave no checklist with a final VERDICT PASS or VERDICT FAIL line"
     for label, command in attempts:
         try:
-            done = processes.run_captured(command, input=prompt.encode("utf8"), encoding="utf8",
-                                          errors="replace", timeout=JUDGE_TIMEOUT_SECONDS)
+            done = processes.run_captured(
+                command,
+                input=prompt.encode("utf8"),
+                encoding="utf8",
+                errors="replace",
+                timeout=JUDGE_TIMEOUT_SECONDS,
+            )
         except OSError as error:
             return SKIP, f"{label} did not run: {error}"
         except subprocess.TimeoutExpired:

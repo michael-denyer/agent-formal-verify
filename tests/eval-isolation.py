@@ -62,30 +62,58 @@ def main():
         installed = home / "plugin/installed"
         installed.parent.mkdir()
         installed.write_text("skill copy")
-        denied = [private / name for name in ("case.yaml", "checks.json", "probe.py", "parent-runner.py")]
+        denied = [
+            private / name
+            for name in ("case.yaml", "checks.json", "probe.py", "parent-runner.py")
+        ]
         denied.append(other / "hidden")
         for file in denied:
             file.write_text("private fixture")
         denied.append(run / "command-events.jsonl")
         (workspace / "agent.py").write_text(AGENT)
-        (workspace / "check.py").write_text('print(\'{"result": "observed"}\')\nraise SystemExit(1)\n')
+        (workspace / "check.py").write_text(
+            'print(\'{"result": "observed"}\')\nraise SystemExit(1)\n'
+        )
         command = ("python3", "-I", "check.py")
-        probe = ResultProbe(argv=command, files=("check.py",), kind="smoke", statuses={},
-                            target="check.py", target_field="target", fields=(), oracle_argv=(),
-                            checker_files=(installed,))
+        probe = ResultProbe(
+            argv=command,
+            files=("check.py",),
+            kind="smoke",
+            statuses={},
+            target="check.py",
+            target_field="target",
+            fields=(),
+            oracle_argv=(),
+            checker_files=(installed,),
+        )
         env = {"LANG": "C.UTF-8"}
-        with isolated_trial.start_trial(home, profile, [probe], env, time.monotonic() + 30, (private,)) as (
-            trial, wrap, finish,
+        with isolated_trial.start_trial(
+            home, profile, [probe], env, time.monotonic() + 30, (private,)
+        ) as (
+            trial,
+            wrap,
+            finish,
         ):
             result = subprocess.run(
-                wrap(("python3", "-I", "agent.py", *map(str, denied))), cwd=workspace, env=env,
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=False,
+                wrap(("python3", "-I", "agent.py", *map(str, denied))),
+                cwd=workspace,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
             )
             if result.returncode:
                 raise SystemExit(result.stderr or result.stdout)
             finish()
-            invocation, exit_code = trial.match(probe, command, workspace,
-                                                evidence.strict_object('{"result": "observed"}'), 1)
+            invocation, exit_code = trial.match(
+                probe,
+                command,
+                workspace,
+                evidence.strict_object('{"result": "observed"}'),
+                1,
+            )
             assert exit_code == 1
             trial.consume(invocation)
             print(result.stdout.strip())

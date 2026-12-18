@@ -7,7 +7,9 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "skills/formal-verify/scripts"))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[3] / "skills/formal-verify/scripts")
+)
 import mutate
 import processes
 import runner
@@ -27,20 +29,42 @@ ASSERTIONS = {
     "consume counter update": "after.next == state.next && after.consumed == state.consumed + 1",
 }
 DETECTORS = {
-    "claim past the full window": (CLAIM, "claim enabledness", CLAIM_GUARD,
-                                   "    if state.next <= state.consumed + window {"),
-    "consume from the empty queue": (CONSUME, "consume enabledness", CONSUME_GUARD,
-                                     "    if state.consumed <= state.next {"),
-    "refuse a claim from the empty queue": (CLAIM, "claim enabledness", CLAIM_GUARD,
-                                           "    if state.consumed < state.next && state.next < state.consumed + window {"),
-    "refuse to consume the last pending item": (CONSUME, "consume enabledness", CONSUME_GUARD,
-                                                "    if state.consumed + 1 < state.next {"),
-    "claim without advancing the counter": (CLAIM, "claim counter update",
-                                            "        Some(State { next: state.next + 1, ..state })",
-                                            "        Some(state)"),
-    "consume without advancing the counter": (CONSUME, "consume counter update",
-                                              "        Some(State { consumed: state.consumed + 1, ..state })",
-                                              "        Some(state)"),
+    "claim past the full window": (
+        CLAIM,
+        "claim enabledness",
+        CLAIM_GUARD,
+        "    if state.next <= state.consumed + window {",
+    ),
+    "consume from the empty queue": (
+        CONSUME,
+        "consume enabledness",
+        CONSUME_GUARD,
+        "    if state.consumed <= state.next {",
+    ),
+    "refuse a claim from the empty queue": (
+        CLAIM,
+        "claim enabledness",
+        CLAIM_GUARD,
+        "    if state.consumed < state.next && state.next < state.consumed + window {",
+    ),
+    "refuse to consume the last pending item": (
+        CONSUME,
+        "consume enabledness",
+        CONSUME_GUARD,
+        "    if state.consumed + 1 < state.next {",
+    ),
+    "claim without advancing the counter": (
+        CLAIM,
+        "claim counter update",
+        "        Some(State { next: state.next + 1, ..state })",
+        "        Some(state)",
+    ),
+    "consume without advancing the counter": (
+        CONSUME,
+        "consume counter update",
+        "        Some(State { consumed: state.consumed + 1, ..state })",
+        "        Some(state)",
+    ),
 }
 
 
@@ -61,24 +85,39 @@ def stage(crate, width, *, adapt=True):
     source = (TEMPLATE / "src/lib.rs").read_text(encoding="utf-8")
     if source.count(CLAIM_GUARD) != 1:
         raise ValueError("the shipped claim guard no longer matches the fixture")
-    model.write_text(f"type Guard = {width};\n\n" + source.replace(CLAIM_GUARD, with_width(CLAIM_GUARD)), encoding="utf-8")
+    model.write_text(
+        f"type Guard = {width};\n\n"
+        + source.replace(CLAIM_GUARD, with_width(CLAIM_GUARD)),
+        encoding="utf-8",
+    )
     if adapt:
         mutations = model.with_suffix(".mutations")
-        mutations.write_text(with_width(mutations.read_text(encoding="utf-8")), encoding="utf-8")
+        mutations.write_text(
+            with_width(mutations.read_text(encoding="utf-8")), encoding="utf-8"
+        )
     return model
 
 
 def run(argv, cwd):
     result = processes.run_captured(argv, cwd=cwd, encoding="utf-8", timeout=90)
     if result.returncode:
-        raise ValueError(f"{argv[0]} exited {result.returncode}:\n{result.stdout}{result.stderr}")
+        raise ValueError(
+            f"{argv[0]} exited {result.returncode}:\n{result.stdout}{result.stderr}"
+        )
     return result.stdout
 
 
 def check_harnesses(crate):
     output = run(["bash", SCRIPTS / "kani-check.sh", crate], crate)
-    passed = [line.split()[1] for line in output.splitlines() if line.startswith("PASS proofs::")]
-    if sorted(passed) != [CLAIM, CONSUME] or "SUMMARY 2 of 2 harnesses passed" not in output.splitlines():
+    passed = [
+        line.split()[1]
+        for line in output.splitlines()
+        if line.startswith("PASS proofs::")
+    ]
+    if (
+        sorted(passed) != [CLAIM, CONSUME]
+        or "SUMMARY 2 of 2 harnesses passed" not in output.splitlines()
+    ):
         raise ValueError(f"expected the two queue harnesses:\n{output}")
     print(output, end="")
 
@@ -89,7 +128,11 @@ def expected_mutations(path):
         raise ValueError("expected the six named queue mutations in order")
     for label, directives in entries:
         harness, _, before, after = DETECTORS[label]
-        if dict(directives) != {"detects": harness, "-": with_width(before), "+": with_width(after)} or len(directives) != 3:
+        if (
+            dict(directives)
+            != {"detects": harness, "-": with_width(before), "+": with_width(after)}
+            or len(directives) != 3
+        ):
             raise ValueError(f"unexpected edit or detector for {label}")
 
 
@@ -97,12 +140,22 @@ def assertion_sites(model):
     functions = function_sources(model.read_text(encoding="utf-8"), {CLAIM, CONSUME})
     sites = {}
     for harness, assertion, _, _ in DETECTORS.values():
-        proofs = [site for site in functions if site.owner == "::" + harness and site.text.startswith("#[kani::proof]")]
+        proofs = [
+            site
+            for site in functions
+            if site.owner == "::" + harness and site.text.startswith("#[kani::proof]")
+        ]
         statement = f'assert!({ASSERTIONS[assertion]}, "{assertion}");'
-        lines = [site.first + offset for site in proofs for offset, line in enumerate(site.text.splitlines())
-                 if line.strip() == statement]
+        lines = [
+            site.first + offset
+            for site in proofs
+            for offset, line in enumerate(site.text.splitlines())
+            if line.strip() == statement
+        ]
         if len(proofs) != 1 or len(lines) != 1:
-            raise ValueError(f"missing or ambiguous assertion {assertion!r} inside {harness}")
+            raise ValueError(
+                f"missing or ambiguous assertion {assertion!r} inside {harness}"
+            )
         sites[harness, assertion] = lines[0]
     return sites
 
@@ -111,21 +164,40 @@ def check_mutations(model):
     expected_mutations(model.with_suffix(".mutations"))
     sites = assertion_sites(model)
     suite = mutate.Suite()
-    status = mutate.check(model.with_suffix(".mutations"), expected_model=model.resolve(), suite=suite)
-    if status or not suite.finished or suite.uncovered or [row.label for row in suite.results] != list(DETECTORS):
+    status = mutate.check(
+        model.with_suffix(".mutations"), expected_model=model.resolve(), suite=suite
+    )
+    if (
+        status
+        or not suite.finished
+        or suite.uncovered
+        or [row.label for row in suite.results] != list(DETECTORS)
+    ):
         raise ValueError("the six queue mutations did not all reach a detected verdict")
     for row in suite.results:
         harness, assertion, _, _ = DETECTORS[row.label]
         line = sites[harness, assertion]
-        if (row.verdict is not mutate.Verdict.DETECTED or row.detector != harness or row.covers != {harness}
-                or f'assertion Failure: "{assertion}" at src/lib.rs:{line}:' not in row.detail
-                or not any(cause["kind"] == "assertion_refuted" and cause["check"] == harness
-                           and cause["description"].strip('"') == assertion for cause in row.causes)):
-            raise ValueError(f"{row.label} lacks the intended {harness} assertion: {row.report()}")
+        if (
+            row.verdict is not mutate.Verdict.DETECTED
+            or row.detector != harness
+            or row.covers != {harness}
+            or f'assertion Failure: "{assertion}" at src/lib.rs:{line}:'
+            not in row.detail
+            or not any(
+                cause["kind"] == "assertion_refuted"
+                and cause["check"] == harness
+                and cause["description"].strip('"') == assertion
+                for cause in row.causes
+            )
+        ):
+            raise ValueError(
+                f"{row.label} lacks the intended {harness} assertion: {row.report()}"
+            )
 
 
 def check_boundaries(model, wide):
     lines = model.read_text(encoding="utf-8").splitlines()
+
     def site(line):
         [number] = [index for index, text in enumerate(lines, 1) if text == line]
         return str(number)
@@ -138,10 +210,39 @@ def check_boundaries(model, wide):
         lib = profile / "libbounded_queue.rlib"
         exe = profile / "boundaries"
         flags = ["--edition=2021", "-C", f"overflow-checks={overflow}"]
-        run(["rustc", *flags, "--crate-name", "bounded_queue", "--crate-type", "lib", model, "-o", lib], profile)
-        run(["rustc", *flags, "--extern", f"bounded_queue={lib}", Path(__file__).with_name("boundaries.rs"),
-             "-o", exe], profile)
-        print(run([exe, "wide" if wide else "narrow", overflow, model, guard, increment], profile), end="")
+        run(
+            [
+                "rustc",
+                *flags,
+                "--crate-name",
+                "bounded_queue",
+                "--crate-type",
+                "lib",
+                model,
+                "-o",
+                lib,
+            ],
+            profile,
+        )
+        run(
+            [
+                "rustc",
+                *flags,
+                "--extern",
+                f"bounded_queue={lib}",
+                Path(__file__).with_name("boundaries.rs"),
+                "-o",
+                exe,
+            ],
+            profile,
+        )
+        print(
+            run(
+                [exe, "wide" if wide else "narrow", overflow, model, guard, increment],
+                profile,
+            ),
+            end="",
+        )
 
 
 def reject_unadapted_mutations(crate):
@@ -149,14 +250,24 @@ def reject_unadapted_mutations(crate):
     check_harnesses(crate)
     suite = mutate.Suite()
     try:
-        mutate.check(model.with_suffix(".mutations"), expected_model=model.resolve(), suite=suite)
+        mutate.check(
+            model.with_suffix(".mutations"), expected_model=model.resolve(), suite=suite
+        )
     except mutate.Stopped as error:
         expected = ("claim past the full window", "refuse a claim from the empty queue")
         errors = error.reason.splitlines()
-        if (error.code == 1 and len(errors) == 2 and not suite.results
-                and all(f"mutation '{label}': its - text occurs 0 times" in line
-                        for label, line in zip(expected, errors))):
-            print("PASS old mutation spelling rejected before detection on the widened fixture")
+        if (
+            error.code == 1
+            and len(errors) == 2
+            and not suite.results
+            and all(
+                f"mutation '{label}': its - text occurs 0 times" in line
+                for label, line in zip(expected, errors)
+            )
+        ):
+            print(
+                "PASS old mutation spelling rejected before detection on the widened fixture"
+            )
             return
         raise
     raise ValueError("unadapted edits unexpectedly yielded a mutation verdict")
@@ -166,9 +277,14 @@ def reject_changed_mutations(crate):
     path = stage(crate, "u32").with_suffix(".mutations")
     original = path.read_text(encoding="utf-8")
     for label, replacement in (
-        ("refuse a claim from the empty queue", DETECTORS["claim past the full window"][3]),
-        ("claim without advancing the counter",
-         '        { assert!(state.consumed > state.next, "claim counter update"); Some(state) }'),
+        (
+            "refuse a claim from the empty queue",
+            DETECTORS["claim past the full window"][3],
+        ),
+        (
+            "claim without advancing the counter",
+            '        { assert!(state.consumed > state.next, "claim counter update"); Some(state) }',
+        ),
     ):
         replacement = "+ " + with_width(replacement)
         expected = "+ " + with_width(DETECTORS[label][3])
@@ -191,7 +307,10 @@ def reject_eager_increment(crate):
     model = stage(crate, "u32")
     original = model.read_text(encoding="utf-8")
     guard = with_width(CLAIM_GUARD)
-    model.write_text(original.replace(guard, "    std::hint::black_box(state.next + 1);\n" + guard), encoding="utf-8")
+    model.write_text(
+        original.replace(guard, "    std::hint::black_box(state.next + 1);\n" + guard),
+        encoding="utf-8",
+    )
     try:
         check_boundaries(model, wide=True)
     except ValueError as error:
@@ -208,19 +327,30 @@ def reject_displaced_assertion(crate):
     guard = with_width(CLAIM_GUARD)
     name = "claim counter update"
     proof = f'            assert!({ASSERTIONS[name]}, "{name}");\n'
-    displaced = source.replace(proof, "", 1).replace(guard, "    let result =\n" + guard, 1).replace(
-        "\n}\n\npub fn consume", '\n    ;\n    if let Some(after) = result {\n'
-        '        assert!(after.next != state.next, "claim counter update");\n'
-        '    }\n    result\n}\n\npub fn consume', 1)
+    displaced = (
+        source.replace(proof, "", 1)
+        .replace(guard, "    let result =\n" + guard, 1)
+        .replace(
+            "\n}\n\npub fn consume",
+            "\n    ;\n    if let Some(after) = result {\n"
+            '        assert!(after.next != state.next, "claim counter update");\n'
+            "    }\n    result\n}\n\npub fn consume",
+            1,
+        )
+    )
     if displaced.count(f'"{name}"') != 1 or displaced == source:
-        raise ValueError("displaced-assertion control did not change the proof as intended")
+        raise ValueError(
+            "displaced-assertion control did not change the proof as intended"
+        )
     model.write_text(displaced, encoding="utf-8")
     try:
         assertion_sites(model)
     except ValueError as error:
         if str(error) != f"missing or ambiguous assertion {name!r} inside {CLAIM}":
             raise
-        print("PASS an identically named production assertion cannot replace the Kani proof assertion")
+        print(
+            "PASS an identically named production assertion cannot replace the Kani proof assertion"
+        )
     else:
         raise ValueError("an assertion outside the named proof earned mutation credit")
 

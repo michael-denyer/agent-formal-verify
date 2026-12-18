@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Decide action coverage across a module’s passing runs."""
+
 from __future__ import annotations
 
 from dataclasses import replace
@@ -16,8 +17,10 @@ def _at(places, spec):
     for module, line in places:
         lines.setdefault("" if module == spec else module, set()).add(line)
     return " and ".join(
-        f"line{'s' if len(found) > 1 else ''} {', '.join(map(str, sorted(found)))}" + (f" of {module}" if module else "")
-        for module, found in sorted(lines.items()))
+        f"line{'s' if len(found) > 1 else ''} {', '.join(map(str, sorted(found)))}"
+        + (f" of {module}" if module else "")
+        for module, found in sorted(lines.items())
+    )
 
 
 def _by_name(steps):
@@ -29,20 +32,31 @@ def _by_name(steps):
 
 
 def _named(steps, spec):
-    return ", ".join(f"{name} ({_at(places, spec)})" for name, places in _by_name(steps))
+    return ", ".join(
+        f"{name} ({_at(places, spec)})" for name, places in _by_name(steps)
+    )
 
 
 def _alike(steps):
     """Return the steps that an exploration cannot tell from another one among steps."""
-    return frozenset(step for step in steps if sum(other.seen_as == step.seen_as for other in steps) > 1)
+    return frozenset(
+        step
+        for step in steps
+        if sum(other.seen_as == step.seen_as for other in steps) > 1
+    )
 
 
 def _without_checks(explore, task, work, expected_modules):
     """Call explore on a copy of a run's modules with the run's cfg but none of its checks, none of which restricts the states."""
     name = task.module.name.removesuffix(".tla")
     with run_directory(task.module, work, "actions.") as directory:
-        return explore(directory, name, config(replace(task, check_deadlock=False)), f"{name} actions {task.run.label}",
-                       expected_modules=expected_modules)
+        return explore(
+            directory,
+            name,
+            config(replace(task, check_deadlock=False)),
+            f"{name} actions {task.run.label}",
+            expected_modules=expected_modules,
+        )
 
 
 def _without_empty_quantifiers(checker, ordered, listings, work, expected_modules):
@@ -58,15 +72,32 @@ def _without_empty_quantifiers(checker, ordered, listings, work, expected_module
 
     def empty(step, run):
         if (step, run) not in probed:
-            probed[step, run] = _without_checks(partial(checker.quantifier_empty, step), ordered[run][0],
-                                                work, expected_modules)
+            probed[step, run] = _without_checks(
+                partial(checker.quantifier_empty, step),
+                ordered[run][0],
+                work,
+                expected_modules,
+            )
         return probed[step, run]
 
-    found = [{step for step in listing - in_every_run if step.quantified and empty(step, run)}
-             for run, listing in enumerate(listings)]
+    found = [
+        {
+            step
+            for step in listing - in_every_run
+            if step.quantified and empty(step, run)
+        }
+        for run, listing in enumerate(listings)
+    ]
     settled = [run for run, steps in enumerate(found) if not steps]
-    return [listing - {step for step in steps if any(empty(step, other) is False for other in settled)}
-            for listing, steps in zip(listings, found)]
+    return [
+        listing
+        - {
+            step
+            for step in steps
+            if any(empty(step, other) is False for other in settled)
+        }
+        for listing, steps in zip(listings, found)
+    ]
 
 
 def action_verdicts(checker, runs, exempt, work, *, expected_modules=None):
@@ -93,18 +124,29 @@ def action_verdicts(checker, runs, exempt, work, *, expected_modules=None):
         if seen.timed_out:
             return False, f"{checker.name} timed out after {checker.limit}"
         if seen.status == 0 and (search := completed_search(seen.log)) is not None:
-            reason = f"{checker.name} did not complete the search: {search.problem}" if search.problem else ""
+            reason = (
+                f"{checker.name} did not complete the search: {search.problem}"
+                if search.problem
+                else ""
+            )
             # A final count, including 0 distinct states, confirms an engine summary is present.
             return search.states is not None, reason
-        return False, next((line for line in seen.log.split("\n") if line.startswith("Error:")),
-                           f"{checker.name} exited {seen.status}")
+        return False, next(
+            (line for line in seen.log.split("\n") if line.startswith("Error:")),
+            f"{checker.name} exited {seen.status}",
+        )
 
     def failure(task, reason):
-        return verdict(Outcome.FAIL, f"not collected in run '{task.run.label}': {reason}")
+        return verdict(
+            Outcome.FAIL, f"not collected in run '{task.run.label}': {reason}"
+        )
 
     limit = checker.explore_limit
     if limit and ordered[0][1] > limit:
-        return verdict(Outcome.NOTE, f"not checked, every run holds more than {limit} states; use TLC_ENGINE=tlc")
+        return verdict(
+            Outcome.NOTE,
+            f"not checked, every run holds more than {limit} states; use TLC_ENGINE=tlc",
+        )
     listings = []
     for task, _ in ordered:
         seen = _without_checks(checker.list_actions, task, work, expected_modules)
@@ -112,7 +154,9 @@ def action_verdicts(checker, runs, exempt, work, *, expected_modules=None):
         if reason:
             return failure(task, reason)
         listings.append(seen.listed)
-    listings = _without_empty_quantifiers(checker, ordered, listings, work, expected_modules)
+    listings = _without_empty_quantifiers(
+        checker, ordered, listings, work, expected_modules
+    )
     listed = frozenset.union(*listings)
     if not listed:
         return verdict(Outcome.NOTE, f"not checked, {checker.name} listed none")
@@ -140,31 +184,64 @@ def action_verdicts(checker, runs, exempt, work, *, expected_modules=None):
         pending = {step for step in unseen & listing if step.name not in exempt}
         if pending:
             unresolved.update(pending)
-            results += verdict(Outcome.INCOMPLETE, f"could not decide {_named(pending, name)} in run '{label}': {reason}")
-    unproven = [step for step in (unseen & doubtful) - unresolved if step.name not in exempt]
+            results += verdict(
+                Outcome.INCOMPLETE,
+                f"could not decide {_named(pending, name)} in run '{label}': {reason}",
+            )
+    unproven = [
+        step for step in (unseen & doubtful) - unresolved if step.name not in exempt
+    ]
     failing = (unseen & judged) - unresolved
     capped = bool(failing and limit and ordered[-1][1] > limit)
     undecided = []
     if capped:
-        undecided.append(f"{_named(failing, name)}; {checker.name} explores again only runs of up to {limit} states; use TLC_ENGINE=tlc")
+        undecided.append(
+            f"{_named(failing, name)}; {checker.name} explores again only runs of up to {limit} states; use TLC_ENGINE=tlc"
+        )
     if unproven:
-        undecided.append(f"{_named(unproven, name)}, which only some runs list, as {checker.name} lists a quantifier over "
-                         "an empty set the same way; use TLC_ENGINE=tlc")
+        undecided.append(
+            f"{_named(unproven, name)}, which only some runs list, as {checker.name} lists a quantifier over "
+            "an empty set the same way; use TLC_ENGINE=tlc"
+        )
     # An exempt step still hides the others that TLC counts with it.
     if merged := [step for step in listed - doubtful - unseen if step.merged]:
-        undecided.append(f"the steps that TLC counts together as {_named(merged, name)}, as it does all that an INSTANCE brings in; "
-                         "use TLC_ENGINE=everystate")
-    if shared := [step for step in (_alike(listed) & (judged | doubtful)) - unseen if step.name not in exempt]:
-        undecided.append(f"each step named {_named(shared, name)}, as {checker.name} reports only the name; "
-                         "use TLC_ENGINE=tlc or give each step its own operator")
+        undecided.append(
+            f"the steps that TLC counts together as {_named(merged, name)}, as it does all that an INSTANCE brings in; "
+            "use TLC_ENGINE=everystate"
+        )
+    if shared := [
+        step
+        for step in (_alike(listed) & (judged | doubtful)) - unseen
+        if step.name not in exempt
+    ]:
+        undecided.append(
+            f"each step named {_named(shared, name)}, as {checker.name} reports only the name; "
+            "use TLC_ENGINE=tlc or give each step its own operator"
+        )
     # A set empty for only some values of an outer quantifier leaves in every run a step that cannot fire.
     at_quantifier = {step.name for step in failing if step.quantified}
-    hint = (f"; {checker.name} also lists a quantifier over an empty set as a step, "
-            "so check with TLC_ENGINE=tlc if this set can be empty")
-    results += [] if capped else [
-        ActionResult(module, Outcome.FAIL, operator=action,
-               detail=f"never fired in any run ({_at(places, name)}){hint if action in at_quantifier else ''}")
-        for action, places in _by_name(failing)]
-    results += [ActionResult(module, Outcome.NOTE, f"not decided for {reason}") for reason in undecided]
+    hint = (
+        f"; {checker.name} also lists a quantifier over an empty set as a step, "
+        "so check with TLC_ENGINE=tlc if this set can be empty"
+    )
+    results += (
+        []
+        if capped
+        else [
+            ActionResult(
+                module,
+                Outcome.FAIL,
+                operator=action,
+                detail=f"never fired in any run ({_at(places, name)}){hint if action in at_quantifier else ''}",
+            )
+            for action, places in _by_name(failing)
+        ]
+    )
+    results += [
+        ActionResult(module, Outcome.NOTE, f"not decided for {reason}")
+        for reason in undecided
+    ]
     exempted = f"; unfired exempts {', '.join(sorted(exempt))}" if exempt else ""
-    return results or verdict(Outcome.PASS, f"every action {checker.name} lists fired in some run{exempted}")
+    return results or verdict(
+        Outcome.PASS, f"every action {checker.name} lists fired in some run{exempted}"
+    )

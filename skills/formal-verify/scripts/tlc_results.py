@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Typed outcomes and console rendering for matrix checks."""
+
 from __future__ import annotations
 
 import re
@@ -44,14 +45,17 @@ class Outcome(Enum):
 @dataclass(frozen=True)
 class Violation:
     """A property violation as TLC's first error line names it."""
+
     kind: str
     name: str | None
     initial: bool
 
 
 # TLC 2.19 prints "Temporal properties were violated."; newer TLC names the violated property or properties.
-VIOLATION = re.compile(r"Error: (?:(Invariant|Property|Action property) (.+) is violated(\.| by the initial state:)"
-                       r"|(Temporal) propert(?:ies(?: .+)? were|y .+ was) violated\.)")
+VIOLATION = re.compile(
+    r"Error: (?:(Invariant|Property|Action property) (.+) is violated(\.| by the initial state:)"
+    r"|(Temporal) propert(?:ies(?: .+)? were|y .+ was) violated\.)"
+)
 
 
 def violation(error):
@@ -59,7 +63,9 @@ def violation(error):
     match = VIOLATION.fullmatch(error)
     if not match:
         return None
-    return Violation(match[1] or match[4], match[2], match[3] == " by the initial state:")
+    return Violation(
+        match[1] or match[4], match[2], match[3] == " by the initial state:"
+    )
 
 
 # Every result answers category, outcome, detail, name, operator and label (the HTML report's label column), and
@@ -125,7 +131,9 @@ class UnresolvedResult:
         return [self.problem.diagnostic]
 
     def record(self):
-        return _record(self, {**module_identity(self.problem.module), "operator": self.operator})
+        return _record(
+            self, {**module_identity(self.problem.module), "operator": self.operator}
+        )
 
 
 @dataclass(frozen=True)
@@ -200,9 +208,16 @@ class RunResult:
         messages quote results untimed, so that two runs of one mutation print the same text.
         """
         task = self.task
-        name, label, under, operator = task.name, task.run.label, task.under_symmetry, self.operator
+        name, label, under, operator = (
+            task.name,
+            task.run.label,
+            task.under_symmetry,
+            self.operator,
+        )
         took = f" in {self.duration_s:.1f}s" if timed else ""
-        subject = f"reach {operator} {label}{under}" if operator else f"{label}{under}{took}"
+        subject = (
+            f"reach {operator} {label}{under}" if operator else f"{label}{under}{took}"
+        )
         head = {
             Outcome.PASS: f"PASS {name} {label} {self.detail}{under}{took}",
             Outcome.FAIL: f"FAIL {name} {label}{under}{took}: {self.detail}",

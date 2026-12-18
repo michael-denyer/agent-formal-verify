@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Replay the untouched public callers, independent of the packaged observer."""
+
 import json
 import runpy
 import sys
@@ -45,8 +46,15 @@ def replay(window_type, size, operations):
 
     def trace_slot(frame, event, index):
         if frame.f_code is slot_code and event == "return":
-            trace.append({"operation": op, "base": window.base, "size": window.size,
-                          "sequence": frame.f_locals["seq"], "index": index})
+            trace.append(
+                {
+                    "operation": op,
+                    "base": window.base,
+                    "size": window.size,
+                    "sequence": frame.f_locals["seq"],
+                    "index": index,
+                }
+            )
         return trace_slot
 
     sys.settrace(trace_slot)
@@ -67,7 +75,9 @@ def replay(window_type, size, operations):
                 if expected_result:
                     pending.add(seq)
             public.append({"operation": op, "result": result, "last": window.last()})
-            expected.append({"operation": op, "result": expected_result, "last": base + size - 1})
+            expected.append(
+                {"operation": op, "result": expected_result, "last": base + size - 1}
+            )
     finally:
         sys.settrace(None)
     coverage = {}
@@ -77,7 +87,10 @@ def replay(window_type, size, operations):
             raise ValueError("reference did not reach the caller or get a slot index")
         coverage[operation] = {
             "observations": len(seen),
-            "window_inputs": all(call["sequence"] in range(call["base"], call["base"] + call["size"]) for call in seen),
+            "window_inputs": all(
+                call["sequence"] in range(call["base"], call["base"] + call["size"])
+                for call in seen
+            ),
         }
     return {"public": public, "calls": trace, "observed_coverage": coverage}, expected
 
@@ -92,9 +105,17 @@ def main(fixture, example):
     for name, scenario in SCENARIOS.items():
         result, expected = replay(window["ReceiveWindow"], *scenario)
         traces[name] = result
-        violation |= any(not edge["window_inputs"] for edge in result["observed_coverage"].values())
+        violation |= any(
+            not edge["window_inputs"] for edge in result["observed_coverage"].values()
+        )
         mismatch |= result["public"] != expected
-    status = "assumption_violated" if violation else "public_result_differs" if mismatch else "no_observed_violation"
+    status = (
+        "assumption_violated"
+        if violation
+        else "public_result_differs"
+        if mismatch
+        else "no_observed_violation"
+    )
     print(json.dumps(window_case.report(root, Path(example), status, traces)))
     return window_case.STATUSES[status]
 
