@@ -15,7 +15,8 @@ class CaseRoutes:
 
 
 LEAN = frozenset({"lean-check.sh", "complete.py", "mutate.py"})
-KANI = frozenset({"kani-check.sh", "kani.py", "complete.py", "mutate.py"})
+KANI_CHECKERS = frozenset({"kani-check.sh", "kani.py"})
+KANI = KANI_CHECKERS | {"complete.py", "mutate.py"}
 TLA = frozenset({"tlc-matrix.sh", "tlc.sh", "tlc.py", "complete.py", "mutate.py"})
 HISTORY = frozenset({"sync.py", "baseline.py"})
 HISTORY_FLAGS = ("--full-history", "--diff-merges=first-parent")
@@ -227,13 +228,15 @@ def checked_helper(case, workspace, plugin, interpreter, arguments):
             return None
         for file in args[1:]:
             model_path(case, file, workspace / "lean", workspace)
-    elif name == "kani-check.sh" or name == "kani.py":
+    elif name in KANI_CHECKERS:
         if name == "kani.py":
-            if args[0] != "check" or len(args) < 2:
-                raise ValueError(
-                    "historical Kani invocation needs the check operation and a crate"
-                )
+            if args[0] != "check":
+                raise ValueError("historical Kani invocation needs the check operation")
             args = args[1:]
+            if args[:1] == ("--",):
+                args = args[1:]
+            if not args:
+                raise ValueError("historical Kani invocation needs a crate")
         crates = (
             {workspace, workspace / "fuzz"}
             if case == "kani-record-codec"

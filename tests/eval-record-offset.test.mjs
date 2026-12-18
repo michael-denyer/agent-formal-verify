@@ -35,6 +35,12 @@ test("record-offset covers link the checker result to a symbolic harness", () =>
   write(workspace, path, valid);
   for (const [label, cmd, report, error, expected] of [
     ["valid", kaniCall, kaniReport, false, "PASS"],
+    ["direct Kani check", "python3 kani.py check .", kaniReport, false, "PASS"],
+    ["direct Kani check with separator", "python3 kani.py check -- .", kaniReport, false, "PASS"],
+    ["different harness selection", "python3 kani.py check . proofs::bounds", kaniReport, false, "FAIL"],
+    ["readiness is not a check", "python3 kani.py ready", kaniReport, false, "FAIL"],
+    ["check in another crate", "python3 kani.py check elsewhere proofs::bounds", kaniReport, false, "FAIL"],
+    ["redirected direct check", "python3 kani.py check . proofs::bounds > result.log", kaniReport, false, "FAIL"],
     ["quoted output", "cat saved.log", kaniReport, false, "FAIL"],
     ["wrong crate", "bash kani-check.sh elsewhere", kaniReport, false, "FAIL"],
     ["other harnesses", kaniCall, kaniReport.replace("proofs::bounds", "proofs::unrelated"), false, "FAIL"],

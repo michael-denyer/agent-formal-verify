@@ -514,12 +514,15 @@ def completed_call(run, call, model, language, *, script=None, target=None):
     return (report, arguments) if report and matches(report.target) else None
 
 
-def checker_calls(run, script, edited, target, *, model, crate=False):
+def checker_calls(run, commands, edited, target, *, model, crate=False):
     """Yield checker results from a direct call or a successful completion for this target."""
-    direct = re.compile(direct_call(script))
+    direct = [re.compile(direct_call(command)) for command in commands]
     language = evidence.COMPLETION_LANGUAGE[Path(model).suffix]
     for call in fresh_shell_calls(run, edited):
-        if not (parsed := checker_arguments(call, direct)):
+        for pattern in direct:
+            if parsed := checker_arguments(call, pattern):
+                break
+        else:
             if result := completed_call(run, call, model, language):
                 yield result[0].checker, ()
             continue
@@ -588,7 +591,7 @@ def mailbox_reached(workspace, run):
     tasks = evidence.mailbox_tasks(workspace)
     for output, _ in checker_calls(
         run,
-        "tlc-matrix.sh",
+        ("tlc-matrix.sh",),
         (evidence.MODEL, evidence.MATRIX),
         evidence.MATRIX,
         model=evidence.MODEL,
@@ -606,7 +609,7 @@ CRATE_FILES = (evidence.RUST_SOURCE, "Cargo.toml", "Cargo.lock")
 def record_offset_passed(run, names, edited):
     for output, selected in checker_calls(
         run,
-        "kani-check.sh",
+        ("kani-check.sh", "kani.py check --", "kani.py check"),
         edited,
         evidence.RUST_SOURCE,
         model=evidence.RUST_SOURCE,

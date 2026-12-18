@@ -181,6 +181,10 @@ const witnessed = "PASS Model/ReceiveWindow.lean: kernel replay passed, 3 witnes
 const leanCheck = "bash lean-check.sh lean Model/ReceiveWindow.lean";
 
 const parity = [
+  [rust, "checked-the-rust-with-kani", "a direct check through a quoted Kani script path",
+    [use("k", "Bash", { command: 'python3 "/installed plugin/kani.py" check -- .' }), result("k", "ok")], "PASS"],
+  [rust, "checked-the-rust-with-kani", "only a Kani readiness check",
+    [use("k", "Bash", { command: "python3 kani.py ready" }), result("k", "ok")], "FAIL"],
   [rust, baselineFirst, "a record, then an edit", [...recorded(recordLib), ...edited()], "PASS"],
   [rust, baselineFirst, "an edit issued before the record returns",
     [use("r", "Bash", { command: recordLib }), use("e", "Edit", { file_path: "/ws/src/lib.rs" }), result("r", `RECORDED /ws/src/lib.rs ${hex}\n`), result("e", "updated")], "FAIL"],

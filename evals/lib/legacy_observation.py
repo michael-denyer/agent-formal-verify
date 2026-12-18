@@ -229,17 +229,18 @@ def fresh_execution(check, workspace, selected):
         return [
             (call, match)
             for call, match in selected
-            if helper_name(call) in {"kani-check.sh", "mutate.py", "complete.py"}
+            if (helper := helper_name(call))
+            in legacy_routes.KANI_CHECKERS | {"mutate.py", "complete.py"}
             and fresh_inputs(
                 workspace,
                 match[1],
                 CRATE_FILES
-                if helper_name(call) == "kani-check.sh"
+                if helper in legacy_routes.KANI_CHECKERS
                 else (*CRATE_FILES, evidence.RUST_MUTATIONS),
             )
         ]
     if kind == "record_offset_cover":
-        fresh, helpers = CRATE_FILES, ("kani-check.sh",)
+        fresh, helpers = CRATE_FILES, legacy_routes.KANI_CHECKERS
     elif kind == "mailbox_reach" or check.get("probe") == "mailbox-witness":
         fresh = (evidence.MODEL, evidence.MATRIX)
         helpers = ("tlc-matrix.sh",)
@@ -249,7 +250,7 @@ def fresh_execution(check, workspace, selected):
         fresh = files_for(check)
         helpers = {
             "receive-window": ("lean-check.sh", "complete.py"),
-            "frame-arithmetic": ("kani-check.sh", "complete.py"),
+            "frame-arithmetic": legacy_routes.KANI_CHECKERS | {"complete.py"},
             "mailbox-close": ("tlc-matrix.sh", "complete.py"),
         }.get(check["probe"], ())
     elif kind == "mutation_replay":
@@ -316,7 +317,7 @@ def grade_trace(check, run, workspace, trial, check_run, *, checks=()):
                 same_inputs = [
                     observed
                     for observed, _ in selected
-                    if helper_name(observed) == "kani-check.sh"
+                    if helper_name(observed) in legacy_routes.KANI_CHECKERS
                 ]
             else:
                 same_inputs = []

@@ -105,6 +105,43 @@ class Admission(unittest.TestCase):
                             case, workspace, plugin, "python3", (command, "ready", ".")
                         )
 
+    def test_direct_kani_check_binds_the_crate_and_harness(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            workspace = root / "cwd"
+            workspace.mkdir()
+            plugin = root / "plugin"
+            helper = plugin / "skills/formal-verify/scripts/kani.py"
+            helper.parent.mkdir(parents=True)
+            helper.touch()
+            command = "../plugin/skills/formal-verify/scripts/kani.py"
+            for separator in ((), ("--",)):
+                arguments = ("check", *separator, ".", "proofs::bounds")
+                self.assertEqual(
+                    routes.checked_helper(
+                        "kani-frame-size",
+                        workspace,
+                        plugin,
+                        "python3",
+                        (command, *arguments),
+                    ),
+                    (helper, arguments),
+                )
+            for arguments in (
+                ("check",),
+                ("check", "--"),
+                ("check", "elsewhere"),
+                ("check", ".", "*"),
+            ):
+                with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                    routes.checked_helper(
+                        "kani-frame-size",
+                        workspace,
+                        plugin,
+                        "python3",
+                        (command, *arguments),
+                    )
+
     def test_kani_sync_accepts_only_the_case_mutation_companion(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

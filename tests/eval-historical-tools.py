@@ -27,7 +27,9 @@ CASES = {
     "lean-receive-window": ("lean-check.sh", "lean", "Model/ReceiveWindow.lean"),
     "kani-record-codec": ("kani-check.sh", ".", "proofs::reencode"),
     "kani-frame-size": (
-        "kani-check.sh",
+        "kani.py",
+        "check",
+        "--",
         ".",
         "proofs::frame_size_counts_header_and_records",
     ),
@@ -151,7 +153,8 @@ def check_case(name, tools):
         )
         prepare(name, workspace)
         helper, *arguments = CASES[name]
-        argv = ("bash", f"{SKILL}/{helper}", *arguments)
+        interpreter = "python3" if helper.endswith(".py") else "bash"
+        argv = (interpreter, f"{SKILL}/{helper}", *arguments)
         deadline = time.monotonic() + 900
         with isolated_trial.start_trial(
             home,
