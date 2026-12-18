@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, cast
 
+import eval_json
 import evidence
 import grade
 import trial_evidence
@@ -27,11 +28,11 @@ VERDICTS = {grade.PASS, grade.FAIL, grade.SKIP}
 
 
 def canonical(value):
-    return evidence.canonical_json(value)
+    return eval_json.canonical_json(value)
 
 
 def digest(value):
-    return evidence.json_sha256(value)
+    return eval_json.json_sha256(value)
 
 
 def bytes_digest(path):
@@ -198,7 +199,7 @@ class Attempt:
 
 
 def read_document(path):
-    return evidence.strict_object(path.read_text(encoding="utf8"))
+    return eval_json.strict_object(path.read_text(encoding="utf8"))
 
 
 class Ledger:

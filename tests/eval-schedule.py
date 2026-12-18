@@ -225,9 +225,10 @@ class Schedule(unittest.TestCase):
 
     def test_checked_in_case_inventory_keeps_existing_execution_unknowns_visible(self):
         root = Path(__file__).resolve().parents[1] / "evals"
-        selected, uncovered = rehearse.select_cases(
+        definitions, uncovered = rehearse.select_cases(
             root, [], [], ["lean-step-east", "lean-step-west"]
         )
+        selected = [item.row for item in definitions]
         self.assertEqual(
             {case.name for case in selected},
             {case.parent.name for case in root.glob("*/case.yaml")},
@@ -260,7 +261,7 @@ class Schedule(unittest.TestCase):
                 ]
                 self.assertEqual(starts[0], starts[2])
                 self.assertNotEqual(starts[0], starts[1])
-        tools = rehearse.required_checkers(root, selected)
+        tools = rehearse.required_checkers(root, definitions)
         self.assertTrue(all(tools[name] for name in ("tla", "lean", "rust")))
         self.assertIn("leanprover/lean4:v4.35.0", tools["lean_pins"])
         with self.assertRaisesRegex(ValueError, "must exist"):
@@ -318,7 +319,10 @@ class Schedule(unittest.TestCase):
                 original.replace("allowed_tools: [Read", 'allowed_tools: ["Read"', 1)
             )
             rehearse.select_cases(shared, [], [], [])
-            spec.write_text(original.replace('"lean"', '"other"', 1))
+            spec.write_text("invalid after selection")
+            self.assertEqual(
+                selected[0].row.checks_digest, matched.digest(selected[0].checks)
+            )
             self.assertTrue(rehearse.required_checkers(shared, selected)["lean"])
             controls = (
                 (original.replace('"1.1"', '"9.0"', 1), "schema version"),
@@ -555,7 +559,8 @@ class Schedule(unittest.TestCase):
             expected, _ = rehearse.select_cases(root, [case.name], [], [])
             selected, _ = rehearse.select_cases(shared, [], [], [])
             self.assertEqual(
-                selected[0].native_judge_criteria, expected[0].native_judge_criteria
+                selected[0].row.native_judge_criteria,
+                expected[0].row.native_judge_criteria,
             )
 
     def test_sibling_fixture_history_changes_both_window_fingerprints(self):
@@ -578,10 +583,10 @@ class Schedule(unittest.TestCase):
             path.write_text(path.read_text() + "\n# fixture change\n")
             after, _ = rehearse.select_cases(shared, names, [], [])
             self.assertEqual(
-                [case.name for case in before], [case.name for case in after]
+                [case.row.name for case in before], [case.row.name for case in after]
             )
             self.assertTrue(
-                all(old.digest != new.digest for old, new in zip(before, after))
+                all(old.row.digest != new.row.digest for old, new in zip(before, after))
             )
 
     def test_resume_preserves_the_first_attempt_and_only_reserves_missing_rows(self):

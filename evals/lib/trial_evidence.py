@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -15,6 +16,10 @@ from collections import Counter
 from pathlib import Path
 from threading import Lock
 
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
+)
+import eval_json
 import evidence
 import processes
 import transcript
@@ -27,7 +32,7 @@ def save_document(path, document):
     ) as handle:
         pending = Path(handle.name)
         try:
-            handle.write(evidence.canonical_json(document) + b"\n")
+            handle.write(eval_json.canonical_json(document) + b"\n")
             handle.flush()
             os.fsync(handle.fileno())
             handle.close()
@@ -42,18 +47,20 @@ def save_document(path, document):
 
 
 def observation_digest(observations):
-    return evidence.json_sha256(
+    return eval_json.json_sha256(
         {key: value for key, value in observations.items() if key != "row"}
     )
 
 
-def observation_identity(case, checks, harness, installed):
+def observation_identity(case, checks, harness, installed, *, case_digest=None):
     return {
         "case": case.name,
-        "case_digest": evidence.case_sha256(case),
-        "checks_digest": evidence.json_sha256(checks),
+        "case_digest": case_digest
+        if case_digest is not None
+        else evidence.case_sha256(case, history=evidence.fixture_history(case)),
+        "checks_digest": eval_json.json_sha256(checks),
         "harness": harness,
-        "package_digest": evidence.json_sha256(
+        "package_digest": eval_json.json_sha256(
             evidence.inventory(installed, ignored=("__pycache__",))
         ),
     }
@@ -108,7 +115,7 @@ def verify_journal(
     with path.open("rb") as source:
         for line in source:
             prefix.update(previous)
-            events.append(evidence.strict_object(line.decode("utf8")))
+            events.append(eval_json.strict_object(line.decode("utf8")))
             previous = line
     times = [row.get("time_ns") for row in events]
     if (
@@ -142,7 +149,7 @@ def verify_journal(
         seal.get("publication") != "atomic"
         or marker.is_symlink()
         or not marker.is_file()
-        or evidence.strict_object(marker.read_text(encoding="utf8"))
+        or eval_json.strict_object(marker.read_text(encoding="utf8"))
         != {"journal": prefix.hexdigest()}
     ):
         raise ValueError("missing observation commit or changed sealed journal")
@@ -151,10 +158,10 @@ def verify_journal(
     if (not legacy or committed.exists() or committed.is_symlink()) and (
         committed.is_symlink()
         or not committed.is_file()
-        or evidence.canonical_json(
-            evidence.strict_object(committed.read_text(encoding="utf8"))
+        or eval_json.canonical_json(
+            eval_json.strict_object(committed.read_text(encoding="utf8"))
         )
-        != evidence.canonical_json(original)
+        != eval_json.canonical_json(original)
     ):
         raise ValueError("missing or changed committed observations")
     workspace = events[0].get("workspace")
@@ -411,7 +418,7 @@ class TrialEvidence:
                 raise ValueError(
                     "transcript exit disagrees with the observed process exit"
                 )
-            actual = evidence.strict_object(result.stdout)
+            actual = eval_json.strict_object(result.stdout)
             if json.dumps(output, sort_keys=True, allow_nan=False) != json.dumps(
                 actual,
                 sort_keys=True,

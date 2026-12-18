@@ -20,6 +20,10 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
+)
+import eval_json
 import evidence
 import grade
 import isolated_trial
@@ -28,6 +32,7 @@ import processes
 import run
 import transcript
 import trial_evidence
+from case_definition import scheduled_case
 
 PROBE_CASE = "window-base-north"
 SKILLS = {"formal-verify", "setup"}
@@ -220,191 +225,6 @@ def confirm_controller(shared, candidate, active=None):
     return matched.digest(expected)
 
 
-def yaml_fields(lines, indent):
-    """Read direct mapping fields in the repository's block-style case format."""
-    values = {}
-    for line in lines:
-        text = line.lstrip()
-        if not text or text.startswith("#") or len(line) - len(text) != indent:
-            continue
-        field = re.fullmatch(r"([a-z][a-z0-9_]*):(?: +(.+))?", text.rstrip())
-        if not field or field[1] in values:
-            raise ValueError(f"unsupported or duplicate case field: {text[:80]}")
-        values[field[1]] = field[2] or ""
-    return values
-
-
-def yaml_section(lines, key):
-    try:
-        first = lines.index(key + ":") + 1
-    except ValueError as error:
-        raise ValueError(f"case.yaml needs its {key} block") from error
-    end = next(
-        (
-            i
-            for i in range(first, len(lines))
-            if lines[i] and not lines[i][0].isspace() and not lines[i].startswith("#")
-        ),
-        len(lines),
-    )
-    return lines[first:end]
-
-
-def yaml_text_value(value):
-    if re.fullmatch(r"(?:'(?:[^']|'')+'|\"(?:[^\"\\]|\\.)+\")(?:\s+#.*)?", value):
-        return True
-    plain = re.split(r"\s+#", value, maxsplit=1)[0].rstrip()
-    numeric = r"[+-]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9_]+)(?:[eE][+-]?[0-9]+)?"
-    base_prefixed = r"[+-]?0(?:[xX][0-9a-fA-F_]+|[oO][0-7_]+|[bB][01_]+)"
-    return (
-        bool(plain)
-        and plain[0] not in "#[{&*!|>@`'\""
-        and not re.search(r":(?:\s|$)", plain)
-        and plain.lower()
-        not in {
-            "null",
-            "~",
-            "true",
-            "false",
-            "yes",
-            "no",
-            "on",
-            "off",
-            ".inf",
-            "+.inf",
-            "-.inf",
-            ".nan",
-        }
-        and re.fullmatch(rf"{numeric}|{base_prefixed}", plain) is None
-    )
-
-
-def yaml_text_field(fields, key, lines, indent):
-    value = fields.get(key, "")
-    if value not in (">", "|", ">-", "|-", ">+", "|+"):
-        return yaml_text_value(value)
-    prefix = " " * indent + key + ":"
-    marker = next(i for i, line in enumerate(lines) if line.startswith(prefix))
-    first_text = next((line for line in lines[marker + 1 :] if line.strip()), "")
-    return first_text.startswith(" " * (indent + 1))
-
-
-def yaml_inline_list(value, label, pattern):
-    sequence = re.fullmatch(r"\[([^\n]*)\](?:\s+#.*)?", value)
-    if sequence is None:
-        raise ValueError(f"{label} needs an inline list")
-    tokens = []
-    for token in sequence[1].split(",") if sequence[1].strip() else ():
-        value = token.strip()
-        match = re.fullmatch(rf"(['\"]?)({pattern})\1", value)
-        if not match or not yaml_text_value(value) or match[2] in tokens:
-            raise ValueError(f"{label} has an invalid or duplicate value")
-        tokens.append(match[2])
-    return tokens
-
-
-def yaml_scope(value):
-    if re.fullmatch(r"(['\"]?)(?:trace|last_message|reply)\1", value):
-        return True
-    flow = re.fullmatch(r"\{\s*(.*?)\s*\}", value)
-    if flow is None:
-        return False
-    fields = yaml_fields([segment.strip() for segment in flow[1].split(",")], 0)
-    if (
-        set(fields) != {"source", "path"}
-        or not re.fullmatch(r"(['\"]?)file\1", fields["source"])
-        or not yaml_text_value(fields["path"])
-    ):
-        return False
-    target = re.fullmatch(r"(['\"]?)([^'\"]+)\1", fields["path"])
-    return target is not None and grade.valid_relative_path(target[2])
-
-
-def yaml_grader_blocks(lines):
-    """Read every item of the native block sequence, including a bare dash."""
-    blocks = []
-    for line in lines:
-        marker = re.fullmatch(r"  -(?: +(.+))?", line.rstrip())
-        if marker:
-            initial = marker[1]
-            blocks.append(
-                [] if not initial or initial.startswith("#") else ["    " + initial]
-            )
-        elif not line.strip() or line.lstrip().startswith("#"):
-            if blocks:
-                blocks[-1].append(line)
-        elif blocks and line.startswith("    "):
-            blocks[-1].append(line)
-        else:
-            raise ValueError("unsupported native grader list layout")
-    return blocks
-
-
-def case_metadata(case, checks):
-    data = (case / "case.yaml").read_text(encoding="utf8")
-    if len(data) > evidence.SOURCE_LIMIT or any(
-        "\t" in row[: len(row) - len(row.lstrip())] for row in data.splitlines()
-    ):
-        raise ValueError(f"invalid case.yaml size or indentation for {case.name}")
-    lines = data.splitlines()
-    top = yaml_fields(lines, 0)
-    if (
-        top.get("schema_version") not in {'"1.1"', "'1.1'"}
-        or top.get("name", "").strip("'\"") != case.name
-    ):
-        raise ValueError(f"unsupported schema version or case name for {case.name}")
-    if "runs" in top and not re.fullmatch(r"[1-9][0-9]*(?:\s+#.*)?", top["runs"]):
-        raise ValueError(f"case {case.name} has an invalid runs count")
-    for key in ("description", "expected_outcome"):
-        if key in top and not yaml_text_field(top, key, lines, 0):
-            raise ValueError(f"case {case.name} has an invalid {key}")
-    execution = yaml_fields(run.execution_block(data), 2)
-    timeout = run.case_timeout(data)
-    if execution.get("prompt") != "|" or not run.case_prompt(data).strip():
-        raise ValueError(
-            f"case {case.name} needs a direct execution.prompt literal block"
-        )
-    if (
-        timeout < 1
-        or execution.get("timeout_seconds") != str(timeout)
-        or not re.fullmatch(r"[1-9][0-9]*", execution.get("max_turns", ""))
-    ):
-        raise ValueError(f"invalid execution timeout or turn limit for {case.name}")
-    for key in ("allowed_tools", "disallowed_tools"):
-        yaml_inline_list(
-            execution.get(key, ""), f"{case.name} {key}", r"[A-Za-z][a-zA-Z0-9_:-]*"
-        )
-    context = yaml_fields(yaml_section(lines, "context"), 2)
-    if (
-        context.get("scaffold_script", "").strip("'\"") != "scaffold.sh"
-        or not (case / "scaffold.sh").is_file()
-    ):
-        raise ValueError(f"unsupported scaffold for {case.name}")
-    names = []
-    native_judges = 0
-    for block in yaml_grader_blocks(yaml_section(lines, "graders")):
-        fields = yaml_fields(block, 4)
-        names.append(fields.get("name", "").strip("'\""))
-        kind = fields.get("type", "").strip("'\"")
-        required = {"llm": "criteria", "regex": "pattern", "tool_used": "tool"}.get(
-            kind
-        )
-        if required is None or not yaml_text_field(fields, required, block, 4):
-            raise ValueError(
-                f"invalid native grader type or required field for {case.name}"
-            )
-        native_judges += kind == "llm"
-        for key in ("target", "focus"):
-            if key in fields and not yaml_scope(fields[key]):
-                raise ValueError(f"invalid native grader {key} in {case.name}")
-    if names != [check["name"] for check in checks] or len(names) != len(set(names)):
-        raise ValueError(f"native and portable grading criteria differ for {case.name}")
-    tags = yaml_inline_list(
-        top.get("tags", "[]"), f"{case.name} tags", r"[a-z0-9]+(?:-[a-z0-9]+)*"
-    )
-    return timeout, tags, native_judges
-
-
 def select_cases(shared, requested, additions, renewals):
     """Require named new and renewed cases while retaining the whole existing registry."""
     available = {path.parent.name for path in shared.glob("*/case.yaml")}
@@ -423,28 +243,18 @@ def select_cases(shared, requested, additions, renewals):
     uncovered = {}
     cases = []
     for name in sorted(selected):
-        case = shared / name
-        checks = grade.load_checks(case, strict=True)
-        timeout, _, native_judges = case_metadata(case, checks)
+        definition = scheduled_case(
+            shared / name, common, 3 if name in additions or name in renewals else 1
+        )
         blocked = [
             check["name"]
-            for check in checks
+            for check in definition.checks
             if check["kind"] in grade.TRIAL_CHECKS
             and check["kind"] != "verification_result"
         ]
         if blocked:
             uncovered[name] = blocked
-        cases.append(
-            matched.Case(
-                name,
-                evidence.case_sha256(case, common),
-                3 if name in additions or name in renewals else 1,
-                sum(check["kind"] == "judge" for check in checks),
-                native_judges,
-                timeout,
-                matched.digest(checks),
-            )
-        )
+        cases.append(definition)
     return cases, uncovered
 
 
@@ -452,11 +262,8 @@ def required_checkers(shared, cases):
     tags = set()
     pins = set()
     for case in cases:
-        directory = shared / case.name
-        _, declared, _ = case_metadata(
-            directory, grade.load_checks(directory, strict=True)
-        )
-        tags.update(declared)
+        directory = shared / case.row.name
+        tags.update(case.tags)
         scaffold = (directory / "scaffold.sh").read_text(encoding="utf8")
         for invocation in re.findall(
             r"(?m)^\s*provide_tools +((?:(?:lean|rust|tla)\b[ \t]*)+)\s*$", scaffold
@@ -466,13 +273,13 @@ def required_checkers(shared, cases):
             path.read_text(encoding="utf8").strip()
             for path in directory.rglob("lean-toolchain")
         )
-        history = evidence.fixture_history(directory)
+        history = case.history
         if history is not None:
             pins.update(
                 path.read_text(encoding="utf8").strip()
                 for path in history.rglob("lean-toolchain")
             )
-    if any(case.name.startswith("queue-window-") for case in cases):
+    if any(case.row.name.startswith("queue-window-") for case in cases):
         pins.update(
             path.read_text(encoding="utf8").strip()
             for path in (shared / "lib/queue-window").rglob("lean-toolchain")
@@ -516,7 +323,7 @@ def confirm_package(harness, sandbox, tools, workspace, plugin, env, deadline):
         raise Unavailable(f"the required harness is unavailable: {binary}")
     if harness == "claude":
         args = [str(binary), "plugin", "validate", "--strict", "--json", str(plugin)]
-        result = evidence.strict_object(
+        result = eval_json.strict_object(
             command(sandbox.command(args), cwd=workspace, env=env, deadline=deadline)
         )
         names = {name.split(":", 1)[1] for name in result["provides"]["skills"]}
@@ -527,7 +334,7 @@ def confirm_package(harness, sandbox, tools, workspace, plugin, env, deadline):
         args = [str(binary), "debug", "config", "--standalone"]
         layers = json.loads(
             command(sandbox.command(args), cwd=workspace, env=env, deadline=deadline),
-            object_pairs_hook=evidence.unique_fields,
+            object_pairs_hook=eval_json.unique_fields,
         )
         policies = [layer["info"] for layer in layers if layer["type"] == "document"]
         plugins = [uri for policy in policies for uri in policy.get("plugins", [])]
@@ -560,8 +367,22 @@ def confirm_package(harness, sandbox, tools, workspace, plugin, env, deadline):
     return sorted(SKILLS)
 
 
-def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, deadline):
+def rehearse_runner(
+    source,
+    harness,
+    tools,
+    scratch,
+    private_roots,
+    checkers,
+    deadline,
+    *,
+    definition=None,
+):
     case = source / "evals" / PROBE_CASE
+    if definition is None:
+        definition = scheduled_case(case)
+    else:
+        definition.validate_launch(case)
     scratch.mkdir(mode=0o700)
     home = scratch / "home"
     workspace, plugin = home / "cwd", home / "plugin"
@@ -593,8 +414,8 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
     confirmed = confirm_package(
         harness, sandbox, tools, workspace, plugin, env, deadline
     )
-    recipes = run.trial_recipes(case, workspace, plugin)
-    case_checks = grade.load_checks(case, strict=True)
+    case_checks = definition.checks
+    recipes = run.trial_recipes(case_checks, workspace, plugin)
     checks = [check for check in case_checks if check["kind"] == "verification_result"]
     if len(checks) != 1 or len(recipes) != 1:
         raise Unavailable("the rehearsal fixture requires its one registered observer")
@@ -619,7 +440,7 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
             str(deadline),
             isolated_trial.tool_search_path(tools),
         ]
-        runtime = evidence.strict_object(
+        runtime = eval_json.strict_object(
             command(
                 wrap(required),
                 cwd=workspace,
@@ -658,7 +479,7 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
             )
         observation = {"name": check["name"], "status": status, "reason": reason}
         identity = trial_evidence.observation_identity(
-            case, case_checks, harness, plugin
+            case, case_checks, harness, plugin, case_digest=definition.row.digest
         )
         observations = {"trial": trial.trial_id, "checks": [observation], **identity}
         trial.publish(event_path, observations)
@@ -702,8 +523,14 @@ def dry_run(
         for name in matched.REVISIONS:
             (root / name / "evals").symlink_to(shared, target_is_directory=True)
         controller_digest = confirm_controller(shared, root / "candidate")
-        cases, uncovered = select_cases(shared, requested, additions, renewals)
-        checkers = required_checkers(shared, cases)
+        definitions, uncovered = select_cases(shared, requested, additions, renewals)
+        checkers = required_checkers(shared, definitions)
+        cases = [definition.row for definition in definitions]
+        fixture = next(
+            (item for item in definitions if item.row.name == PROBE_CASE), None
+        )
+        if fixture is None:
+            fixture = scheduled_case(shared / PROBE_CASE, None)
         installed = {harness: {} for harness in matched.HARNESSES}
         for harness in matched.HARNESSES:
             for revision in matched.REVISIONS:
@@ -715,6 +542,7 @@ def dry_run(
                     (root, out.resolve()),
                     checkers,
                     deadline,
+                    definition=fixture,
                 )
         inventories = {
             harness: {
