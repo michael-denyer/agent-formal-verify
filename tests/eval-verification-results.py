@@ -1319,6 +1319,34 @@ class Grader(unittest.TestCase):
             with self.subTest(index=index):
                 self.assertEqual(self.answer("opencode", events), "FAIL")
 
+    def test_only_editable_cases_credit_a_fresh_check_after_an_edit(self):
+        spec = recipe("comparison")
+        edit = {
+            "type": "tool_use",
+            "part": {
+                "tool": "edit",
+                "callID": "edit",
+                "state": {
+                    "status": "completed",
+                    "input": {"path": "driver.py"},
+                    "output": "edited",
+                },
+            },
+        }
+        for edited in (False, True):
+            with self.trial(f"observer-{edited}") as trial:
+                output = trial.execute(spec, spec.capture_argv)
+                trace = self.events("opencode", spec.capture_argv, output.stdout, 0)
+                if edited:
+                    trace.insert(0, edit)
+                immutable = replace(spec, read_only=True)
+                self.assertEqual(
+                    self.bound_result(immutable, trial, trace),
+                    "FAIL" if edited else "PASS",
+                )
+                if edited:
+                    self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
+
     def test_later_edit_timeout_or_stale_import_invalidates_prior_result(self):
         spec = recipe("comparison")
         result = self.invoke(spec.argv)
