@@ -40,6 +40,8 @@ def record_spend(path, result, model, limit):
         )
     try:
         matched.save_document(path, result)
+    except OSError as error:
+        raise SpendReceiptError("the native spend receipt could not be saved") from error
     except (TypeError, ValueError) as error:
         raise SpendReceiptError("the native spend receipt is malformed") from error
     try:

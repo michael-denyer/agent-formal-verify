@@ -254,6 +254,20 @@ class Schedule(unittest.TestCase):
             self.assertEqual(result, grade.SKIP)
             self.assertEqual(matched.read_document(attempt.directory / "judge-usage-1.json"), receipt)
 
+    def test_judge_receipt_write_failure_leaves_metering_uncertain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            attempt = SimpleNamespace(directory=Path(directory))
+            (attempt.directory / "judge-usage-1.json").mkdir()
+            judge = native_trial.bound_judge(attempt, Path("/tools"), {},
+                [{"model": "scheduled", "usd_micros": 100}], time.monotonic() + 10)
+            receipt = {"type": "result", "is_error": False, "stop_reason": "end_turn",
+                       "subtype": "success", "result": "PASS checked",
+                       "total_cost_usd": 0.0045, "modelUsage": {"scheduled": {"costUSD": 0.0045}}}
+            with (mock.patch.object(judging.processes, "run_captured",
+                                    return_value=SimpleNamespace(returncode=0, stdout=json.dumps(receipt))),
+                  self.assertRaisesRegex(native_trial.SpendReceiptError, "could not be saved")):
+                judging.evaluate(judge, {"criteria": "Explain", "focus": "reply"}, "work")
+
     def test_native_command_preserves_case_scope_and_agent_spend_limit(self):
         case = Path(__file__).resolve().parents[1] / "evals/window-base-north/case.yaml"
         text = case.read_text(encoding="utf8")
