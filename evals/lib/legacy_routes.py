@@ -300,8 +300,16 @@ def checked_helper(case, workspace, plugin, interpreter, arguments):
         elif len(args) != 2:
             raise ValueError("baseline comparison needs one record file")
     elif name == "sync.py":
-        model_path(case, args[0], workspace, workspace)
-        for flag, value in zip(args[1::2], args[2::2], strict=True):
+        model = model_path(case, args[0], workspace, workspace)
+        options = args[1:]
+        if case == "kani-frame-size" and options and not options[0].startswith("-"):
+            companion = project_path(options[0], workspace, workspace)
+            if companion != model.with_suffix(".mutations"):
+                raise ValueError(
+                    "Kani sync companion must be the case mutation inventory"
+                )
+            options = options[1:]
+        for flag, value in zip(options[::2], options[1::2], strict=True):
             if flag == "--source":
                 project_path(value, workspace, workspace)
             elif flag != "--name" or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):

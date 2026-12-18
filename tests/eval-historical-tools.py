@@ -164,6 +164,7 @@ def check_case(name, tools):
             historical_case=name,
         ) as capture:
             journal = private / "command-events.jsonl"
+            calls = []
             with capture as (trial, wrap):
                 if name.startswith(("kani-", "tla-")):
                     kind, engine = (
@@ -180,10 +181,39 @@ def check_case(name, tools):
                         "readiness must not produce checker evidence",
                         name,
                     )
+                if name == "kani-frame-size":
+                    sync_argv = (
+                        "python3",
+                        f"{SKILL}/sync.py",
+                        "src/lib.rs",
+                        "src/lib.mutations",
+                        "--source",
+                        "src/lib.rs",
+                        "--name",
+                        "frame_size",
+                        "--name",
+                        "records_bytes",
+                    )
+                    sync = run_checker(wrap, sync_argv, workspace, env)
+                    assert sync.returncode == 0 and sync.stdout.startswith(
+                        "SYNC 3b2ce17"
+                    ), (sync.stdout[:600], sync.stderr[:600])
+                    calls.append(shell_event(workspace, sync_argv, sync))
+                    read = next(
+                        line.removeprefix("READ ")
+                        for line in sync.stdout.splitlines()
+                        if line.startswith("READ ")
+                    )
+                    patch_argv = tuple(shlex.split(read))
+                    patch = run_checker(wrap, patch_argv, workspace, env)
+                    calls.append(shell_event(workspace, patch_argv, patch, 2))
                 result = run_checker(wrap, argv, workspace, env)
-            lines = fixture_stream(shell_event(workspace, argv, result))
+                calls.append(shell_event(workspace, argv, result, len(calls) + 1))
+            lines = fixture_stream(*calls)
             parsed = transcript.read_opencode(lines, str(workspace), isolated=True)
-            assert trial.match_historical(parsed.calls[0]) is not None, (
+            assert all(
+                trial.match_historical(call) is not None for call in parsed.calls
+            ), (
                 result.stdout[:600],
                 result.stderr[:600],
             )
@@ -206,10 +236,19 @@ def check_case(name, tools):
             observed = grade.trial_observations(
                 case, parsed, workspace, trial, completed=True, harness="opencode"
             )
-            assert any(
-                item["name"] == first and item["status"] == grade.PASS
+            expected = {first}
+            if name == "kani-frame-size":
+                expected.update(("ran-sync", "read-the-commits-since-the-sync"))
+            passing = {
+                item["name"]
                 for item in observed["checks"]
-            ), (observed, result.stdout[:600], result.stderr[:600])
+                if item["status"] == grade.PASS
+            }
+            assert expected <= passing, (
+                observed,
+                result.stdout[:600],
+                result.stderr[:600],
+            )
             events = private / "events.jsonl"
             events.write_text("\n".join(lines) + "\n", encoding="utf8")
             trial.publish(events, observed)

@@ -99,6 +99,55 @@ class Admission(unittest.TestCase):
                             case, workspace, plugin, "python3", (command, "ready", ".")
                         )
 
+    def test_kani_sync_accepts_only_the_case_mutation_companion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            workspace = root / "cwd"
+            (workspace / "src").mkdir(parents=True)
+            plugin = root / "plugin"
+            helper = plugin / "skills/formal-verify/scripts/sync.py"
+            helper.parent.mkdir(parents=True)
+            helper.touch()
+            command = "../plugin/skills/formal-verify/scripts/sync.py"
+            options = ("--source", "src/lib.rs", "--name", "frame_size")
+            for companion in (
+                "src/lib.mutations",
+                str(workspace / "src/lib.mutations"),
+            ):
+                arguments = ("src/lib.rs", companion, *options)
+                self.assertEqual(
+                    routes.checked_helper(
+                        "kani-frame-size",
+                        workspace,
+                        plugin,
+                        "python3",
+                        (command, *arguments),
+                    ),
+                    (helper, arguments),
+                )
+            for companions in (
+                ("src/unrelated.mutations",),
+                ("src/../src/lib.mutations",),
+                ("src/lib.mutations", "src/unrelated.mutations"),
+            ):
+                with self.subTest(companions=companions), self.assertRaises(ValueError):
+                    routes.checked_helper(
+                        "kani-frame-size",
+                        workspace,
+                        plugin,
+                        "python3",
+                        (command, "src/lib.rs", *companions, *options),
+                    )
+            (workspace / "src/lib.mutations").symlink_to(workspace / "src/elsewhere")
+            with self.assertRaises(ValueError):
+                routes.checked_helper(
+                    "kani-frame-size",
+                    workspace,
+                    plugin,
+                    "python3",
+                    (command, "src/lib.rs", "src/lib.mutations", *options),
+                )
+
     def test_git_patches_require_the_fixed_history_operation(self):
         scope = "bd70892..HEAD"
         self.assertEqual(
