@@ -69,7 +69,7 @@ class Sandbox:
             raise probes.ProbeUnavailable("the independent verification exceeded the trial deadline")
         source = Path(__file__).resolve().parents[2]
         trusted = (source / "evals/lib", source / "skills/formal-verify/scripts",
-                   Path(oracle.argv[-1]).resolve(strict=True))
+                   Path(oracle.argv[-1]).resolve(strict=True), *oracle.reference_inputs)
         runner = [*self.empty_jail, "--bind", str(work), str(work)]
         for directory in trusted:
             runner.extend(("--ro-bind", str(directory), str(directory)))

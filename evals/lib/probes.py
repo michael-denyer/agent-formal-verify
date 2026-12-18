@@ -59,6 +59,7 @@ class ResultProbe:
     timeout: int = 60
     read_only: bool = False
     artifacts: tuple = ()
+    reference_inputs: tuple = ()
 
     def snapshot(self, workspace):
         root = Path(workspace).resolve()
@@ -91,6 +92,8 @@ class ResultProbe:
             raise ValueError("verification inputs changed during capture")
         if done.returncode in (3, 4):
             raise ProbeUnavailable("verification recheck is unavailable or inconclusive")
+        if not done.stdout.strip():
+            raise ValueError(f"verification recheck returned no receipt: {done.stderr.strip()[-500:]}")
         return {"kind": "verification-process", "version": 1, "exit": done.returncode,
                 "argv": list(self.argv), "workspace": str(root), "inputs": before, "checkers": checkers,
                 "report": evidence.strict_object(done.stdout)}
