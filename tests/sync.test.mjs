@@ -99,6 +99,41 @@ test("sync follows renames, finds where covered names live now, and names the co
   assert.deepEqual(lines(result.stdout, "READ"), [`READ git -C ${root} log --full-history --diff-merges=first-parent -p ${read}..HEAD -- src/consume.c src/core.c src/queue.c`]);
 });
 
+test("sync reads complete rename records even when a filename resembles a status", () => {
+  const dir = fixture();
+  git(dir, "init", "-b", "main");
+  const start = commit(dir, {
+    "R123": "int first(void) { return 1; }\n",
+    "other.c": "int second(void) { return 2; }\n",
+    "newline.c": "int third(void) { return 3; }\n",
+  }, "sources");
+  const newline = "\nnew\rname.c";
+  git(dir, "mv", "R123", "middle.c");
+  git(dir, "mv", "other.c", "z-final.c");
+  git(dir, "mv", "newline.c", newline);
+  git(dir, "commit", "-m", "rename three sources");
+  const first = git(dir, "rev-parse", "HEAD");
+  git(dir, "mv", "middle.c", "done.c");
+  git(dir, "commit", "-m", "rename again");
+
+  const probe = [
+    "import json, sys",
+    "from pathlib import Path",
+    "sys.path.insert(0, sys.argv[1])",
+    "from sync import renamed, renamed_from",
+    "root, base, first = Path(sys.argv[2]), *sys.argv[3:]",
+    "print(json.dumps([renamed_from(root, base, first), sorted(renamed(root, base, ['R123'])),",
+    "                  sorted(renamed(root, base, ['newline.c']))]))",
+  ].join("\n");
+  const result = spawnSync("python3", ["-B", "-c", probe, scripts, dir, start, first], { encoding: "utf8", env: gitEnv });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), [
+    { "middle.c": "R123", "z-final.c": "other.c", [newline]: "newline.c" },
+    ["R123", "done.c", "middle.c"],
+    [newline, "newline.c"],
+  ]);
+});
+
 test("sync's search for files that held a name runs as many git commands for many commits as for a few", () => {
   // Count the git commands sync runs for a history in which a few or many commits move claim between files.
   const calls = (moves) => {
