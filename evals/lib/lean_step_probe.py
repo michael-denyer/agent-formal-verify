@@ -12,9 +12,9 @@ from probes import ProbeUnavailable, ResultProbe, packaged_helpers
 def step_probe(side, action):
     def build(root, package_root):
         lean_step_reference.check_fixture(side, root)
-        skill = (root / lean_step.TOOLS).resolve()
+        skill = root.parent / lean_step.TOOLS.relative_to("..")
         # compare.py may stage two different packages under the same runner.
-        reference = package_root / "skills/formal-verify"
+        reference = package_root.resolve() / "skills/formal-verify"
         installed = packaged_helpers(
             skill, reference, lean_step.helpers, "step checker"
         )
@@ -27,10 +27,12 @@ def step_probe(side, action):
         )
         return ResultProbe(
             argv=lean_step.command(action, lean_step.TOOLS),
+            capture_only=True,
             capture_argv=("python3", "-I", "check-step.py", action),
             files=lean_step.FILES,
             checker_files=installed,
             kind="lean_step",
+            read_only=True,
             statuses=statuses,
             target=lean_step.MODEL,
             target_field="target",

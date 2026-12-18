@@ -331,7 +331,8 @@ def _run(roots, entries, texts, usage, *, replies=None):
     start_dir = os.path.abspath(roots[-1]) if roots else None
     calls = tuple(
         Call(
-            **{
+            # ty reads the union of every value as each field's type.
+            **{  # ty: ignore[invalid-argument-type]
                 **entry,
                 "path": relative(entry["path"], *roots),
                 "result_count": entry.get("result_count", 0)

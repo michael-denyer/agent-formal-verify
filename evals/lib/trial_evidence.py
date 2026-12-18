@@ -232,7 +232,7 @@ class TrialEvidence:
         return self
 
     def __exit__(self, *_):
-        self._journal.close()
+        self._journal.close()  # ty: ignore[missing-union-attribute]
 
     def _write(self, phase, **fields):
         if self._sealed:
@@ -250,8 +250,9 @@ class TrialEvidence:
             )
             + "\n"
         )
-        self._journal.write(line)
-        self._journal.flush()
+        # __enter__ opens the journal before any write.
+        self._journal.write(line)  # ty: ignore[missing-union-attribute]
+        self._journal.flush()  # ty: ignore[missing-union-attribute]
         self._journal_hash.update(line.encode("utf8"))
 
     def seal(self, transcript, observations):
@@ -268,7 +269,7 @@ class TrialEvidence:
 
     def execute(self, probe, argv, *, wrap=None, env=None, timeout=None):
         """Run a predeclared recipe and record the actual outer process exit."""
-        if argv not in (probe.argv, probe.capture_argv) or not argv:
+        if argv not in probe.agent_commands() or not argv:
             raise ValueError("command is not a registered verification recipe")
         identity = input_identity(probe, self.workspace)
         invocation = uuid.uuid4().hex

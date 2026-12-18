@@ -12,45 +12,18 @@ import uuid
 from dataclasses import replace
 
 import tlc_trace
-from tlc_engines import completed_search, config, run_directory
+from tlc_engines import completed_search, config, run_directory, run_engine
 from tlc_results import Outcome, RunResult, violation
 
 
-def reduced_trace(log):
+def reduced_trace(lines):
     """Return the error trace reduced to what each step changed, or the end of the log when it holds no trace."""
-    lines = tlc_trace.reduce(re.split(r"\r\n|\r|\n", log))
+    reduced = tlc_trace.reduce(lines)
     return (
-        lines
-        if lines is not None
-        else [line for line in log.split("\n") if line.strip()][-40:]
+        reduced
+        if reduced is not None
+        else [line for line in lines if line.strip()][-40:]
     )
-
-
-def require_task_modules(directory, expected):
-    modules = [path for path in directory.iterdir() if path.suffix.lower() == ".tla"]
-    actual = {
-        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in modules
-        if not path.is_symlink() and path.is_file()
-    }
-    if actual != expected or len(actual) != len(modules):
-        raise ValueError("TLA modules supplied to the engine changed")
-
-
-def run_engine(checker, directory, module, cfg, expected, **options):
-    if expected is not None:
-        require_task_modules(directory, expected)
-    result = checker.run(directory, module, cfg, **options)
-    if expected is not None:
-        require_task_modules(directory, expected)
-        config_path = directory / "MC.cfg"
-        if (
-            config_path.is_symlink()
-            or not config_path.is_file()
-            or config_path.read_bytes() != cfg.encode("utf-8")
-        ):
-            raise ValueError("TLA configuration supplied to the engine changed")
-    return result
 
 
 def run_task(checker, task, work, source=None, traces=False, *, expected_modules=None):
@@ -184,16 +157,17 @@ def ordinary(task, status, log, timeout_limit=None, traces=False, *, engine_name
             Outcome.PASS,
             f"{search.distinct} distinct states found",
         )
-    errors = [line for line in log.split("\n") if line.startswith("Error:")]
+    lines = re.split(r"\r\n|\r|\n", log)
+    errors = [line for line in lines if line.startswith("Error:")]
     first = errors[0] if errors else ""
     return RunResult(
         task,
         Outcome.FAIL,
         detail=first,
-        lines=(*errors[1:5], *reduced_trace(log)),
+        lines=(*errors[1:5], *reduced_trace(lines)),
         search_finished=False,
         violation=violation(first),
-        trace=tlc_trace.parse(re.split(r"\r\n|\r|\n", log)) if traces else None,
+        trace=tlc_trace.parse(lines) if traces else None,
     )
 
 

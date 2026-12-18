@@ -15,14 +15,15 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
 )
-import kani_reader
 import lean_ledger
 import mutate
 import rust_evidence
+import rust_source
 import tlc_matrix
 from rust_source import PUNCTUATION, rust_masks
 
@@ -186,8 +187,14 @@ class KaniEvidence:
         if not one_summary(lines):
             return None
         summary = KANI_SUMMARY.fullmatch(lines[-1])
-        harnesses = tuple(
-            match.groups() for line in lines if (match := HARNESS_PASS.fullmatch(line))
+        # HARNESS_PASS has three groups, none optional.
+        harnesses = cast(
+            "tuple[tuple[str, str, str], ...]",
+            tuple(
+                match.groups()
+                for line in lines
+                if (match := HARNESS_PASS.fullmatch(line))
+            ),
         )
         if (
             not summary
@@ -434,7 +441,7 @@ def replay_mutation(workspace, replay):
             f"the replay of {commit} does not apply to the current {RUST_SOURCE}: {error}"
         ) from None
     source = rust_masks(text)
-    functions, _, _ = kani_reader.rust_functions(source)
+    functions, _, _ = rust_source.rust_functions(source)
     function = rust_function(functions, replay["function"])
     if (
         not function.body < mutation.start

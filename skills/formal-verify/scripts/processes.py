@@ -315,7 +315,7 @@ def guarded(command, body, *, own_session=False, **kwargs):
             raise SignalTerminated(deferred[0])
         return body(process)
     except BaseException:
-        if own_session:
+        if isinstance(process, _SessionProcess):
             process.stop()
         else:
             stop_process(process)

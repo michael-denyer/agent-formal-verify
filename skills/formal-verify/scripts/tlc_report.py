@@ -436,8 +436,7 @@ def _snapshot_rows(step: tlc_trace.Step) -> str:
     )
 
 
-def _trace_card(idx: int, result: RunResult) -> str:
-    trace = result.trace
+def _trace_card(idx: int, result: RunResult, trace: tlc_trace.Trace) -> str:
     kind = "witness" if result.outcome is Outcome.WITNESS else "fail"
     title = f"{result.name} {result.label}".strip()
     last_idx = len(trace.steps) - 1
@@ -524,7 +523,7 @@ def render_html(
         meta_items.append(f"        <span>Filter: <code>{_esc(only)}</code></span>")
     rows_html = "\n".join(_table_row(idx, r) for idx, r in enumerate(results))
     trace_cards = [
-        _trace_card(idx, r)
+        _trace_card(idx, r, r.trace)
         for idx, r in enumerate(results)
         if isinstance(r, RunResult) and r.trace is not None and r.trace.steps
     ]

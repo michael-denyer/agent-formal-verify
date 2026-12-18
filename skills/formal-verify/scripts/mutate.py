@@ -74,6 +74,7 @@ from dataclasses import asdict, dataclass
 from enum import Enum
 from functools import lru_cache, partial
 from pathlib import Path
+from typing import NoReturn
 
 # Copied skills can be read-only. Keep imported helpers from writing __pycache__ there.
 sys.dont_write_bytecode = True
@@ -216,7 +217,7 @@ class Stopped(SystemExit):
         self.reason = message
 
 
-def stop(message, status=1):
+def stop(message, status=1) -> NoReturn:
     print(f"FAIL {message}")
     raise Stopped(message, status)
 
@@ -665,7 +666,7 @@ LANGUAGES = {
 
 def main():
     # A FAIL line can carry Lean's UTF-8 messages, so write them as UTF-8 whatever the locale, as lean.py does.
-    sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
+    sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")  # ty: ignore[missing-union-attribute]  # a script's stdout is a TextIOWrapper
     # Users run this file directly, so no shell helper has checked the version for the Rust runner.
     if sys.version_info < (3, 9):  # noqa: UP036 -- ruff assumes the floor this line enforces
         print(
