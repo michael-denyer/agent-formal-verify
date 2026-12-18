@@ -456,11 +456,15 @@ OPENCODE_EDITS = {"edit", "write", "multiedit", "patch", "apply_patch"}
 
 def opencode_tool_identity(part):
     """Read the provider call identity from either recorded OpenCode envelope."""
-    if "callID" in part:
-        return tool_id(part["callID"])
+    if "partID" not in part:
+        return tool_id(part.get("callID"))
     ident = tool_id(part.get("id"))
     part_id = tool_id(part.get("partID"))
-    return ident if part_id is not None and ident != part_id else None
+    if ident is None or part_id is None or ident == part_id:
+        return None
+    if "callID" in part and tool_id(part["callID"]) != ident:
+        return None
+    return ident
 
 
 def read_opencode(lines, workspace=None, *, isolated=False):

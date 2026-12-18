@@ -221,6 +221,7 @@ def strict_opencode_status(events):
     session_id = None
     tool_status = {}
     tool_owners = {}
+    part_owners = {}
     tool_inputs = {}
     for event in events:
         kind = event.get("type")
@@ -248,7 +249,10 @@ def strict_opencode_status(events):
                 return "unscored", "event stream contains tool activity without an identity"
             if tool_id not in tool_owners and (ident != message_id or stopped):
                 return "unscored", "OpenCode tool call has no matching model step"
-            owner = (ident, part.get("tool"), part.get("partID"))
+            part_id = part.get("partID")
+            if part_id is not None and part_owners.setdefault(part_id, tool_id) != tool_id:
+                return "unscored", "OpenCode tool part was shared by different calls"
+            owner = (ident, part.get("tool"), part_id)
             if tool_owners.setdefault(tool_id, owner) != owner:
                 return "unscored", "OpenCode tool activity changed its message or tool identity"
             if state not in ("pending", "running", "completed", "error"):

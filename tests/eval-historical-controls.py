@@ -463,6 +463,7 @@ class Admission(unittest.TestCase):
             {key: value for key, value in tool["part"].items() if key != "partID"},
             {**tool["part"], "partID": "call_checker"},
             {**tool["part"], "callID": None},
+            {**tool["part"], "callID": "prt_checker"},
         ):
             changed = list(
                 map(
@@ -473,6 +474,14 @@ class Admission(unittest.TestCase):
             self.assertEqual(
                 run.stream_status("opencode", changed, strict=True)[0], "unscored"
             )
+
+        another = {**tool, "part": {**tool["part"], "id": "call_another"}}
+        conflicting = list(
+            map(json.dumps, (step, tool, another, done, other, reply, stopped))
+        )
+        self.assertEqual(
+            run.stream_status("opencode", conflicting, strict=True)[0], "unscored"
+        )
 
     def test_historical_view_preserves_summary_and_counterexample_tail(self):
         text = historical_view(
