@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Grade one agent run against a case's checks.json, whichever harness produced the event stream.
 
-python3 -I evals/lib/grade.py <case-dir> <harness> <events-file> [--workspace DIR] [--probe-workspace] [--json FILE]
+python3 -I evals/lib/grade.py <case-dir> <harness> <events-file> [--workspace DIR] [--probe-workspace] [--matched] [--json FILE]
     [--judge CMD [--judge-protocol evidence-first --judge-retry CMD]]
 """
 
@@ -1201,10 +1201,19 @@ def main(argv=None):
         action="store_true",
         help="run bounded probes on explicitly trusted workspace code",
     )
+    parser.add_argument(
+        "--matched",
+        action="store_true",
+        help="grade a completed strict transcript for matched reconciliation",
+    )
     judging.add_arguments(parser)
     parser.add_argument("--json", dest="json_path")
     try:
         args = parser.parse_args(argv)
+        if args.matched and (
+            not args.probe_workspace or args.harness not in transcript.READERS
+        ):
+            parser.error("--matched requires --probe-workspace and a supported harness")
         if args.probe_workspace and not args.workspace:
             parser.error("--probe-workspace requires an explicit --workspace")
     except SystemExit:
@@ -1215,14 +1224,26 @@ def main(argv=None):
         print(f"grade.py: {error}", file=sys.stderr)
         return 2
     try:
-        with open(args.events, encoding="utf8") as handle:
+        with (
+            open(args.events, "rb")
+            if args.matched
+            else open(args.events, encoding="utf8") as handle
+        ):
+            lines = (
+                transcript.read_stream(
+                    args.harness, handle, args.workspace, strict=True
+                )
+                if args.matched
+                else handle
+            )
             results, run = grade(
                 args.case_dir,
                 args.harness,
-                handle,
+                lines,
                 args.workspace,
                 judge,
                 probe_workspace=args.probe_workspace,
+                matched=args.matched,
             )
     except (UsageError, OSError) as error:
         print(f"grade.py: {error}", file=sys.stderr)

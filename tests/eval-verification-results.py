@@ -480,13 +480,46 @@ class Grader(unittest.TestCase):
                         "is_error": False,
                     },
                 ]
-                stream = grade.transcript.read_stream(
-                    "claude", map(json.dumps, complete), str(self.work), strict=True
+                path = self.package / "events.jsonl"
+                path.write_text("\n".join(map(json.dumps, complete)))
+                report = self.package / "portable.json"
+                (self.work / "checks.json").write_text(
+                    json.dumps(
+                        [
+                            {
+                                "kind": "verification_result",
+                                "name": "executed",
+                                "probe": "comparison",
+                                "status": "different",
+                            }
+                        ]
+                    )
                 )
-                self.assertEqual(stream.status, "completed", stream.problem)
-                return grade.match_verification(
-                    {"status": "different"}, stream.attribution, self.work, delayed
-                )[0]
+                with (
+                    mock.patch.dict(
+                        grade.RESULT_PROBES, {"comparison": lambda *_: delayed}
+                    ),
+                    mock.patch.object(
+                        grade, "copy_package", lambda _, plugin: plugin.mkdir()
+                    ),
+                ):
+                    self.assertEqual(
+                        grade.main(
+                            [
+                                str(self.work),
+                                "claude",
+                                str(path),
+                                "--workspace",
+                                str(self.work),
+                                "--probe-workspace",
+                                "--matched",
+                                "--json",
+                                str(report),
+                            ]
+                        ),
+                        0,
+                    )
+                return json.loads(report.read_text())["checks"][0]["status"]
 
             trace[3]["task_id"] = "different-job"
             self.assertEqual(
