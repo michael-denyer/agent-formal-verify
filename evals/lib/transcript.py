@@ -77,6 +77,7 @@ class Run:
     text: str
     reply: str
     usage: Usage
+    validated_completion: bool = False
 
 
 def events(lines):
@@ -896,6 +897,8 @@ def read_stream(harness, lines, workspace=None, *, strict):
             "unscored",
             "event stream contains an incomplete or malformed record",
         )
+    if status == "completed" and attribution is not None:
+        attribution = replace(attribution, validated_completion=True)
     return Stream(status, problem, legacy, attribution)
 
 
