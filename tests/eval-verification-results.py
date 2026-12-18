@@ -114,6 +114,30 @@ class Grader(unittest.TestCase):
             grade.RESULT_PROBES[name] = lambda _root, _package, kind=name: recipe(kind)
             self.addCleanup(grade.RESULT_PROBES.pop, name)
 
+    def test_packaged_helper_must_be_at_its_reviewed_location(self):
+        def helpers(root):
+            return (root / "check.py",)
+
+        reference = self.package / "check.py"
+        installed = self.work / "check.py"
+        reference.write_bytes(b"reviewed")
+        installed.write_bytes(reference.read_bytes())
+        args = self.work, self.package, helpers, "fixture"
+        self.assertEqual(probes.packaged_helpers(*args), (installed,))
+        installed.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            probes.packaged_helpers(*args)
+        installed.unlink()
+        with self.assertRaises(ValueError):
+            probes.packaged_helpers(*args)
+        installed.symlink_to(reference)
+        with self.assertRaises(ValueError):
+            probes.packaged_helpers(*args)
+        alias = self.work / "alias"
+        alias.symlink_to(self.package, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            probes.packaged_helpers(alias, self.package, helpers, "fixture")
+
     def events(self, harness, argv, output, status, *, ident="call", work=None):
         work = str(work or self.work)
         cmd = shlex.join(argv)

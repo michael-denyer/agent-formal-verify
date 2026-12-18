@@ -207,10 +207,17 @@ class ResultProbe:
 
 def packaged_helpers(installed, reference, helpers, what):
     """Return the installed helpers after checking they match the evaluated package byte for byte."""
+
+    def inventory(root, paths):
+        result = {}
+        for path in paths:
+            if not evidence.resolves_to_itself(path) or not path.is_file():
+                raise ValueError(f"{what} must be a regular file at {path}")
+            result[path.relative_to(root)] = path.read_bytes()
+        return result
+
     files = helpers(installed)
-    if {p.relative_to(installed): p.read_bytes() for p in files} != {
-        p.relative_to(reference): p.read_bytes() for p in helpers(reference)
-    }:
+    if inventory(installed, files) != inventory(reference, helpers(reference)):
         raise ValueError(f"{what} differs from the evaluated package")
     return files
 
