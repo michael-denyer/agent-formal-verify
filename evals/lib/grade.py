@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Grade one agent run against a case's checks.json, whichever harness produced the event stream.
 
-python3 -I evals/lib/grade.py <case-dir> <harness> <events-file> [--workspace DIR] [--probe-workspace] [--json FILE]
+python3 -I evals/lib/grade.py <case-dir> <harness> <events-file> [--workspace DIR] [--probe-workspace] [--matched] [--json FILE]
     [--judge CMD [--judge-protocol evidence-first --judge-retry CMD]]
 """
 
@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import eval_json
 import evidence
 import judging
 import lean_step_probe
@@ -95,7 +96,7 @@ def load_checks(case_dir, *, strict=False, raw=None):
     try:
         if raw is None:
             raw = path.read_text(encoding="utf8")
-        checks = evidence.strict_json(raw) if strict else json.loads(raw)
+        checks = eval_json.strict_json(raw) if strict else json.loads(raw)
     except (OSError, ValueError) as error:
         raise UsageError(f"cannot read {path}: {error}")
     if not isinstance(checks, list) or not checks:
@@ -709,7 +710,7 @@ def check_caller_entry_assertion(check, run, workspace, package_root):
                 report, check["label"]
             ):
                 try:
-                    displayed = evidence.strict_object(
+                    displayed = eval_json.strict_object(
                         evidence.completion_document(call.output)[0]
                     )
                     if matching_stdout(call, displayed):
@@ -795,7 +796,7 @@ def check_verification_result(check, run, workspace, package_root, *, trial=None
 def matching_stdout(call, displayed):
     """Compare the displayed result and its raw JSON stdout when the host supplies both."""
     return call.reported_stdout is None or same_json(
-        evidence.strict_object(call.reported_stdout), displayed
+        eval_json.strict_object(call.reported_stdout), displayed
     )
 
 
@@ -807,7 +808,7 @@ def delayed_exit(run, call):
         if copy.tool_id == call.tool_id and copy.background_reader is not None
     ]
     exits = set()
-    output = evidence.strict_object(call.output)
+    output = eval_json.strict_object(call.output)
     for copy in copies:
         readers = [read for read in run.calls if read.tool_id == copy.background_reader]
         if (
@@ -823,7 +824,7 @@ def delayed_exit(run, call):
             raise ValueError(
                 "background verification requires a unique Read after the matching notification"
             )
-        if not same_json(output, evidence.strict_object(copy.output)):
+        if not same_json(output, eval_json.strict_object(copy.output)):
             raise ValueError("Reads of the background result disagree")
         if copy.background_exit is not None:
             exits.add(copy.background_exit)
@@ -862,7 +863,7 @@ def match_verification(check, run, root, probe, *, trial=None):
             "no fresh verification result with a matching process exit and input identity",
         )
     call = max(enumerate(matching), key=lambda item: (item[1].issued, item[0]))[1]
-    delayed = trial is not None and call.background_read
+    delayed = call.background_read and (trial is not None or run.validated_completion)
     duplicate = (
         sum(
             other.tool_id == call.tool_id and not (delayed and other.background_reader)
@@ -880,11 +881,13 @@ def match_verification(check, run, root, probe, *, trial=None):
     ):
         return FAIL, "verification call is unmatched, duplicate or stale"
     try:
-        output = evidence.strict_object(call.output)
+        output = eval_json.strict_object(call.output)
         if not delayed and not matching_stdout(call, output):
             return FAIL, "verification reply content and reported stdout disagree"
         argv = commands[call.command.strip()]
         exit_code = delayed_exit(run, call) if delayed else call.exit_code
+        if delayed and exit_code is not None and call.ok != (exit_code == 0):
+            return FAIL, "background notification disagrees with the reported exit"
         if trial is not None:
             calls = sum(
                 other.command.strip() == call.command.strip()
@@ -1072,6 +1075,7 @@ def grade(
     executable_checks=True,
     judge_skip_reason=None,
     checks=None,
+    matched=False,
 ):
     """Return (results, run), results being a list of (status, name, reason)."""
     if harness not in transcript.READERS:
@@ -1085,6 +1089,17 @@ def grade(
         if isinstance(lines, transcript.Stream)
         else transcript.READERS[harness](lines, workspace)
     )
+    # Only execution criteria need the validated call view. A portable grade
+    # still checks the receipt and runs its own reference without consuming a claim.
+    verification = run
+    if matched and executable_checks:
+        if (
+            not isinstance(lines, transcript.Stream)
+            or lines.attribution is None
+            or not lines.attribution.validated_completion
+        ):
+            raise UsageError("matched grading requires a completed strict transcript")
+        verification = lines.attribution
     results = []
     for check in checks:
         if not executable_checks and check["kind"] in EXECUTABLE_CHECKS:
@@ -1096,7 +1111,7 @@ def grade(
         try:
             status, reason = run_check(
                 check,
-                run,
+                verification if check["kind"] == "verification_result" else run,
                 judge,
                 workspace=workspace,
                 probe_workspace=probe_workspace,
@@ -1202,10 +1217,19 @@ def main(argv=None):
         action="store_true",
         help="run bounded probes on explicitly trusted workspace code",
     )
+    parser.add_argument(
+        "--matched",
+        action="store_true",
+        help="grade a completed strict transcript for matched reconciliation",
+    )
     judging.add_arguments(parser)
     parser.add_argument("--json", dest="json_path")
     try:
         args = parser.parse_args(argv)
+        if args.matched and (
+            not args.probe_workspace or args.harness not in transcript.READERS
+        ):
+            parser.error("--matched requires --probe-workspace and a supported harness")
         if args.probe_workspace and not args.workspace:
             parser.error("--probe-workspace requires an explicit --workspace")
     except SystemExit:
@@ -1216,14 +1240,26 @@ def main(argv=None):
         print(f"grade.py: {error}", file=sys.stderr)
         return 2
     try:
-        with open(args.events, encoding="utf8") as handle:
+        with (
+            open(args.events, "rb")
+            if args.matched
+            else open(args.events, encoding="utf8") as handle
+        ):
+            lines = (
+                transcript.read_stream(
+                    args.harness, handle, args.workspace, strict=True
+                )
+                if args.matched
+                else handle
+            )
             results, run = grade(
                 args.case_dir,
                 args.harness,
-                handle,
+                lines,
                 args.workspace,
                 judge,
                 probe_workspace=args.probe_workspace,
+                matched=args.matched,
             )
     except (UsageError, OSError) as error:
         print(f"grade.py: {error}", file=sys.stderr)

@@ -432,6 +432,7 @@ def run_case(
                 checks=checks,
                 executable_checks=trial is None or status == "completed",
                 judge_skip_reason=judge_skip_reason,
+                matched=trial_id is not None,
             )
             grades = grade.document(harness, results, run)
             (run_dir / "grades.json").write_text(

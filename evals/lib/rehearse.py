@@ -20,6 +20,10 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
+)
+import eval_json
 import evidence
 import grade
 import isolated_trial
@@ -319,7 +323,7 @@ def confirm_package(harness, sandbox, tools, workspace, plugin, env, deadline):
         raise Unavailable(f"the required harness is unavailable: {binary}")
     if harness == "claude":
         args = [str(binary), "plugin", "validate", "--strict", "--json", str(plugin)]
-        result = evidence.strict_object(
+        result = eval_json.strict_object(
             command(sandbox.command(args), cwd=workspace, env=env, deadline=deadline)
         )
         names = {name.split(":", 1)[1] for name in result["provides"]["skills"]}
@@ -330,7 +334,7 @@ def confirm_package(harness, sandbox, tools, workspace, plugin, env, deadline):
         args = [str(binary), "debug", "config", "--standalone"]
         layers = json.loads(
             command(sandbox.command(args), cwd=workspace, env=env, deadline=deadline),
-            object_pairs_hook=evidence.unique_fields,
+            object_pairs_hook=eval_json.unique_fields,
         )
         policies = [layer["info"] for layer in layers if layer["type"] == "document"]
         plugins = [uri for policy in policies for uri in policy.get("plugins", [])]
@@ -436,7 +440,7 @@ def rehearse_runner(
             str(deadline),
             isolated_trial.tool_search_path(tools),
         ]
-        runtime = evidence.strict_object(
+        runtime = eval_json.strict_object(
             command(
                 wrap(required),
                 cwd=workspace,
