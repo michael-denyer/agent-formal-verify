@@ -14,11 +14,14 @@ They differ on purpose in three ways, which differences() names instead of repor
 - "stuttering values": TLC prints a stuttering step with no variables. reduce() prints it with none, while
   parse() gives it the values of the step before, so the report lists the state that the step repeats.
 """
+
 import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/formal-verify/scripts"))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1] / "skills/formal-verify/scripts")
+)
 import tlc_trace
 
 LASSO = "Back to state"
@@ -37,7 +40,9 @@ def differences(lines):
             return [], [f"reduce() prints {headers} and parse() finds no trace"]
         return [], []
     if not headers:
-        if len(trace.steps) == 1 and any(tlc_trace.INITIAL_MARKER in line for line in lines):
+        if len(trace.steps) == 1 and any(
+            tlc_trace.INITIAL_MARKER in line for line in lines
+        ):
             return ["initial state"], []
         return [], [f"parse() finds {len(trace.steps)} states and reduce() prints none"]
     titles = [header for header in headers if not header.startswith(LASSO)]
@@ -46,13 +51,21 @@ def differences(lines):
         return [], [f"reduce() prints the states {titles} and parse() reads {expected}"]
     lassos = [header for header in headers if header.startswith(LASSO)]
     named, other = set(), []
-    walked = [values for title, values in tlc_trace.states(lines) if not title.startswith(LASSO)]
+    walked = [
+        values
+        for title, values in tlc_trace.states(lines)
+        if not title.startswith(LASSO)
+    ]
     previous = ()
     for step, values in zip(trace.steps, walked):
         if values and step.values != tuple(values.items()):
-            other.append(f"state {step.number}: reduce() prints from {values} and parse() reads {dict(step.values)}")
+            other.append(
+                f"state {step.number}: reduce() prints from {values} and parse() reads {dict(step.values)}"
+            )
         elif not values and (step.values != previous or step.changed):
-            other.append(f"state {step.number} lists no variables and parse() reads {dict(step.values)}")
+            other.append(
+                f"state {step.number} lists no variables and parse() reads {dict(step.values)}"
+            )
         elif not values and step.values:
             named.add("stuttering values")
         previous = step.values
@@ -64,8 +77,12 @@ def differences(lines):
     bare = f"{LASSO} {target}" + (f": {action}" if action else "")
     # The lasso must be the one header after the last state.
     if lassos != headers[-1:]:
-        other.append(f"reduce() prints the headers {headers} and parse() reads the lasso {bare!r} after the last state")
-    elif re.fullmatch(rf"{LASSO} {target}: <{re.escape(action)}(?:{LOCATION})?>", lassos[0]):
+        other.append(
+            f"reduce() prints the headers {headers} and parse() reads the lasso {bare!r} after the last state"
+        )
+    elif re.fullmatch(
+        rf"{LASSO} {target}: <{re.escape(action)}(?:{LOCATION})?>", lassos[0]
+    ):
         named.add("lasso location")
     elif lassos[0] != bare:
         other.append(f"reduce() prints {lassos[0]!r} and parse() reads {bare!r}")

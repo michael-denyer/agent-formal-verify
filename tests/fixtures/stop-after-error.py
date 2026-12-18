@@ -6,6 +6,7 @@ Usage: python3 -B stop-after-error.py <scripts-dir>
 Run it with a failing ps first on PATH, so the stop writes its warning to a stderr that is a closed pipe.
 Prints how the stop ended, then the checker's exit status, or "suspended" if it never got SIGTERM and SIGCONT.
 """
+
 import os
 import subprocess
 import sys

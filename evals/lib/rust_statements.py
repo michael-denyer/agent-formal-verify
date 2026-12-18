@@ -1,13 +1,16 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Read masked Rust statements: split blocks and arguments, read attributes and jumps, and judge assertion operands."""
+
 import re
 import sys
 from dataclasses import dataclass
 from enum import Flag, auto
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts"))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
+)
 import kani_reader
 from rust_source import after_closing, normalized
 
@@ -16,7 +19,7 @@ def arguments(body, pattern):
     """Yield the arguments of matching Rust calls or macros, with nested parens intact."""
     for match in re.finditer(pattern + r"\s*\(", body):
         end = after_closing(body, match.end() - 1)
-        yield match, end, body[match.end():end - 1]
+        yield match, end, body[match.end() : end - 1]
 
 
 def split_expressions(text, separator):
@@ -44,8 +47,14 @@ LET = re.compile(r"let\s+(\w+)\s*(?::\s*[^=]+)?=\s*(.*)", re.DOTALL)
 LOOP = re.compile(r"for\s+(.*?)\s+in\b|while\s+let\s+(.*?)=|while\b|loop\b", re.DOTALL)
 INITIALIZER = re.compile(r"(?<![=!<>])=(?![=>])")
 INTEGER = r"(\d[\d_]*)(?:[iu](?:8|16|32|64|128|size))?"
-NEVER = re.compile(r"(?:if|while)\b\s*\(*\s*false\s*\)*|for\s+.*?\s+in\s*\(*\s*" + INTEGER + r"\s*\.\.(=?)\s*" + INTEGER + r"\s*\)*",
-                   re.DOTALL)
+NEVER = re.compile(
+    r"(?:if|while)\b\s*\(*\s*false\s*\)*|for\s+.*?\s+in\s*\(*\s*"
+    + INTEGER
+    + r"\s*\.\.(=?)\s*"
+    + INTEGER
+    + r"\s*\)*",
+    re.DOTALL,
+)
 JUMP = re.compile(r"\b(?:break|continue|return)\b")
 BREAK_LABEL = re.compile(r"break\s*('\w+)")
 ASSIGNMENT = re.compile(r"(?<![\w.])(\w+)\s*(?:[+\-*/%&|^]|<<|>>)?=(?![=>])")
@@ -53,11 +62,16 @@ LABELED = re.compile(r"(?:('\w+)\s*:\s*)?(.*)", re.DOTALL)
 # Lint and tool attributes cannot remove or rewrite a statement; cfg, cfg_attr and attribute macros can.
 # kani_reader.applies_cfg cannot stand in for them: it says only whether a cfg_attr applies a cfg, and it answers False
 # for #[cfg_attr(kani, some_macro)], an attribute macro that this reader must refuse.
-INERT = re.compile(r"\s*(?:(?:allow|warn|deny|forbid|expect)\s*\(.*\)|(?:rustfmt|clippy)\s*::.*)\s*", re.DOTALL)
+INERT = re.compile(
+    r"\s*(?:(?:allow|warn|deny|forbid|expect)\s*\(.*\)|(?:rustfmt|clippy)\s*::.*)\s*",
+    re.DOTALL,
+)
 # cfg keeps a statement as written or removes it, and kani:: attributes guide the checker; any other attribute can be a macro.
 VERBATIM = re.compile(r"\s*(?:::\s*)?(?:cfg\s*\(.*\)|kani\s*::.*)\s*", re.DOTALL)
 # A | after an operand, or after another |, is an operator; anywhere else, keywords included, it opens a closure's parameters.
-CLOSURE = re.compile(r"(?:(?<=[^\w)\]'\"\s|])|(?<=\bmut)|(?<=\bmove)|(?<=\basync)|(?<=\bstatic)|^)\s*(?:move\s*)?\|")
+CLOSURE = re.compile(
+    r"(?:(?<=[^\w)\]'\"\s|])|(?<=\bmut)|(?<=\bmove)|(?<=\basync)|(?<=\bstatic)|^)\s*(?:move\s*)?\|"
+)
 MATCHES = re.compile(r"\bmatches\s*!\s*[(\[{]")
 MACRO = re.compile(r"\b(\w+)\s*!\s*[(\[{]")
 LONE_PIPE = re.compile(r"(?<!\|)\|(?!\|)")
@@ -107,21 +121,28 @@ def without_bindings(expression):
             end = after_closing(expression, end) if expression[end] in "([" else end + 1
         end += 1
         while end < len(expression) and expression[end] not in ",)]}":
-            end = after_closing(expression, end) if expression[end] in "([{" else end + 1
-        expression = expression[:match.start()] + expression[end:]
+            end = (
+                after_closing(expression, end) if expression[end] in "([{" else end + 1
+            )
+        expression = expression[: match.start()] + expression[end:]
     start = 0
     while match := MATCHES.search(expression, start):
         end = after_closing(expression, match.end() - 1)
-        subject = split_expressions(expression[match.end():end - 1], COMMA)[0]
-        expression = expression[:match.end()] + subject + expression[end - 1:]
+        subject = split_expressions(expression[match.end() : end - 1], COMMA)[0]
+        expression = expression[: match.end()] + subject + expression[end - 1 :]
         start = match.end()
     return expression
 
 
 def macro_pattern(expression):
     """Tell whether a macro other than matches! holds a lone |, which could be the pattern of an alias such as matches as m."""
-    return any(match[1] != "matches" and LONE_PIPE.search(expression, match.end(), after_closing(expression, match.end() - 1))
-               for match in MACRO.finditer(expression))
+    return any(
+        match[1] != "matches"
+        and LONE_PIPE.search(
+            expression, match.end(), after_closing(expression, match.end() - 1)
+        )
+        for match in MACRO.finditer(expression)
+    )
 
 
 @dataclass(frozen=True)
@@ -147,7 +168,11 @@ def never_runs(header):
         return False
     if match[1] is None:
         return True
-    start, inclusive, end = int(match[1].replace("_", "")), match[2], int(match[3].replace("_", ""))
+    start, inclusive, end = (
+        int(match[1].replace("_", "")),
+        match[2],
+        int(match[3].replace("_", "")),
+    )
     return start > end if inclusive else start >= end
 
 
@@ -156,10 +181,16 @@ def always_true(expression):
     expression = normalized_operand(expression)
     if len(parts := split_expressions(expression, OR)) > 1:
         return any(map(always_true, parts))
-    if len(parts := split_expressions(expression, AND)) > 1 or len(parts := split_expressions(expression, EQUAL)) == 2:
+    if (
+        len(parts := split_expressions(expression, AND)) > 1
+        or len(parts := split_expressions(expression, EQUAL)) == 2
+    ):
         return all(map(always_true, parts))
     if len(parts := split_expressions(expression, UNEQUAL)) == 2:
-        return any(always_true(a) and normalized_operand(b) == "false" for a, b in (parts, parts[::-1]))
+        return any(
+            always_true(a) and normalized_operand(b) == "false"
+            for a, b in (parts, parts[::-1])
+        )
     if len(parts := split_expressions(expression, BITWISE_OR)) > 1:
         return any(map(always_true, parts))
     return expression == "true"
@@ -177,16 +208,23 @@ def assertions(body):
     for match, _, expression in arguments(body, ASSERT):
         operands = split_expressions(expression, COMMA)
         # A bare true operand, as in assert_eq!(x, true), still checks x.
-        if any(always_true(o) and normalized_operand(o) != "true" for o in operands[:2 if match["comparison"] else 1]):
+        if any(
+            always_true(o) and normalized_operand(o) != "true"
+            for o in operands[: 2 if match["comparison"] else 1]
+        ):
             continue
         if match["comparison"]:
-            if len(operands) < 2 or normalized_operand(operands[0]) == normalized_operand(operands[1]):
+            if len(operands) < 2 or normalized_operand(
+                operands[0]
+            ) == normalized_operand(operands[1]):
                 continue
             asserted = ",".join(operands[:2])
         else:
             asserted = operands[0]
             compared = split_expressions(normalized_operand(asserted), COMPARISON)
-            if len(compared) == 2 and normalized_operand(compared[0]) == normalized_operand(compared[1]):
+            if len(compared) == 2 and normalized_operand(
+                compared[0]
+            ) == normalized_operand(compared[1]):
                 continue
         yield asserted
 
@@ -208,7 +246,7 @@ def statements(body):
             i = after_closing(body, i)
         elif body[i] == "{":
             end = after_closing(body, i)
-            yield body[start:i].strip(), body[i + 1:end - 1]
+            yield body[start:i].strip(), body[i + 1 : end - 1]
             start = i = end
         elif body[i] == ";":
             yield body[start:i].strip(), None

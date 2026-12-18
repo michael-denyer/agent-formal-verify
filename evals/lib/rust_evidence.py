@@ -1,12 +1,15 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
 """Resolve simple record_offset harness bindings in lexical order."""
+
 import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts"))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
+)
 import kani_reader
 from rust_source import rust_masks
 from rust_statements import (
@@ -44,11 +47,20 @@ class Offset:
 
 
 def offset(expression, scope):
-    call = re.fullmatch(rf"({CALLEE})\s*\(([^()]*)\)(?:\s*\.\s*(?:unwrap|expect)\s*\([^()]*\))?", expression)
+    call = re.fullmatch(
+        rf"({CALLEE})\s*\(([^()]*)\)(?:\s*\.\s*(?:unwrap|expect)\s*\([^()]*\))?",
+        expression,
+    )
     if not call or scope.get(re.sub(r"\s+", "", call[1])) is not PRODUCTION:
         return None
-    names = [argument.strip() for argument in call[2].rstrip().removesuffix(",").split(",")]
-    if len(names) == 3 and len(set(names)) == 3 and all(isinstance(scope.get(name), Symbol) for name in names):
+    names = [
+        argument.strip() for argument in call[2].rstrip().removesuffix(",").split(",")
+    ]
+    if (
+        len(names) == 3
+        and len(set(names)) == 3
+        and all(isinstance(scope.get(name), Symbol) for name in names)
+    ):
         return Offset()
 
 
@@ -60,9 +72,9 @@ def checked_calls(text, scope):
     for expression in checked_expressions(text):
         for match, end, _ in arguments(expression, CALLEE):
             # A method or qualified associated item can end in the same spelling.
-            if expression[:match.start()].rstrip().endswith((".", "::", "#")):
+            if expression[: match.start()].rstrip().endswith((".", "::", "#")):
                 continue
-            if call := offset(expression[match.start():end], scope):
+            if call := offset(expression[match.start() : end], scope):
                 yield call
         for name in re.findall(r"(?<![\w.#:])\w+\b", re.sub(r"\s+", "", expression)):
             if isinstance(scope.get(name), Offset):
@@ -99,7 +111,9 @@ class Block:
             attributes, text = without_attributes(statement)
             if JUMP.match(text):
                 return Jump.read(text)
-            if Attributes.MACRO in attributes and (Attributes.INNER in attributes or inner is not None):
+            if Attributes.MACRO in attributes and (
+                Attributes.INNER in attributes or inner is not None
+            ):
                 # An attribute macro can rewrite a block into anything, a jump included.
                 return Jump()
             if Attributes.INNER in attributes:
@@ -118,7 +132,9 @@ class Block:
 
     def removes(self, attributes, text):
         """Tell whether the statement is removed, as an else after a removed statement is."""
-        self.removed = bool(attributes) or (self.removed and bool(re.match(r"else\b", text)))
+        self.removed = bool(attributes) or (
+            self.removed and bool(re.match(r"else\b", text))
+        )
         return self.removed
 
     def forget_removed(self, text, inner):
@@ -136,16 +152,26 @@ class Block:
         label, text = LABELED.fullmatch(re.sub(r"^else\s+(?=if\b)", "", text)).groups()
         if never_runs(text):
             return None
-        if binding := re.fullmatch(r"if\s+let\s+" + SOME + r"\s*=\s*(.*)", text, re.DOTALL):
+        if binding := re.fullmatch(
+            r"if\s+let\s+" + SOME + r"\s*=\s*(.*)", text, re.DOTALL
+        ):
             self.nested(inner, {binding[1]: offset(binding[2], self.scope)})
-        elif binding := re.fullmatch(r"let\s+" + SOME + r"\s*=\s*(.*?)\s+else", text, re.DOTALL):
+        elif binding := re.fullmatch(
+            r"let\s+" + SOME + r"\s*=\s*(.*?)\s+else", text, re.DOTALL
+        ):
             self.scope[binding[1]] = offset(binding[2], self.scope)
         elif text.startswith("match "):
             result = offset(text[6:].strip(), self.scope)
             for arm in split_expressions(inner, COMMA):
-                if binding := re.fullmatch(r"\s*" + SOME + r"\s*=>\s*(.*)", arm, re.DOTALL):
+                if binding := re.fullmatch(
+                    r"\s*" + SOME + r"\s*=>\s*(.*)", arm, re.DOTALL
+                ):
                     self.nested(binding[2], {binding[1]: result})
-        elif not text or text == "else" or re.match(r"if\b(?!.*\blet\b)", text, re.DOTALL):
+        elif (
+            not text
+            or text == "else"
+            or re.match(r"if\b(?!.*\blet\b)", text, re.DOTALL)
+        ):
             # A jump inside a bare block also ends the block around it.
             if escapes(jump := self.nested(inner), label) and not text:
                 return jump
@@ -153,7 +179,9 @@ class Block:
             self.nested(inner, forgetting=loop[1] or loop[2] or "")
         elif text.startswith("let "):
             _, *initializer = INITIALIZER.split(text, maxsplit=1)
-            if initializer and (value := LABELED.fullmatch(initializer[0].strip()))[2] in ("", "loop"):
+            if initializer and (value := LABELED.fullmatch(initializer[0].strip()))[
+                2
+            ] in ("", "loop"):
                 jump = self.nested(inner)
                 if escapes(jump, value[1]) and not value[2]:
                     return jump
@@ -163,7 +191,9 @@ class Block:
     def read_statement(self, text):
         if binding := LET.fullmatch(text):
             name, value = binding.groups()
-            self.scope[name] = Symbol() if SYMBOLIC.fullmatch(value) else offset(value, self.scope)
+            self.scope[name] = (
+                Symbol() if SYMBOLIC.fullmatch(value) else offset(value, self.scope)
+            )
         elif text.startswith("let "):
             forget_let(text, None, self.scope)
         elif assignment := ASSIGNMENT.match(text):
@@ -180,10 +210,15 @@ def imports_root(path, root):
     prefix = next((p for p in ("crate::", root) if p and path.startswith(p)), None)
     if not prefix:
         return False
-    item = path[len(prefix):]
-    names = item[1:-1].rstrip(",").split(",") if item.startswith("{") and item.endswith("}") else [item]
-    return (all(re.fullmatch(r"\w+|\*", name) for name in names)
-            and any(name in ("record_offset", "*") for name in names))
+    item = path[len(prefix) :]
+    names = (
+        item[1:-1].rstrip(",").split(",")
+        if item.startswith("{") and item.endswith("}")
+        else [item]
+    )
+    return all(re.fullmatch(r"\w+|\*", name) for name in names) and any(
+        name in ("record_offset", "*") for name in names
+    )
 
 
 def production_scope(mask, modules, harness):
@@ -194,16 +229,28 @@ def production_scope(mask, modules, harness):
     """
     parents = [m for m in modules if m.body < harness.keyword < m.end]
     root = "super::" * len(parents)
-    scope = {"crate::record_offset": PRODUCTION, (root or "self::") + "record_offset": PRODUCTION}
-    module = mask[parents[-1].body + 1:parents[-1].end - 1] if parents else mask
+    scope = {
+        "crate::record_offset": PRODUCTION,
+        (root or "self::") + "record_offset": PRODUCTION,
+    }
+    module = mask[parents[-1].body + 1 : parents[-1].end - 1] if parents else mask
     # A grouped use has a brace pair of its own. Include it when looking for competing imports,
     # without treating declarations in sibling functions and modules as local bindings.
-    headers = [header + ("{" + inner + "}" if inner is not None and re.search(r"\buse\b", header) else "")
-               for header, inner in statements(module)]
-    body = mask[harness.body + 1:harness.end - 1]
+    headers = [
+        header
+        + (
+            "{" + inner + "}"
+            if inner is not None and re.search(r"\buse\b", header)
+            else ""
+        )
+        for header, inner in statements(module)
+    ]
+    body = mask[harness.body + 1 : harness.end - 1]
     visible = not parents
     shadow = r"\b(?:fn|const|static|struct)\s+(?:r#)?record_offset\b"
-    if re.search(shadow, body) or (parents and any(re.search(shadow, header) for header in headers)):
+    if re.search(shadow, body) or (
+        parents and any(re.search(shadow, header) for header in headers)
+    ):
         return scope
     for text in [*headers, body]:
         for path in re.findall(r"\buse\b\s*([^;]+)", text):
@@ -238,18 +285,24 @@ def record_harnesses(text):
         return set()
     target = production[0]
     mask = source.without_comments_or_strings
-    if (kani_reader.cfg_guards(source, [(target.start, target.keyword, target.body)])
-            or kani_reader.RENAMING_IMPORT.search(mask)):
+    if kani_reader.cfg_guards(
+        source, [(target.start, target.keyword, target.body)]
+    ) or kani_reader.RENAMING_IMPORT.search(mask):
         return set()
     credited = set()
     for harness in functions:
-        header = mask[harness.start:harness.keyword]
+        header = mask[harness.start : harness.keyword]
         if harness.method or not kani_reader.PROOF.search(header):
             continue
         # Kani reports item names. They cannot distinguish cfg alternatives, or prove which definition
         # ran when a harness substitutes a function (possibly through an alias).
-        if len(named_functions(functions, harness.name)) != 1 or re.search(r"\bstub\w*\s*[(\[{]", header):
+        if len(named_functions(functions, harness.name)) != 1 or re.search(
+            r"\bstub\w*\s*[(\[{]", header
+        ):
             continue
-        if qualifies(mask[harness.body + 1:harness.end - 1], production_scope(mask, modules, harness)):
+        if qualifies(
+            mask[harness.body + 1 : harness.end - 1],
+            production_scope(mask, modules, harness),
+        ):
             credited.add(harness.name)
     return credited
