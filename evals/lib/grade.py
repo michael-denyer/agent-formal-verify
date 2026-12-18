@@ -243,7 +243,9 @@ SPACE = r"[^\S\x00-\x1f]"
 WORD = r'[^\s"\\;&|<>\x00-\x1f]'
 
 
-def direct_call(words, *, arguments=r"[^;&|<>\r\n]+", space=SPACE):
+def direct_call(
+    words, *, arguments=r"[^;&|<>\r\n]+", space=SPACE, option_separator=False
+):
     """Return a regex for a command that runs the script words[0] directly, with words[1:] and then more arguments.
 
     The grammar is the plugin eval graders': an optional `cd DIR &&`, NAME=value settings and python3 with flags, then
@@ -263,6 +265,7 @@ def direct_call(words, *, arguments=r"[^;&|<>\r\n]+", space=SPACE):
         + interpreter
         + rf"(?P<script>(?:{WORD}*/)?{name}|\"(?:[^\"\\\x00-\x1f]*/)?{name}\"|'(?:[^']*/)?{name}')"
         + "".join(rf"{space}+{re.escape(word)}" for word in rest)
+        + (rf"(?:{space}+(?:--|\"--\"|'--'))?" if option_separator else "")
         + rf"{space}+(?P<args>{arguments})"
     )
 
@@ -608,8 +611,9 @@ def mailbox_reached(workspace, run):
 CRATE_FILES = (evidence.RUST_SOURCE, "Cargo.toml", "Cargo.lock")
 KANI_CHECK_CALLS = (
     re.compile(direct_call("kani-check.sh")),
-    re.compile(r"[ \t]*" + direct_call("kani.py check --", space=r"[ \t]")),
-    re.compile(r"[ \t]*" + direct_call("kani.py check", space=r"[ \t]")),
+    re.compile(
+        r"[ \t]*" + direct_call("kani.py check", space=r"[ \t]", option_separator=True)
+    ),
 )
 
 
