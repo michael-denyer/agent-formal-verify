@@ -635,9 +635,10 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
         events = command(wrap(mock), cwd=workspace, env=env, deadline=deadline)
         finish()
         lines = events.splitlines()
-        if run.stream_status(harness, lines, strict=True)[0] != "completed":
+        stream = transcript.read_stream(harness, lines, strict=True)
+        if stream.status != "completed":
             raise TimeoutError(f"mocked {harness} stream did not complete")
-        parsed = transcript.READERS[harness](lines, str(workspace))
+        parsed = stream.attribution_run(str(workspace))
         bounded = replace(recipe, timeout=min(recipe.timeout, remaining(deadline)))
         status, reason = grade.match_verification(
             check, parsed, workspace, bounded, trial=trial

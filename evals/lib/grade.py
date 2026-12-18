@@ -1073,7 +1073,11 @@ def grade(
     checks = load_checks(case_dir)
     # A shared evals/ symlink must not select a different revision's package.
     package_root = Path(case_dir).absolute().parent.parent.resolve()
-    run = transcript.READERS[harness](lines, workspace)
+    run = (
+        lines.legacy_run(workspace)
+        if isinstance(lines, transcript.Stream)
+        else transcript.READERS[harness](lines, workspace)
+    )
     results = []
     for check in checks:
         if not executable_checks and check["kind"] in EXECUTABLE_CHECKS:
