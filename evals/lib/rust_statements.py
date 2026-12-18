@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
 )
-import kani_reader
+import rust_source
 from rust_source import after_closing, normalized
 
 
@@ -60,7 +60,7 @@ BREAK_LABEL = re.compile(r"break\s*('\w+)")
 ASSIGNMENT = re.compile(r"(?<![\w.])(\w+)\s*(?:[+\-*/%&|^]|<<|>>)?=(?![=>])")
 LABELED = re.compile(r"(?:('\w+)\s*:\s*)?(.*)", re.DOTALL)
 # Lint and tool attributes cannot remove or rewrite a statement; cfg, cfg_attr and attribute macros can.
-# kani_reader.applies_cfg cannot stand in for them: it says only whether a cfg_attr applies a cfg, and it answers False
+# rust_source.applies_cfg cannot stand in for them: it says only whether a cfg_attr applies a cfg, and it answers False
 # for #[cfg_attr(kani, some_macro)], an attribute macro that this reader must refuse.
 INERT = re.compile(
     r"\s*(?:(?:allow|warn|deny|forbid|expect)\s*\(.*\)|(?:rustfmt|clippy)\s*::.*)\s*",
@@ -102,7 +102,7 @@ class Attributes(Flag):
 def without_attributes(text):
     """Split off a statement's leading attributes, keeping the effects of those that can remove code."""
     effect = Attributes.NONE
-    while match := kani_reader.ATTRIBUTE.match(text):
+    while match := rust_source.ATTRIBUTE.match(text):
         end = after_closing(text, match.end() - 1)
         if not INERT.fullmatch(text, match.end(), end - 1):
             effect |= Attributes.INNER if match[1] else Attributes.OUTER

@@ -61,11 +61,10 @@ from kani_reader import (
     cargo_package,
     compiled_problems,
     kani_surface,
-    unsuffixed,
 )
 from lean_records import LEGACY_FORMAT as LEGACY_LEAN_FORMAT
 from lean_records import read_record as read_lean_record
-from rust_source import normalized, rust_masks
+from rust_source import normalized, rust_masks, unsuffixed
 from surface import STRING, Surface, collapse
 from tla_source import IDENTIFIER, INFIX_NAME, read_module
 
