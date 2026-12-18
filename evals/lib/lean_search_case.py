@@ -100,14 +100,15 @@ def result(root, raw, exit_code):
             or STATUSES.get(saved["status"]) != exit_code or saved["request"] != request
             or saved["target"] != str(root / MODEL) or saved["mutation_file"] != str(root / MUTATIONS)):
         raise ValueError("search result names different inputs or a different outcome")
-    if document((root / OUT / "result.json").read_bytes()) != saved:
+    receipt = (root / OUT / "result.json").read_bytes()
+    if document(receipt) != saved:
         raise ValueError("the saved search report differs from stdout")
     fields = evidence(root, saved, exit_code)
     stable = {key: saved[key] for key in ("request", "proposed", "screened", "replayed", "statement_sha256",
                                           "edit", "toolchain")}
     return {"kind": "lean_search_case", "version": 1, "status": saved["status"],
             "target": str(root / MODEL), "input_digests": digests(FILES, root=root),
-            "result": {**stable, **fields}}
+            "result": {**stable, **fields, "result_sha256": digest(receipt)}}
 
 
 def capture(skill):

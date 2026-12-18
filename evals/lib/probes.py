@@ -138,8 +138,10 @@ class ResultProbe:
             env["ELAN_HOME"] = str(Path(elan_home).expanduser().resolve())
             receipt = oracle.capture(work, env=env)
             answer = oracle.validate_capture(receipt, work)
+            if self.artifact_snapshot(work) != artifacts:
+                raise ValueError("staged verification artifacts changed during recheck")
         if self.snapshot(workspace) != expected or self.artifact_snapshot(workspace) != artifacts:
-            raise ValueError("verification inputs changed during recheck")
+            raise ValueError("verification inputs or artifacts changed during recheck")
         return answer
 
     def artifact_snapshot(self, workspace):

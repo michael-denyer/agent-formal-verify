@@ -13,6 +13,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "evals/lib"))
 import lean_search_case as case
 import lean_search_reference as reference
+from probes import ResultProbe
 
 
 def reject(call, reason):
@@ -37,9 +38,33 @@ def fixture(work, name):
         shutil.copyfile(source, path)
 
 
+
+def reject_changed_staged_artifact(work):
+    work.mkdir()
+    (work / "input").write_bytes(b"original")
+    (work / "artifact").write_bytes(b"original")
+    oracle = """import hashlib, json
+from pathlib import Path
+source = Path("input")
+Path("artifact").write_bytes(b"changed")
+print(json.dumps({
+    "kind": "fixture", "version": 1, "status": "checked", "target": str(source.resolve()),
+    "input_digests": {"input": hashlib.sha256(source.read_bytes()).hexdigest()}, "result": "checked",
+}))
+"""
+    probe = ResultProbe(
+        argv=(sys.executable, "-I", "checker.py"), files=("input",), kind="fixture", statuses={"checked": 0},
+        target="input", target_field="target", fields=("result",), oracle_argv=(sys.executable, "-I", "-c", oracle),
+        checker_files=(Path(__file__).resolve(),), artifacts=("artifact",),
+    )
+    reject(lambda: probe.recheck(work), "staged verification artifacts changed during recheck")
+    assert (work / "artifact").read_bytes() == b"original"
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="search-case-controls-") as temporary:
         work = Path(temporary).resolve()
+        reject_changed_staged_artifact(work / "changed-artifact")
         fixture(work, "search-birch")
         reference.check_fixture("search-birch", work)
         absolute = work / case.DOMAIN

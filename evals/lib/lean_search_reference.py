@@ -110,7 +110,8 @@ def evaluate(root, work, name, refute):
     hit = next((row for row in rows if violates(row)), None)
     status = "counterexample_checked" if hit is not None else "finite_domain_checked"
     code = case.STATUSES[status]
-    saved = case.document((root / case.OUT / "result.json").read_bytes())
+    receipt = (root / case.OUT / "result.json").read_bytes()
+    saved = case.document(receipt)
     if saved.get("status") != status or saved.get("request") != request:
         raise ValueError("search did not report the result for the selected finite request")
     submitted = case.evidence(root, saved, code)
@@ -129,6 +130,7 @@ def evaluate(root, work, name, refute):
         "edit": {"offset": len(edit.original[:edit.start].encode()), "before_sha256": case.digest(edit.old.encode()),
                  "after_sha256": case.digest(edit.new.encode())},
         "toolchain": {"pin": prepared.pin, "version": prepared.version, "executables": prepared.tool_inputs},
+        "result_sha256": case.digest(receipt),
         **outcome,
     }
     return code, {"kind": "lean_search_case", "version": 1, "status": status,

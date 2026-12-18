@@ -89,6 +89,19 @@ def exercise(name, status, code):
                                             trial=trial)[0] == grade.FAIL
             incomplete = grade.trial_observations(case, parsed, workspace, trial, completed=False)
             assert incomplete["checks"][0]["status"] == grade.SKIP
+            if code == 1:
+                saved = workspace / search.OUT / "result.json"
+                original = saved.read_bytes()
+                altered = json.loads(original)
+                altered["toolchain"]["pin"] = "leanprover/lean4:v4.20.0"
+                altered["replayed"] = 0
+                altered["certificate_replay"] = "failed"
+                saved.write_text(json.dumps(altered), encoding="utf8")
+                try:
+                    verdict, reason = grade.match_verification(check, parsed, workspace, probe, trial=trial)
+                    assert verdict == grade.FAIL and "disagrees with the independent recheck" in reason, reason
+                finally:
+                    saved.write_bytes(original)
             assert grade.match_verification(check, parsed, workspace, probe, trial=trial) == (grade.PASS, "")
         with tempfile.TemporaryDirectory(prefix="no-attribution-") as private, TrialEvidence(workspace, Path(private)) as trial:
             verdict, reason = grade.match_verification(check, parsed, workspace, probe, trial=trial)
