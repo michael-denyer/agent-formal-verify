@@ -211,6 +211,12 @@ The candidate supplies the same case files to both revisions. By default the sch
 
 For a budgeted controller, reserve a row before launch and pass its reserved trial ID when starting the isolated runner. Give each retry an explicit reason and a fresh attempt directory. On resume, reuse the exact manifest and authorized budget and start with the next missing row. An interrupted reservation still counts against the budget. Record the transcript, native grades, portable grades and independent observations when the attempt completes. The adjudicator reads that preserved evidence and writes separate verdicts. A reviewer correction must identify a registered execution criterion and bind that attempt's transcript and observations.
 
+### Evidence-first native rows
+
+`native_trial.py` runs one reserved Claude Code row inside the same isolated command recorder as the portable comparison. It loads the selected revision's plugin in print mode and retains the native stream. The native regex and tool-use criteria are graded locally. The explanation criteria run only after a terminal response and a verified independent observation for every required execution check.
+
+Use the approved manifest, preflight report, budget and per-attempt charge. The charge includes the maximum agent spend and any reserved judge attempts. Both revision checkouts must use the candidate evaluation files. The runner verifies the selected commit, plugin and checker inventory before launch. Provide the dedicated Claude credential through the runner environment. Use `python3 -I evals/lib/native_trial.py --help` for the arguments. The matched ledger retains native grades, portable grades and the original runner-owned journal.
+
 ### Repeated comparisons
 
 Use `compare.py` to run the same cases and grading options across models. Omit `--case` to run every case. Repeat `--model` and `--case` to select multiple models or cases. See [Judge checks](#judge-checks) to configure the judge commands.
