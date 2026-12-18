@@ -16,13 +16,13 @@ from tlc_engines import completed_search, config, run_directory, run_engine
 from tlc_results import Outcome, RunResult, violation
 
 
-def reduced_trace(log):
+def reduced_trace(lines):
     """Return the error trace reduced to what each step changed, or the end of the log when it holds no trace."""
-    lines = tlc_trace.reduce(re.split(r"\r\n|\r|\n", log))
+    reduced = tlc_trace.reduce(lines)
     return (
-        lines
-        if lines is not None
-        else [line for line in log.split("\n") if line.strip()][-40:]
+        reduced
+        if reduced is not None
+        else [line for line in lines if line.strip()][-40:]
     )
 
 
@@ -157,16 +157,17 @@ def ordinary(task, status, log, timeout_limit=None, traces=False, *, engine_name
             Outcome.PASS,
             f"{search.distinct} distinct states found",
         )
-    errors = [line for line in log.split("\n") if line.startswith("Error:")]
+    lines = re.split(r"\r\n|\r|\n", log)
+    errors = [line for line in lines if line.startswith("Error:")]
     first = errors[0] if errors else ""
     return RunResult(
         task,
         Outcome.FAIL,
         detail=first,
-        lines=(*errors[1:5], *reduced_trace(log)),
+        lines=(*errors[1:5], *reduced_trace(lines)),
         search_finished=False,
         violation=violation(first),
-        trace=tlc_trace.parse(re.split(r"\r\n|\r|\n", log)) if traces else None,
+        trace=tlc_trace.parse(lines) if traces else None,
     )
 
 

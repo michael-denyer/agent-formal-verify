@@ -40,6 +40,7 @@ import argparse
 import functools
 import heapq
 import itertools
+import os
 import re
 import shlex
 import subprocess
@@ -144,15 +145,17 @@ def role(file, paths, suffixes):
     return "uses" if suffix in SELDOM_DEFINE else "defines"
 
 
-def git(root, *arguments, check=True):
+def git(root, *arguments, check=True, text=True):
     done = subprocess.run(
         ["git", "-C", str(root), *arguments],
         capture_output=True,
-        text=True,
+        text=text,
         check=False,
     )
     if check and done.returncode:
-        raise RuntimeError(f"git {' '.join(arguments)} failed: {done.stderr.strip()}")
+        raise RuntimeError(
+            f"git {' '.join(arguments)} failed: {os.fsdecode(done.stderr).strip()}"
+        )
     return done
 
 
@@ -189,9 +192,22 @@ def split_harness(text):
     )
 
 
+def rename_pairs(output):
+    """Read NUL-terminated rename records. Git log can add newlines before a status, never before a pathname."""
+    fields = iter(output.split(b"\0"))
+    for status in fields:
+        status = status.lstrip(b"\n")
+        if not status:
+            continue
+        old, new = next(fields, b""), next(fields, b"")
+        if not re.fullmatch(rb"R[0-9]+", status) or not old or not new:
+            raise RuntimeError("invalid Git rename record")
+        yield os.fsdecode(old), os.fsdecode(new)
+
+
 def renamed_from(root, *trees):
     """Map each path that a commit, or the diff between two trees, renamed to its path before."""
-    fields = git(
+    output = git(
         root,
         "diff-tree",
         "-M",
@@ -201,12 +217,9 @@ def renamed_from(root, *trees):
         "--diff-filter=R",
         "-z",
         *trees,
-    ).stdout.split("\0")
-    return {
-        fields[at + 2]: fields[at + 1]
-        for at in range(len(fields) - 2)
-        if re.fullmatch(r"R[0-9]*", fields[at])
-    }
+        text=False,
+    ).stdout
+    return {new: old for old, new in rename_pairs(output)}
 
 
 def changed_only_harness(root, commit, models, sources):
@@ -514,7 +527,7 @@ def sync_commit(root, models, shared):
 def renamed(root, sync, paths):
     """Add every path that the renames since sync connect to one of paths."""
     # -m diffs a merge against each parent, so a rename made in a merge connects its paths too.
-    fields = git(
+    output = git(
         root,
         "log",
         "-m",
@@ -524,13 +537,9 @@ def renamed(root, sync, paths):
         "--format=",
         "-z",
         f"{sync}..HEAD",
-    ).stdout.split("\0")
-    fields = [field.lstrip("\n") for field in fields]
-    pairs = [
-        (fields[at + 1], fields[at + 2])
-        for at in range(len(fields) - 2)
-        if re.fullmatch(r"R[0-9]*", fields[at])
-    ]
+        text=False,
+    ).stdout
+    pairs = list(rename_pairs(output))
     paths = set(paths)
     grown = True
     while grown:

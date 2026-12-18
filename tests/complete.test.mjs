@@ -16,7 +16,7 @@ const section = (name, reach = "") => `spec ${name}.tla\ncheck INVARIANT Good\n$
 const mutation = (label) => `mutation ${label}\ndetects Good\n- x = 1\n+ x = 2 \\* BUG\n`;
 const noContract = ["--no-contract", "checker fixture has no caller contract"];
 
-function queue(python = "python3") {
+function queue(python = "python3", pythonArgs = []) {
   const dir = realpathSync(fixture());
   const model = join(dir, "One.tla"), matrix = join(dir, "One.matrix"), mutations = join(dir, "One.mutations");
   writeFileSync(model, spec("One"));
@@ -29,7 +29,7 @@ function queue(python = "python3") {
     'if grep -q BUG "$last"; then echo "Error: Invariant Good is violated."; exit 12; fi',
     tlcSuccess(),
   ].join("\n"));
-  const complete = (args, extra = {}) => spawnSync(python, [join(scripts, "complete.py"), model, ...args], {
+  const complete = (args, extra = {}) => spawnSync(python, [...pythonArgs, join(scripts, "complete.py"), model, ...args], {
     cwd: dir, encoding: "utf8", env: { ...gitEnv, TLC_ENGINE: "everystate", EVERYSTATE: everystate, ...extra },
   });
   return { dir, model, matrix, mutations, complete };
@@ -96,6 +96,28 @@ test("completion JSON on system Python records the named spec's runs and reach, 
   assert.equal(missing.checks.checker.status, "not_checked");
   assert.match(missing.checks.checker.reason, /target .* is missing/);
   assert.equal(missing.checks.mutations.status, "not_checked");
+});
+
+test("completion JSON survives a Unicode diagnostic with strict ASCII stderr", () => {
+  const strictStderr = [
+    "import runpy, sys",
+    "from pathlib import Path",
+    "sys.stderr.reconfigure(encoding='ascii', errors='strict')",
+    "sys.argv.pop(0)",
+    "sys.path.insert(0, str(Path(sys.argv[0]).parent))",
+    "runpy.run_path(sys.argv[0], run_name='__main__')",
+  ].join("\n");
+  const reason = "∀ inputs are unconstrained in this fixture";
+  const args = ["--new", "--no-fixes", "--reach", "Full", "--no-contract", reason];
+  const ascii = queue("python3", ["-B", "-c", strictStderr]).complete(["--json", ...args]);
+  assert.equal(report(ascii, 0).checks.contract.reason, reason);
+  includes(ascii.stderr, String.raw`CONTRACT NOT REQUIRED \u2200 inputs`);
+
+  const utf8 = queue();
+  const json = utf8.complete(["--json", ...args], { PYTHONIOENCODING: "utf-8" });
+  assert.equal(report(json, 0).checks.contract.reason, reason);
+  includes(json.stderr, "CONTRACT NOT REQUIRED " + reason);
+  status(utf8.complete(args), 0, "CONTRACT NOT REQUIRED " + reason);
 });
 
 test("completion JSON records unfinished everystate searches as incomplete", () => {

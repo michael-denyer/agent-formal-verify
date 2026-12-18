@@ -32,7 +32,6 @@ from typing import Literal
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import eval_json
 import grade
 import isolated_trial
 import judging
@@ -253,248 +252,6 @@ def launch(command, env, workspace, events, stderr, timeout):
     return "completed", None
 
 
-def stream_status(harness, lines, *, strict=False):
-    try:
-        events = (
-            (eval_json.strict_object(line) for line in lines if line.strip())
-            if strict
-            else transcript.events(lines)
-        )
-        if harness == "claude":
-            return transcript.claude_terminal_status(events)
-        if strict and harness == "opencode":
-            return strict_opencode_status(events)
-        return classify_stream(harness, events, strict=strict)
-    except (AttributeError, TypeError, ValueError, RecursionError):
-        return "unscored", "event stream contains an incomplete or malformed record"
-
-
-def strict_opencode_status(events):
-    """Qualify only a terminal event tied to an open, identified model step."""
-    message_id = None
-    step_open = False
-    stopped = False
-    session_id = None
-    tool_status = {}
-    tool_owners = {}
-    tool_inputs = {}
-    for event in events:
-        kind = event.get("type")
-        if kind == "error":
-            return "failed", "OpenCode reported an error event"
-        part = event.get("part") or {}
-        for source in (event, part):
-            if "sessionID" in source:
-                reported = source["sessionID"]
-                if (
-                    not isinstance(reported, str)
-                    or not reported
-                    or session_id is not None
-                    and reported != session_id
-                ):
-                    return (
-                        "unscored",
-                        "OpenCode activity has a missing or conflicting session identity",
-                    )
-                session_id = reported
-        if kind not in ("step_start", "text", "reasoning", "tool_use", "step_finish"):
-            continue
-        if "sessionID" not in event and "sessionID" not in part:
-            return "unscored", "OpenCode activity has no session identity"
-        ident = part.get("messageID")
-        if not isinstance(ident, str) or not ident:
-            return "unscored", "OpenCode activity is missing a message identity"
-        if kind == "tool_use":
-            tool_id = part.get("callID")
-            details = part.get("state") or {}
-            state = details.get("status")
-            if not isinstance(tool_id, str) or not tool_id:
-                return (
-                    "unscored",
-                    "event stream contains tool activity without an identity",
-                )
-            if tool_id not in tool_owners and (ident != message_id or stopped):
-                return "unscored", "OpenCode tool call has no matching model step"
-            owner = (ident, part.get("tool"))
-            if tool_owners.setdefault(tool_id, owner) != owner:
-                return (
-                    "unscored",
-                    "OpenCode tool activity changed its message or tool identity",
-                )
-            if state not in ("pending", "running", "completed", "error"):
-                return "unscored", "OpenCode tool activity has an unsupported status"
-            previous = tool_status.get(tool_id)
-            if previous in ("completed", "error") or (
-                previous == "running" and state == "pending"
-            ):
-                return (
-                    "unscored",
-                    "OpenCode tool activity repeated a result or returned to an earlier status",
-                )
-            inputs = details.get("input", {})
-            if not isinstance(inputs, dict):
-                return "unscored", "OpenCode tool activity has malformed input"
-            if (inputs or state != "pending") and tool_inputs.setdefault(
-                tool_id, inputs
-            ) != inputs:
-                return "unscored", "OpenCode tool activity changed its input"
-            tool_status[tool_id] = state
-            stopped = False
-        elif kind == "step_finish":
-            if not step_open or ident != message_id:
-                return (
-                    "unscored",
-                    "OpenCode terminal event does not match an open model step",
-                )
-            reason = part.get("reason")
-            if reason not in ("stop", "tool-calls"):
-                return terminal_status("OpenCode", reason, strict=True)
-            step_open = False
-            stopped = reason == "stop"
-        else:
-            if step_open and (kind == "step_start" or ident != message_id):
-                return (
-                    "unscored",
-                    "OpenCode opened a new request before finishing the prior step",
-                )
-            if not step_open and ident == message_id and kind != "step_start":
-                return (
-                    "unscored",
-                    "OpenCode emitted response content after the terminal event",
-                )
-            message_id = ident
-            step_open = True
-            stopped = False
-    if (
-        step_open
-        or not stopped
-        or any(state in ("pending", "running") for state in tool_status.values())
-    ):
-        return "unscored", "event stream ended without a complete OpenCode response"
-    return "completed", None
-
-
-def pi_tool_activity(event):
-    kind = event.get("type")
-    if kind in ("tool_execution_start", "tool_execution_update", "tool_execution_end"):
-        complete = kind == "tool_execution_end"
-        return (
-            (
-                event.get("toolCallId"),
-                "end" if complete else "start",
-                event.get("isError"),
-            ),
-        )
-    if kind == "message_end":
-        message = event.get("message") or {}
-        if message.get("role") == "toolResult":
-            return ((message.get("toolCallId"), "result", message.get("isError")),)
-        if message.get("role") == "assistant":
-            return tuple(
-                (part.get("id"), "request", None)
-                for part in message.get("content") or ()
-                if isinstance(part, dict) and part.get("type") == "toolCall"
-            )
-    return ()
-
-
-def classify_stream(harness, events, *, strict=False):
-    """Recognize harness errors and missing or truncated final model requests."""
-    finished = False
-    pending = False
-    finish_reason = None
-    open_tools = set()
-    unreported_tools = set()
-    reported_tools = set()
-    tool_status = {}
-    for event in events:
-        for ident, phase, failed in pi_tool_activity(event) if strict else ():
-            if not isinstance(ident, str) or not ident:
-                return (
-                    "unscored",
-                    "event stream contains tool activity without an identity",
-                )
-            if phase == "result" and ident not in unreported_tools:
-                return "unscored", "Pi tool result has no matching unanswered request"
-            if phase == "result" and type(failed) is not bool:
-                return "unscored", "Pi tool result is missing a boolean error status"
-            if failed is not None and (
-                type(failed) is not bool
-                or tool_status.setdefault(ident, failed) != failed
-            ):
-                return (
-                    "unscored",
-                    "event stream contains conflicting tool result statuses",
-                )
-            if phase == "request":
-                unreported_tools.add(ident)
-            elif phase == "start":
-                open_tools.add(ident)
-            else:
-                open_tools.discard(ident)
-                if phase == "result":
-                    unreported_tools.discard(ident)
-                    reported_tools.add(ident)
-                elif ident in reported_tools:
-                    # Pi may publish a matching execution-end notice after the tool result.
-                    continue
-            pending = True
-        kind = event.get("type")
-        if harness == "opencode":
-            if kind == "error":
-                return "failed", "OpenCode reported an error event"
-            if kind == "step_start":
-                pending = True
-            elif kind == "step_finish":
-                part = event.get("part")
-                finish_reason = part.get("reason") if isinstance(part, dict) else None
-                finished = True
-                pending = False
-        elif strict and kind == "error":
-            return "failed", "Pi reported an error event"
-        elif (
-            kind in ("message_start", "message_end")
-            or strict
-            and kind == "message_update"
-        ):
-            message = event.get("message")
-            if isinstance(message, dict) and message.get("role") == "assistant":
-                pending = kind != "message_end"
-                if not pending:
-                    finish_reason = message.get("stopReason")
-                    if strict and finish_reason not in ("stop", "toolUse"):
-                        return terminal_status("Pi", finish_reason, strict=True)
-                    finished = True
-    if pending or open_tools or unreported_tools:
-        return "unscored", "event stream ended with an unfinished model request"
-    if not finished:
-        return "unscored", "event stream contains no finished model request"
-    return terminal_status(
-        "OpenCode" if harness == "opencode" else "Pi", finish_reason, strict=strict
-    )
-
-
-def terminal_status(display_name, finish_reason, *, strict):
-    if finish_reason in ("error", "aborted"):
-        return (
-            "failed",
-            f"{display_name} reported a final stop reason of {finish_reason}",
-        )
-    if finish_reason == "length":
-        return (
-            "unscored",
-            f"{display_name} truncated the final model response at its output limit",
-        )
-    if finish_reason in ("tool-calls", "toolUse"):
-        return (
-            "unscored",
-            f"{display_name} did not finish the model response after a tool call",
-        )
-    if strict and finish_reason != "stop":
-        return "unscored", f"{display_name} did not report a successful terminal stop"
-    return "completed", None
-
-
 def prepare_case(root, case_dir, run_dir):
     yaml_text = (case_dir / "case.yaml").read_text(encoding="utf8")
     prompt, timeout = case_prompt(yaml_text).rstrip("\n"), case_timeout(yaml_text)
@@ -669,48 +426,45 @@ def run_case(
             )
             if trial is not None:
                 finish()
-            with events.open(encoding="utf8", errors="replace") as handle:
-                if status == "completed":
-                    status, problem = stream_status(
-                        harness, handle, strict=trial is not None
-                    )
-                    handle.seek(0)
-                live_judge = judge
-                judge_skip_reason = None
-                if trial is not None:
-                    if harness == "opencode" and status == "completed":
-                        parsed = transcript.read_opencode(
-                            handle, str(workspace), isolated=True
-                        )
-                    else:
-                        parsed = transcript.READERS[harness](handle, str(workspace))
-                    observations = grade.trial_observations(
-                        case_dir,
-                        parsed,
-                        workspace,
-                        trial,
-                        completed=status == "completed",
-                        harness=harness if trial_id is not None else None,
-                    )
-                    trial.seal(events, observations)
-                    checks = observations["checks"]
-                    if not checks or any(
-                        check["status"] != grade.PASS for check in checks
-                    ):
-                        live_judge = None
-                        if judge is not None:
-                            judge_skip_reason = "judging requires passing independent execution observations"
-                    handle.seek(0)
-                results, run = grade.grade(
-                    case_dir,
-                    harness,
-                    handle,
-                    str(workspace),
-                    live_judge,
-                    probe_workspace=probe_workspace,
-                    executable_checks=trial is None or status == "completed",
-                    judge_skip_reason=judge_skip_reason,
+            source = (
+                events.open("rb")
+                if trial is not None
+                else events.open(encoding="utf8", errors="replace")
+            )
+            with source as handle:
+                stream = transcript.read_stream(
+                    harness, handle, str(workspace), strict=trial is not None
                 )
+            if status == "completed":
+                status, problem = stream.status, stream.problem
+            live_judge = judge
+            judge_skip_reason = None
+            if trial is not None:
+                parsed = stream.attribution
+                observations = grade.trial_observations(
+                    case_dir,
+                    parsed,
+                    workspace,
+                    trial,
+                    completed=status == "completed",
+                    harness=harness if trial_id is not None else None,
+                )
+                trial.seal(events, observations)
+                checks = observations["checks"]
+                if not checks or any(check["status"] != grade.PASS for check in checks):
+                    live_judge = None
+                    if judge is not None:
+                        judge_skip_reason = "judging requires passing independent execution observations"
+            results, run = grade.grade(
+                case_dir,
+                harness,
+                stream,
+                str(workspace),
+                live_judge,
+                probe_workspace=probe_workspace,
+                executable_checks=trial is None or status == "completed",
+                judge_skip_reason=judge_skip_reason,
+            )
             grades = grade.document(harness, results, run)
             (run_dir / "grades.json").write_text(
                 json.dumps(grades, indent=2) + "\n", encoding="utf8"
