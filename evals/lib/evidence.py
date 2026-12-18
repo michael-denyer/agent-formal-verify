@@ -25,6 +25,7 @@ import mutate
 import rust_evidence
 import rust_source
 import tlc_matrix
+from eval_json import SOURCE_LIMIT, json_sha256, unique_fields
 from rust_source import PUNCTUATION, rust_masks
 
 MODEL = "tla/Mailbox.tla"
@@ -34,7 +35,6 @@ RUST_MUTATIONS = "src/lib.mutations"
 BASELINE_OPERATORS = {"SlotFull", "ProducerParked", "ConsumerParked"}
 # Every row of a completion report for these targets must give the target's own path as its spec and module_path.
 OWN_MODULE_TARGETS = {"Mailbox.tla"}
-SOURCE_LIMIT = 256 * 1024
 
 TLC_SUMMARY = re.compile(
     r"SUMMARY ([1-9][0-9]*) of \1 runs passed(?:, ([1-9][0-9]*) of \2 reach checks passed)?"
@@ -584,23 +584,6 @@ def completion_report(output, *, has_reach, expected_labels=None):
     return CompletionReport(target, observations, verdicts, replays)
 
 
-def unique_fields(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("duplicate JSON fields in completion report")
-    return result
-
-
-def canonical_json(value):
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
-    ).encode()
-
-
-def json_sha256(value):
-    return hashlib.sha256(canonical_json(value)).hexdigest()
-
-
 def file_sha256(path):
     digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
@@ -647,24 +630,6 @@ def case_sha256(case, shared=None):
     if history is not None:
         source["history"] = inventory(history, ignored=("__pycache__",))
     return json_sha256(source)
-
-
-def strict_json(output):
-    def reject_constant(value):
-        raise ValueError(f"non-JSON number {value}")
-
-    if not isinstance(output, str) or len(output) > SOURCE_LIMIT:
-        raise ValueError("missing or oversized verification result")
-    return json.loads(
-        output, object_pairs_hook=unique_fields, parse_constant=reject_constant
-    )
-
-
-def strict_object(output):
-    value = strict_json(output)
-    if not isinstance(value, dict):
-        raise TypeError("verification result must be one JSON object")
-    return value
 
 
 def verification_report(report, kind, exit_code, statuses):

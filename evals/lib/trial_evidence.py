@@ -7,19 +7,24 @@ import json
 import re
 import shlex
 import subprocess
+import sys
 import time
 import uuid
 from collections import Counter
 from pathlib import Path
 from threading import Lock
 
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "skills/formal-verify/scripts")
+)
+import eval_json
 import evidence
 import processes
 import transcript
 
 
 def observation_digest(observations):
-    return evidence.json_sha256(
+    return eval_json.json_sha256(
         {key: value for key, value in observations.items() if key != "row"}
     )
 
@@ -28,9 +33,9 @@ def observation_identity(case, checks, harness, installed):
     return {
         "case": case.name,
         "case_digest": evidence.case_sha256(case),
-        "checks_digest": evidence.json_sha256(checks),
+        "checks_digest": eval_json.json_sha256(checks),
         "harness": harness,
-        "package_digest": evidence.json_sha256(
+        "package_digest": eval_json.json_sha256(
             evidence.inventory(installed, ignored=("__pycache__",))
         ),
     }
@@ -76,7 +81,7 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
     with path.open("rb") as source:
         for line in source:
             prefix.update(previous)
-            events.append(evidence.strict_object(line.decode("utf8")))
+            events.append(eval_json.strict_object(line.decode("utf8")))
             previous = line
     times = [row.get("time_ns") for row in events]
     if (
@@ -342,7 +347,7 @@ class TrialEvidence:
                 raise ValueError(
                     "transcript exit disagrees with the observed process exit"
                 )
-            actual = evidence.strict_object(result.stdout)
+            actual = eval_json.strict_object(result.stdout)
             if json.dumps(output, sort_keys=True, allow_nan=False) != json.dumps(
                 actual,
                 sort_keys=True,

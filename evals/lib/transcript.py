@@ -17,6 +17,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 
+import eval_json
 import shell
 
 
@@ -857,14 +858,12 @@ def read_stream(harness, lines, workspace=None, *, strict):
     records = []
     malformed = False
     if strict:
-        from evidence import strict_object
-
         try:
             for line in lines:
                 if isinstance(line, bytes):
                     line = line.decode("utf8")
                 if line.strip():
-                    records.append(strict_object(line))
+                    records.append(eval_json.strict_object(line))
         except (TypeError, ValueError, RecursionError):
             malformed = True
     else:
