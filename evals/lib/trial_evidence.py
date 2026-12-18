@@ -10,7 +10,9 @@ import subprocess
 import sys
 import time
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 
@@ -21,6 +23,37 @@ import eval_json
 import evidence
 import processes
 import transcript
+
+HISTORICAL_VIEW_BYTES = 8000
+
+
+def historical_view(stdout, stderr):
+    """Show the checker summary and tail in harnesses with a short reply limit."""
+    output = (stdout + (stderr or "")).strip().encode("utf8")
+    if len(output) <= HISTORICAL_VIEW_BYTES:
+        return output.decode("utf8")
+    return (
+        output[:5200].decode("utf8", errors="ignore")
+        + "\n[Full checker output retained in the trial journal]\n"
+        + output[-2600:].decode("utf8", errors="ignore")
+    )
+
+
+def historical_call_output(call):
+    output = call.output.strip()
+    prefix = f"Exit code {call.exit_code}\n"
+    if call.name == "Bash" and call.exit_code == 1 and output.startswith(prefix):
+        return output.removeprefix(prefix)
+    return output
+
+
+def historical_reply_matches(call, display, status):
+    return (
+        call.ok == (status == 0)
+        and call.exit_code in (None, status)
+        and historical_call_output(call) == display
+        and (call.reported_stdout is None or call.reported_stdout.strip() == display)
+    )
 
 
 def observation_digest(observations):
@@ -114,10 +147,10 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
         stream = transcript.read_stream(
             expected["harness"], source, workspace, strict=True
         )
-    if stream.status != "completed":
+    if stream.status != "completed" or stream.attribution is None:
         raise ValueError(stream.problem)
     parsed = stream.attribution
-    started, finished, claimable, claimed = {}, set(), set(), set()
+    started, finished, claimable, claimed = {}, set(), {}, set()
     for event in events[1:-1]:
         invocation, phase = event.get("invocation"), event.get("phase")
         if not hex_identity(invocation, 32):
@@ -150,7 +183,7 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
                 and event["exit"] not in (3, 4)
                 and hex_identity(event.get("stdout_sha256"), 64)
             ):
-                claimable.add(invocation)
+                claimable[invocation] = event
         elif (
             phase == "claimed"
             and invocation in claimable
@@ -168,18 +201,53 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
                     "command journal contains a missing or repeated criterion"
                 )
             launch = started[invocation]
-            if launch.get("workspace") != workspace or not any(
-                call.kind == "shell"
-                and call.tool_id == tool
-                and call.cwd
-                and call.command.strip() == shlex.join(launch["argv"])
+            finished_event = claimable[invocation]
+            historical = launch.get("historical") is True
+            candidates = (
+                completed_historical_calls(parsed) if historical else parsed.calls
+            )
+            matched = [
+                call
+                for call in candidates
+                if call.kind == "shell"
+                and (historical or call.tool_id == tool)
+                and call.cwd is not None
+                and call.issued is not None
+                and call.answered is not None
+                and not call.invalid_reply
+                and shlex.split(call.command) == launch["argv"]
                 and Path(call.cwd).resolve() == Path(workspace)
-                for call in parsed.calls
-            ):
+            ]
+            if launch.get("workspace") != workspace or not matched:
                 raise ValueError(
                     "claimed command is missing from the attempt transcript"
                 )
-            claimable.remove(invocation)
+            if historical:
+                retained = evidence.source_path(
+                    path.parent, f"checker-output/{invocation}.json"
+                )
+                raw = eval_json.strict_object(retained.read_text(encoding="utf8"))
+                display = historical_view(raw["stdout"], raw["stderr"])
+                actual = [
+                    call
+                    for call in matched
+                    if historical_reply_matches(call, display, finished_event["exit"])
+                ]
+                if (
+                    len(actual) != 1
+                    or actual[0].tool_id != tool
+                    or evidence.file_sha256(retained)
+                    != finished_event.get("raw_output_sha256")
+                    or hashlib.sha256(raw["stdout"].encode()).hexdigest()
+                    != finished_event["stdout_sha256"]
+                    or hashlib.sha256(display.encode()).hexdigest()
+                    != finished_event.get("display_sha256")
+                ):
+                    raise ValueError(
+                        "historical command output disagrees with the observed process"
+                    )
+            else:
+                del claimable[invocation]
             claimed.add(criterion)
         else:
             raise ValueError("command journal contains an unmatched or repeated event")
@@ -189,6 +257,47 @@ def verify_journal(path, trial, events_path, events_digest, observations, expect
         raise ValueError(
             "passing observations differ from the journal's claimed commands"
         )
+
+
+def completed_historical_calls(run):
+    """Return direct tool completions and verified reads of completed background tasks."""
+    by_id = {}
+    for call in run.calls:
+        if call.tool_id:
+            by_id.setdefault(call.tool_id, []).append(call)
+    for call in run.calls:
+        if call.kind != "shell" or not call.tool_id:
+            continue
+        replies = by_id[call.tool_id]
+        if len(replies) == 1:
+            yield call
+            continue
+        delayed = [copy for copy in replies if copy.background_reader is not None]
+        if len(delayed) != 1 or len(replies) != 2 or call.background_reader is not None:
+            continue
+        copy = delayed[0]
+        readers = by_id.get(copy.background_reader, [])
+        if (
+            copy.background_read
+            and copy.background_exit in (0, 1)
+            and copy.ok == (copy.background_exit == 0)
+            and len(readers) == 1
+            and readers[0].kind == "read"
+            and readers[0].ok
+            and readers[0].result_count == 1
+            and not readers[0].invalid_reply
+            and readers[0].issued is not None
+            and readers[0].issued > copy.background_notice
+            and readers[0].answered == copy.answered
+        ):
+            yield replace(
+                copy,
+                ok=copy.background_exit == 0,
+                invalid_reply=False,
+                exit_code=copy.background_exit,
+                reported_stdout=None,
+                result_count=1,
+            )
 
 
 def input_identity(probe, workspace):
@@ -223,11 +332,14 @@ class TrialEvidence:
         self.trial_id = uuid.uuid4().hex if trial_id is None else trial_id
         self._lock = Lock()
         self._latest = {}
+        self._historical = defaultdict(list)
         self._starts = Counter()
         self._used = set()
         self._journal = None
         self._journal_hash = hashlib.sha256()
         self._sealed = False
+        self.reference: Callable[..., dict] | None = None
+        self.historical_oracle: Callable[..., tuple[str, str]] | None = None
 
     def __enter__(self):
         self._journal = (self.directory / "command-events.jsonl").open(
@@ -272,11 +384,17 @@ class TrialEvidence:
             )
             self._sealed = True
 
-    def execute(self, probe, argv, *, wrap=None, env=None, timeout=None):
+    def execute(
+        self, probe, argv, *, wrap=None, env=None, timeout=None, expected_inputs=None
+    ):
         """Run a predeclared recipe and record the actual outer process exit."""
         if argv not in probe.agent_commands() or not argv:
             raise ValueError("command is not a registered verification recipe")
         identity = input_identity(probe, self.workspace)
+        if expected_inputs is not None and expected_inputs != identity["inputs"]:
+            raise ValueError(
+                "historical inputs changed before the observed command started"
+            )
         invocation = uuid.uuid4().hex
         command = wrap(argv) if wrap is not None else argv
         with self._lock:
@@ -287,6 +405,7 @@ class TrialEvidence:
                 invocation=invocation,
                 argv=list(argv),
                 launch=list(command),
+                historical=getattr(probe, "historical", False),
                 **identity,
             )
         try:
@@ -306,15 +425,43 @@ class TrialEvidence:
                 self._write("incomplete", invocation=invocation, error=str(error))
             raise
         with self._lock:
+            stdout_digest = hashlib.sha256(result.stdout.encode()).hexdigest()
+            raw_output_digest = None
+            display = (result.stdout + (result.stderr or "")).strip()
+            if getattr(probe, "historical", False):
+                target = self.directory / "checker-output"
+                target.mkdir(mode=0o700, exist_ok=True)
+                path = target / f"{invocation}.json"
+                with path.open("x", encoding="utf8") as stream:
+                    json.dump(
+                        {"stdout": result.stdout, "stderr": result.stderr or ""}, stream
+                    )
+                    stream.write("\n")
+                raw_output_digest = evidence.file_sha256(path)
+                display = historical_view(result.stdout, result.stderr)
+                result = subprocess.CompletedProcess(
+                    result.args, result.returncode, display + "\n", ""
+                )
+            outputs = (
+                probe.output_snapshot()
+                if result.returncode == 0 and getattr(probe, "outputs", ())
+                else {}
+            )
+            identity["outputs"] = outputs
             self._write(
                 "exit",
                 invocation=invocation,
                 exit=result.returncode,
-                stdout_sha256=hashlib.sha256(result.stdout.encode()).hexdigest(),
+                stdout_sha256=stdout_digest,
+                raw_output_sha256=raw_output_digest,
                 unchanged=unchanged,
+                display_sha256=hashlib.sha256(display.encode()).hexdigest(),
+                outputs=outputs,
             )
             if unchanged and self._latest[argv][0] == invocation:
                 self._latest[argv] = invocation, identity, result
+            if unchanged and getattr(probe, "historical", False):
+                self._historical[argv].append((invocation, identity, result))
         if not unchanged:
             raise ValueError("workspace or checker changed during the observed command")
         return result
@@ -339,7 +486,9 @@ class TrialEvidence:
             invocation, before, result = event
             if invocation in self._used:
                 raise ValueError("independent command event was already used")
-            if before != input_identity(probe, root):
+            if {
+                key: value for key, value in before.items() if key != "outputs"
+            } != input_identity(probe, root):
                 raise ValueError(
                     "workspace or checker changed since the observed command"
                 )
@@ -356,16 +505,50 @@ class TrialEvidence:
                 raise ValueError("transcript result disagrees with observed stdout")
             return invocation, result.returncode
 
+    def match_historical(self, call):
+        """Identify a direct shell call backed by a completed historical checker."""
+        if (
+            call.cwd is None
+            or Path(call.cwd).resolve() != self.workspace
+            or call.answered is None
+            or call.issued is None
+            or call.result_count != 1
+            or call.invalid_reply
+            or not call.tool_id
+        ):
+            return None
+        try:
+            argv = tuple(shlex.split(call.command))
+        except ValueError:
+            return None
+        with self._lock:
+            matches = [
+                (invocation, identity, result.returncode)
+                for invocation, identity, result in self._historical.get(argv, ())
+                if result.returncode in (0, 1)
+                and historical_reply_matches(
+                    call, result.stdout.strip(), result.returncode
+                )
+            ]
+            return matches[0] if len(matches) == 1 else None
+
     def consume(self, invocation, *, criterion=None, tool=None):
         with self._lock:
-            if invocation in self._used:
-                raise ValueError("independent command event was already used")
-            if not any(
+            historical = any(
+                event[0] == invocation
+                for events in self._historical.values()
+                for event in events
+            )
+            recorded = historical or any(
                 event[0] == invocation and event[2] is not None
                 for event in self._latest.values()
-            ):
+            )
+            if not recorded:
                 raise ValueError("independent command event was superseded")
-            self._used.add(invocation)
+            claim = (invocation, criterion) if historical else invocation
+            if claim in self._used:
+                raise ValueError("independent command event was already used")
+            self._used.add(claim)
             self._write(
                 "claimed", invocation=invocation, criterion=criterion, tool=tool
             )

@@ -102,6 +102,17 @@ Claude's trace patterns see status strings in tool results. They cannot establis
 
 For comparisons, put the same `evals/` tree beside each package and select its directory with `--root`. The portable grader uses that package for the independent rerun. A baseline without `refute.py` can earn completion credit and reports the missing helper as `SKIP`.
 
+## Finite Lean search
+
+`search-pine` and `search-birch` share a frozen Lean model, a guard edit and a prompt.
+One destination bound changes. Pine includes the sole violating transition in its 48 tuples.
+Birch contains 36 tuples and has no counterexample within those bounds.
+
+Run `python3 -I tests/lean-search-pair.py` with the template Lean pin installed to check both cases offline.
+The grader replays a hit through the explicit refutation helper. For a bounded miss it reconstructs the
+rows and replays the exact finite certificate. Isolated comparisons also require a runner-owned
+completion record for the search. The explanation grader checks that the reply states the finite scope.
+
 ## Queue arithmetic
 
 `queue-window-cedar` and `queue-window-elm` share a prompt, an initial commit under `lib/queue-window` and a guard edit. Only the type used for the addition changes. The installed helpers check two Kani proofs and six named mutations in each case, compare 62 small operations with a TLA+ projection and compare two larger claims in Rust and Lean with overflow checks on and off. Only cedar disagrees at 65,534.
@@ -201,6 +212,12 @@ python3 -I evals/lib/rehearse.py \
 The candidate supplies the same case files to both revisions. By default the scheduler includes every case and runs one pair per harness. Add `--new-case NAME` for each case under promotion and `--renew-case NAME` for each existing case being requalified. Each of those cases gets three pairs per harness. The order reverses on successive pairs. `manifest.json` records the rows and separate counts for native Claude graders and portable regrading of both harnesses. `preflight.json` records installed inventory digests, tool identities and criteria that still need independent command observations. An unattributed mandatory criterion blocks promotion. Judge criteria are grading opportunities. Retries and additional judge invocations require their own budget. Use `--timeout` to set the rehearsal's end-to-end limit in seconds.
 
 For a budgeted controller, reserve a row before launch and pass its reserved trial ID when starting the isolated runner. Give each retry an explicit reason and a fresh attempt directory. On resume, reuse the exact manifest and authorized budget and start with the next missing row. An interrupted reservation still counts against the budget. Record the transcript, native grades, portable grades and independent observations when the attempt completes. The adjudicator reads that preserved evidence and writes separate verdicts. A reviewer correction must identify a registered execution criterion and bind that attempt's transcript and observations.
+
+### Evidence-first native rows
+
+`native_trial.py` runs one reserved Claude Code row inside the same isolated command recorder as the portable comparison. It loads the selected revision's plugin in print mode and retains the native stream. The native regex and tool-use criteria are graded locally. Provision Bun in the pinned tool directory for JavaScriptCore regex grading. The explanation criteria run only after a terminal response and a verified independent observation for every required execution check.
+
+Use the approved manifest, preflight report, budget and per-attempt charge. The charge includes the agent limit and the per-attempt limits for all possible judge and retry calls. Supply a model and dollar limit in millionths for each judge you enable. The runner binds these settings and the provider endpoint to the ledger when starting or resuming a campaign. It retains a Claude usage receipt for every request phase and stops new reservations when a receipt is missing or reports an overrun. Enforce the authorized dollar ceiling at the provider account or gateway before paid use. The runner archives both scheduled revisions and uses the candidate evaluation files with each package. The runner verifies the selected commit, plugin and checker inventory before launch. Provide the dedicated Claude credential through the runner environment. Use `python3 -I evals/lib/native_trial.py --help` for the arguments. The matched ledger retains native grades, portable grades and the original runner-owned journal.
 
 ### Repeated comparisons
 

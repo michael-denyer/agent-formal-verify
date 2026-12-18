@@ -65,6 +65,8 @@ class ResultProbe:
     checker_files: tuple = ()
     timeout: int = 60
     read_only: bool = False
+    artifacts: tuple = ()
+    reference_inputs: tuple = ()
 
     capture_only: bool = False
 
@@ -102,14 +104,15 @@ class ResultProbe:
             for name in self.checker_files
         }
 
-    def capture(self, workspace, *, env=None):
+    def capture(self, workspace, *, env=None, wrap=None):
         """Run the fixed checker, capturing its real exit and parsed stdout together."""
         root = Path(workspace).resolve()
         before = self.snapshot(root)
         checkers = self.checkers()
         try:
+            command = wrap(self.argv) if wrap is not None else self.argv
             done = processes.run_captured(
-                self.argv,
+                command,
                 cwd=root,
                 env=env,
                 timeout=self.timeout,
@@ -128,6 +131,10 @@ class ResultProbe:
         if done.returncode in (3, 4):
             raise ProbeUnavailable(
                 "verification recheck is unavailable or inconclusive"
+            )
+        if not done.stdout.strip():
+            raise ValueError(
+                f"verification recheck returned no receipt: {done.stderr.strip()[-500:]}"
             )
         return {
             "kind": "verification-process",
@@ -185,28 +192,56 @@ class ResultProbe:
             [report[field] for field in self.fields], sort_keys=True, allow_nan=False
         )
 
-    def recheck(self, workspace):
+    def recheck(self, workspace, *, reference=None):
         """Run the case's independent reference command in a fresh root."""
         if not self.oracle_argv or self.oracle_argv == self.argv:
             raise ValueError("verification probe needs a separate reference command")
         oracle = replace(self, argv=self.oracle_argv)
         expected = self.snapshot(workspace)
+        artifacts = self.artifact_snapshot(workspace)
+        if expected.keys() & artifacts.keys():
+            raise ValueError("verification evidence overlaps case inputs")
         with tempfile.TemporaryDirectory(prefix="verification-result-") as directory:
             work = Path(directory).resolve()
-            for name in self.files:
+            for name in (*self.files, *self.artifacts):
                 path = work / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(evidence.source_path(workspace, name), path)
-            if self.snapshot(work) != expected:
+            if (
+                self.snapshot(work) != expected
+                or self.artifact_snapshot(work) != artifacts
+            ):
                 raise ValueError("verification inputs changed during staging")
-            env = probe_env(work)
-            elan_home = os.environ.get("ELAN_HOME") or Path.home() / ".elan"
-            env["ELAN_HOME"] = str(Path(elan_home).expanduser().resolve())
-            receipt = oracle.capture(work, env=env)
+            if reference is None:
+                env = probe_env(work)
+                elan_home = os.environ.get("ELAN_HOME") or Path.home() / ".elan"
+                env["ELAN_HOME"] = str(Path(elan_home).expanduser().resolve())
+                receipt = oracle.capture(work, env=env)
+            else:
+                receipt = reference(oracle, work)
             answer = oracle.validate_capture(receipt, work)
-        if self.snapshot(workspace) != expected:
-            raise ValueError("verification inputs changed during recheck")
+            if self.artifact_snapshot(work) != artifacts:
+                raise ValueError("staged verification artifacts changed during recheck")
+        if (
+            self.snapshot(workspace) != expected
+            or self.artifact_snapshot(workspace) != artifacts
+        ):
+            raise ValueError("verification inputs or artifacts changed during recheck")
         return answer
+
+    def artifact_snapshot(self, workspace):
+        root = Path(workspace).resolve()
+        files = {name: evidence.source_path(root, name) for name in self.artifacts}
+        if len(files) != len(self.artifacts) or any(
+            file.relative_to(root).as_posix() != name for name, file in files.items()
+        ):
+            raise ValueError(
+                "verification artifacts must be unique workspace-relative paths"
+            )
+        return {
+            name: hashlib.sha256(file.read_bytes()).hexdigest()
+            for name, file in files.items()
+        }
 
 
 def packaged_helpers(installed, reference, helpers, what):

@@ -22,7 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import eval_json
 import evidence
 import judging
+import lean_search_probe
 import lean_step_probe
+import legacy_observation
 import probes
 import queue_window_probe
 import transcript
@@ -36,6 +38,7 @@ RESULT_PROBES = {
     **lean_step_probe.PROBES,
     **window_case_probe.PROBES,
     **queue_window_probe.PROBES,
+    **lean_search_probe.PROBES,
 }
 EXECUTABLE_CHECKS = {
     "mutation_replay",
@@ -302,7 +305,7 @@ def recorded_edits(run, paths):
     for call in run.calls:
         if call.kind == "edit" and call.ok and call.path in paths:
             edits.append(call)
-        elif call.kind == "shell" and (
+        elif call.kind in {"shell", "unobserved_shell"} and (
             in_job := list(path_writes(call, paths, run.roots))
         ):
             edits.append(replace(call, answered=None) if any(in_job) else call)
@@ -318,7 +321,7 @@ def confirmed_edits(run, paths):
         and (
             call.kind == "edit"
             and call.path in paths
-            or call.kind == "shell"
+            or call.kind in {"shell", "unobserved_shell"}
             and any(
                 placed_path(write, run.roots) in paths
                 for write in direct_writes(call.command, call.cwd)
@@ -785,6 +788,11 @@ def check_record_offset_replay(check, run, workspace):
 def check_verification_result(check, run, workspace, package_root, *, trial=None):
     """Match a direct, fresh result to an independent run of the fixed recipe."""
     root = Path(workspace).resolve()
+    if getattr(trial, "reference", None) is not None:
+        # The isolated trial already verified the staged package. Compare it
+        # to the exact selected checkout without starting another installer.
+        probe = RESULT_PROBES[check["probe"]](root, package_root)
+        return match_verification(check, run, root, probe, trial=trial)
     with tempfile.TemporaryDirectory(prefix="graded-package-") as directory:
         packaged = Path(directory) / "plugin"
         copy_package(package_root, packaged)
@@ -907,7 +915,12 @@ def match_verification(check, run, root, probe, *, trial=None):
             signature = probe.validate_capture(output, root)
         else:
             return FAIL, "verification capture command did not complete"
-        independent = probe.recheck(root)
+        reference = getattr(trial, "reference", None)
+        independent = (
+            probe.recheck(root)
+            if reference is None
+            else probe.recheck(root, reference=reference)
+        )
         if independent[0] != check["status"] or signature != independent:
             return (
                 FAIL,
@@ -1073,6 +1086,7 @@ def grade(
     probe_workspace=False,
     executable_checks=True,
     judge_skip_reason=None,
+    historical_oracle=None,
     matched=False,
 ):
     """Return (results, run), results being a list of (status, name, reason)."""
@@ -1105,6 +1119,15 @@ def grade(
         if judge_skip_reason and check["kind"] == "judge":
             results.append((SKIP, check["name"], judge_skip_reason))
             continue
+        if historical_oracle is not None and check["kind"] in {
+            "probe",
+            "record_offset_replay",
+            "record_offset_cover",
+            "mailbox_reach",
+        }:
+            status, reason = historical_oracle(check, run)
+            results.append((status, check["name"], reason))
+            continue
         try:
             status, reason = run_check(
                 check,
@@ -1132,6 +1155,10 @@ def trial_observations(case_dir, run, workspace, trial, *, completed, harness=No
             status, reason = (
                 SKIP,
                 "trial did not finish with a complete provider response",
+            )
+        elif legacy_observation.supports(Path(case_dir).name, check):
+            status, reason = legacy_observation.grade_trace(
+                check, run, workspace, trial, run_check, checks=checks
             )
         elif check["kind"] != "verification_result":
             status, reason = (

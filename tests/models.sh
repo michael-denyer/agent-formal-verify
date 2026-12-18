@@ -7,8 +7,8 @@
 # skills/formal-verify/references/setup.md.
 #
 # Usage: models.sh [--without-lean-mutations]
-# CI runs tests/lean-mutations.sh in a job of its own and passes
-# --without-lean-mutations here, so the two halves run in parallel.
+# CI gives the Lean mutation and bounded search suites separate jobs and
+# passes --without-lean-mutations here so those suites run in parallel.
 set -euo pipefail
 case "$*" in
   "") lean_mutations=1 ;;
@@ -78,7 +78,10 @@ grep -Eq '^DETECTED refuse to consume the last pending item: .*theorem BoundedQu
 grep -Eq '^DETECTED claim without advancing the counter: .*theorem BoundedQueue.claim_returns_some_iff$' "$work/lean-queue-mutations.out"
 grep -Eq '^DETECTED consume without advancing the counter: .*theorem BoundedQueue.consume_returns_some_iff$' "$work/lean-queue-mutations.out"
 grep -qx 'SUMMARY 7 of 7 mutations detected' "$work/lean-queue-mutations.out"
-if [ -n "$lean_mutations" ]; then bash "$ROOT/tests/lean-mutations.sh"; fi
+if [ -n "$lean_mutations" ]; then
+  bash "$ROOT/tests/lean-mutations.sh"
+  bash "$ROOT/tests/lean-search.sh"
+fi
 
 # Sets p to a fresh copy of the checked project, build included, so that no
 # scenario sees another's edits.

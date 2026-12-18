@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "mutation": "claim one item past the window",
+  "theorem": "BoundedQueue.claim_keeps_invariant",
+  "cases": {
+    "one-past-window": {
+      "inputs": [[1, 1], [[0, 1], [0, 1]], [[0, 2], [0, 2]]],
+      "tuples": 36,
+      "expected": [[1, [1, 0], [2, 0]]]
+    },
+    "zero-width": {
+      "inputs": [[0, 0], [[0, 0], [0, 0]], [[0, 1], [0, 1]]],
+      "tuples": 4,
+      "expected": [[0, [0, 0], [1, 0]]]
+    },
+    "smaller-destination": {
+      "inputs": [[1, 1], [[0, 1], [0, 1]], [[0, 1], [0, 2]]],
+      "tuples": 24,
+      "expected": []
+    }
+  }
+}

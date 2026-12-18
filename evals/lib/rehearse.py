@@ -27,6 +27,7 @@ import eval_json
 import evidence
 import grade
 import isolated_trial
+import legacy_observation
 import matched
 import processes
 import run
@@ -101,7 +102,9 @@ def fingerprint(executable, args=None, path=None):
         identity['version'] = result.stdout.splitlines()[0]
     return identity
 
-tools = {name: fingerprint(name, ['--version']) for name in (harness, 'bash', 'git', 'node', 'npm')}
+tools = {name: fingerprint(name, ['--version'], path=checker_path) for name in (harness, 'bash', 'git', 'node', 'npm')}
+if harness == 'claude':
+    tools['bun'] = fingerprint('bun', ['--version'], path=checker_path)
 tools['recorder-python3'] = fingerprint('/usr/bin/python3', ['--version'])
 tools['checker-python3'] = fingerprint('python3', ['--version'], path=checker_path)
 if config['tla']:
@@ -308,20 +311,23 @@ def yaml_inline_list(value, label, pattern):
 
 
 def yaml_scope(value):
-    if re.fullmatch(r"(['\"]?)(?:trace|last_message|reply)\1", value):
-        return True
+    scalar = re.fullmatch(r"(['\"]?)(trace|last_message|reply)\1", value)
+    if scalar is not None:
+        return scalar[2], None
     flow = re.fullmatch(r"\{\s*(.*?)\s*\}", value)
     if flow is None:
-        return False
+        return None
     fields = yaml_fields([segment.strip() for segment in flow[1].split(",")], 0)
     if (
         set(fields) != {"source", "path"}
         or not re.fullmatch(r"(['\"]?)file\1", fields["source"])
         or not yaml_text_value(fields["path"])
     ):
-        return False
+        return None
     target = re.fullmatch(r"(['\"]?)([^'\"]+)\1", fields["path"])
-    return target is not None and grade.valid_relative_path(target[2])
+    if target is None or not grade.valid_relative_path(target[2]):
+        return None
+    return "file", target[2]
 
 
 def yaml_grader_blocks(lines):
@@ -435,6 +441,7 @@ def select_cases(shared, requested, additions, renewals):
             for check in checks
             if check["kind"] in grade.TRIAL_CHECKS
             and check["kind"] != "verification_result"
+            and not legacy_observation.supports(name, check)
         ]
         if blocked:
             uncovered[name] = blocked
@@ -480,6 +487,11 @@ def required_checkers(shared, cases):
         pins.update(
             path.read_text(encoding="utf8").strip()
             for path in (shared / "lib/queue-window").rglob("lean-toolchain")
+        )
+    if any(case.name in {"search-pine", "search-birch"} for case in cases):
+        pins.update(
+            path.read_text(encoding="utf8").strip()
+            for path in (shared / "lib/lean-search").rglob("lean-toolchain")
         )
     return {
         "tla": "tla" in tags,
@@ -685,6 +697,16 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
     }
 
 
+def stage_revisions(repository, revisions, root, deadline):
+    """Use the candidate criteria with each exact archived package revision."""
+    for name in matched.REVISIONS:
+        archive(repository, revisions[name], root / name, deadline)
+    shared = root / "candidate/evals"
+    (root / "baseline/evals").rename(root / "baseline-criteria")
+    (root / "baseline/evals").symlink_to(shared, target_is_directory=True)
+    return shared
+
+
 def dry_run(
     repository, revisions, tools, out, models, requested, additions, renewals, deadline
 ):
@@ -699,12 +721,7 @@ def dry_run(
     out.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="afv-rehearsal-") as temporary:
         root = Path(temporary).resolve(strict=True)
-        for name in matched.REVISIONS:
-            archive(repository, revisions[name], root / name, deadline)
-        shared = (root / "candidate/evals").rename(root / "criteria")
-        (root / "baseline/evals").rename(root / "baseline-criteria")
-        for name in matched.REVISIONS:
-            (root / name / "evals").symlink_to(shared, target_is_directory=True)
+        shared = stage_revisions(repository, revisions, root, deadline)
         controller_digest = confirm_controller(shared, root / "candidate")
         cases, uncovered = select_cases(shared, requested, additions, renewals)
         checkers = required_checkers(shared, cases)
