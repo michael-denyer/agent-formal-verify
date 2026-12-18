@@ -8,7 +8,7 @@ import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 sys.dont_write_bytecode = True
 import kani
@@ -30,6 +30,11 @@ class RustFunction(NamedTuple):
     body: int
     end: int
     method: bool = False
+
+
+def _skip_space(text, start):
+    """Return the index after any whitespace or byte-order marks at start."""
+    return cast(re.Match, re.compile(r"[\s\ufeff]*").match(text, start)).end()
 
 
 def unsuffixed(name):
@@ -100,7 +105,8 @@ def rust_functions(source):
                     )
                 elif item and not macro:
                     kind, name, keyword = item
-                    qualified = (*namespace, name)
+                    # Only an impl or trait item has no name, and it took the branch above.
+                    qualified = (*namespace, cast(str, name))
                     if kind == "fn":
                         owner = "::".join(qualified)
                         counts[owner] = counts.get(owner, 0) + 1
@@ -354,7 +360,7 @@ def kani_surface(path, omit=()):
     nested = sorted(scopes - {None}, key=lambda module: module.start)
 
     def opening(module):
-        return re.compile(r"[\s\ufeff]*").match(mask, module.start).end()
+        return _skip_space(mask, module.start)
 
     recorded = [("crate", 0, len(raw), [(0, len(raw))], None)] if None in scopes else []
     recorded += [
@@ -475,7 +481,7 @@ def function_sources(raw, names):
     functions, modules, _ = rust_functions(source)
 
     def item_start(item):
-        start = re.compile(r"[\s\ufeff]*").match(mask, item.start).end()
+        start = _skip_space(mask, item.start)
         # A doc comment is an outer attribute even though the lexer masks it as a comment.
         return min((doc for doc in docs if item.start <= doc < start), default=start)
 
@@ -548,7 +554,9 @@ def compiled_problems(path, surface, recorded=None, copies=None):
     source = rust_masks(path.read_bytes().decode("utf-8"))
     mask = source.without_comments_or_strings
     owners = {
-        KANI_KEY.fullmatch(item)[2] for item in surface if item.startswith("harness ")
+        cast(re.Match, KANI_KEY.fullmatch(item))[2]
+        for item in surface
+        if item.startswith("harness ")
     }
 
     def line(position):
@@ -559,7 +567,7 @@ def compiled_problems(path, surface, recorded=None, copies=None):
         (
             function.name,
             "::" + item_path(unsuffixed(function.name)),
-            line(re.compile(r"[\s\ufeff]*").match(mask, function.start).end()),
+            line(_skip_space(mask, function.start)),
             line(function.body),
         )
         for function in rust_functions(source)[0]

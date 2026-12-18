@@ -15,6 +15,7 @@ from subprocess import check_output, run
 from tarfile import BLOCKSIZE, TarError
 from tarfile import open as open_tar
 from tempfile import TemporaryDirectory, TemporaryFile
+from typing import IO, cast
 from urllib.parse import unquote
 from zlib import decompressobj
 from zlib import error as ZlibError
@@ -249,7 +250,8 @@ def archive_inventory(archive, expected):
                     path = root / name
                     path.parent.mkdir(parents=True, exist_ok=True)
                     with (
-                        tar.extractfile(member) as source,
+                        # members holds regular files only.
+                        cast(IO[bytes], tar.extractfile(member)) as source,
                         path.open("xb") as extracted,
                     ):
                         copyfileobj(source, extracted)

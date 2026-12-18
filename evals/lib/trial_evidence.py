@@ -236,7 +236,7 @@ class TrialEvidence:
         return self
 
     def __exit__(self, *_):
-        self._journal.close()
+        self._journal.close()  # ty: ignore[missing-union-attribute]
 
     def _write(self, phase, **fields):
         if self._sealed:
@@ -254,8 +254,9 @@ class TrialEvidence:
             )
             + "\n"
         )
-        self._journal.write(line)
-        self._journal.flush()
+        # __enter__ opens the journal before any write.
+        self._journal.write(line)  # ty: ignore[missing-union-attribute]
+        self._journal.flush()  # ty: ignore[missing-union-attribute]
         self._journal_hash.update(line.encode("utf8"))
 
     def seal(self, transcript, observations):

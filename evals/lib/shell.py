@@ -233,7 +233,7 @@ def direct_writes(command, cwd):
             redirect = text
         elif kind == "word" and redirect is None:
             words.append(text)
-        elif kind == "word":
+        elif kind == "word" and redirect is not None:
             operator = redirect.lstrip("0123456789")
             if operator in ("<<", "<<-"):
                 heredocs.append((re.sub(r"[\"'\\]", "", text), redirect.endswith("-")))
@@ -515,7 +515,7 @@ def read_shell(command, cwd, bodies, active):
             redirect = text
         elif kind == "word" and redirect is None:
             words.append(text)
-        elif kind == "word":
+        elif kind == "word" and redirect is not None:
             if redirect.lstrip("0123456789") in ("<<", "<<-"):
                 heredocs.append((re.sub(r"[\"'\\]", "", text), redirect.endswith("-")))
             elif writes_target(redirect, text):

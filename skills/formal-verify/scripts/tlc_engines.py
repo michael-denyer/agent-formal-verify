@@ -12,9 +12,11 @@ import subprocess
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
 import processes
 import runner
@@ -196,7 +198,8 @@ def _bounds(source, line, column):
     while at < holder.end:
         pair = code[at : at + 2]
         if code[at] == '"':
-            at = STRING.match(code, at).end()
+            # TLC has already parsed the module, so every string is closed.
+            at = cast(re.Match, STRING.match(code, at)).end()
         elif (opener := "<<" if pair == "<<" else code[at]) in CLOSERS:
             closing.append(CLOSERS[opener])
             at += len(opener)
@@ -290,8 +293,37 @@ def _merged(directory, step):
     )
 
 
+def require_task_modules(directory, expected):
+    modules = [path for path in directory.iterdir() if path.suffix.lower() == ".tla"]
+    actual = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in modules
+        if not path.is_symlink() and path.is_file()
+    }
+    if actual != expected or len(actual) != len(modules):
+        raise ValueError("TLA modules supplied to the engine changed")
+
+
+def run_engine(checker, directory, module, cfg, expected, **options):
+    if expected is not None:
+        require_task_modules(directory, expected)
+    result = checker.run(directory, module, cfg, **options)
+    if expected is not None:
+        require_task_modules(directory, expected)
+        config_path = directory / "MC.cfg"
+        if (
+            config_path.is_symlink()
+            or not config_path.is_file()
+            or config_path.read_bytes() != cfg.encode("utf-8")
+        ):
+            raise ValueError("TLA configuration supplied to the engine changed")
+    return result
+
+
 class _Engine:
     """Shared timeout, worker, disk-warning and watched-run logic for TLA+ engines."""
+
+    run: Callable[..., Any]
 
     name = "TLC"
     log_tag = "tlc"
@@ -339,29 +371,50 @@ class _Engine:
         )
 
     def _run_listing(
-        self, directory, module, config, token, definitions, progress_label, options=()
+        self,
+        directory,
+        module,
+        config,
+        token,
+        definitions,
+        progress_label,
+        options=(),
+        *,
+        expected_modules=None,
     ):
         """Run module through a wrapper named token whose state constraint nothing satisfies, so it explores no further than Init.
 
         definitions are more lines of the wrapper, which may use the operators of the TLC module under the name TLC<token>.
         """
-        (directory / f"{token}.tla").write_text(
+        wrapper = f"{token}.tla"
+        source = (
             f"---- MODULE {token} ----\nEXTENDS {module}\nLOCAL TLC{token} == INSTANCE TLC\n"
             # "=" needs no module, where "<" would need Naturals, which the spec may not extend. Levels start at 1.
-            f'NoStates{token} == TLC{token}!TLCGet("level") = 0\n{definitions}====\n',
-            encoding="utf-8",
-        )
-        return self.run(
+            f'NoStates{token} == TLC{token}!TLCGet("level") = 0\n{definitions}====\n'
+        ).encode()
+        if expected_modules is not None:
+            if wrapper in expected_modules:
+                raise ValueError("TLA coverage wrapper conflicts with a checked module")
+            expected_modules = {
+                **expected_modules,
+                wrapper: hashlib.sha256(source).hexdigest(),
+            }
+        (directory / wrapper).write_bytes(source)
+        return run_engine(
+            self,
             directory,
             token,
             f"{config}CONSTRAINT NoStates{token}\n",
+            expected_modules,
             reach=True,
             workers=self.workers,
             progress_label=progress_label,
             options=options,
         )
 
-    def quantifier_empty(self, step, directory, module, config, progress_label):
+    def quantifier_empty(
+        self, step, directory, module, config, progress_label, *, expected_modules=None
+    ):
         """Return whether the quantifier that a listed step starts at ranges over no value under config, or None.
 
         An ASSUME of a wrapper that extends module evaluates the bounds, and sees names as module's own definitions
@@ -369,6 +422,8 @@ class _Engine:
         place, since a step of Spec could stand for either. None stands for any other quantifier, and for bounds that
         name a variable, a LOCAL definition or a bound name, which the ASSUME cannot see.
         """
+        if expected_modules is not None:
+            require_task_modules(directory, expected_modules)
         source, _, column = step.place.rpartition(" ")
         if source != module or not column.isdigit():
             return None
@@ -391,6 +446,7 @@ class _Engine:
             token,
             f'ASSUME TLC{token}!PrintT(<<"{token}", \\E {bounds} : TRUE>>)\n',
             progress_label,
+            expected_modules=expected_modules,
         )
         printed = re.search(
             rf'^<<\s*"{token}",\s*(TRUE|FALSE)\s*>>$', log, re.MULTILINE
@@ -556,7 +612,9 @@ class Tlc(_Engine):
                 workers="1",
             )
 
-    def list_actions(self, directory, module, config, progress_label):
+    def list_actions(
+        self, directory, module, config, progress_label, *, expected_modules=None
+    ):
         """List module's next-state steps under config, which holds no checks. TLC lists no step quantified over an empty set.
 
         Only -tool output tells them from the conjuncts of the initial predicate, which TLC counts one by one.
@@ -569,6 +627,7 @@ class Tlc(_Engine):
             "",
             progress_label,
             options=("-tool", "-coverage", "1"),
+            expected_modules=expected_modules,
         )
         log = TLC_ERROR.sub("Error: ", log)
         listed = frozenset(
@@ -583,12 +642,16 @@ class Tlc(_Engine):
         )
         return Exploration(status, log, timed_out, listed=listed)
 
-    def fired_actions(self, directory, module, config, progress_label):
+    def fired_actions(
+        self, directory, module, config, progress_label, *, expected_modules=None
+    ):
         """Explore module's states under config, which holds no checks, and return the steps that fired."""
-        status, log, timed_out = self.run(
+        status, log, timed_out = run_engine(
+            self,
             directory,
             module,
             config,
+            expected_modules,
             reach=True,
             workers=self.workers,
             progress_label=progress_label,
@@ -702,7 +765,9 @@ class Everystate(_Engine):
         self.summary_suffix = f" ({self.label})"
         self.ready_line = f"READY everystate {self.version} {self.resolved_binary}"
 
-    def list_actions(self, directory, module, config, progress_label):
+    def list_actions(
+        self, directory, module, config, progress_label, *, expected_modules=None
+    ):
         """List module's actions under config, which holds no checks, as a postcondition prints TLCGet("spec").actions.
 
         everystate lists a step quantified over an empty set at the quantifier itself, under the name of the operator around it.
@@ -720,6 +785,7 @@ class Everystate(_Engine):
             token,
             definitions,
             progress_label,
+            expected_modules=expected_modules,
         )
         # The releases print the set on one line; main wraps a long value as TLC does, so any space in it may be a newline.
         printed = re.search(
@@ -748,16 +814,20 @@ class Everystate(_Engine):
             )
         return Exploration(status, log, timed_out, listed=frozenset(listed))
 
-    def fired_actions(self, directory, module, config, progress_label):
+    def fired_actions(
+        self, directory, module, config, progress_label, *, expected_modules=None
+    ):
         """Explore module's states under config, which holds no checks, and return the actions that fired.
 
         everystate counts no coverage, so the labels of a dump's edges name the actions that fired.
         """
         graph = directory / "graph.dot"
-        status, log, timed_out = self.run(
+        status, log, timed_out = run_engine(
+            self,
             directory,
             module,
             config,
+            expected_modules,
             reach=True,
             workers=self.workers,
             progress_label=progress_label,

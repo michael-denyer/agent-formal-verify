@@ -13,6 +13,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any, cast
 
 import evidence
 import grade
@@ -113,7 +114,7 @@ def build_schedule(revisions, inventories, harness_models, tools, cases):
     rounds.sort(
         key=lambda pair: not (pair[0].name in PROVIDER_PREFLIGHT and pair[1] == 1)
     )
-    rows = []
+    rows: list[dict[str, Any]] = []
     for case, repeat in rounds:
         harness_order = HARNESSES if repeat % 2 else tuple(reversed(HARNESSES))
         for harness, order in zip(
@@ -273,7 +274,8 @@ class Ledger:
         return self
 
     def __exit__(self, *_):
-        os.close(self.lock)
+        # __enter__ opens the lock before anything can call __exit__.
+        os.close(cast(int, self.lock))
         self.lock = None
 
     def save(self):

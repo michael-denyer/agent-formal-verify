@@ -19,6 +19,7 @@ import re
 import sys
 from contextlib import nullcontext
 from dataclasses import dataclass
+from typing import cast
 
 START = ("The behavior up to this point is", "constitutes a counter-example")
 INITIAL_MARKER = "is violated by the initial state:"
@@ -141,7 +142,8 @@ def _trace(found, back):
         prev = state.values or prev
     lasso = None
     if back is not None:
-        match = LASSO.match(back)
+        # _first_behavior returns only a line that LASSO matched.
+        match = cast(re.Match, LASSO.match(back))
         lasso = Lasso(int(match[1]), LOCATION.sub("", match[2] or ""))
     return Trace(tuple(steps), lasso) if steps else None
 

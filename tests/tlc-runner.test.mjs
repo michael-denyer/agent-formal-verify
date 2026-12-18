@@ -79,6 +79,31 @@ test("tlc.Runner without keep_results keeps no results, parses no trace and does
   assert.deepEqual(kept.results.map((result) => [result.outcome, result.trace.steps.length]), [["fail", 4], ["witness", 2]]);
 });
 
+test("ordinary TLC failures keep the same violation and trace for LF and CRLF logs", () => {
+  const matrix = ["spec One.tla", "check INVARIANT Small", "run bad | N=2"];
+  const cases = [
+    ["cat " + JSON.stringify(join(logs, "tlc-invariant.log")), "Invariant"],
+    ["cat " + JSON.stringify(join(logs, "tlc-liveness.log")), "Temporal"],
+    ['printf "%s\n" "Error: cannot evaluate the initial predicate" "The log has no trace."', null],
+  ];
+  for (const [output, kind] of cases) {
+    const results = ["", String.raw` | awk '{printf "%s\r\n", $0}'`].map((lineEnds) => {
+      const dir = fixture();
+      writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\n====\n");
+      const { results: [{ outcome, detail, lines, violation, trace }] } = runTlcRunner(dir, [
+        output + lineEnds, "exit 12",
+      ].join("\n"), matrix);
+      return { outcome, detail, lines, violation, trace };
+    });
+    const [lf, crlf] = results;
+    assert.deepEqual(crlf, lf);
+    assert.equal(crlf.outcome, "fail");
+    assert.equal(crlf.violation?.kind ?? null, kind);
+    assert.equal(crlf.trace !== null, kind !== null);
+    if (kind === null) assert.equal(crlf.detail, "Error: cannot evaluate the initial predicate");
+  }
+});
+
 test("tlc.main without TLC_HTML_REPORT parses no trace and does not load the report module", () => {
   const dir = fixture();
   writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\n====\n");

@@ -1319,7 +1319,7 @@ def main():
     # Lean's output is UTF-8 whatever the locale; pass it through unchanged, as the shell checker did. Each line goes
     # out as it is written, so a killed or piped run keeps what it printed, and a path that the locale could not
     # decode goes out as its original bytes.
-    sys.stdout.reconfigure(
+    sys.stdout.reconfigure(  # ty: ignore[missing-union-attribute]  # a script's stdout is a TextIOWrapper
         encoding="utf-8", errors="surrogateescape", line_buffering=True
     )
     command, *arguments = sys.argv[1:] or [""]

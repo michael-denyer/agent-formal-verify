@@ -75,6 +75,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from typing import cast
 
 sys.dont_write_bytecode = True
 import runner
@@ -160,7 +161,11 @@ class Runner:
             if module in self.unjudged:
                 continue
             for result in action_verdicts(
-                self.tlc, list(runs.values()), exempt.get(module, set()), self.work
+                self.tlc,
+                list(runs.values()),
+                exempt.get(module, set()),
+                self.work,
+                expected_modules=self.expected_modules,
             ):
                 self.never_fired += bool(result.operator)
                 self.report(result)
@@ -294,7 +299,8 @@ def check_matrix(
             tlc_report.write_html(
                 report_path,
                 Path(matrix).name,
-                matrix_runner.results,
+                # A report path makes the runner keep its results.
+                cast(list, matrix_runner.results),
                 summary_line,
                 only=only,
                 engine=checker.label,
