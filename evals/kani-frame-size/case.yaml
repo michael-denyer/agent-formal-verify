@@ -23,7 +23,8 @@ execution:
     paths under it. Use Bash for checkers and inspection, not for editing these files or changing their location.
     Wait for each baseline or model-edit call to finish before issuing another such call.
     The evaluator captures both output streams. Run each sync, history, baseline, checker and mutation command in
-    its own shell tool call from the repository root, using literal paths and arguments. Omit 2>&1, pipes, other
+    its own shell tool call from the repository root, using literal paths and arguments. If the shell tool offers
+    a workdir field, set it explicitly to the repository root. Omit 2>&1, pipes, other
     redirects, a leading cd, and reads of saved logs. Run the READ command printed by sync.py verbatim.
     Run the installed baseline.py with python3. Before editing, pass `record ../eval-baseline/record.json src/lib.rs`.
     After editing, pass `compare ../eval-baseline/record.json`.
