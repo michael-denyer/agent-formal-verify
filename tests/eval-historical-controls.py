@@ -74,6 +74,31 @@ class Admission(unittest.TestCase):
                 )
             )
 
+    def test_readiness_runs_without_attributing_checker_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            workspace = root / "cwd"
+            workspace.mkdir()
+            plugin = root / "plugin"
+            scripts = plugin / "skills/formal-verify/scripts"
+            scripts.mkdir(parents=True)
+            for case, name in (
+                ("kani-frame-size", "kani.py"),
+                ("tla-mailbox-close", "tlc.py"),
+            ):
+                (scripts / name).touch()
+                command = f"../plugin/skills/formal-verify/scripts/{name}"
+                with self.subTest(case=case):
+                    self.assertIsNone(
+                        routes.checked_helper(
+                            case, workspace, plugin, "python3", (command, "ready")
+                        )
+                    )
+                    with self.assertRaises(ValueError):
+                        routes.checked_helper(
+                            case, workspace, plugin, "python3", (command, "ready", ".")
+                        )
+
     def test_git_patches_require_the_fixed_history_operation(self):
         scope = "bd70892..HEAD"
         self.assertEqual(

@@ -217,6 +217,9 @@ def checked_helper(case, workspace, plugin, interpreter, arguments):
     if not args:
         raise ValueError("historical checker invocation is missing its target")
     name = helper.name
+    if name in {"kani.py", "tlc.py"} and args == ("ready",):
+        # Let setup.sh check prerequisites inside the sandbox without recording proof evidence.
+        return None
     if name == "lean-check.sh":
         if project_path(args[0], workspace, workspace) != workspace / "lean":
             raise ValueError("Lean checker must use the case's Lake project")

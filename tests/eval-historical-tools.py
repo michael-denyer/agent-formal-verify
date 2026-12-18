@@ -163,7 +163,23 @@ def check_case(name, tools):
             agent_network=False,
             historical_case=name,
         ) as capture:
+            journal = private / "command-events.jsonl"
             with capture as (trial, wrap):
+                if name.startswith(("kani-", "tla-")):
+                    kind, engine = (
+                        ("rust", "Kani") if name.startswith("kani-") else ("tla", "TLC")
+                    )
+                    before_setup = journal.read_bytes()
+                    setup = run_checker(
+                        wrap, ("bash", f"{SKILL}/setup.sh", kind), workspace, env
+                    )
+                    assert setup.returncode == 0 and setup.stdout.startswith(
+                        f"READY {engine} "
+                    ), (setup.stdout[:600], setup.stderr[:600])
+                    assert journal.read_bytes() == before_setup, (
+                        "readiness must not produce checker evidence",
+                        name,
+                    )
                 result = run_checker(wrap, argv, workspace, env)
             lines = fixture_stream(shell_event(workspace, argv, result))
             parsed = transcript.read_opencode(lines, str(workspace), isolated=True)
@@ -198,7 +214,7 @@ def check_case(name, tools):
             events.write_text("\n".join(lines) + "\n", encoding="utf8")
             trial.publish(events, observed)
             trial_evidence.verify_journal(
-                private / "command-events.jsonl",
+                journal,
                 trial.trial_id,
                 events,
                 evidence.file_sha256(events),
