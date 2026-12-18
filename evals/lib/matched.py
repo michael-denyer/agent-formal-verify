@@ -277,12 +277,22 @@ class Ledger:
                 raise ValueError(f"{name} budget would be exceeded")
         return len(previous) + 1
 
-    def reserve(self, row, charge, *, reason=None):
-        if self.lock is None:
-            raise ValueError("open the matching evaluation output root before reserving a row")
+    def ensure_spend_available(self):
         payment_hold = self.root / "native-spend-hold.json"
         if payment_hold.exists() or payment_hold.is_symlink():
             raise ValueError("evaluation spending is held until the earlier native receipt is resolved")
+        configured = self.root / "native-configuration.json"
+        for record in self.records:
+            if record["outcome"] is not None or self.rows[record["row"]]["harness"] != "claude":
+                continue
+            intent = self.root / "rows" / record["row"] / str(record["number"]) / "native-agent-intent.json"
+            if configured.exists() or configured.is_symlink() or intent.exists() or intent.is_symlink():
+                raise ValueError("a prior native reservation has no finished spend evidence")
+
+    def reserve(self, row, charge, *, reason=None):
+        if self.lock is None:
+            raise ValueError("open the matching evaluation output root before reserving a row")
+        self.ensure_spend_available()
         now = self.clock()
         number = self.check_reservation(row, charge, reason, now)
         directory = self.root / "rows" / row / str(number)

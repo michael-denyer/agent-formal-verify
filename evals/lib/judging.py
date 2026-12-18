@@ -38,7 +38,7 @@ class Judge:
     deadline: float | None = None
     environment: dict[str, str] | None = field(default=None, repr=False)
     cwd: Path | None = None
-    receipt: Callable[[str, str | None], str] | None = None
+    receipt: Callable[[str, str | None], str | None] | None = None
 
 
 def add_arguments(parser):
@@ -131,7 +131,8 @@ def evaluate(judge, check, subject):
                 return SKIP, f"{label} was withheld after the trial deadline"
         try:
             done = processes.run_captured(command, input=prompt.encode("utf8"), encoding="utf8",
-                                          errors="replace", timeout=timeout, env=judge.environment, cwd=judge.cwd)
+                                          errors="replace" if judge.receipt is None else "strict",
+                                          timeout=timeout, env=judge.environment, cwd=judge.cwd)
         except OSError as error:
             if judge.receipt is not None:
                 judge.receipt(label, None)
@@ -140,9 +141,15 @@ def evaluate(judge, check, subject):
             if judge.receipt is not None:
                 judge.receipt(label, None)
             return SKIP, f"{label} timed out after {timeout:.3g} seconds"
+        except (UnicodeError, subprocess.SubprocessError) as error:
+            if judge.receipt is not None:
+                judge.receipt(label, None)
+            return SKIP, f"{label} output did not complete: {error}"
         subject = done.stdout if judge.receipt is None else judge.receipt(label, done.stdout)
         if done.returncode:
             return SKIP, f"{label} exited with status {done.returncode}"
+        if subject is None:
+            return SKIP, f"{label} did not finish successfully"
         result = parse(subject)
         if result is not None:
             return result

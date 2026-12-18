@@ -47,19 +47,32 @@ def record_spend(path, result, model, limit):
     except (ValueError, TypeError, KeyError) as error:
         raise SpendReceiptError(str(error)) from error
     usage = result.get("modelUsage")
-    amount = result.get("total_cost_usd")
     if (
         not isinstance(usage, dict)
         or set(usage) != {model}
-        or type(amount) not in (int, float)
+        or not isinstance(usage[model], dict)
     ):
         raise SpendReceiptError(
-            "the native spend receipt does not identify the reserved model and cost"
+            "the native spend receipt does not identify the reserved model"
         )
-    cost = Decimal(str(amount))
-    if not cost.is_finite() or cost.is_signed():
-        raise SpendReceiptError("the native spend receipt contains an invalid cost")
-    micros = (cost * 1_000_000).to_integral_value(rounding=ROUND_CEILING)
+    amounts = (result.get("total_cost_usd"), usage[model].get("costUSD"))
+    micros_values = []
+    for amount in amounts:
+        if type(amount) not in (int, float):
+            raise SpendReceiptError(
+                "the native spend receipt does not identify both costs"
+            )
+        cost = Decimal(str(amount))
+        if not cost.is_finite() or cost.is_signed():
+            raise SpendReceiptError("the native spend receipt contains an invalid cost")
+        micros_values.append(
+            (cost * 1_000_000).to_integral_value(rounding=ROUND_CEILING)
+        )
+    micros, model_micros = micros_values
+    if micros != model_micros:
+        raise SpendReceiptError(
+            "the native spend receipt reports conflicting total and model costs"
+        )
     if micros > limit:
         raise SpendReceiptError(
             f"native spend {micros} micros exceeded the reserved {limit} micros"
@@ -415,29 +428,45 @@ def execute(reservation, attempt, checkout, tools, provider_env, *, spend_micros
             row["model"],
             spend_micros=spend_micros,
         )
-        status, reason = run.launch(
-            wrap(args),
-            {**env, **provider_env},
-            workspace,
-            events_path,
-            attempt.directory / "stderr.txt",
-            rehearse.remaining(deadline),
+        timeout = rehearse.remaining(deadline)
+        matched.save_document(
+            attempt.directory / "native-agent-intent.json",
+            {
+                "model": row["model"],
+                "spend_micros": spend_micros,
+            },
         )
-        finish()
-        lines = events_path.read_text(encoding="utf8").splitlines()
         try:
+            status, reason = run.launch(
+                wrap(args),
+                {**env, **provider_env},
+                workspace,
+                events_path,
+                attempt.directory / "stderr.txt",
+                timeout,
+            )
+            finish()
+            lines = events_path.read_text(encoding="utf8").splitlines()
             stream = [evidence.strict_object(line) for line in lines if line.strip()]
             terminal = [event for event in stream if event.get("type") == "result"]
-        except (ValueError, TypeError) as error:
+            record_spend(
+                attempt.directory / "agent-usage.json",
+                terminal[0] if len(terminal) == 1 else None,
+                row["model"],
+                spend_micros,
+            )
+        except SpendReceiptError:
+            raise
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            subprocess.SubprocessError,
+        ) as error:
             raise SpendReceiptError(
-                "malformed native execution spend receipt"
+                f"native agent usage could not be retained: {error}"
             ) from error
-        record_spend(
-            attempt.directory / "agent-usage.json",
-            terminal[0] if len(terminal) == 1 else None,
-            row["model"],
-            spend_micros,
-        )
         if status == "completed":
             status, reason = run.stream_status("claude", lines, strict=True)
         if status == "completed":
@@ -618,8 +647,13 @@ def bound_judge(attempt, tools, provider, judges, deadline):
             spec["model"],
             spec["usd_micros"],
         )
-        if not isinstance(result.get("result"), str):
-            raise SpendReceiptError("the native judge did not provide a text verdict")
+        if (
+            result.get("subtype") != "success"
+            or result.get("is_error") is not False
+            or result.get("stop_reason") not in (None, "end_turn")
+            or not isinstance(result.get("result"), str)
+        ):
+            return None
         return result["result"]
 
     return judging.Judge(
@@ -633,18 +667,10 @@ def bound_judge(attempt, tools, provider, judges, deadline):
 
 
 def bind_configuration(ledger, provider, judges, agent_spend_micros):
-    hold = ledger.root / "native-spend-hold.json"
-    if hold.exists() or hold.is_symlink():
-        raise SpendReceiptError(
-            "native spending is held until the earlier receipt is resolved"
-        )
-    if any(
-        ledger.rows[record["row"]]["harness"] == "claude" and record["outcome"] is None
-        for record in ledger.records
-    ):
-        raise SpendReceiptError(
-            "a prior native reservation has no finished spend evidence"
-        )
+    try:
+        ledger.ensure_spend_available()
+    except ValueError as error:
+        raise SpendReceiptError(str(error)) from error
     settings = {
         "endpoint": matched.digest(
             provider.get("ANTHROPIC_BASE_URL", "anthropic-default")

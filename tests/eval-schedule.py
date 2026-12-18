@@ -201,7 +201,7 @@ class Schedule(unittest.TestCase):
     def test_reported_native_overspend_latches_the_shared_reservation(self):
         manifest = schedule()
         row = manifest["rows"][0]
-        record = {"type": "result", "total_cost_usd": 0.0045, "modelUsage": {"scheduled": {}}}
+        record = {"type": "result", "total_cost_usd": 0.0045, "modelUsage": {"scheduled": {"costUSD": 0.0045}}}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "ledger"
             budget = matched.Budget(4, 4, 40, 600)
@@ -218,6 +218,41 @@ class Schedule(unittest.TestCase):
                     native_trial.bind_configuration(ledger, {}, [], 1)
                 with self.assertRaisesRegex(ValueError, "spending is held"):
                     ledger.reserve(ledger.missing()[0], matched.Charge(1, 0, 10, 1))
+
+    def test_unknown_native_usage_blocks_portable_reservations(self):
+        manifest = schedule()
+        budget = matched.Budget(4, 4, 40, 600)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "ledger"
+            with matched.Ledger(root, manifest, budget) as ledger:
+                available = ledger.missing()[0]
+                native_trial.bind_configuration(ledger, {}, [], 100)
+                ledger.reserve(available, matched.Charge(1, 0, 10, 100))
+            with (matched.Ledger(root, manifest, budget, resume=True) as ledger,
+                  self.assertRaisesRegex(ValueError, "no finished spend evidence")):
+                ledger.reserve(ledger.missing()[0], matched.Charge(1, 0, 10, 100))
+
+    def test_native_model_cost_must_match_the_total(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "usage.json"
+            for usage in ({"scheduled": None}, {"scheduled": {"costUSD": 0.0045}}):
+                receipt = {"type": "result", "total_cost_usd": 0.000001, "modelUsage": usage}
+                with self.assertRaises(native_trial.SpendReceiptError):
+                    native_trial.record_spend(output, receipt, "scheduled", 1)
+
+    def test_incomplete_metered_judge_is_never_a_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            attempt = SimpleNamespace(directory=Path(directory))
+            judge = native_trial.bound_judge(attempt, Path("/tools"), {},
+                [{"model": "scheduled", "usd_micros": 100}], time.monotonic() + 10)
+            receipt = {"type": "result", "is_error": True, "stop_reason": "max_tokens",
+                       "subtype": "error_during_execution", "result": "PASS partial response",
+                       "total_cost_usd": 0.0001, "modelUsage": {"scheduled": {"costUSD": 0.0001}}}
+            with mock.patch.object(judging.processes, "run_captured",
+                                   return_value=SimpleNamespace(returncode=0, stdout=json.dumps(receipt))):
+                result, _ = judging.evaluate(judge, {"criteria": "Explain", "focus": "reply"}, "work")
+            self.assertEqual(result, grade.SKIP)
+            self.assertEqual(matched.read_document(attempt.directory / "judge-usage-1.json"), receipt)
 
     def test_native_command_preserves_case_scope_and_agent_spend_limit(self):
         case = Path(__file__).resolve().parents[1] / "evals/window-base-north/case.yaml"
