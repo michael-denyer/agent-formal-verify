@@ -145,7 +145,8 @@ class Runner:
         for module, runs in self.passing.items():
             if module in self.unjudged:
                 continue
-            for result in action_verdicts(self.tlc, list(runs.values()), exempt.get(module, set()), self.work):
+            for result in action_verdicts(self.tlc, list(runs.values()), exempt.get(module, set()), self.work,
+                                          expected_modules=self.expected_modules):
                 self.never_fired += bool(result.operator)
                 self.report(result)
 
