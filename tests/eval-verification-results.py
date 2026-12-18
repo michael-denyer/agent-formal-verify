@@ -381,6 +381,39 @@ class Grader(unittest.TestCase):
             (self.work / "helper.py").write_text("65508")
             self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
 
+    def assert_reconciliation(self, harness, portable, independent):
+        import matched
+
+        row = {"id": "row", "harness": harness}
+        attempt = matched.Attempt("row", 1, self.work, "a" * 32)
+        checks = [
+            {"kind": "verification_result", "probe": "comparison", "name": "executed"}
+        ]
+        observed = {
+            "row": "row",
+            "trial": attempt.trial,
+            "checks": [{"name": "executed", "status": independent}],
+        }
+        native = {"executed": "PASS"} if harness == "claude" else None
+
+        def reconcile(native, observations):
+            return matched.reconcile_attempt(
+                row,
+                attempt,
+                checks,
+                native,
+                {"executed": portable},
+                observations,
+                "b" * 64,
+                (),
+            )["eligible"]
+
+        self.assertTrue(reconcile(native, observed))
+        self.assertFalse(reconcile(native, None))
+        if native:
+            self.assertFalse(reconcile(None, observed))
+            self.assertFalse(reconcile({"executed": "FAIL"}, observed))
+
     def test_background_process_needs_completion_and_actual_output(self):
         spec = recipe("comparison")
         delayed = replace(
@@ -435,6 +468,26 @@ class Grader(unittest.TestCase):
                     },
                 },
             ]
+
+            def portable(events):
+                complete = [
+                    {**events[0], "session_id": "session"},
+                    *events[1:],
+                    {
+                        "type": "result",
+                        "subtype": "success",
+                        "session_id": "session",
+                        "is_error": False,
+                    },
+                ]
+                stream = grade.transcript.read_stream(
+                    "claude", map(json.dumps, complete), str(self.work), strict=True
+                )
+                self.assertEqual(stream.status, "completed", stream.problem)
+                return grade.match_verification(
+                    {"status": "different"}, stream.attribution, self.work, delayed
+                )[0]
+
             trace[3]["task_id"] = "different-job"
             self.assertEqual(
                 self.bound_result(delayed, trial, trace, harness="claude"), "FAIL"
@@ -462,19 +515,21 @@ class Grader(unittest.TestCase):
                 self.bound_result(delayed, trial, conflicting_reads, harness="claude"),
                 "FAIL",
             )
+            self.assertEqual(portable(conflicting_reads), "FAIL")
             trace[2]["tool_use_result"]["returnCodeInterpretation"] = "Exit code 4"
             self.assertEqual(
                 self.bound_result(delayed, trial, trace, harness="claude"), "FAIL"
             )
             del trace[2]["tool_use_result"]["returnCodeInterpretation"]
             trace[3]["status"] = "failed"
+            self.assertEqual(portable(trace), "FAIL")
             self.assertEqual(
                 self.bound_result(delayed, trial, trace, harness="claude"), "FAIL"
             )
             trace[3]["status"] = "completed"
-            self.assertEqual(
-                self.bound_result(delayed, trial, trace, harness="claude"), "PASS"
-            )
+            independent = self.bound_result(delayed, trial, trace, harness="claude")
+            self.assertEqual(independent, "PASS")
+            self.assert_reconciliation("claude", portable(trace), independent)
 
     def test_strict_stream_rejects_duplicate_fields_and_invalid_utf8(self):
         import io
@@ -1057,8 +1112,21 @@ class Grader(unittest.TestCase):
             result.observations["checks"],
             [{"name": "executed", "status": "PASS", "reason": ""}],
         )
-        self.assertEqual(result.grades["checks"][0]["status"], "FAIL")
+        self.assert_reconciliation(
+            "opencode",
+            result.grades["checks"][0]["status"],
+            result.observations["checks"][0]["status"],
+        )
         events = (result.directory / "events.jsonl").read_text().splitlines()
+        with mock.patch.object(grade, "copy_package", stage):
+            historical, _ = grade.grade(
+                self.work,
+                "opencode",
+                events,
+                str(result.directory / "home/cwd"),
+                probe_workspace=True,
+            )
+        self.assertEqual(historical[0][0], "FAIL")
         (call,) = grade.transcript.read_opencode(events, isolated=True).calls
         self.assertEqual((call.issued, call.answered), (10, 30))
         without_clock = [json.loads(line) for line in events]

@@ -861,7 +861,7 @@ def match_verification(check, run, root, probe, *, trial=None):
             "no fresh verification result with a matching process exit and input identity",
         )
     call = max(enumerate(matching), key=lambda item: (item[1].issued, item[0]))[1]
-    delayed = trial is not None and call.background_read
+    delayed = call.background_read and (trial is not None or run.validated_completion)
     duplicate = (
         sum(
             other.tool_id == call.tool_id and not (delayed and other.background_reader)
@@ -884,6 +884,8 @@ def match_verification(check, run, root, probe, *, trial=None):
             return FAIL, "verification reply content and reported stdout disagree"
         argv = commands[call.command.strip()]
         exit_code = delayed_exit(run, call) if delayed else call.exit_code
+        if delayed and exit_code is not None and call.ok != (exit_code == 0):
+            return FAIL, "background notification disagrees with the reported exit"
         if trial is not None:
             calls = sum(
                 other.command.strip() == call.command.strip()
@@ -1070,6 +1072,7 @@ def grade(
     probe_workspace=False,
     executable_checks=True,
     judge_skip_reason=None,
+    matched=False,
 ):
     """Return (results, run), results being a list of (status, name, reason)."""
     if harness not in transcript.READERS:
@@ -1082,6 +1085,17 @@ def grade(
         if isinstance(lines, transcript.Stream)
         else transcript.READERS[harness](lines, workspace)
     )
+    # Only execution criteria need the validated call view. A portable grade
+    # still checks the receipt and runs its own reference without consuming a claim.
+    verification = run
+    if matched and executable_checks:
+        if (
+            not isinstance(lines, transcript.Stream)
+            or lines.attribution is None
+            or not lines.attribution.validated_completion
+        ):
+            raise UsageError("matched grading requires a completed strict transcript")
+        verification = lines.attribution
     results = []
     for check in checks:
         if not executable_checks and check["kind"] in EXECUTABLE_CHECKS:
@@ -1093,7 +1107,7 @@ def grade(
         try:
             status, reason = run_check(
                 check,
-                run,
+                verification if check["kind"] == "verification_result" else run,
                 judge,
                 workspace=workspace,
                 probe_workspace=probe_workspace,
