@@ -23,6 +23,7 @@ import tempfile
 import time
 from contextlib import redirect_stdout, suppress
 from pathlib import Path
+from types import SimpleNamespace
 
 # Avoid caches in the installed copy before loading local modules.
 sys.dont_write_bytecode = True
@@ -44,9 +45,9 @@ REPLAY_PASSED = {"audit": "pass", "kernel_replay": "pass"}
 COMPLETED_FIELDS = {
     "kind", "version", "status", "request", "target", "mutation_file", "max_tuples",
     "proposed", "screened", "replayed", "digests", "statement_sha256", "edit", "toolchain",
-    "scope", "evidence", "evidence_sha256",
+    "scope", "evidence", "evidence_sha256", "original_compilation_sha256",
 }
-MISS_FIELDS = {"certificate_sha256", "rows_sha256", "certificate_replay"}
+MISS_FIELDS = {"certificate_sha256", "rows_sha256", "certificate_replay", "certificate_compilation_sha256"}
 STATUSES = {
     "counterexample_checked": 0,
     "finite_domain_checked": 1,
@@ -114,11 +115,15 @@ def checked_identity(prepared):
     return {
         "target": str(prepared.model), "mutation_file": str(prepared.mutation_path),
         "digests": prepared.before, "statement_sha256": refute.digest(prepared.statement.encode()),
-        "edit": {"offset": len(prepared.edit.original[:prepared.edit.start].encode("utf-8")),
-                 "before_sha256": refute.digest(prepared.edit.old.encode("utf-8")),
-                 "after_sha256": refute.digest(prepared.edit.new.encode("utf-8"))},
+        "edit": edit_identity(prepared.edit),
         "toolchain": {"pin": prepared.pin, "version": prepared.version, "executables": prepared.tool_inputs},
     }
+
+
+def edit_identity(edit):
+    return {"offset": len(edit.original[:edit.start].encode("utf-8")),
+            "before_sha256": refute.digest(edit.old.encode("utf-8")),
+            "after_sha256": refute.digest(edit.new.encode("utf-8"))}
 
 def screen(work, prepared, theorem, plan, expected):
     data = analysis_json(prepared, "search-screen-terms", prepared.module, theorem,
@@ -138,10 +143,12 @@ def screen(work, prepared, theorem, plan, expected):
         # Short lists keep Lean's code generator within its recursion limit.
         body = ",\n  ".join(terms[start:start + 64])
         checks.append(f'\n\n#eval IO.println ("[" ++ String.intercalate "," [\n  {body}\n] ++ "]")\n')
-    check = work / "Screen.lean"
+    screening = work / "screen"
+    screening.mkdir()
+    check = screening / "Screen.lean"
     check.write_bytes(prepared.mutant_source + "".join(checks).encode("utf-8"))
     result = processes.run_captured(["elan", "run", prepared.pin, "lean", check.name],
-                                    cwd=work, timeout=DEFAULT_TIMEOUT, encoding="utf-8")
+                                    cwd=screening, timeout=DEFAULT_TIMEOUT, encoding="utf-8")
     if result.returncode:
         raise refute.Rejected(f"Lean screening did not complete: {result.stdout}{result.stderr}")
     rows = []
@@ -168,7 +175,7 @@ def check_screen(values, rows):
     return next((row for row, hit in values if hit), None)
 
 
-def prove_miss(work, prepared, theorem, rows):
+def negative_terms(prepared, theorem, rows):
     data = analysis_json(prepared, "search-negative-terms", prepared.module, theorem,
                          library=prepared.library, stdin=json_bytes(rows))
     if not isinstance(data, list) or any(
@@ -177,24 +184,44 @@ def prove_miss(work, prepared, theorem, rows):
     ):
         raise refute.Rejected("invalid declaration-derived negative propositions")
     verify_rows([item[0] for item in data], rows, "Lean negative propositions")
-    names = [f"search_no_refutation_{index}" for index in range(len(rows))]
-    theorems = "".join(f"\n\ntheorem {name} : {item[1]} := by decide"
-                       for name, item in zip(names, data, strict=True))
-    replay = work / "finite"
-    proof = prepared.mutant_source + (theorems + "\n").encode("utf-8")
-    model = refute.copy_project(prepared.baseline, replay, prepared.model.name, proof)
-    refute.checked(replay, model)
-    library = replay / ".lake/build/lib/lean"
-    compiled = refute.compiled_files(library)
-    refute.require_compiled_environment(replay, model, prepared.mutant_env)
+    return data
+
+
+def finite_source(source, data):
+    terms = "".join(f"\n\ntheorem search_no_refutation_{index} : {item[1]} := by decide"
+                    for index, item in enumerate(data))
+    return source + (terms + "\n").encode("utf-8")
+
+
+def compilation_digest(library):
+    files = {str(path.relative_to(library)): value for path, value in refute.compiled_files(library).items()}
+    if not files:
+        raise refute.Rejected("missing staged Lean compilation")
+    return refute.digest(json_bytes(files))
+
+
+def verify_finite_keys(prepared, library, data):
+    names = [f"search_no_refutation_{index}" for index in range(len(data))]
     expected = [entry[2] for entry in data]
     actual = analysis_json(prepared, "search-keys", prepared.module,
                            library=library, stdin=json_bytes(names))
     if actual != expected:
         raise refute.Rejected("kernel-replayed propositions differ from the selected finite domain")
-    if model.read_bytes() != proof or refute.compiled_files(library) != compiled:
+
+
+def prove_miss(work, prepared, theorem, rows):
+    data = negative_terms(prepared, theorem, rows)
+    replay = work / "finite"
+    proof = finite_source(prepared.mutant_source, data)
+    model = refute.copy_project(prepared.baseline, replay, prepared.model.name, proof)
+    refute.checked(replay, model)
+    library = replay / ".lake/build/lib/lean"
+    compiled = compilation_digest(library)
+    refute.require_compiled_environment(replay, model, prepared.mutant_env)
+    verify_finite_keys(prepared, library, data)
+    if model.read_bytes() != proof or compilation_digest(library) != compiled:
         raise refute.Rejected("staged finite certificate changed during checking")
-    return proof
+    return proof, compiled
 
 
 def validate_explicit(report, candidate, identity, domain_path):
@@ -233,6 +260,20 @@ def validate_explicit(report, candidate, identity, domain_path):
             raise refute.Rejected("the explicit replay lacks a complete certificate")
 
 
+def bind_explicit_proofs(prepared, report, theorem, values):
+    result = analysis_json(prepared, "derive", prepared.module, theorem, json.dumps(values),
+                           library=prepared.library)
+    if (not isinstance(result, list) or len(result) != 2
+            or any(not isinstance(item, str) or not item for item in result)):
+        raise refute.Rejected("invalid declaration-derived replay propositions")
+    for kind, source, proposition in zip(("original_opposite", "mutant"),
+                                         (prepared.original_source, prepared.mutant_source), result, strict=True):
+        proof = report["evidence"][kind]
+        expected_source = refute.certificate_source(source, proposition)
+        if proof["proposition"] != proposition or proof["source_sha256"] != refute.digest(expected_source):
+            raise refute.Rejected("the explicit replay certificate differs from its selected proposition and model")
+
+
 def replay_hit(work, prepared, document, first, deadline):
     candidate_path = work / "replay-candidate.json"
     candidate = json_bytes({**document, "inputs": first})
@@ -252,6 +293,7 @@ def replay_hit(work, prepared, document, first, deadline):
             or not isinstance(report, dict) or report.get("candidate") != str(candidate_path.resolve())):
         raise refute.Rejected("the proposed tuple did not independently replay on the same inputs")
     validate_explicit(report, candidate, checked_identity(prepared), str(prepared.request_path))
+    bind_explicit_proofs(prepared, report, document["theorem"], first)
     return candidate, report
 
 
@@ -274,6 +316,7 @@ def search(mutations, request, work, limit, deadline):
     report = {
         "kind": "lean_search", "version": 1, "request": document,
         "max_tuples": limit, "proposed": len(rows), "screened": len(values), **checked_identity(prepared),
+        "original_compilation_sha256": compilation_digest(prepared.library),
     }
     if first is not None:
         candidate, replay = replay_hit(work, prepared, document, first, deadline)
@@ -283,12 +326,12 @@ def search(mutations, request, work, limit, deadline):
         # Rebuild the domain independently of the Lean enumeration and Boolean output.
         rows = list(canonical_rows(parse_domain(read_document(raw)), limit))
         verify_rows([item[0] for item in values], rows)
-        proof = prove_miss(work, prepared, document["theorem"], rows)
+        proof, compiled = prove_miss(work, prepared, document["theorem"], rows)
         row_bytes = json_bytes(rows)
         files = {"finite-certificate.lean": proof, "finite-rows.json": row_bytes}
         report.update(status="finite_domain_checked", replayed=len(rows),
                       certificate_sha256=refute.digest(proof), rows_sha256=refute.digest(row_bytes),
-                      certificate_replay=REPLAY_PASSED, scope=MISS_SCOPE)
+                      certificate_replay=REPLAY_PASSED, certificate_compilation_sha256=compiled, scope=MISS_SCOPE)
     files["domain.json"] = raw
     for filename, data in files.items():
         (work / filename).write_bytes(data)
@@ -372,13 +415,14 @@ def validate_worker_report(report, code):
         raise refute.Rejected("worker reported inconsistent checked evidence")
     if code == 1 and (report["certificate_sha256"] != fingerprints["finite-certificate.lean"]
                       or report["rows_sha256"] != fingerprints["finite-rows.json"]
+                      or not is_sha256(report["certificate_compilation_sha256"])
                       or report["certificate_replay"] != REPLAY_PASSED):
         raise refute.Rejected("worker reported inconsistent finite certificate evidence")
     validate_identity(report)
 
 
 def validate_identity(report):
-    if not is_sha256(report["statement_sha256"]):
+    if not is_sha256(report["statement_sha256"]) or not is_sha256(report["original_compilation_sha256"]):
         raise refute.Rejected("worker did not identify the frozen statement")
     edit = report["edit"]
     if (not isinstance(edit, dict) or set(edit) != {"offset", "before_sha256", "after_sha256"}
@@ -411,6 +455,7 @@ def verified_completion(work, report, code, mutation_path, request_path, limit):
     rows = list(canonical_rows(parse_domain(document), limit))
     if json_bytes(report["request"]) != json_bytes(document) or report["screened"] != len(rows):
         raise refute.Rejected("completed search does not cover the same finite request")
+    checked = None
     if code == 0:
         candidate = refute.load_candidate(files["candidate.json"])
         if (candidate != {**document, "inputs": candidate["inputs"]}
@@ -418,12 +463,55 @@ def verified_completion(work, report, code, mutation_path, request_path, limit):
             raise refute.Rejected("saved candidate is outside the selected finite request")
         explicit = read_document(files["refutation.json"])
         validate_explicit(explicit, files["candidate.json"], report, str(request_path))
+        checked = explicit, candidate["inputs"]
     else:
         verify_rows(read_document(files["finite-rows.json"]), rows, "saved negative propositions")
         names = re.findall(rb"(?m)^theorem search_no_refutation_([0-9]+) : ", files["finite-certificate.lean"])
         if names != [str(index).encode("ascii") for index in range(len(rows))]:
             raise refute.Rejected("saved certificate lacks a theorem for each finite row")
+    context = publication_context(work, report, model, mutation_path, document["mutation"])
+    if checked is not None:
+        explicit, values = checked
+        bind_explicit_proofs(context, explicit, document["theorem"], values)
+    else:
+        verify_saved_miss(work / "finite", model.name, context, document["theorem"], rows,
+                          files["finite-certificate.lean"], report["certificate_compilation_sha256"])
+    if compilation_digest(context.library) != report["original_compilation_sha256"]:
+        raise refute.Rejected("staged original Lean compilation changed before publication")
     return files
+
+
+def publication_context(work, report, model, mutation_path, label):
+    original = work / "original/Model" / model.name
+    mutant = work / model.name
+    library = work / "original/.lake/build/lib/lean"
+    if (not original.is_file() or refute.digest(original.read_bytes()) != report["digests"][str(model)]
+            or compilation_digest(library) != report["original_compilation_sha256"]):
+        raise refute.Rejected("staged original differs from the checked Lean model")
+    edit = refute.select_edit(original, mutation_path, label)
+    if edit_identity(edit) != report["edit"] or mutant.read_text(encoding="utf-8") != edit.apply():
+        raise refute.Rejected("staged mutant differs from the checked edit")
+    pin = report["toolchain"]["pin"]
+    original_source, mutant_source = refute.check_projection(pin, original, mutant, edit)
+    module = "Model." + model.stem
+    observed = refute.analysis_tool(pin, "search-statement-key", module, report["request"]["theorem"], library=library)
+    if refute.digest(observed.encode()) != report["statement_sha256"]:
+        raise refute.Rejected("staged theorem differs from the frozen statement identity")
+    return SimpleNamespace(pin=pin, module=module, library=library,
+                           original_source=original_source, mutant_source=mutant_source)
+
+
+def verify_saved_miss(replay, filename, context, theorem, rows, certificate, compiled):
+    library = replay / ".lake/build/lib/lean"
+    staged = replay / "Model" / filename
+    if not staged.is_file() or staged.read_bytes() != certificate:
+        raise refute.Rejected("saved certificate differs from the kernel-checked staged model")
+    data = negative_terms(context, theorem, rows)
+    if certificate != finite_source(context.mutant_source, data):
+        raise refute.Rejected("saved proof does not bind the exact finite domain")
+    verify_finite_keys(context, library, data)
+    if compilation_digest(library) != compiled or staged.read_bytes() != certificate:
+        raise refute.Rejected("kernel-checked staged certificate changed before publication")
 
 
 def run_search(args, deadline):
@@ -451,7 +539,9 @@ def run_search(args, deadline):
             raise refute.Rejected("lexical launch paths changed during search")
         if done.returncode in (0, 1):
             mutation_path, request_path = (Path(locations[str(path)]) for path in inputs)
-            files = verified_completion(Path(temporary), report, done.returncode, mutation_path, request_path, args.max_tuples)
+            with processes.deadline_until(deadline):
+                files = verified_completion(Path(temporary), report, done.returncode, mutation_path,
+                                            request_path, args.max_tuples)
             report["paths"] = locations
             publish(args.out, files, report, deadline)
     return report

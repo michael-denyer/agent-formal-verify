@@ -806,6 +806,10 @@ unsafe def main (args : List String) : IO UInt32 := do
     Refutation.searchScreenTerms moduleName property; return 0
   | ["refute-search-signature", moduleName, property] =>
     Refutation.searchSignature moduleName property; return 0
+  | ["refute-search-statement-key", moduleName, name] =>
+    Refutation.withTheorem moduleName name (fun property => do
+      return statementKey (← getEnv) property.levelParams property.type)
+    return 0
   | ["refute-search-negative-terms", moduleName, property] =>
     Refutation.searchNegativeTerms moduleName property; return 0
   | ["refute-search-keys", moduleName] => Refutation.searchKeys moduleName; return 0

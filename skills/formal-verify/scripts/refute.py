@@ -168,9 +168,13 @@ def require_compiled_environment(project, model, expected):
         raise Rejected("retained elaborated declarations differ from the full model environment")
 
 
-def certificate(template, project, file, source, proposition, *, environment, expected_key, tactic="decide"):
+def certificate_source(source, proposition, tactic="decide"):
     theorem = f"\n\ntheorem feasibility_certificate : {proposition} := by {tactic}\n"
-    model = copy_project(template, project, file, source + theorem.encode("utf-8"))
+    return source + theorem.encode("utf-8")
+
+
+def certificate(template, project, file, source, proposition, *, environment, expected_key, tactic="decide"):
+    model = copy_project(template, project, file, certificate_source(source, proposition, tactic))
     checked(project, model)
     require_compiled_environment(project, model, environment)
     observed = analysis_tool(lean.pin(project), "type", "Model." + model.stem, "feasibility_certificate",

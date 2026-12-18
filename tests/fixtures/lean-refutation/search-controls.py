@@ -153,6 +153,10 @@ def real(project, work):
     rejected(refute.Rejected, lambda: API["validate_explicit"](
         damaged, (stage / "candidate.json").read_bytes(), result, str(hit)
     ), "lacks a complete certificate")
+    duplicated = {**explicit, "evidence": {**explicit["evidence"], "mutant": explicit["evidence"]["original_opposite"]}}
+    rejected(refute.Rejected, lambda: API["bind_explicit_proofs"](
+        observed[0], duplicated, BASE["theorem"], candidate["inputs"]
+    ), "differs from its selected proposition")
     test_integrity(observed[0], work)
 
     miss = write_request(work / "miss-request.json", {**BASE, "inputs": cases["smaller-destination"]["inputs"]})
@@ -179,6 +183,7 @@ def real(project, work):
             result = API["worker"](mutations, hit, stage, 256, time.monotonic() + 120)
         assert result["status"] == "inconclusive" and error in result["reason"], result
     test_preflight(work, mutations, hit)
+    test_screen_name(work, project)
     print("PASS Lean search checked the whole truth table, replayed a hit and a miss, and rejected both false screens")
 
 
@@ -318,6 +323,12 @@ def test_finite_binding(prepared, work, inputs):
         result = real_analysis(prepared, operation, *args, **kwargs)
         if operation == "search-keys":
             source = changed / "finite/Model" / prepared.model.name
+            library = changed / "finite/.lake/build/lib/lean"
+            alternate = [[width, before, [after[0] + 1, after[1]]] for width, before, after in rows]
+            rejected(refute.Rejected, lambda: API["verify_saved_miss"](
+                changed / "finite", prepared.model.name, prepared, BASE["theorem"], alternate,
+                source.read_bytes(), API["compilation_digest"](library)
+            ), "does not bind the exact finite domain")
             with source.open("ab") as stream:
                 stream.write(b"\n-- Changed after Lean supplied the checked theorem keys\n")
         return result
@@ -325,6 +336,27 @@ def test_finite_binding(prepared, work, inputs):
     with patch.dict(API["prove_miss"].__globals__, {"analysis_json": alter_saved_source}):
         rejected(refute.Rejected, lambda: API["prove_miss"](changed, prepared, BASE["theorem"], rows),
                  "staged finite certificate changed")
+
+
+def test_screen_name(work, template):
+    project = work / "screen-model"
+    model = refute.copy_project(template, project, "Screen.lean", b"""namespace Screen
+def step (n : Nat) := n + 1
+theorem property (n : Nat) : n < step n := by simp [step]
+end Screen
+""")
+    mutations = model.with_suffix(".mutations")
+    mutations.write_text("mutation no increment\n- n + 1\n+ n\n", encoding="utf-8")
+    freeze = subprocess.run(
+        [sys.executable, "-B", SCRIPTS / "lean.py", "check", project, "--freeze", model],
+        capture_output=True, text=True, timeout=90, check=False,
+    )
+    assert freeze.returncode == 0, (freeze.stdout, freeze.stderr)
+    domain = write_request(work / "screen-domain.json", {
+        "version": 1, "mutation": "no increment", "theorem": "Screen.property", "inputs": [[0, 0]],
+    })
+    result = run_cli(mutations, domain, work / "screen-result", 0, "counterexample_checked")
+    assert result["replayed"] == 1
 
 
 if __name__ == "__main__":
