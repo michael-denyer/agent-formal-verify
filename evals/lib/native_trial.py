@@ -6,8 +6,10 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -171,7 +173,16 @@ def confirm_loaded(events, plugin, model):
 
 
 def score(
-    case_text, checks, workspace, events_path, journal_path, row, observation, judge
+    case_text,
+    checks,
+    workspace,
+    events_path,
+    journal_path,
+    row,
+    observation,
+    judge,
+    *,
+    node,
 ):
     """Retain native transcript grades and gate all native explanation calls on evidence."""
     trace = events_path.read_text(encoding="utf8")
@@ -221,7 +232,7 @@ def score(
             "([name, [pattern, subject]]) => [name, new RegExp(pattern).test(subject)]))));"
         )
         done = processes.run_captured(
-            ["node", "-e", program],
+            [node, "-e", program],
             input=json.dumps(regexes).encode("utf8"),
             encoding="utf8",
             timeout=15,
@@ -264,11 +275,6 @@ def execute(reservation, attempt, checkout, tools, provider_env, *, spend_micros
         "ANTHROPIC_AUTH_TOKEN",
     }:
         raise ValueError("unsupported native provider environment")
-    revision = rehearse.command(
-        ["git", "rev-parse", "HEAD"], cwd=checkout, deadline=time.monotonic() + 10
-    ).strip()
-    if revision != row["commit"]:
-        raise ValueError("native checkout differs from the scheduled revision")
     case = checkout / "evals" / row["case"]
     checks = grade.load_checks(case, strict=True)
     if (
@@ -384,9 +390,19 @@ def run_reserved(
             provider_env,
             spend_micros=spend_micros,
         )
-    except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired) as error:
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        subprocess.SubprocessError,
+    ) as error:
         reservation.complete(attempt, "failed")
         return "failed", str(error)
+    node = shutil.which("node", path=isolated_trial.tool_search_path(tools))
+    if node is None:
+        reservation.complete(attempt, "unscored", observations=observations)
+        return "unscored", "native grading requires the rehearsed Node executable"
     case = checkout / "evals" / row["case"]
     text = (case / "case.yaml").read_text(encoding="utf8")
     checks = grade.load_checks(case, strict=True)
@@ -407,6 +423,7 @@ def run_reserved(
                 row,
                 observations,
                 native_judge if verified else None,
+                node=node,
             )
             with events.open(encoding="utf8") as stream:
                 results, parsed = grade.grade(
@@ -433,7 +450,13 @@ def run_reserved(
             portable={name: verdict for verdict, name, _ in results},
             observations=observations,
         )
-    except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired) as error:
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        subprocess.SubprocessError,
+    ) as error:
         reservation.complete(attempt, "unscored", observations=observations)
         return "unscored", str(error)
     return status, reason
@@ -454,12 +477,13 @@ def main():
         "preflight",
         "budget",
         "charge",
-        "baseline",
-        "candidate",
         "tools",
         "out",
     ):
         parser.add_argument(f"--{option}", type=Path, required=True)
+    parser.add_argument(
+        "--repository", type=Path, default=Path(__file__).resolve().parents[2]
+    )
     parser.add_argument("--agent-spend-micros", type=int, required=True)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--retry-row")
@@ -490,38 +514,48 @@ def main():
             raise ValueError(
                 "native execution requires explicitly configured provider credentials"
             )
-        roots = {
-            "baseline": options.baseline.resolve(strict=True),
-            "candidate": options.candidate.resolve(strict=True),
-        }
-        rehearsed = rehearse.confirm_controller(
-            roots["candidate"] / "evals", roots["candidate"]
-        )
-        if rehearsed != preflight["controller"]:
-            raise ValueError("native controller differs from the rehearsed candidate")
-        with matched.Ledger(
-            options.out, manifest, budget, resume=options.resume
-        ) as ledger:
-            remaining = ledger.missing()
-            row_id = options.retry_row or (remaining[0] if remaining else None)
-            if row_id is None:
-                return 0
-            row = ledger.rows.get(row_id)
-            if row is None or row["harness"] != "claude":
-                raise ValueError(
-                    "the selected scheduled row does not use the native harness"
-                )
-            attempt = ledger.reserve(row_id, charge, reason=options.reason)
-            status, reason = run_reserved(
-                ledger,
-                attempt,
-                roots[row["revision"]],
-                options.tools.resolve(strict=True),
-                provider,
-                spend_micros=options.agent_spend_micros,
-                native_judge=judge,
-                portable_judge=judge,
+        revisions = manifest["inputs"]["revisions"]
+        with (
+            processes.signal_cleanup(),
+            tempfile.TemporaryDirectory(prefix="afv-native-revisions-") as temporary,
+        ):
+            source = Path(temporary).resolve()
+            shared = rehearse.stage_revisions(
+                options.repository.resolve(strict=True),
+                revisions,
+                source,
+                time.monotonic() + 120,
             )
+            if (
+                rehearse.confirm_controller(shared, source / "candidate")
+                != preflight["controller"]
+            ):
+                raise ValueError(
+                    "native controller differs from the rehearsed candidate"
+                )
+            with matched.Ledger(
+                options.out, manifest, budget, resume=options.resume
+            ) as ledger:
+                remaining = ledger.missing()
+                row_id = options.retry_row or (remaining[0] if remaining else None)
+                if row_id is None:
+                    return 0
+                row = ledger.rows.get(row_id)
+                if row is None or row["harness"] != "claude":
+                    raise ValueError(
+                        "the selected scheduled row does not use the native harness"
+                    )
+                attempt = ledger.reserve(row_id, charge, reason=options.reason)
+                status, reason = run_reserved(
+                    ledger,
+                    attempt,
+                    source / row["revision"],
+                    options.tools.resolve(strict=True),
+                    provider,
+                    spend_micros=options.agent_spend_micros,
+                    native_judge=judge,
+                    portable_judge=judge,
+                )
         print(
             json.dumps(
                 {

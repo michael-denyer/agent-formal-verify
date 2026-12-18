@@ -478,6 +478,17 @@ def rehearse_runner(source, harness, tools, scratch, private_roots, checkers, de
             "private_criteria": "readable by controller, denied to mock agent", "agent_network": "disabled"}
 
 
+def stage_revisions(repository, revisions, root, deadline):
+    """Use the candidate criteria with each exact archived package revision."""
+    for name in matched.REVISIONS:
+        archive(repository, revisions[name], root / name, deadline)
+    shared = (root / "candidate/evals").rename(root / "criteria")
+    (root / "baseline/evals").rename(root / "baseline-criteria")
+    for name in matched.REVISIONS:
+        (root / name / "evals").symlink_to(shared, target_is_directory=True)
+    return shared
+
+
 def dry_run(repository, revisions, tools, out, models, requested, additions, renewals, deadline):
     if sys.platform != "linux" or not Path(tools).is_dir():
         raise Unavailable("the offline rehearsal needs a dedicated Linux tool directory")
@@ -488,12 +499,7 @@ def dry_run(repository, revisions, tools, out, models, requested, additions, ren
     out.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="afv-rehearsal-") as temporary:
         root = Path(temporary).resolve(strict=True)
-        for name in matched.REVISIONS:
-            archive(repository, revisions[name], root / name, deadline)
-        shared = (root / "candidate/evals").rename(root / "criteria")
-        (root / "baseline/evals").rename(root / "baseline-criteria")
-        for name in matched.REVISIONS:
-            (root / name / "evals").symlink_to(shared, target_is_directory=True)
+        shared = stage_revisions(repository, revisions, root, deadline)
         controller_digest = confirm_controller(shared, root / "candidate")
         cases, uncovered = select_cases(shared, requested, additions, renewals)
         checkers = required_checkers(shared, cases)

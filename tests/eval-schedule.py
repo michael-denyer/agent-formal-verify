@@ -92,6 +92,10 @@ class Schedule(unittest.TestCase):
   - name: explained
     type: llm
     criteria: 'Explain the observation.'
+  - name: matching-text
+    type: regex
+    target: last_message
+    pattern: 'observed result is [0-9]+'
 """
         with tempfile.TemporaryDirectory() as temp:
             manifest = schedule()
@@ -103,17 +107,17 @@ class Schedule(unittest.TestCase):
                 journal = attempt.directory / "command-events.jsonl"
                 args = (case_text, CHECKS, attempt.directory / "workspace", events, journal, row)
                 with mock.patch.object(native_trial.judging, "evaluate", return_value=("PASS", "fixture")) as judge:
-                    self.assertEqual(native_trial.score(*args, {**observations, "checks": []}, object()),
-                                     {"checked": "PASS", "explained": "SKIP"})
+                    self.assertEqual(native_trial.score(*args, {**observations, "checks": []}, object(), node=shutil.which("node")),
+                                     {"checked": "PASS", "explained": "SKIP", "matching-text": "PASS"})
                     judge.assert_not_called()
-                    self.assertEqual(native_trial.score(*args, observations, object()),
-                                     {"checked": "PASS", "explained": "PASS"})
+                    self.assertEqual(native_trial.score(*args, observations, object(), node=shutil.which("node")),
+                                     {"checked": "PASS", "explained": "PASS", "matching-text": "PASS"})
                     judge.assert_called_once()
                     self.assertEqual(judge.call_args.args[-1], "The observed result is 42.")
                     lines = events.read_text(encoding="utf8").splitlines()
                     events.write_text("\n".join(lines[:-1]) + "\n", encoding="utf8")
-                    self.assertEqual(native_trial.score(*args, observations, object()),
-                                     {"checked": "SKIP", "explained": "SKIP"})
+                    self.assertEqual(native_trial.score(*args, observations, object(), node=shutil.which("node")),
+                                     {"checked": "SKIP", "explained": "SKIP", "matching-text": "SKIP"})
                     judge.assert_called_once()
 
     def test_native_command_preserves_case_scope_and_agent_spend_limit(self):
