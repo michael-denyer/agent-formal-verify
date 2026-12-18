@@ -114,6 +114,30 @@ class Grader(unittest.TestCase):
             grade.RESULT_PROBES[name] = lambda _root, _package, kind=name: recipe(kind)
             self.addCleanup(grade.RESULT_PROBES.pop, name)
 
+    def test_packaged_helper_must_be_at_its_reviewed_location(self):
+        def helpers(root):
+            return (root / "check.py",)
+
+        reference = self.package / "check.py"
+        installed = self.work / "check.py"
+        reference.write_bytes(b"reviewed")
+        installed.write_bytes(reference.read_bytes())
+        args = self.work, self.package, helpers, "fixture"
+        self.assertEqual(probes.packaged_helpers(*args), (installed,))
+        installed.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            probes.packaged_helpers(*args)
+        installed.unlink()
+        with self.assertRaises(ValueError):
+            probes.packaged_helpers(*args)
+        installed.symlink_to(reference)
+        with self.assertRaises(ValueError):
+            probes.packaged_helpers(*args)
+        alias = self.work / "alias"
+        alias.symlink_to(self.package, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            probes.packaged_helpers(alias, self.package, helpers, "fixture")
+
     def events(self, harness, argv, output, status, *, ident="call", work=None):
         work = str(work or self.work)
         cmd = shlex.join(argv)
@@ -300,6 +324,19 @@ class Grader(unittest.TestCase):
                 self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
             self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
             self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+
+    def test_capture_only_keeps_the_internal_checker_in_the_receipt(self):
+        from dataclasses import replace
+
+        spec = replace(recipe("comparison"), capture_only=True)
+        self.assertEqual(spec.agent_commands(), (spec.capture_argv,))
+        with self.trial("observer") as trial:
+            with self.assertRaisesRegex(ValueError, "not a registered"):
+                trial.execute(spec, spec.argv)
+            result = trial.execute(spec, spec.capture_argv)
+            self.assertEqual(json.loads(result.stdout)["argv"], list(spec.argv))
+            trace = self.events("opencode", spec.capture_argv, result.stdout, 0)
+            self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
 
     def test_trial_credits_one_real_process_and_cannot_reuse_it(self):
         spec = recipe("comparison")
@@ -899,9 +936,26 @@ class Grader(unittest.TestCase):
                 home / "cwd", journal, trial_id=trial_id
             ) as trial:
                 observed = trial.execute(spec, spec.capture_argv)
-                yield nullcontext((trial, lambda command: command))
+
+                @contextmanager
+                def capture():
+                    lifecycle.append("start")
+                    try:
+                        yield trial, lambda command: command
+                    finally:
+                        lifecycle.append("joined")
+
+                yield capture()
+
+        lifecycle = []
+        observations = grade.trial_observations
+
+        def observe(*args, **kwargs):
+            self.assertEqual(lifecycle, ["start", "launch", "joined"])
+            return observations(*args, **kwargs)
 
         def launch(_command, _env, workspace, events, _stderr, _timeout):
+            lifecycle.append("launch")
             (completed,) = self.events(
                 "opencode",
                 spec.capture_argv,
@@ -955,6 +1009,7 @@ class Grader(unittest.TestCase):
             mock.patch.object(grade, "copy_package", stage),
             mock.patch.object(runner.isolated_trial, "start_trial", start_trial),
             mock.patch.object(runner, "launch", launch),
+            mock.patch.object(grade, "trial_observations", observe),
         ):
             result = runner.run_case(
                 self.package,
@@ -1318,6 +1373,34 @@ class Grader(unittest.TestCase):
         for index, events in enumerate(candidates):
             with self.subTest(index=index):
                 self.assertEqual(self.answer("opencode", events), "FAIL")
+
+    def test_only_editable_cases_credit_a_fresh_check_after_an_edit(self):
+        spec = recipe("comparison")
+        edit = {
+            "type": "tool_use",
+            "part": {
+                "tool": "edit",
+                "callID": "edit",
+                "state": {
+                    "status": "completed",
+                    "input": {"path": "driver.py"},
+                    "output": "edited",
+                },
+            },
+        }
+        for edited in (False, True):
+            with self.trial(f"observer-{edited}") as trial:
+                output = trial.execute(spec, spec.capture_argv)
+                trace = self.events("opencode", spec.capture_argv, output.stdout, 0)
+                if edited:
+                    trace.insert(0, edit)
+                immutable = replace(spec, read_only=True)
+                self.assertEqual(
+                    self.bound_result(immutable, trial, trace),
+                    "FAIL" if edited else "PASS",
+                )
+                if edited:
+                    self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
 
     def test_later_edit_timeout_or_stale_import_invalidates_prior_result(self):
         spec = recipe("comparison")

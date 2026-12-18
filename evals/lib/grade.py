@@ -846,12 +846,11 @@ def match_verification(check, run, root, probe, *, trial=None):
     if probe.read_only and edits:
         return FAIL, "the read-only verification case recorded edits to its inputs"
     calls = [call for _, call in shell_calls(run)]
-    command = shlex.join(probe.argv)
-    capture = shlex.join(probe.capture_argv) if probe.capture_argv else None
+    commands = {shlex.join(argv): argv for argv in probe.agent_commands()}
     matching = [
         call
         for call in calls
-        if call.command.strip() in (command, capture)
+        if call.command.strip() in commands
         and call.cwd is not None
         and Path(call.cwd).resolve() == root
         and call.issued is not None
@@ -883,7 +882,7 @@ def match_verification(check, run, root, probe, *, trial=None):
         output = evidence.strict_object(call.output)
         if not delayed and not matching_stdout(call, output):
             return FAIL, "verification reply content and reported stdout disagree"
-        argv = probe.argv if call.command.strip() == command else probe.capture_argv
+        argv = commands[call.command.strip()]
         exit_code = delayed_exit(run, call) if delayed else call.exit_code
         if trial is not None:
             calls = sum(
@@ -899,7 +898,7 @@ def match_verification(check, run, root, probe, *, trial=None):
                     FAIL,
                     "transcript tool status disagrees with observed process exit",
                 )
-        if call.command.strip() == command:
+        if argv == probe.argv:
             signature = probe.signature(output, exit_code, root)
         elif call.ok and exit_code in (None, 0):
             signature = probe.validate_capture(output, root)
