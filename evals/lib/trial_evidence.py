@@ -150,7 +150,7 @@ def verify_journal(
         raise ValueError("missing observation commit or changed sealed journal")
     committed = path.with_name("observations.json")
     original = {key: value for key, value in observations.items() if key != "row"}
-    if (
+    if (not legacy or committed.exists() or committed.is_symlink()) and (
         committed.is_symlink()
         or not committed.is_file()
         or evidence.canonical_json(
