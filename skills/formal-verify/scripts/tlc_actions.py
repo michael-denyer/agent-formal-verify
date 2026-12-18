@@ -46,7 +46,7 @@ def _alike(steps):
     )
 
 
-def _without_checks(explore, task, work):
+def _without_checks(explore, task, work, expected_modules):
     """Call explore on a copy of a run's modules with the run's cfg but none of its checks, none of which restricts the states."""
     name = task.module.name.removesuffix(".tla")
     with run_directory(task.module, work, "actions.") as directory:
@@ -55,10 +55,11 @@ def _without_checks(explore, task, work):
             name,
             config(replace(task, check_deadlock=False)),
             f"{name} actions {task.run.label}",
+            expected_modules=expected_modules,
         )
 
 
-def _without_empty_quantifiers(checker, ordered, listings, work):
+def _without_empty_quantifiers(checker, ordered, listings, work, expected_modules):
     """Drop from each run's listing a step at a quantifier that only some runs list, where the run leaves its set empty.
 
     A quantifier over an empty set cannot fire, so the step listed for it there is none. It is dropped only if a run
@@ -72,7 +73,10 @@ def _without_empty_quantifiers(checker, ordered, listings, work):
     def empty(step, run):
         if (step, run) not in probed:
             probed[step, run] = _without_checks(
-                partial(checker.quantifier_empty, step), ordered[run][0], work
+                partial(checker.quantifier_empty, step),
+                ordered[run][0],
+                work,
+                expected_modules,
             )
         return probed[step, run]
 
@@ -96,7 +100,7 @@ def _without_empty_quantifiers(checker, ordered, listings, work):
     ]
 
 
-def action_verdicts(checker, runs, exempt, work):
+def action_verdicts(checker, runs, exempt, work, *, expected_modules=None):
     """Return the results on whether each step of one spec fired in some run, but for those whose names exempt holds.
 
     runs holds the spec's passing (task, distinct states) pairs. Each lists its steps first, since a step quantified
@@ -145,12 +149,14 @@ def action_verdicts(checker, runs, exempt, work):
         )
     listings = []
     for task, _ in ordered:
-        seen = _without_checks(checker.list_actions, task, work)
+        seen = _without_checks(checker.list_actions, task, work, expected_modules)
         _, reason = exploration_status(seen)
         if reason:
             return failure(task, reason)
         listings.append(seen.listed)
-    listings = _without_empty_quantifiers(checker, ordered, listings, work)
+    listings = _without_empty_quantifiers(
+        checker, ordered, listings, work, expected_modules
+    )
     listed = frozenset.union(*listings)
     if not listed:
         return verdict(Outcome.NOTE, f"not checked, {checker.name} listed none")
@@ -165,7 +171,7 @@ def action_verdicts(checker, runs, exempt, work):
             break
         if not unseen & listing:
             continue
-        seen = _without_checks(checker.fired_actions, task, work)
+        seen = _without_checks(checker.fired_actions, task, work, expected_modules)
         usable, reason = exploration_status(seen)
         if not usable:
             return failure(task, reason)

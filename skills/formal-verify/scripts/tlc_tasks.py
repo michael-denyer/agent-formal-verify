@@ -12,7 +12,7 @@ import uuid
 from dataclasses import replace
 
 import tlc_trace
-from tlc_engines import completed_search, config, run_directory
+from tlc_engines import completed_search, config, run_directory, run_engine
 from tlc_results import Outcome, RunResult, violation
 
 
@@ -24,33 +24,6 @@ def reduced_trace(log):
         if lines is not None
         else [line for line in log.split("\n") if line.strip()][-40:]
     )
-
-
-def require_task_modules(directory, expected):
-    modules = [path for path in directory.iterdir() if path.suffix.lower() == ".tla"]
-    actual = {
-        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in modules
-        if not path.is_symlink() and path.is_file()
-    }
-    if actual != expected or len(actual) != len(modules):
-        raise ValueError("TLA modules supplied to the engine changed")
-
-
-def run_engine(checker, directory, module, cfg, expected, **options):
-    if expected is not None:
-        require_task_modules(directory, expected)
-    result = checker.run(directory, module, cfg, **options)
-    if expected is not None:
-        require_task_modules(directory, expected)
-        config_path = directory / "MC.cfg"
-        if (
-            config_path.is_symlink()
-            or not config_path.is_file()
-            or config_path.read_bytes() != cfg.encode("utf-8")
-        ):
-            raise ValueError("TLA configuration supplied to the engine changed")
-    return result
 
 
 def run_task(checker, task, work, source=None, traces=False, *, expected_modules=None):

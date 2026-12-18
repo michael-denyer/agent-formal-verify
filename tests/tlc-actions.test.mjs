@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { covered, entry, excludes, explored, fakeEverystate, fakeTlc, fixture, includes, removeFixtures, run, tlcSuccess, untimed } from "./helpers.mjs";
+import { covered, entry, excludes, explored, fakeEverystate, fakeTlc, fixture, includes, removeFixtures, run, runPython, scripts, tlcSuccess, untimed } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -336,6 +336,43 @@ test("a run whose constants leave a quantifier's set empty drops what everystate
   assert.equal(dead.status, 1, dead.stdout + dead.stderr);
   includes(dead.stdout, "FAIL One action Fail: never fired in any run (line 6)\n");
   excludes(dead.stdout, "NOTE");
+});
+
+test("pinned action coverage checks the quantifier wrapper and configuration", () => {
+  const dir = model(twoRuns, "---- MODULE One ----\n\n\n\n\nNext ==\n\\E e \\in E : Fail(e)\n====");
+  const explore = [
+    'if grep -q "N = 1" "$cfg"; then',
+    explored([["Step", 5], ["Next", 7]], ["Step"]),
+    "else",
+    explored([["Step", 5], ["Fail", 6]], ["Step", "Fail(0)"]),
+    "fi",
+  ].join("\n");
+  const script = [
+    "import hashlib, os, sys",
+    "from pathlib import Path",
+    "sys.path.insert(0, sys.argv[1])",
+    "import tlc",
+    "os.environ.update(TLC_ENGINE='everystate', EVERYSTATE=sys.argv[3])",
+    "matrix = Path(sys.argv[2])",
+    "module = matrix.with_suffix('.tla')",
+    "expected = {module.name: hashlib.sha256(module.read_bytes()).hexdigest()}",
+    "try:",
+    "    raise SystemExit(tlc.check_matrix(matrix, expected_modules=expected))",
+    "except ValueError as error:",
+    "    print(error, file=sys.stderr)",
+    "    raise SystemExit(4) from None",
+  ].join("\n");
+  const check = (body) => runPython(script, scripts, join(dir, "One.matrix"), fakeEverystate(dir, body, "0.4.6", explore));
+  const healthy = check(probed);
+  assert.equal(healthy.status, 0, healthy.stdout + healthy.stderr);
+  includes(healthy.stdout, "PASS One actions: every action everystate lists fired in some run");
+
+  const beforeProbing = probed.indexOf('if [ -n "$wrapper" ]; then\n') + 'if [ -n "$wrapper" ]; then\n'.length;
+  for (const [path, reason] of [["$wrapper", "modules"], ["$cfg", "configuration"]]) {
+    const result = check(probed.slice(0, beforeProbing) + `  echo >> "${path}"\n` + probed.slice(beforeProbing));
+    assert.equal(result.status, 4, result.stdout + result.stderr);
+    includes(result.stderr, `TLA ${reason} supplied to the engine changed`);
+  }
 });
 
 // A set empty for only some values of an outer quantifier leaves such a step in every run, which TLC does not list.
