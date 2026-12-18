@@ -272,7 +272,7 @@ class TrialEvidence:
 
     def execute(self, probe, argv, *, wrap=None, env=None, timeout=None):
         """Run a predeclared recipe and record the actual outer process exit."""
-        if argv not in (probe.argv, probe.capture_argv) or not argv:
+        if argv not in probe.agent_commands() or not argv:
             raise ValueError("command is not a registered verification recipe")
         identity = input_identity(probe, self.workspace)
         invocation = uuid.uuid4().hex

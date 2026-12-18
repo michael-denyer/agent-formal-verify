@@ -94,7 +94,7 @@ class Broker(socketserver.UnixStreamServer):
         allowed = [
             (argv[1:], (recipe, argv))
             for recipe in recipes
-            for argv in (recipe.argv, recipe.capture_argv)
+            for argv in recipe.agent_commands()
             if argv and argv[0] == "python3"
         ]
         self.recipes = dict(allowed)
