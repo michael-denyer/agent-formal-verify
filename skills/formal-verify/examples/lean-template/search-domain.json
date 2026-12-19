@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "mutation": "claim one item past the window",
+  "theorem": "BoundedQueue.claim_keeps_invariant",
+  "inputs": [[1, 1], [[0, 1], [0, 1]], [[0, 2], [0, 2]]]
+}

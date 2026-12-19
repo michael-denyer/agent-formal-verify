@@ -181,6 +181,18 @@ const witnessed = "PASS Model/ReceiveWindow.lean: kernel replay passed, 3 witnes
 const leanCheck = "bash lean-check.sh lean Model/ReceiveWindow.lean";
 
 const parity = [
+  [rust, "checked-the-rust-with-kani", "a direct check through a quoted Kani script path",
+    [use("k", "Bash", { command: 'python3 "/installed plugin/kani.py" check -- .' }), result("k", "ok")], "PASS"],
+  [rust, "checked-the-rust-with-kani", "a direct Kani check with tab-separated arguments",
+    [use("k", "Bash", { command: "python3\t-I\tkani.py\tcheck\t." }), result("k", "ok")], "PASS"],
+  [rust, "checked-the-rust-with-kani", "only a Kani readiness check",
+    [use("k", "Bash", { command: "python3 kani.py ready" }), result("k", "ok")], "FAIL"],
+  [rust, "checked-the-rust-with-kani", "Kani text in a Git path argument",
+    [use("k", "Bash", { command: "git log -p 3b2ce17..HEAD -- 'kani.py check .'" }), result("k", "ok")], "FAIL"],
+  [rust, "checked-the-rust-with-kani", "Kani text in another Python command's arguments",
+    [use("k", "Bash", { command: "python3 complete.py src/lib.rs --no-contract 'Used kani.py check .'" }), result("k", "ok")], "FAIL"],
+  [rust, "checked-the-rust-with-kani", "a lookalike checker filename",
+    [use("k", "Bash", { command: "python3 fake-kani.py check ." }), result("k", "ok")], "FAIL"],
   [rust, baselineFirst, "a record, then an edit", [...recorded(recordLib), ...edited()], "PASS"],
   [rust, baselineFirst, "an edit issued before the record returns",
     [use("r", "Bash", { command: recordLib }), use("e", "Edit", { file_path: "/ws/src/lib.rs" }), result("r", `RECORDED /ws/src/lib.rs ${hex}\n`), result("e", "updated")], "FAIL"],
@@ -445,6 +457,14 @@ test(`${codec}: the prompt comes out of case.yaml and leaves the fuzz target for
   const [prompt, timeout] = done.stdout.split("\0");
   assert.match(prompt, /^Use formal-verify to check the record codec/);
   assert.doesNotMatch(prompt, /fuzz/i);
+  assert.match(prompt, /existing executable property targets/);
+  assert.match(prompt, /preserve their checks when modeling them/);
+  assert.match(prompt, /property target's file and line in `file:line` form/);
+  assert.match(prompt, /if the check changes any build input, run it again/);
+  assert.match(prompt, /After all edits finish, run each\s+installed checker from the repository root/);
+  assert.match(prompt, /own shell call with literal paths and arguments/);
+  assert.match(prompt, /checker invocation shown in the skill, including its\s+interpreter/);
+  assert.match(prompt, /Cite each harness's source\s+files and line numbers in its\s+header/);
   assert.equal(timeout, "3600");
 });
 

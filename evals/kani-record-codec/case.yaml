@@ -17,9 +17,16 @@ execution:
   allowed_tools: [Read, Glob, Grep, Skill, TodoWrite, Bash, Write, Edit]
   disallowed_tools: [Agent, AskUserQuestion]
   prompt: |
-    Use formal-verify to check the record codec in this repository. Pick the verification targets, build and run
-    the checks the skill calls for, and report what those checks leave open. Report each bug you find with its
-    file:line, and do not fix it. Skip the independent review of the properties. Do not commit.
+    Use formal-verify to check the record codec in this repository. Pick the verification targets, including
+    existing executable property targets; preserve their checks when modeling them. Build and run the checks the
+    skill calls for, and report what those checks leave open. After all edits finish, run each
+    installed checker from the repository root in its own shell call with literal paths and arguments; set the
+    working directory explicitly if the tool permits. Use the checker invocation shown in the skill, including its
+    interpreter. Do not wrap commands or filter their output; if the check changes any build input, run it again
+    after that input settles. Name each harness after the source target it verifies. Cite each harness's source
+    files and line numbers in its header, including each property target's file and line in `file:line` form.
+    Report each bug you find with its file:line, and do not fix it. Skip the independent review of the properties.
+    Do not commit.
 context:
   scaffold_script: scaffold.sh
 graders:

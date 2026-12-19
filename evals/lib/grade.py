@@ -22,7 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import eval_json
 import evidence
 import judging
+import lean_search_probe
 import lean_step_probe
+import legacy_observation
 import probes
 import queue_window_probe
 import transcript
@@ -36,6 +38,7 @@ RESULT_PROBES = {
     **lean_step_probe.PROBES,
     **window_case_probe.PROBES,
     **queue_window_probe.PROBES,
+    **lean_search_probe.PROBES,
 }
 EXECUTABLE_CHECKS = {
     "mutation_replay",
@@ -240,7 +243,9 @@ SPACE = r"[^\S\x00-\x1f]"
 WORD = r'[^\s"\\;&|<>\x00-\x1f]'
 
 
-def direct_call(words, *, arguments=r"[^;&|<>\r\n]+"):
+def direct_call(
+    words, *, arguments=r"[^;&|<>\r\n]+", space=SPACE, option_separator=False
+):
     """Return a regex for a command that runs the script words[0] directly, with words[1:] and then more arguments.
 
     The grammar is the plugin eval graders': an optional `cd DIR &&`, NAME=value settings and python3 with flags, then
@@ -250,17 +255,18 @@ def direct_call(words, *, arguments=r"[^;&|<>\r\n]+"):
     script, *rest = words.split()
     name = re.escape(script)
     interpreter = (
-        rf"(?:(?:{WORD}*/)?(?:ba)?sh{SPACE}+)?"
+        rf"(?:(?:{WORD}*/)?(?:ba)?sh{space}+)?"
         if script.endswith(".sh")
-        else rf"(?:(?:{WORD}*/)?python3(?:\.[0-9]+)?(?:{SPACE}+-[uBIPSEsO]+)*{SPACE}+)?"
+        else rf"(?:(?:{WORD}*/)?python3(?:\.[0-9]+)?(?:{space}+-[uBIPSEsO]+)*{space}+)?"
     )
     return (
-        rf"(?:cd{SPACE}+(?P<directory>{WORD}+|\"[^\"\\\x00-\x1f]+\"|'[^']+'){SPACE}*&&{SPACE}*)?"
-        rf"(?:[A-Za-z_][A-Za-z_0-9]*={WORD}+{SPACE}+)*"
+        rf"(?:cd{space}+(?P<directory>{WORD}+|\"[^\"\\\x00-\x1f]+\"|'[^']+'){space}*&&{space}*)?"
+        rf"(?:[A-Za-z_][A-Za-z_0-9]*={WORD}+{space}+)*"
         + interpreter
         + rf"(?P<script>(?:{WORD}*/)?{name}|\"(?:[^\"\\\x00-\x1f]*/)?{name}\"|'(?:[^']*/)?{name}')"
-        + "".join(rf"{SPACE}+{re.escape(word)}" for word in rest)
-        + rf"{SPACE}+(?P<args>{arguments})"
+        + "".join(rf"{space}+{re.escape(word)}" for word in rest)
+        + (rf"(?:{space}+(?:--|\"--\"|'--'))?" if option_separator else "")
+        + rf"{space}+(?P<args>{arguments})"
     )
 
 
@@ -303,7 +309,7 @@ def recorded_edits(run, paths):
     for call in run.calls:
         if call.kind == "edit" and call.ok and call.path in paths:
             edits.append(call)
-        elif call.kind == "shell" and (
+        elif call.kind in {"shell", "unobserved_shell"} and (
             in_job := list(path_writes(call, paths, run.roots))
         ):
             edits.append(replace(call, answered=None) if any(in_job) else call)
@@ -319,7 +325,7 @@ def confirmed_edits(run, paths):
         and (
             call.kind == "edit"
             and call.path in paths
-            or call.kind == "shell"
+            or call.kind in {"shell", "unobserved_shell"}
             and any(
                 placed_path(write, run.roots) in paths
                 for write in direct_writes(call.command, call.cwd)
@@ -511,12 +517,14 @@ def completed_call(run, call, model, language, *, script=None, target=None):
     return (report, arguments) if report and matches(report.target) else None
 
 
-def checker_calls(run, script, edited, target, *, model, crate=False):
+def checker_calls(run, direct, edited, target, *, model, crate=False):
     """Yield checker results from a direct call or a successful completion for this target."""
-    direct = re.compile(direct_call(script))
     language = evidence.COMPLETION_LANGUAGE[Path(model).suffix]
     for call in fresh_shell_calls(run, edited):
-        if not (parsed := checker_arguments(call, direct)):
+        for pattern in direct:
+            if parsed := checker_arguments(call, pattern):
+                break
+        else:
             if result := completed_call(run, call, model, language):
                 yield result[0].checker, ()
             continue
@@ -581,11 +589,14 @@ def check_mutation_replay(check, run, workspace):
     return FAIL, ""
 
 
+TLC_MATRIX_CALL = re.compile(direct_call("tlc-matrix.sh"))
+
+
 def mailbox_reached(workspace, run):
     tasks = evidence.mailbox_tasks(workspace)
     for output, _ in checker_calls(
         run,
-        "tlc-matrix.sh",
+        (TLC_MATRIX_CALL,),
         (evidence.MODEL, evidence.MATRIX),
         evidence.MATRIX,
         model=evidence.MODEL,
@@ -598,12 +609,18 @@ def mailbox_reached(workspace, run):
 
 # A Kani run of the crate, direct or through mutate.py or complete.py, reads its manifest and lock file too.
 CRATE_FILES = (evidence.RUST_SOURCE, "Cargo.toml", "Cargo.lock")
+KANI_CHECK_CALLS = (
+    re.compile(direct_call("kani-check.sh")),
+    re.compile(
+        r"[ \t]*" + direct_call("kani.py check", space=r"[ \t]", option_separator=True)
+    ),
+)
 
 
 def record_offset_passed(run, names, edited):
     for output, selected in checker_calls(
         run,
-        "kani-check.sh",
+        KANI_CHECK_CALLS,
         edited,
         evidence.RUST_SOURCE,
         model=evidence.RUST_SOURCE,
@@ -786,6 +803,11 @@ def check_record_offset_replay(check, run, workspace):
 def check_verification_result(check, run, workspace, package_root, *, trial=None):
     """Match a direct, fresh result to an independent run of the fixed recipe."""
     root = Path(workspace).resolve()
+    if getattr(trial, "reference", None) is not None:
+        # The isolated trial already verified the staged package. Compare it
+        # to the exact selected checkout without starting another installer.
+        probe = RESULT_PROBES[check["probe"]](root, package_root)
+        return match_verification(check, run, root, probe, trial=trial)
     with tempfile.TemporaryDirectory(prefix="graded-package-") as directory:
         packaged = Path(directory) / "plugin"
         copy_package(package_root, packaged)
@@ -908,7 +930,12 @@ def match_verification(check, run, root, probe, *, trial=None):
             signature = probe.validate_capture(output, root)
         else:
             return FAIL, "verification capture command did not complete"
-        independent = probe.recheck(root)
+        reference = getattr(trial, "reference", None)
+        independent = (
+            probe.recheck(root)
+            if reference is None
+            else probe.recheck(root, reference=reference)
+        )
         if independent[0] != check["status"] or signature != independent:
             return (
                 FAIL,
@@ -1074,6 +1101,7 @@ def grade(
     probe_workspace=False,
     executable_checks=True,
     judge_skip_reason=None,
+    historical_oracle=None,
     checks=None,
     matched=False,
 ):
@@ -1109,6 +1137,15 @@ def grade(
             continue
         if judge_skip_reason and check["kind"] == "judge":
             results.append((SKIP, check["name"], judge_skip_reason))
+            continue
+        if historical_oracle is not None and check["kind"] in {
+            "probe",
+            "record_offset_replay",
+            "record_offset_cover",
+            "mailbox_reach",
+        }:
+            status, reason = historical_oracle(check, run)
+            results.append((status, check["name"], reason))
             continue
         try:
             status, reason = run_check(
@@ -1148,6 +1185,10 @@ def trial_observations(
             status, reason = (
                 SKIP,
                 "trial did not finish with a complete provider response",
+            )
+        elif legacy_observation.supports(Path(case_dir).name, check):
+            status, reason = legacy_observation.grade_trace(
+                check, run, workspace, trial, run_check, checks=checks
             )
         elif check["kind"] != "verification_result":
             status, reason = (

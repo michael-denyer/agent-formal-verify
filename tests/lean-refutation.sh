@@ -15,6 +15,7 @@ lean_project "$template"
 cp "$ROOT/skills/formal-verify/examples/lean-template/Model"/BoundedQueue.{lean,mutations,statements} "$template/Model/"
 if [ "$#" -gt 0 ]; then printf '%s\n' "$1" > "$template/lean-toolchain"; fi
 pin=$(cat "$template/lean-toolchain")
+python3 -B "$ROOT/tests/fixtures/lean-refutation/check-search-oracle.py" "$template" "$work"
 
 status=0
 python3 -B "$ROOT/tests/fixtures/lean-refutation/check-refutation.py" "$template" "$work" \

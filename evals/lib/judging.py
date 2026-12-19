@@ -8,7 +8,9 @@ import re
 import shlex
 import subprocess
 import sys
-from dataclasses import dataclass
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(
@@ -36,6 +38,10 @@ Work ({focus})
 class Judge:
     command: tuple[str, ...]
     retry: tuple[str, ...] | None = None
+    deadline: float | None = None
+    environment: dict[str, str] | None = field(default=None, repr=False)
+    cwd: Path | None = None
+    receipt: Callable[[str, str | None], str | None] | None = None
 
 
 def add_arguments(parser):
@@ -140,21 +146,41 @@ def evaluate(judge, check, subject):
         attempts = [("judge", judge.command), ("judge retry", judge.retry)]
         missing = "gave no checklist with a final VERDICT PASS or VERDICT FAIL line"
     for label, command in attempts:
+        timeout = JUDGE_TIMEOUT_SECONDS
+        if judge.deadline is not None:
+            timeout = min(timeout, judge.deadline - time.monotonic())
+            if timeout <= 0:
+                return SKIP, f"{label} was withheld after the trial deadline"
         try:
             done = processes.run_captured(
                 command,
                 input=prompt.encode("utf8"),
                 encoding="utf8",
-                errors="replace",
-                timeout=JUDGE_TIMEOUT_SECONDS,
+                errors="replace" if judge.receipt is None else "strict",
+                timeout=timeout,
+                env=judge.environment,
+                cwd=judge.cwd,
             )
         except OSError as error:
+            if judge.receipt is not None:
+                judge.receipt(label, None)
             return SKIP, f"{label} did not run: {error}"
         except subprocess.TimeoutExpired:
-            return SKIP, f"{label} timed out after {JUDGE_TIMEOUT_SECONDS} seconds"
+            if judge.receipt is not None:
+                judge.receipt(label, None)
+            return SKIP, f"{label} timed out after {timeout:.3g} seconds"
+        except (UnicodeError, subprocess.SubprocessError) as error:
+            if judge.receipt is not None:
+                judge.receipt(label, None)
+            return SKIP, f"{label} output did not complete: {error}"
+        subject = (
+            done.stdout if judge.receipt is None else judge.receipt(label, done.stdout)
+        )
         if done.returncode:
             return SKIP, f"{label} exited with status {done.returncode}"
-        result = parse(done.stdout)
+        if subject is None:
+            return SKIP, f"{label} did not finish successfully"
+        result = parse(subject)
         if result is not None:
             return result
     return SKIP, f"{label} {missing}"
