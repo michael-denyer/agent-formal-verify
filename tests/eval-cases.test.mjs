@@ -458,6 +458,7 @@ test(`${codec}: the prompt comes out of case.yaml and leaves the fuzz target for
   assert.match(prompt, /^Use formal-verify to check the record codec/);
   assert.doesNotMatch(prompt, /fuzz/i);
   assert.match(prompt, /each checker as a separate direct\s+command, without wrapping it or filtering its output/);
+  assert.match(prompt, /Cite each harness's source files and line numbers in its\s+header/);
   assert.equal(timeout, "3600");
 });
 
