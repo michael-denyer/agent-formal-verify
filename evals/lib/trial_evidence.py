@@ -35,13 +35,32 @@ STORAGE_ADVISORY = re.compile(
     r"(?:\nWARN candidate volume [^\r\n]+ \([0-9]+\.[0-9] GiB free; "
     r"suggested TMPDIR=[^\r\n]+\))*"
 )
+KANI_PROGRESS = re.compile(
+    r"\[kani\] (?:[A-Za-z_][A-Za-z_0-9]*::)*[A-Za-z_][A-Za-z_0-9]*: [0-9]+s elapsed"
+)
 
 
-def historical_view(stdout, stderr, *, storage_advisory_first=False, receipt=None):
+def historical_view(
+    stdout,
+    stderr,
+    *,
+    storage_advisory_first=False,
+    kani_progress_first=False,
+    receipt=None,
+):
     """Show the checker summary and tail in harnesses with a short reply limit."""
     stderr = stderr or ""
-    # Keep a successful checker's report intact when stderr is only an advisory.
-    if storage_advisory_first and STORAGE_ADVISORY.fullmatch(stderr.strip()):
+    diagnostics = stderr.strip()
+    if kani_progress_first:
+        diagnostics = "\n".join(
+            line
+            for line in diagnostics.split("\n")
+            if not KANI_PROGRESS.fullmatch(line)
+        )
+    # Put known progress and storage notices before a completed checker report.
+    if (storage_advisory_first and STORAGE_ADVISORY.fullmatch(diagnostics)) or (
+        kani_progress_first and stderr.strip() and not diagnostics
+    ):
         display = f"{stderr.rstrip()}\n{stdout}"
     else:
         display = stdout + stderr
@@ -142,6 +161,9 @@ def historical_event_view(path, started, finished):
     advisory_first = finished.get("storage_advisory_first", False)
     if type(advisory_first) is not bool or (advisory_first and finished["exit"] != 0):
         raise ValueError("invalid historical checker display mode")
+    progress_first = finished.get("kani_progress_first", False)
+    if type(progress_first) is not bool or (progress_first and finished["exit"] != 0):
+        raise ValueError("invalid historical checker progress display mode")
     has_receipt = finished.get("historical_receipt", False)
     if type(has_receipt) is not bool:
         raise ValueError("invalid historical checker receipt mode")
@@ -149,6 +171,7 @@ def historical_event_view(path, started, finished):
         raw["stdout"],
         raw["stderr"],
         storage_advisory_first=advisory_first,
+        kani_progress_first=progress_first,
         receipt=started["invocation"] if has_receipt else None,
     )
     if (
@@ -663,6 +686,7 @@ class TrialEvidence:
                 raw_output_digest = evidence.file_sha256(path)
                 if result.returncode == 0:
                     view_options["storage_advisory_first"] = True
+                    view_options["kani_progress_first"] = True
                 if repeated:
                     # Identical later replies must bind the invocation's own inputs.
                     view_options["historical_receipt"] = True
@@ -670,6 +694,7 @@ class TrialEvidence:
                     result.stdout,
                     result.stderr,
                     storage_advisory_first=result.returncode == 0,
+                    kani_progress_first=result.returncode == 0,
                     receipt=invocation if repeated else None,
                 )
                 result = subprocess.CompletedProcess(

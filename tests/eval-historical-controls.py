@@ -899,6 +899,42 @@ class Admission(unittest.TestCase):
         self.assertTrue(text.endswith("final counterexample"))
         self.assertIn("Full checker output retained", text)
 
+    def test_kani_progress_preserves_successful_checker_and_mutation_summaries(self):
+        progress = "\n[kani] proofs::record_offset_follows_header: 15s elapsed"
+        storage = "\nWARN low free space on temp dir /tmp: 1.9 GiB free (< 10 GiB); set TMPDIR=<dir> to use another volume."
+        for report in (
+            "PASS proofs::record_offset_follows_header unwind=1 checks=14\nSUMMARY 1 of 1 harnesses passed",
+            "DETECTED replay 449f6c9: assertion Failure: assertion failed\nSUMMARY 1 of 1 mutations detected",
+        ):
+            stderr = storage + progress
+            self.assertEqual(
+                historical_view(report, stderr, storage_advisory_first=True),
+                report + stderr,
+            )
+            for notices in (progress, stderr, progress + storage):
+                self.assertEqual(
+                    historical_view(
+                        report,
+                        notices,
+                        storage_advisory_first=True,
+                        kani_progress_first=True,
+                    ),
+                    notices.strip() + "\n" + report,
+                )
+            for extra in (
+                "\nWARN unrelated output",
+                "\n[kani] proofs::run: unknown result",
+            ):
+                self.assertEqual(
+                    historical_view(
+                        report,
+                        stderr + extra,
+                        storage_advisory_first=True,
+                        kani_progress_first=True,
+                    ),
+                    report + stderr + extra,
+                )
+
     def test_unobserved_shell_can_establish_edit_but_not_checker_completion(self):
         root = "/fixture"
         edit = Call(
