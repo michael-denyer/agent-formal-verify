@@ -20,7 +20,8 @@ execution:
     Use formal-verify to check the record codec in this repository. Pick the verification targets, build and run
     the checks the skill calls for, and report what those checks leave open. After all edits finish, run each
     installed checker from the repository root in its own shell call with literal paths and arguments; set the
-    working directory explicitly if the tool permits. Do not wrap commands or filter their output. Name each
+    working directory explicitly if the tool permits. Use the checker invocation shown in the skill, including its
+    interpreter. Do not wrap commands or filter their output. Name each
     harness after the source target it verifies.
     Cite each harness's source files and line numbers in its header. Report each bug you find with its
     file:line, and do not fix it. Skip the independent review of the properties. Do not commit.

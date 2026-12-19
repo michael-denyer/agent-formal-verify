@@ -459,6 +459,7 @@ test(`${codec}: the prompt comes out of case.yaml and leaves the fuzz target for
   assert.doesNotMatch(prompt, /fuzz/i);
   assert.match(prompt, /After all edits finish, run each\s+installed checker from the repository root/);
   assert.match(prompt, /own shell call with literal paths and arguments/);
+  assert.match(prompt, /checker invocation shown in the skill, including its\s+interpreter/);
   assert.match(prompt, /Cite each harness's source files and line numbers in its\s+header/);
   assert.equal(timeout, "3600");
 });
