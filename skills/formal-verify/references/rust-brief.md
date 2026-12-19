@@ -33,6 +33,10 @@ there, with source citations or an explicit statement that each is an
 assumption. Call the production function through its real crate or module
 interface.
 
+When a property copies a fuzz or property target, cite that target's path and
+line numbers in the same header as the production sources. Follow the target's
+row and the fuzz and property target guidance when building the harness.
+
 ## Existing model
 
 The row in your task gives the commits since the harness was last synced and

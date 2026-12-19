@@ -25,19 +25,19 @@ def json_sha256(value):
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
-def strict_json(output):
+def strict_json(output, *, limit=SOURCE_LIMIT):
     def reject_constant(value):
         raise ValueError(f"non-JSON number {value}")
 
-    if not isinstance(output, str) or len(output) > SOURCE_LIMIT:
+    if not isinstance(output, str) or len(output) > limit:
         raise ValueError("missing or oversized verification result")
     return json.loads(
         output, object_pairs_hook=unique_fields, parse_constant=reject_constant
     )
 
 
-def strict_object(output):
-    value = strict_json(output)
+def strict_object(output, *, limit=SOURCE_LIMIT):
+    value = strict_json(output, limit=limit)
     if not isinstance(value, dict):
         raise TypeError("verification result must be one JSON object")
     return value

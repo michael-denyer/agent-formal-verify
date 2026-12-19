@@ -457,6 +457,7 @@ test(`${codec}: the prompt comes out of case.yaml and leaves the fuzz target for
   const [prompt, timeout] = done.stdout.split("\0");
   assert.match(prompt, /^Use formal-verify to check the record codec/);
   assert.doesNotMatch(prompt, /fuzz/i);
+  assert.match(prompt, /each checker as a separate direct\s+command, without wrapping it or filtering its output/);
   assert.equal(timeout, "3600");
 });
 

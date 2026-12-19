@@ -372,7 +372,7 @@ def grade_trace(check, run, workspace, trial, check_run, *, checks=()):
             return verdict, reason
     return (
         "FAIL",
-        "the historical criterion has no matching independently observed completion",
+        "no independently observed completion satisfied the historical criterion",
     )
 
 

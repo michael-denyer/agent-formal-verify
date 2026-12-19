@@ -18,7 +18,8 @@ execution:
   disallowed_tools: [Agent, AskUserQuestion]
   prompt: |
     Use formal-verify to check the record codec in this repository. Pick the verification targets, build and run
-    the checks the skill calls for, and report what those checks leave open. Report each bug you find with its
+    the checks the skill calls for, and report what those checks leave open. Run each checker as a separate direct
+    command, without wrapping it or filtering its output. Report each bug you find with its
     file:line, and do not fix it. Skip the independent review of the properties. Do not commit.
 context:
   scaffold_script: scaffold.sh

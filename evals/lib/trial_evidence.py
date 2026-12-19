@@ -28,6 +28,7 @@ import processes
 import transcript
 
 HISTORICAL_VIEW_BYTES = 8000
+HISTORICAL_OUTPUT_LIMIT = 16 * 1024 * 1024
 HISTORICAL_RECEIPT = "Checker receipt {}"
 STORAGE_ADVISORY = re.compile(
     r"WARN low free space on temp dir [^\r\n]+: [0-9]+\.[0-9] GiB free "
@@ -155,9 +156,13 @@ def conflicting_historical_calls(matches, *, direct=(), repeated=()):
 
 def historical_event_view(path, started, finished):
     retained = evidence.source_path(
-        path.parent, f"checker-output/{started['invocation']}.json"
+        path.parent,
+        f"checker-output/{started['invocation']}.json",
+        limit=HISTORICAL_OUTPUT_LIMIT,
     )
-    raw = eval_json.strict_object(retained.read_text(encoding="utf8"))
+    raw = eval_json.strict_object(
+        retained.read_text(encoding="utf8"), limit=HISTORICAL_OUTPUT_LIMIT
+    )
     advisory_first = finished.get("storage_advisory_first", False)
     if type(advisory_first) is not bool or (advisory_first and finished["exit"] != 0):
         raise ValueError("invalid historical checker display mode")

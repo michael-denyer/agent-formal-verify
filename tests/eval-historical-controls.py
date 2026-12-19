@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Controls for the historical observer's command admission."""
 
+import hashlib
 import json
 import runpy
 import shlex
@@ -29,16 +30,46 @@ from transcript import (
 )
 from trial_evidence import (
     TrialEvidence,
+    HISTORICAL_OUTPUT_LIMIT,
     completed_historical_calls,
     conflicting_historical_calls,
     historical_call_output,
     historical_direct_calls,
+    historical_event_view,
     historical_view,
     verify_journal,
 )
 
 
 class Admission(unittest.TestCase):
+    def test_large_historical_output_is_bounded_and_hash_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "checker-output" / "example.json"
+            output.parent.mkdir()
+            stdout = "result\n" + "x" * (300 * 1024)
+            raw = json.dumps({"stdout": stdout, "stderr": ""}).encode()
+            output.write_bytes(raw)
+            start = {"invocation": "example"}
+            finish = {
+                "exit": 0,
+                "raw_output_sha256": hashlib.sha256(raw).hexdigest(),
+                "stdout_sha256": hashlib.sha256(stdout.encode()).hexdigest(),
+                "display_sha256": hashlib.sha256(
+                    historical_view(stdout, "").encode()
+                ).hexdigest(),
+            }
+            self.assertEqual(
+                historical_event_view(root / "journal", start, finish),
+                historical_view(stdout, ""),
+            )
+            output.write_bytes(raw + b" ")
+            with self.assertRaises(ValueError):
+                historical_event_view(root / "journal", start, finish)
+            output.write_bytes(b"x" * (HISTORICAL_OUTPUT_LIMIT + 1))
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                historical_event_view(root / "journal", start, finish)
+
     def test_select_installed_helper(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -543,6 +574,55 @@ class Admission(unittest.TestCase):
                 trial.match_historical.assert_called_once_with(
                     call, observed_exits=True
                 )
+
+    def test_observed_completion_must_also_satisfy_the_criterion(self):
+        root = Path(__file__).resolve().parents[1]
+        check = next(
+            item
+            for item in grade.load_checks(root / "evals/kani-record-codec", strict=True)
+            if item["name"] == "checked-the-fuzz-target-with-kani"
+        )
+        call = Call(
+            kind="shell",
+            name="Bash",
+            command="bash /skill/kani-check.sh /fixture",
+            path="",
+            skill="",
+            output="FAIL proofs::fuzz_reencode unwind=12 checks=10",
+            ok=False,
+            issued=1,
+            answered=2,
+            cwd=str(root),
+            tool_id="tool",
+            result_count=1,
+        )
+        run = Run(str(root), (str(root),), (call,), "", "", Usage(0, 0, 0))
+        trial = mock.Mock()
+        trial.match_historical.return_value = ("receipt", {"inputs": {}}, 1)
+        with mock.patch.object(legacy_observation, "fresh_inputs", return_value=True):
+            status, reason = legacy_observation.grade_trace(
+                check,
+                run,
+                root,
+                trial,
+                lambda *_args, **_kwargs: ("FAIL", "wrong output"),
+            )
+            self.assertEqual(status, grade.FAIL)
+            self.assertEqual(
+                reason,
+                "no independently observed completion satisfied the historical criterion",
+            )
+            trial.consume.assert_not_called()
+            status, _ = legacy_observation.grade_trace(
+                check, run, root, trial, lambda *_args, **_kwargs: ("PASS", "matched")
+            )
+            self.assertEqual(status, grade.PASS)
+            trial.consume.assert_called_once()
+            trial.match_historical.return_value = None
+            status, _ = legacy_observation.grade_trace(
+                check, run, root, trial, lambda *_args, **_kwargs: ("PASS", "matched")
+            )
+            self.assertEqual(status, grade.FAIL)
 
     def test_a_history_receipt_never_proves_the_kani_checker_ran(self):
         root = Path(__file__).resolve().parents[1]
