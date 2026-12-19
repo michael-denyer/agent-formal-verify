@@ -575,6 +575,77 @@ class Admission(unittest.TestCase):
                     call, observed_exits=True
                 )
 
+    def test_codec_checker_binds_final_source_and_follows_recorded_edits(self):
+        case = Path(__file__).resolve().parents[1] / "evals/kani-record-codec"
+        check = next(
+            item
+            for item in grade.load_checks(case, strict=True)
+            if item["name"] == "checked-the-fuzz-target-with-kani"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            paths = (
+                "src/lib.rs",
+                "Cargo.toml",
+                "fuzz/Cargo.toml",
+                "fuzz/fuzz_targets/reencode.rs",
+            )
+            for name in paths:
+                file = root / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text("original", encoding="utf8")
+            identity = {
+                "inputs": {name: evidence.file_sha256(root / name) for name in paths},
+                "checkers": {"/plugin/kani-check.sh": "hash"},
+            }
+            call = Call(
+                kind="shell",
+                name="Bash",
+                command="bash /plugin/kani-check.sh .",
+                path="",
+                skill="",
+                output="FAIL proofs::fuzz_reencode unwind=12 checks=10",
+                ok=False,
+                issued=3,
+                answered=4,
+                cwd=str(root),
+                tool_id="checker",
+                result_count=1,
+            )
+            trial = mock.Mock()
+            trial.match_historical.return_value = ("receipt", identity, 1)
+
+            def score(calls):
+                run = Run(str(root), (str(root),), calls, "", "", Usage(0, 0, 0))
+                return legacy_observation.grade_trace(
+                    check, run, root, trial, grade.run_check
+                )[0]
+
+            self.assertEqual(score((call,)), grade.PASS)
+            (root / "src/lib.rs").write_text("changed", encoding="utf8")
+            self.assertEqual(score((call,)), grade.FAIL)
+            (root / "src/lib.rs").write_text("original", encoding="utf8")
+            edit = replace(
+                call,
+                kind="edit",
+                path="src/lib.rs",
+                command="",
+                ok=True,
+                issued=5,
+                answered=6,
+                tool_id="edit",
+            )
+            self.assertEqual(score((call, edit)), grade.FAIL)
+            self.assertEqual(
+                score((replace(edit, issued=1, answered=2), call)), grade.PASS
+            )
+            target = root / "fuzz/fuzz_targets/reencode.rs"
+            target.write_text("changed", encoding="utf8")
+            self.assertEqual(score((call,)), grade.FAIL)
+            target.write_text("original", encoding="utf8")
+            (root / "fuzz/Cargo.lock").write_text("new", encoding="utf8")
+            self.assertEqual(score((call,)), grade.FAIL)
+
     def test_observed_completion_must_also_satisfy_the_criterion(self):
         root = Path(__file__).resolve().parents[1]
         check = next(
@@ -598,7 +669,11 @@ class Admission(unittest.TestCase):
         )
         run = Run(str(root), (str(root),), (call,), "", "", Usage(0, 0, 0))
         trial = mock.Mock()
-        trial.match_historical.return_value = ("receipt", {"inputs": {}}, 1)
+        trial.match_historical.return_value = (
+            "receipt",
+            {"inputs": {}, "checkers": {"/plugin/kani-check.sh": "hash"}},
+            1,
+        )
         with mock.patch.object(legacy_observation, "fresh_inputs", return_value=True):
             status, reason = legacy_observation.grade_trace(
                 check,

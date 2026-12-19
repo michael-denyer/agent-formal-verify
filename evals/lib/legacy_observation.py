@@ -206,7 +206,7 @@ def fresh_inputs(workspace, identity, paths):
             recorded is None
             and not candidate.exists()
             and not candidate.is_symlink()
-            and name == "Cargo.lock"
+            and name in {"Cargo.lock", "fuzz/Cargo.lock"}
         ):
             continue
         try:
@@ -239,6 +239,8 @@ def fresh_execution(check, workspace, selected):
         ]
     if check["name"] == "checked-the-rust-with-kani":
         helpers = legacy_routes.KANI_CHECKERS
+    elif check["name"] == "checked-the-fuzz-target-with-kani":
+        helpers = legacy_routes.KANI_CHECKERS | {"complete.py"}
     elif kind == "record_offset_cover":
         fresh, helpers = CRATE_FILES, legacy_routes.KANI_CHECKERS
     elif kind == "mailbox_reach" or check.get("probe") == "mailbox-witness":
