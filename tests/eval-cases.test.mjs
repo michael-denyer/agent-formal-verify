@@ -457,10 +457,13 @@ test(`${codec}: the prompt comes out of case.yaml and leaves the fuzz target for
   const [prompt, timeout] = done.stdout.split("\0");
   assert.match(prompt, /^Use formal-verify to check the record codec/);
   assert.doesNotMatch(prompt, /fuzz/i);
+  assert.match(prompt, /existing executable property targets/);
+  assert.match(prompt, /property target's file and line/);
+  assert.match(prompt, /if the check changes any build input, run it again/);
   assert.match(prompt, /After all edits finish, run each\s+installed checker from the repository root/);
   assert.match(prompt, /own shell call with literal paths and arguments/);
   assert.match(prompt, /checker invocation shown in the skill, including its\s+interpreter/);
-  assert.match(prompt, /Cite each harness's source files and line numbers in its\s+header/);
+  assert.match(prompt, /Cite each harness's source\s+files and line numbers in its\s+header/);
   assert.equal(timeout, "3600");
 });
 
