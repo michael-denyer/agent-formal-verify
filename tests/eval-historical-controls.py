@@ -29,8 +29,8 @@ from transcript import (
     read_opencode,
 )
 from trial_evidence import (
-    TrialEvidence,
     HISTORICAL_OUTPUT_LIMIT,
+    TrialEvidence,
     completed_historical_calls,
     conflicting_historical_calls,
     historical_call_output,
