@@ -458,7 +458,8 @@ test(`${codec}: the prompt comes out of case.yaml and leaves the fuzz target for
   assert.match(prompt, /^Use formal-verify to check the record codec/);
   assert.doesNotMatch(prompt, /fuzz/i);
   assert.match(prompt, /existing executable property targets/);
-  assert.match(prompt, /property target's file and line/);
+  assert.match(prompt, /preserve their checks when modeling them/);
+  assert.match(prompt, /property target's file and line in `file:line` form/);
   assert.match(prompt, /if the check changes any build input, run it again/);
   assert.match(prompt, /After all edits finish, run each\s+installed checker from the repository root/);
   assert.match(prompt, /own shell call with literal paths and arguments/);
