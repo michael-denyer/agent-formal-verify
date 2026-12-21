@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { excludes, fixture, includes, leanPin, removeFixtures, scripts } from "./helpers.mjs";
-import { leanFixture, statement, statementAudit } from "./lean-fixture.mjs";
+import { invalidRecords, leanFixture, statement, statementAudit } from "./lean-fixture.mjs";
 
 afterEach(removeFixtures);
 
@@ -275,4 +275,27 @@ test("the Lean checker rejects malformed records and a changed toolchain", () =>
   includes(bump.stdout, "--freeze");
   writeFileSync(path, "{}");
   assert.equal(check(["Model.lean"]).status, 1);
+});
+
+test("the Lean checker loads legacy and current records and refuses a non-integer format or a repeated field", () => {
+  const { project, check } = leanFixture("lake-search.log", { audit: statementAudit(statement("property")) });
+  assert.equal(check(["--freeze", "Model.lean"]).status, 0);
+  const path = join(project, "Model.statements");
+  const current = readFileSync(path, "utf8");
+  assert.equal(check(["Model.lean"]).status, 0);
+  writeFileSync(path, current.replace('"format": 2', '"format": 1'));
+  assert.equal(check(["Model.lean"]).status, 0);
+  const orphan = join(project, "Lost.statements");
+  for (const [label, text, reason] of invalidRecords(current)) {
+    writeFileSync(path, text);
+    const checked = check(["Model.lean"]);
+    assert.equal(checked.status, 1, label);
+    includes(checked.stdout, `FAIL statements: ${path}: ${reason}`);
+    writeFileSync(path, current);
+    writeFileSync(orphan, text);
+    const scanned = check();
+    assert.equal(scanned.status, 1, label);
+    includes(scanned.stdout, `FAIL statements: ${orphan}: ${reason}`);
+    rmSync(orphan);
+  }
 });
