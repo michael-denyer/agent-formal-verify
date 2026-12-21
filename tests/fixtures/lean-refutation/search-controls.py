@@ -13,6 +13,7 @@ import time
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -316,6 +317,8 @@ def real(project, work):
             result = API["worker"](mutations, hit, stage, 256, time.monotonic() + 120)
         assert result["status"] == "inconclusive" and error in result["reason"], result
     test_preflight(work, mutations, hit)
+    test_killed_worker(work, mutations, hit)
+    test_screen_warning(work, mutations)
     test_screen_name(work, project)
     print(
         "PASS Lean search checked the whole truth table, replayed a hit and a miss, and rejected both false screens"
@@ -372,6 +375,18 @@ def test_integrity(prepared, work):
                 candidate_dir, prepared, BASE, [1, [1, 0], [2, 0]], deadline
             ),
             "timed out",
+        )
+
+    killed_dir = work / "killed-replay"
+    killed_dir.mkdir()
+    killed = subprocess.CompletedProcess([], -signal.SIGKILL, "", "")
+    with patch.object(API["processes"], "run_captured", return_value=killed):
+        rejected(
+            refute.Rejected,
+            lambda: API["replay_hit"](
+                killed_dir, prepared, BASE, [1, [1, 0], [2, 0]], time.monotonic() + 60
+            ),
+            f"refute.py exited {-signal.SIGKILL}",
         )
 
 
@@ -457,6 +472,59 @@ end Step
         selection, domain, work / "invalid-encoding-result", 2, "invalid_input"
     )
     assert "UTF-8" in result["reason"], result
+
+
+def test_killed_worker(work, mutations, request):
+    output = work / "killed-worker-result"
+    args = SimpleNamespace(
+        mutations=mutations, domain=request, out=output, max_tuples=256
+    )
+    killed = subprocess.CompletedProcess([], -signal.SIGKILL, "", "")
+    with patch.object(API["processes"], "run_captured", return_value=killed):
+        rejected(
+            ValueError,
+            lambda: API["run_search"](args, time.monotonic() + 60),
+            f"search worker exited {-signal.SIGKILL} without a report",
+        )
+    assert not output.exists(), output
+
+
+def test_screen_warning(work, mutations):
+    # Dropping the window leaves `w` unused, so Lean prints a linter warning
+    # on the screen's stdout ahead of its batches.
+    original = mutations.read_text(encoding="utf-8")
+    unused = original.replace(
+        "+   if s.next ≤ s.consumed + w then", "+   if s.next < s.consumed + 1 then"
+    )
+    assert unused != original
+    request = write_request(
+        work / "warning-request.json",
+        {**BASE, "inputs": [[0, 1], [[0, 1], [0, 1]], [[0, 2], [0, 2]]]},
+    )
+    processes = API["screen"].__globals__["processes"]
+    real_run = processes.run_captured
+    screens = []
+
+    def recorded(command, **kwargs):
+        result = real_run(command, **kwargs)
+        if "Screen.lean" in command:
+            screens.append(result.stdout)
+        return result
+
+    stage = work / "screen-warning"
+    stage.mkdir()
+    try:
+        mutations.write_text(unused, encoding="utf-8")
+        with patch.object(processes, "run_captured", recorded):
+            result = API["worker"](
+                mutations, request, stage, 256, time.monotonic() + 120
+            )
+    finally:
+        mutations.write_text(original, encoding="utf-8")
+    assert len(screens) == 1 and "warning:" in screens[0], screens
+    assert result["status"] == "counterexample_checked", result
+    candidate = json.loads((stage / "candidate.json").read_text())
+    assert candidate["inputs"] == [0, [0, 0], [1, 0]], candidate
 
 
 def test_completion_report(mutations, request, files, result):

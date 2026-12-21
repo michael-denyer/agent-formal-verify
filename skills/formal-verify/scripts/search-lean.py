@@ -37,6 +37,7 @@ import runner
 DEFAULT_LIMIT = 256
 MAX_LIMIT = 4096
 DEFAULT_TIMEOUT = 120
+SCREEN_MARKER = "AFV_SEARCH "
 HIT_FILES = ("candidate.json", "refutation.json", "domain.json")
 MISS_FILES = ("finite-certificate.lean", "finite-rows.json", "domain.json")
 HIT_SCOPE = "The selected tuple refutes the frozen theorem under this exact edit."
@@ -215,7 +216,7 @@ def screen(work, prepared, theorem, plan, expected):
         # Short lists keep Lean's code generator within its recursion limit.
         body = ",\n  ".join(terms[start : start + 64])
         checks.append(
-            f'\n\n#eval IO.println ("[" ++ String.intercalate "," [\n  {body}\n] ++ "]")\n'
+            f'\n\n#eval IO.println ("{SCREEN_MARKER}[" ++ String.intercalate "," [\n  {body}\n] ++ "]")\n'
         )
     screening = work / "screen"
     screening.mkdir()
@@ -231,8 +232,16 @@ def screen(work, prepared, theorem, plan, expected):
         raise refute.Rejected(
             f"Lean screening did not complete: {result.stdout}{result.stderr}"
         )
+    # Lean prints warnings and other messages on stdout too.
+    batches = [
+        line.removeprefix(SCREEN_MARKER)
+        for line in result.stdout.splitlines()
+        if line.startswith(SCREEN_MARKER)
+    ]
+    if len(batches) != len(checks):
+        raise refute.Rejected("Lean screen did not return every batch")
     rows = []
-    for line in result.stdout.splitlines():
+    for line in batches:
         batch = json.loads(line)
         if not isinstance(batch, list):
             raise refute.Rejected("Lean screen returned a malformed batch")
@@ -450,10 +459,14 @@ def replay_hit(work, prepared, document, first, deadline):
     # refute.py has its own child worker and clean build directory. It receives
     # the remaining time from the search, never a fresh deadline.
     result = processes.run_captured(command, timeout=remaining, encoding="utf-8")
+    if result.returncode != 0:
+        raise refute.Rejected(
+            "the proposed tuple did not independently replay on the same inputs: "
+            f"refute.py exited {result.returncode}"
+        )
     report = json.loads(result.stdout, object_pairs_hook=refute.unique_object)
     if (
-        result.returncode != 0
-        or candidate_path.read_bytes() != candidate
+        candidate_path.read_bytes() != candidate
         or not isinstance(report, dict)
         or report.get("candidate") != str(candidate_path.resolve())
     ):
@@ -934,7 +947,12 @@ def run_search(args, deadline):
         )
         if done.stderr:
             print(done.stderr, end="", file=sys.stderr)
-        report = json.loads(done.stdout, object_pairs_hook=refute.unique_object)
+        try:
+            report = json.loads(done.stdout, object_pairs_hook=refute.unique_object)
+        except json.JSONDecodeError as error:
+            raise ValueError(
+                f"the search worker exited {done.returncode} without a report"
+            ) from error
         validate_worker_report(report, done.returncode)
         verify_locations(locations)
         if done.returncode in (0, 1):
