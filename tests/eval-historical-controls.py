@@ -964,6 +964,70 @@ class Admission(unittest.TestCase):
                     )
                 )
 
+    def test_a_sealed_journal_accepts_an_exit_echo_only_for_a_registered_recipe(self):
+        helpers = runpy.run_path(
+            str(Path(__file__).with_name("eval-historical-tools.py"))
+        )
+        argv = (sys.executable, "-c", "print('checked'); raise SystemExit(1)")
+        for historical in (False, True):
+            with (
+                self.subTest(historical=historical),
+                tempfile.TemporaryDirectory() as temp,
+            ):
+                private = Path(temp)
+                workspace = private / "workspace"
+                workspace.mkdir()
+                probe = SimpleNamespace(
+                    historical=historical,
+                    timeout=10,
+                    agent_commands=lambda: (argv,),
+                    snapshot=lambda _: {"source": "b" * 64},
+                    checkers=lambda: {"checker": "a" * 64},
+                )
+                with TrialEvidence(workspace, private) as trial:
+                    result = trial.execute(probe, argv)
+                    event = helpers["shell_event"](workspace, argv, result)
+                    state = event["part"]["state"]
+                    state["input"]["command"] += "; echo EXIT $?"
+                    state["output"] = f"{result.stdout}EXIT 1\n"
+                    state["metadata"]["metadata"]["exit"] = 0
+                    lines = helpers["fixture_stream"](event)
+                    run = read_opencode(lines, str(workspace), isolated=True)
+                    # The raw historical grades refuse an echoed call, so its observation must refuse it too.
+                    (call,) = completed_historical_calls(run)
+                    self.assertIsNone(trial.match_historical(call))
+                    started = json.loads(
+                        (private / "command-events.jsonl").read_text().splitlines()[1]
+                    )
+                    trial.consume(
+                        started["invocation"], criterion="checked", tool=call.tool_id
+                    )
+                    observations = {
+                        "trial": trial.trial_id,
+                        "case": "fixture",
+                        "harness": "opencode",
+                        "case_digest": "c" * 64,
+                        "checks_digest": "d" * 64,
+                        "package_digest": "e" * 64,
+                        "checks": [{"name": "checked", "status": "PASS"}],
+                    }
+                    events = private / "events.jsonl"
+                    events.write_text("\n".join(lines) + "\n", encoding="utf8")
+                    trial.publish(events, observations)
+                    args = (
+                        private / "command-events.jsonl",
+                        trial.trial_id,
+                        events,
+                        evidence.file_sha256(events),
+                        observations,
+                        observations,
+                    )
+                    if historical:
+                        with self.assertRaisesRegex(ValueError, "historical command"):
+                            verify_journal(*args)
+                    else:
+                        verify_journal(*args)
+
     def test_unscored_repeated_call_does_not_invalidate_other_claims(self):
         helpers = runpy.run_path(
             str(Path(__file__).with_name("eval-historical-tools.py"))
