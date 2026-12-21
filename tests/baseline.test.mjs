@@ -39,14 +39,13 @@ test("changing the Lean statements format changes the baseline even when declara
   assertUnchanged(same, "statements");
 });
 
-test("recording a Lean statements record with a non-integer format or a repeated field fails", () => {
-  for (const [label, text, reason] of invalidRecords(readFileSync(models().statements, "utf8"))) {
-    const files = models();
+test("recording a Lean statements record with a non-integer format or a repeated field or declaration fails", () => {
+  const files = models();
+  for (const [label, text, reason] of invalidRecords(readFileSync(files.statements, "utf8"))) {
     writeFileSync(files.statements, text);
     const result = baseline(files.dir, "record", files.record, files.statements);
     assert.equal(result.status, 1, label);
-    assert.ok(lines(result)[0].startsWith("FAIL baseline:"), result.stdout);
-    assert.ok(result.stdout.includes(reason), result.stdout);
+    assert.equal(result.stdout.trim(), `FAIL baseline: ${files.statements}: ${reason}`, label);
   }
 });
 

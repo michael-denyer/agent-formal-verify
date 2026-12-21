@@ -541,7 +541,7 @@ test("the mutation runner rejects a Lean model without a statements record befor
   assert.equal(existsSync(join(dir, "calls")), false);
 });
 
-test("the mutation runner refuses a statements record with a non-integer format or a repeated field before running Lean", () => {
+test("the mutation runner refuses a statements record with a non-integer format or a repeated field or declaration before running Lean", () => {
   const { dir, project } = leanProject();
   const path = join(project, "Model/Step.statements");
   writeFileSync(join(project, "Model/Step.lean"), "def step (n : Nat) : Nat := n + 1\n");
