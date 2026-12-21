@@ -501,8 +501,7 @@ def test_screen_warning(work, mutations):
         work / "warning-request.json",
         {**BASE, "inputs": [[0, 1], [[0, 1], [0, 1]], [[0, 2], [0, 2]]]},
     )
-    processes = API["screen"].__globals__["processes"]
-    real_run = processes.run_captured
+    real_run = API["processes"].run_captured
     screens = []
 
     def recorded(command, **kwargs):
@@ -515,7 +514,7 @@ def test_screen_warning(work, mutations):
     stage.mkdir()
     try:
         mutations.write_text(unused, encoding="utf-8")
-        with patch.object(processes, "run_captured", recorded):
+        with patch.object(API["processes"], "run_captured", recorded):
             result = API["worker"](
                 mutations, request, stage, 256, time.monotonic() + 120
             )
