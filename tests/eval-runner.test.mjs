@@ -53,10 +53,20 @@ function fakeRoot() {
   // The fake agents record their arguments, environment and whether stdin is /dev/null, then play a canned session.
   // On HANG they wait on a child that adds a line to ticks.txt every 0.1 s, so a timeout that kills only the agent
   // leaves the file growing. On stub/background they start the same child and exit at once.
+  // On stub/unreaped they leave an exited process in their group whose parent, in its own session, does not reap it.
   for (const [name, canned] of [["opencode", "opencode.jsonl"], ["pi", "pi.jsonl"]]) {
     const body = `case "$*" in
   *HANG*) while :; do echo tick >> ticks.txt; sleep 0.1; done & echo $! > child.pid; wait;;
   *stub/background*) while :; do echo tick >> ticks.txt; sleep 0.1; done & echo $! > child.pid;;
+  *stub/unreaped*) python3 -I -c 'import os, time
+ready, tell = os.pipe()
+if os.fork():
+    os.read(ready, 1)
+elif os.fork():
+    os.setsid()
+    time.sleep(0.2)
+    os.write(tell, b"x")
+    time.sleep(2)';;
 esac
 case "$*" in
   *stub/exit*) echo "agent failed" >&2; exit 7;;
@@ -305,6 +315,14 @@ test("run.py stops the background jobs that an agent leaves when it exits normal
   if (survived) process.kill(Number(readFileSync(join(workspace, "child.pid"), "utf8")), "SIGKILL");
   assert.ok(before > 0, "the child never ran");
   assert.ok(!survived, "the agent's background job outlived the run");
+});
+
+// macOS answers EPERM, not ESRCH, for a group whose processes have all exited. Linux signals the exited process.
+test("run.py completes when only an exited, unreaped process is left in the agent's group", () => {
+  const dir = fakeRoot();
+  const done = runner(dir, ["--harness", "pi", "--model", "stub/unreaped", "--case", "fake"]);
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /^SUMMARY 3 of 4 checks passed, 1 skipped$/m);
 });
 
 test("run.py rejects an unknown case and a missing model with status 2", () => {
