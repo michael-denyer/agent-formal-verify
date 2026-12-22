@@ -132,13 +132,14 @@ def portable():
             encoding="utf-8",
         )
         run_cli(mutations, deep, work / "deep-result", 2, "invalid_input")
+        unusable = write_request(work / "unusable.json", {**BASE, "inputs": [["x"]]})
         for limit, reason in (
             ("600", "natural numbers"),
             ("601", "a timeout up to 600s"),
         ):
             invalid = run_cli(
                 mutations,
-                deep,
+                unusable,
                 work / "limit-result",
                 2,
                 "invalid_input",
