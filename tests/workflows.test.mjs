@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { command, fixture, gitEnv, removeFixtures, root } from "./helpers.mjs";
@@ -236,15 +236,15 @@ exec git "$@"`);
 
   const range = runScan(base);
   assert.equal(range.status, 0);
-  assert.equal(range.args, `git --redact --no-banner --verbose --log-opts=--text --diff-merges=first-parent ${base}..HEAD`);
+  assert.equal(range.args, `git --redact --no-banner --verbose --log-opts=--text --no-renames --diff-merges=first-parent ${base}..HEAD`);
 
   const zero = runScan("0".repeat(40));
   assert.equal(zero.status, 0);
-  assert.equal(zero.args, "git --redact --no-banner --verbose --log-opts=--text --diff-merges=first-parent --full-history --all");
+  assert.equal(zero.args, "git --redact --no-banner --verbose --log-opts=--text --no-renames --diff-merges=first-parent --full-history --all");
 
   const empty = runScan("");
   assert.equal(empty.status, 0);
-  assert.equal(empty.args, "git --redact --no-banner --verbose --log-opts=--text --diff-merges=first-parent --full-history --all");
+  assert.equal(empty.args, "git --redact --no-banner --verbose --log-opts=--text --no-renames --diff-merges=first-parent --full-history --all");
 
   const leak = runScan(base, 1);
   assert.equal(leak.status, 1);
@@ -274,7 +274,7 @@ See "git help gc" for manual housekeeping.
   assert.equal(unnamed.args, undefined, "gitleaks ran without a check of the file names");
   assert.deepEqual(unnamed.commands, [["error", "git log could not list the names of the changed files"]]);
 
-  // gitleaks reports no leaks in a file whose name, or whose name before a rename, ends in a backslash.
+  // gitleaks reports no leaks in a file whose name ends in a backslash.
   const scanChange = (change) => {
     const parent = git("rev-parse", "HEAD");
     change();
@@ -285,16 +285,27 @@ See "git help gc" for manual housekeeping.
   const [odd, inside] = [join(repo, "odd\\"), join(repo, "in\\\nside")];
   const added = scanChange(() => writeFileSync(odd, "odd\n"));
   const edited = scanChange(() => writeFileSync(odd, "edited\n"));
-  const renamed = scanChange(() => renameSync(odd, inside));
-  for (const unscanned of [added, edited, renamed]) {
+  assert.equal(scanChange(() => renameSync(odd, inside)).status, 0, "the file cannot be renamed to an ordinary name");
+  const renamed = scanChange(() => renameSync(inside, odd));
+  const retyped = scanChange(() => {
+    rmSync(odd);
+    symlinkSync("elsewhere", odd);
+  });
+  for (const unscanned of [added, edited, renamed, retyped]) {
     assert.equal(unscanned.status, 1);
     assert.equal(unscanned.args, undefined, "gitleaks ran on a file that it skips");
     assert.deepEqual(unscanned.commands, [["error",
-      "gitleaks cannot scan a file whose name, or whose name before a rename, ends in a backslash"]]);
+      "gitleaks cannot scan a file whose name ends in a backslash"]]);
   }
   assert.equal(scanChange(() => writeFileSync(inside, "a backslash elsewhere in the name\n")).status, 0);
-  scanChange(() => writeFileSync(odd, "odd\n"));
   assert.equal(scanChange(() => rmSync(odd)).status, 0, "the file cannot be removed");
+
+  // gitleaks skips some names, such as *.svg, so it may never have read the content under the old name.
+  const [image, settings] = [join(repo, "image.svg"), join(repo, "config.env")];
+  scanChange(() => writeFileSync(image, "content to scan\n"));
+  const moved = scanChange(() => renameSync(image, settings));
+  const shown = git("log", "-p", "-U0", ...moved.args.split("--log-opts=")[1].split(" "));
+  assert.match(shown, /^\+content to scan$/m, "gitleaks sees only the edits to a renamed file");
 
   // gitleaks reports no leaks when its own git log prints errors like these. Their text comes from the commit, so it must
   // not reach the log as a workflow command.
