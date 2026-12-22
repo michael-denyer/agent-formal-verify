@@ -25,6 +25,7 @@ sys.path.insert(
 import eval_json
 import evidence
 import processes
+import shell
 import transcript
 
 HISTORICAL_VIEW_BYTES = 8000
@@ -168,6 +169,47 @@ def valid_historical_reply(call):
     )
 
 
+def typed_argv(call):
+    if call.kind != "shell":
+        return None
+    try:
+        return tuple(shlex.split(shell.typed_command(call.command).command))
+    except ValueError:
+        return None
+
+
+def only_typed(call, calls):
+    """Read a foreground call as the command it typed, or return None when another call typed that command too."""
+    argv = typed_argv(call)
+    if (
+        argv is None
+        or call.background_reader is not None
+        or not valid_historical_reply(call)
+        or sum(typed_argv(other) == argv for other in calls) != 1
+    ):
+        return None
+    return shell.typed_command(call.command)
+
+
+def shows_only_run(call, calls, workspace, starts, display, status):
+    """Whether the call typed the command that the journal saw start once, and shows that run's output and exit.
+
+    The broker starts a registered command only from the trial workspace, so its run settles a directory that the
+    reader lost. A run that failed behind tail does not match, because the call reports the exit of tail.
+    """
+    typed = only_typed(call, calls)
+    if starts != 1 or typed is None:
+        return False
+    directory = typed.directory or call.cwd
+    if directory and not os.path.isabs(directory):
+        directory = call.cwd and os.path.join(call.cwd, directory)
+    if directory and Path(directory).resolve() != workspace:
+        return False
+    if typed.lines is not None:
+        display = "\n".join(display.split("\n")[-typed.lines :]).strip()
+    return historical_reply_matches(call, display, status)
+
+
 def conflicting_historical_calls(matches, *, direct=(), repeated=()):
     """Find repeated shell replies whose nonoverlapping order contradicts the broker."""
     by_command = defaultdict(list)
@@ -241,6 +283,21 @@ def historical_event_calls(calls, started, finished, display):
         if valid_historical_reply(call)
         and historical_argv(call, workspace) == argv
         and historical_reply_matches(call, display, finished["exit"])
+    ]
+
+
+def typed_event_calls(calls, events, started, finished, display):
+    argv = tuple(started["argv"])
+    workspace = Path(started["workspace"]).resolve()
+    starts = sum(
+        event.get("phase") == "start" and event.get("argv") == started["argv"]
+        for event in events
+    )
+    return [
+        call
+        for call in calls
+        if typed_argv(call) == argv
+        and shows_only_run(call, calls, workspace, starts, display, finished["exit"])
     ]
 
 
@@ -476,6 +533,8 @@ def verify_journal(
                 display = historical_event_view(path, launch, finished_event)
                 actual = historical_event_calls(
                     historical_calls, launch, finished_event, display
+                ) or typed_event_calls(
+                    parsed.calls, events, launch, finished_event, display
                 )
                 if len(actual) != 1 or actual[0].tool_id != tool:
                     raise ValueError(
@@ -810,11 +869,14 @@ class TrialEvidence:
                 raise ValueError("transcript result disagrees with observed stdout")
             return invocation, result.returncode
 
-    def match_historical(self, call, *, observed_exits=False):
-        """Identify a direct shell call backed by a completed historical checker."""
-        argv = historical_argv(call, self.workspace)
-        if argv is None or not valid_historical_reply(call):
+    def match_historical(self, call, *, observed_exits=False, calls=()):
+        """Identify a shell call backed by a completed historical checker.
+
+        A call that is not the plain command can match only among all the calls of its run.
+        """
+        if not valid_historical_reply(call):
             return None
+        argv = historical_argv(call, self.workspace)
         with self._lock:
             matches = [
                 (invocation, identity, result.returncode)
@@ -828,6 +890,21 @@ class TrialEvidence:
                     call, result.stdout.strip(), result.returncode
                 )
             ]
+            if not matches and calls:
+                argv = typed_argv(call)
+                matches = [
+                    (invocation, identity, result.returncode)
+                    for invocation, identity, result in self._historical.get(argv, ())
+                    if result.returncode in (0, 1)
+                    and shows_only_run(
+                        call,
+                        calls,
+                        self.workspace,
+                        self._starts[argv],
+                        result.stdout.strip(),
+                        result.returncode,
+                    )
+                ]
             if len(matches) != 1:
                 return None
             invocation, identity, status = matches[0]
