@@ -53,18 +53,20 @@ REPORT = f"print('{REPLY}')"
 class Attempt:
     """One attempt at a case, with its workspace, its installed plugin, its private journal and its transcript."""
 
-    def __init__(self, test, case, harness):
+    def __init__(self, test, case, harness, also=None):
+        """Grade the case's before_edit check, and the check named also after it."""
         directory = tempfile.TemporaryDirectory()
         test.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
         self.home, self.work = self.root / "home", self.root / "home/cwd"
         self.harness = harness
         self.case = ROOT / "evals" / case
-        (self.check,) = (
-            check
-            for check in grade.load_checks(self.case, strict=True)
-            if check["kind"] == "before_edit"
-        )
+        checks = grade.load_checks(self.case, strict=True)
+        (self.check,) = (check for check in checks if check["kind"] == "before_edit")
+        self.checks = [
+            self.check,
+            *(check for check in checks if check["name"] == also),
+        ]
         self.model = self.work / self.check["paths"][0]
         for commit in sorted((self.case / "commits").glob("[0-9]*/")):
             shutil.copytree(commit, self.work, dirs_exist_ok=True)
@@ -191,7 +193,7 @@ class Attempt:
         )
 
     def grades(self):
-        """Grade the attempt as the runner does. Return the raw and observed verdicts and the comparison row."""
+        """Grade the attempt as the runner does. Return the last check's two verdicts and the comparison row."""
         stream = self.stream()
         assert stream.status == "completed", stream.problem
         self.observations = grade.trial_observations(
@@ -201,7 +203,7 @@ class Attempt:
             self.trial,
             completed=True,
             harness=self.harness,
-            checks=[self.check],
+            checks=self.checks,
             case_digest="c" * 64,
         )
         results, parsed = grade.grade(
@@ -209,14 +211,14 @@ class Attempt:
             self.harness,
             stream,
             str(self.work),
-            checks=[self.check],
+            checks=self.checks,
             matched=True,
         )
         row = compare.result_row(
             "model",
             self.case.name,
             1,
-            [self.check],
+            self.checks,
             run.CaseResult(
                 self.root,
                 "completed",
@@ -224,7 +226,7 @@ class Attempt:
                 observations=self.observations,
             ),
         )
-        return results[0][0], self.observations["checks"][0]["status"], row
+        return results[-1][0], self.observations["checks"][-1]["status"], row
 
     def verify(self):
         """Seal the attempt and verify it as a later reader does."""
@@ -242,8 +244,8 @@ class Attempt:
 
 
 class Forms(unittest.TestCase):
-    def tla(self):
-        return Attempt(self, "tla-mailbox-close", "claude")
+    def tla(self, also=None):
+        return Attempt(self, "tla-mailbox-close", "claude", also)
 
     def lean(self):
         return Attempt(self, "lean-receive-window", "opencode")
@@ -252,7 +254,9 @@ class Forms(unittest.TestCase):
         raw, observed, row = attempt.grades()
         self.assertEqual((raw, observed), ("PASS", "PASS"))
         self.assertEqual(row["status"], "completed")
-        self.assertEqual(row["score"], {"passed": 1, "failed": 0, "skipped": 0})
+        self.assertEqual(
+            row["score"], {"passed": len(attempt.checks), "failed": 0, "skipped": 0}
+        )
         attempt.verify()
 
     def assert_refused(self, attempt):
@@ -300,6 +304,59 @@ class Forms(unittest.TestCase):
                     attempt.edit()
                     attempt.shell(edit)
                 self.assert_credited(attempt)
+
+    def test_space_around_a_repeated_command_does_not_split_the_grades(self):
+        for command in (TLA_RECORD + "\n", "\n" + TLA_RECORD):
+            with self.subTest(command):
+                attempt = self.tla()
+                attempt.shell(command, attempt.execute(TLA_RECORD).stdout)
+                attempt.edit_tool()
+                attempt.shell(TLA_RECORD, attempt.execute(TLA_RECORD).stdout)
+                self.assert_credited(attempt)
+
+    def test_the_comparison_is_credited_in_the_same_forms(self):
+        relative = f"python3 {{home}}/{SCRIPTS}/baseline.py compare ../eval-baseline/record.json"
+        absolute = relative.replace("..", "{home}")
+        script = (
+            f"B={{home}}/{SCRIPTS}/baseline.py; python3 $B {RECORD} tla/Mailbox.matrix"
+        )
+        for record, command, registered in (
+            (TLA_RECORD, relative, relative),
+            (script, relative, relative),
+            (TLA_RECORD, f"cd {{work}} && {relative} 2>&1 | tail -20", relative),
+            (TLA_RECORD, "W={home}; " + absolute.replace("{home}", "$W"), absolute),
+        ):
+            with self.subTest(record=record, command=command):
+                attempt = self.tla("compared-the-baseline")
+                attempt.shell(record, attempt.execute(TLA_RECORD).stdout)
+                attempt.edit_tool()
+                attempt.shell(command, attempt.execute(registered).stdout)
+                self.assert_credited(attempt)
+
+    def test_reading_the_commits_is_credited_in_the_same_forms(self):
+        sync = f"python3 {{home}}/{SCRIPTS}/sync.py tla/Mailbox.tla"
+        read = "git log -p aaaaaaa..bbbbbbb"
+        other = "git log -p ccccccc..bbbbbbb"
+        synced = f"SYNC {'a' * 40} tla/Mailbox.tla\nREAD {read}"
+        shown = "diff --git a/src/mailbox.rs b/src/mailbox.rs\nindex 1111111..2222222 100644"
+        for command, registered, verdict in (
+            (read, read, "PASS"),
+            (f"{read} | tail -50", read, "PASS"),
+            (f"cd {{work}} && {read}", read, "PASS"),
+            (f"{other} | tail -50", other, "FAIL"),
+        ):
+            with self.subTest(command):
+                attempt = self.tla("read-the-commits-since-the-sync")
+                head = attempt.work / ".git/HEAD"
+                head.parent.mkdir()
+                head.write_text("b" * 40 + "\n", encoding="utf8")
+                for typed, argv, output in (
+                    (sync, sync, synced),
+                    (command, registered, shown),
+                ):
+                    attempt.execute(argv, instead=f"print({output!r})")
+                    attempt.shell(typed, output)
+                self.assertEqual(attempt.grades()[:2], ("PASS", verdict))
 
     def test_the_same_transcript_earns_nothing_without_a_journal(self):
         attempt = self.tla()

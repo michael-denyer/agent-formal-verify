@@ -371,6 +371,9 @@ def check_before_edit(check, run, workspace=None, fixture=None):
             return True
         if fixture is None:
             return False
+        # The journal links a repeated command too, and ignores the space around it.
+        if runs(check, replace(call, command=call.command.strip())):
+            return True
         typed = trial_evidence.only_typed(call, run.calls)
         return typed is not None and runs(check, replace(call, command=typed.command))
 

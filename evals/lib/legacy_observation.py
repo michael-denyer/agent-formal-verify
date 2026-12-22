@@ -18,6 +18,7 @@ from trial_evidence import (
     historical_argv,
     historical_call_output,
     historical_direct_calls,
+    typed_argv,
 )
 
 
@@ -376,7 +377,7 @@ def grade_trace(check, run, workspace, trial, check_run, *, checks=(), fixture=N
                 continue
             latest = max(preceding, key=lambda item: item.answered)
             read = re.findall(r"(?m)^READ (.+)$", latest.output)
-            if len(read) != 1 or shlex.split(call.command) != shlex.split(read[0]):
+            if len(read) != 1 or typed_argv(call) != tuple(shlex.split(read[0])):
                 continue
         verified_run = replace(run, calls=calls)
         if check["kind"] == "before_edit" and not pre_edit_call(
@@ -454,7 +455,7 @@ def matches_pre_edit_baseline(
 
 
 def baseline_operand(call, workspace, action):
-    words = shlex.split(call.command)
+    words = typed_argv(call) or ()
     positions = [i for i, word in enumerate(words) if Path(word).name == "baseline.py"]
     if len(positions) != 1:
         return None
