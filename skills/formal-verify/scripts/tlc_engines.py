@@ -603,12 +603,16 @@ class Tlc(_Engine):
             )
             # Setup reports free space after this, so the run's own low-space warning would repeat it.
             self._warned_disk = True
-            status, log, _ = self.run(
+            status, log, timed_out = self.run(
                 directory,
                 "Preflight",
                 "INIT Init\nNEXT Next\n",
                 reach=False,
                 workers="1",
+            )
+        if timed_out:
+            raise runner.Unavailable(
+                f"UNAVAILABLE TLC did not finish a one-state model within {self.limit}; set TLC_TIMEOUT to change the limit"
             )
         if status or completed_search(log) is None:
             raise runner.Unavailable(

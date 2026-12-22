@@ -146,6 +146,11 @@ test("TLC setup is unavailable when TLC prints its help but cannot check a model
     assert.equal(result.stdout, `UNAVAILABLE TLC did not complete a one-state model with ${java} and ${join(dir, "tools.jar")}\n`
       + "java.lang.InternalError: Error loading java.security file\n");
   }
+  const slow = run(dir, "setup.sh", ["tla"], {
+    JAVA: fakeTlc(dir, "sleep 30"), TLC_JAR: join(dir, "tools.jar"), TLC_TIMEOUT: "1s",
+  });
+  assert.equal(slow.status, 3, slow.stdout + slow.stderr);
+  assert.equal(slow.stdout, "UNAVAILABLE TLC did not finish a one-state model within 1s; set TLC_TIMEOUT to change the limit\n");
 });
 
 test("TLC setup accepts a JAR whose TLC prints its help and exits non-zero", () => {
