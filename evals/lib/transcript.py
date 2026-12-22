@@ -945,23 +945,33 @@ def bounded_lines(lines):
         yield line
 
 
+class OversizedEvent(ValueError):
+    """An event line is longer than the limit for one event."""
+
+
+def strict_events(lines):
+    """Yield each event, refusing an over-limit line before decoding it."""
+    for number, line in enumerate(bounded_lines(lines), 1):
+        if len(line) > eval_json.EVENT_LIMIT:
+            limit = eval_json.EVENT_LIMIT // 2**20
+            raise OversizedEvent(
+                f"event line {number} exceeds the {limit} MiB limit for one event"
+            )
+        if isinstance(line, bytes):
+            line = line.decode("utf8")
+        if line.strip():
+            yield eval_json.strict_object(line, limit=eval_json.EVENT_LIMIT)
+
+
 def read_stream(harness, lines, workspace=None, *, strict):
     """Decode once. Keep the valid prefix for diagnostics on malformed or over-limit input."""
     records = []
     refusal = None
     if strict:
         try:
-            for number, line in enumerate(bounded_lines(lines), 1):
-                if len(line) > eval_json.EVENT_LIMIT:
-                    limit = eval_json.EVENT_LIMIT // 2**20
-                    refusal = f"event line {number} exceeds the {limit} MiB limit for one event"
-                    break
-                if isinstance(line, bytes):
-                    line = line.decode("utf8")
-                if line.strip():
-                    records.append(
-                        eval_json.strict_object(line, limit=eval_json.EVENT_LIMIT)
-                    )
+            records.extend(strict_events(lines))
+        except OversizedEvent as error:
+            refusal = str(error)
         except (TypeError, ValueError, RecursionError):
             refusal = MALFORMED_RECORD
     else:
