@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { command, fixture, gitEnv, removeFixtures, root } from "./helpers.mjs";
@@ -209,14 +209,25 @@ test("gitleaks workflow scans only new commits when BASE_SHA is present, falls b
   command(dir, "gitleaks", `printf '%s\\n' "$*" > "${logFile}"
 printf '##[error]text\\r::error::text\\n' >&2
 exit "\${STUB_EXIT:-0}"`);
+  command(dir, "git", `PATH="\${PATH#*:}"
+if [ "$1" = log ] && [ -n "\${STUB_GIT_LOG_EXIT:-}" ]; then
+  printf '%s' "$STUB_GIT_LOG_STDERR" >&2
+  exit "$STUB_GIT_LOG_EXIT"
+fi
+case "$*" in "log "*" --name-status "*) [ -z "\${STUB_GIT_NAMES_EXIT:-}" ] || exit "$STUB_GIT_NAMES_EXIT" ;; esac
+exec git "$@"`);
   const scanStep = jobStep("gitleaks.yml", "gitleaks", "Scan new commits");
   assert.equal(scanStep.if, undefined);
   assert.ok(!scanStep["continue-on-error"]);
-  const runScan = (baseSha, stubExit = 0) => {
+  const runScan = (baseSha, stubExit = 0, gitLog = {}) => {
     rmSync(logFile, { force: true });
     const result = spawnSync("bash", ["-euo", "pipefail", "-c", scanStep.run], {
       cwd: repo, encoding: "utf8",
-      env: { ...gitEnv, BASE_SHA: baseSha, RUNNER_TEMP: dir, STUB_EXIT: String(stubExit), PATH: `${join(dir, "bin")}:${gitEnv.PATH}` },
+      env: {
+        ...gitEnv, BASE_SHA: baseSha, RUNNER_TEMP: dir, STUB_EXIT: String(stubExit), PATH: `${join(dir, "bin")}:${gitEnv.PATH}`,
+        STUB_GIT_LOG_EXIT: String(gitLog.exit ?? ""), STUB_GIT_LOG_STDERR: gitLog.stderr ?? "",
+        STUB_GIT_NAMES_EXIT: String(gitLog.namesExit ?? ""),
+      },
     });
     const args = existsSync(logFile) ? readFileSync(logFile, "utf8").trim() : undefined;
     assert.equal(result.stderr, "", "the runner can read stderr before the command that pauses the others");
@@ -242,6 +253,48 @@ exit "\${STUB_EXIT:-0}"`);
     assert.match(scan.output, /##\[error\]text\r::error::text/);
     assert.deepEqual(scan.commands, []);
   }
+
+  // gitleaks keeps scanning after these warnings, so they must not fail the job unless git log itself fails.
+  const stderr = `warning: exhaustive rename detection was skipped due to too many files.
+warning: inexact rename detection was skipped due to too many files.
+warning: you may want to set your diff.renameLimit variable to at least 9000 and retry the command.
+Auto packing the repository in background for optimum performance.
+See "git help gc" for manual housekeeping.
+`;
+  const tolerated = runScan(base, 0, { exit: 0, stderr });
+  assert.equal(tolerated.status, 0, tolerated.output);
+  assert.equal(tolerated.args, range.args);
+  for (const failed of [runScan(base, 0, { exit: 3 }), runScan(base, 0, { exit: 3, stderr })]) {
+    assert.equal(failed.status, 1);
+    assert.equal(failed.args, undefined, "gitleaks ran after git log failed");
+    assert.deepEqual(failed.commands, [["error", "git log exited 3 or wrote stderr that stops gitleaks scanning"]]);
+  }
+  const unnamed = runScan(base, 0, { namesExit: 3 });
+  assert.equal(unnamed.status, 1);
+  assert.equal(unnamed.args, undefined, "gitleaks ran without a check of the file names");
+  assert.deepEqual(unnamed.commands, [["error", "git log could not list the names of the changed files"]]);
+
+  // gitleaks reports no leaks in a file whose name, or whose name before a rename, ends in a backslash.
+  const scanChange = (change) => {
+    const parent = git("rev-parse", "HEAD");
+    change();
+    git("add", "-A");
+    git("commit", "-m", "change");
+    return runScan(parent);
+  };
+  const [odd, inside] = [join(repo, "odd\\"), join(repo, "in\\\nside")];
+  const added = scanChange(() => writeFileSync(odd, "odd\n"));
+  const edited = scanChange(() => writeFileSync(odd, "edited\n"));
+  const renamed = scanChange(() => renameSync(odd, inside));
+  for (const unscanned of [added, edited, renamed]) {
+    assert.equal(unscanned.status, 1);
+    assert.equal(unscanned.args, undefined, "gitleaks ran on a file that it skips");
+    assert.deepEqual(unscanned.commands, [["error",
+      "gitleaks cannot scan a file whose name, or whose name before a rename, ends in a backslash"]]);
+  }
+  assert.equal(scanChange(() => writeFileSync(inside, "a backslash elsewhere in the name\n")).status, 0);
+  scanChange(() => writeFileSync(odd, "odd\n"));
+  assert.equal(scanChange(() => rmSync(odd)).status, 0, "the file cannot be removed");
 
   // gitleaks reports no leaks when its own git log prints errors like these. Their text comes from the commit, so it must
   // not reach the log as a workflow command.
