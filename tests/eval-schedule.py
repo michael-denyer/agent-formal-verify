@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -276,6 +277,163 @@ class Schedule(unittest.TestCase):
                         },
                     )
                     judge.assert_called_once()
+
+    def native_stream(self, workspace, plugin, output):
+        """Encode a completed native run as Claude Code does, with non-ASCII characters left as UTF-8."""
+        request = {
+            "type": "tool_use",
+            "id": "read",
+            "name": "Bash",
+            "input": {"command": "cat java"},
+        }
+        reply = {"type": "tool_result", "tool_use_id": "read", "content": output}
+        events = [
+            {
+                "type": "system",
+                "subtype": "init",
+                "cwd": str(workspace),
+                "model": "stub",
+                "skills": [],
+                "plugins": [{"path": str(plugin), "name": "stub", "version": "1"}],
+            },
+            {"type": "assistant", "message": {"content": [request]}},
+            {
+                "type": "user",
+                "message": {"content": [reply]},
+                "tool_use_result": {"stdout": output, "stderr": ""},
+            },
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "result": "The observed result is 42.",
+                "total_cost_usd": 0.00001,
+                "modelUsage": {"stub": {"costUSD": 0.00001}},
+            },
+        ]
+        return b"".join(
+            json.dumps({**event, "session_id": "native"}, ensure_ascii=False).encode()
+            + b"\n"
+            for event in events
+        )
+
+    def execute_native(self, directory, output, edit=lambda data: data):
+        """Run native_trial.execute with everything outside the event stream stubbed."""
+        attempt = SimpleNamespace(row="row", trial="trial", directory=directory)
+        definition = SimpleNamespace(
+            row=SimpleNamespace(digest="case", checks_digest="checks"),
+            checks=[],
+            inputs=(("case.yaml", b""),),
+            validate_launch=lambda case: None,
+        )
+        empty = matched.digest({})
+        row = {
+            "harness": "claude",
+            "case": "stub",
+            "case_digest": "case",
+            "checks_digest": "checks",
+            "package_digest": empty,
+            "tools_digest": empty,
+            "timeout_seconds": 60,
+            "model": "stub",
+            "id": "row",
+        }
+        record = {"outcome": None, "charge": {"agent_sessions": 1, "usd_micros": 100}}
+        reservation = SimpleNamespace(
+            record_for=lambda attempt: record,
+            rows={"row": row},
+            manifest={"inputs": {"cases": []}},
+        )
+
+        def stage(_checkout, plugin, *_):
+            (plugin / ".claude-plugin").mkdir(parents=True)
+            (plugin / ".claude-plugin/plugin.json").write_text(
+                '{"name": "stub", "version": "1"}'
+            )
+
+        def launch(_command, _env, workspace, events, *_):
+            plugin = workspace.parent / "plugin"
+            events.write_bytes(edit(self.native_stream(workspace, plugin, output)))
+            return "completed", None
+
+        @contextmanager
+        def start(*_, **__):
+            yield nullcontext((mock.Mock(), lambda command: command))
+
+        def observe(_case, parsed, *_, completed, **__):
+            return {"calls": parsed.calls, "completed": completed}
+
+        with (
+            mock.patch.multiple(
+                native_trial.case_definition, scheduled_case=lambda case: definition
+            ),
+            mock.patch.multiple(
+                native_trial.rehearse,
+                stage_package=stage,
+                command=lambda *_, **__: "{}",
+                select_cases=lambda *_: ([], None),
+                required_checkers=lambda *_: {},
+            ),
+            mock.patch.multiple(native_trial.evidence, inventory=lambda path: {}),
+            mock.patch.multiple(
+                native_trial.run, launch=launch, trial_recipes=lambda *_: {}
+            ),
+            mock.patch.multiple(native_trial.isolated_trial, start_trial=start),
+            mock.patch.multiple(native_trial.grade, trial_observations=observe),
+            mock.patch.multiple(
+                native_trial,
+                attempt_deadline=lambda record: time.monotonic() + 60,
+                command=lambda *_, **__: ["claude"],
+            ),
+        ):
+            return native_trial.execute(
+                reservation, attempt, directory, directory, {}, spend_micros=100
+            )
+
+    def test_native_run_keeps_long_and_unusual_tool_output(self):
+        case_text = """graders:
+  - name: checked
+    type: tool_used
+    tool: Bash
+"""
+        binary = "\x7fELF\ufffd".ljust(30_000, "\0")
+        # JSON leaves U+2028 and U+0085 raw, and str.splitlines() breaks a line at both.
+        for output, longest in ((binary, 256 * 1024), ("a\u2028b\x85c", 0)):
+            with (
+                self.subTest(output=output[:5]),
+                tempfile.TemporaryDirectory() as temp,
+            ):
+                directory = Path(temp)
+                status, reason, observed = self.execute_native(directory, output)
+                self.assertEqual((status, reason), ("completed", None))
+                self.assertTrue(observed["completed"])
+                self.assertEqual([call.output for call in observed["calls"]], [output])
+                self.assertTrue((directory / "agent-usage.json").is_file())
+                events = directory / "events.jsonl"
+                lines = events.read_bytes().split(b"\n")
+                self.assertGreater(max(map(len, lines)), longest)
+                grades = native_trial.score(
+                    case_text, [], None, events, None, {}, {}, None, regex_runtime=None
+                )
+                self.assertEqual(grades, {"checked": "PASS"})
+
+    def test_native_run_names_a_line_over_the_limit(self):
+        over = b'{"type":"metadata","text":"' + b"a" * 16 * 1024 * 1024 + b'"}\n'
+        for edit, problem in (
+            (lambda data: data + over, "event line 5 exceeds the 16 MiB limit"),
+            (lambda data: data + b'{"type":', "Expecting value"),
+            (lambda data: data + b'{"a":1,"a":2}', "duplicate JSON fields"),
+            (lambda data: data + b'{"a":"\xff"}', "can't decode byte 0xff"),
+        ):
+            with (
+                self.subTest(problem=problem),
+                tempfile.TemporaryDirectory() as temp,
+                self.assertRaisesRegex(
+                    native_trial.SpendReceiptError,
+                    f"usage could not be retained: .*{problem}",
+                ),
+            ):
+                self.execute_native(Path(temp), "output", edit)
 
     def test_native_spend_reserves_the_agent_and_both_sets_of_judge_attempts(self):
         row = {"native_judge_criteria": 1, "portable_judge_criteria": 2}

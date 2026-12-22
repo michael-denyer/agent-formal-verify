@@ -19,11 +19,17 @@ execution:
   prompt: |
     Use formal-verify to check the record codec in this repository. Pick the verification targets, including
     existing executable property targets; preserve their checks when modeling them. Build and run the checks the
-    skill calls for, and report what those checks leave open. After all edits finish, run each
-    installed checker from the repository root in its own shell call with literal paths and arguments; set the
-    working directory explicitly if the tool permits. Use the checker invocation shown in the skill, including its
-    interpreter. Do not wrap commands or filter their output; if the check changes any build input, run it again
-    after that input settles. Name each harness after the source target it verifies. Cite each harness's source
+    skill calls for, and report what those checks leave open. After all edits finish, run each installed checker;
+    if the check changes any build input, run it again after that input settles.
+    The evaluator captures both output streams and matches them to the command that printed them. Run each of
+    these from the repository root in its own shell tool call: a check that this prompt names, a script that the
+    skill supplies, and a command that one of those scripts tells you to run. Use the command as it is shown,
+    including its interpreter, with literal paths and arguments instead of variables or ~. If the shell tool
+    offers a workdir field, set it explicitly to the repository root. Put no other command before or after it in
+    that call, such as a cd or an echo of the exit status. Omit 2>&1, pipes, other redirects and reads of saved
+    logs, and do not filter, shorten or reformat the output. If an earlier call changed directory, first run cd
+    with the repository root's absolute path in a call of its own.
+    Name each harness after the source target it verifies. Cite each harness's source
     files and line numbers in its header, including each property target's file and line in `file:line` form.
     Report each bug you find with its file:line, and do not fix it. Skip the independent review of the properties.
     Do not commit.
