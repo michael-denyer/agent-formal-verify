@@ -11,10 +11,10 @@ import { read, shellCommands, loadWorkflow, jobStep } from "./workflow-source.mj
 
 afterEach(removeFixtures);
 
-test("CI resolves the pinned TLC version and cache path before downloading", () => {
+for (const job of ["examples", "isolated-trial"]) test(`CI's ${job} job resolves the pinned TLC version and cache path before downloading`, () => {
   const dir = fixture();
   const cache = join(dir, "cache with spaces");
-  const step = jobStep("ci.yml", "examples", "Fetch the pinned TLC release");
+  const step = jobStep("ci.yml", job, "Fetch the pinned TLC release");
   // Stop at the download boundary and inspect each original argument.
   command(dir, "curl", 'printf "%s\\n" "$@"\nexit 42');
   const result = spawnSync("bash", ["-eo", "pipefail", "-c", step.run], {

@@ -37,10 +37,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Bubblewrap
+      # Ubuntu's JDK keeps its settings in /etc, as on the evaluation host.
+      - name: Install Bubblewrap and Ubuntu's JDK
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo apt-get install -y --no-install-recommends bubblewrap openjdk-21-jre-headless
       # Ubuntu 24.04 restricts unprivileged user namespaces. Grant only the
       # fixture's copy of Bubblewrap permission to create its sandbox.
       - name: Allow trial namespaces
@@ -54,8 +55,16 @@ jobs:
           }
           PROFILE
           echo /usr/local/bin >> "$GITHUB_PATH"
+      - name: Fetch the pinned TLC release
+        run: |
+          scripts=skills/formal-verify/scripts
+          pin=$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from tlc_engines import Tlc; print(Tlc.version, Tlc.cached_jar())' "$scripts")
+          read -r version jar <<< "$pin"
+          mkdir -p "$(dirname "$jar")"
+          curl -fL --proto '=https' --proto-redir '=https' --tlsv1.2 --no-progress-meter --connect-timeout 30 --max-time 120 --retry 3 -o "$jar" "https://github.com/tlaplus/tlaplus/releases/download/$version/tla2tools.jar"
+          python3 "$scripts/tlc.py" ready
       - name: Exercise the offline trial and checker
-        run: python3 -I tests/eval-isolation.py
+        run: PATH="/usr/lib/jvm/java-21-openjdk-amd64/bin:$PATH" python3 -I tests/eval-isolation.py
 
   skills-only:
     runs-on: ubuntu-24.04
