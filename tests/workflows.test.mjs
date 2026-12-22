@@ -207,15 +207,15 @@ exit "\${STUB_EXIT:-0}"`);
 
   const range = runScan(base);
   assert.equal(range.status, 0);
-  assert.equal(range.args, `git --redact --no-banner --verbose --log-opts=${base}..HEAD`);
+  assert.equal(range.args, `git --redact --no-banner --verbose --log-opts=--diff-merges=first-parent ${base}..HEAD`);
 
   const zero = runScan("0".repeat(40));
   assert.equal(zero.status, 0);
-  assert.equal(zero.args, "git --redact --no-banner --verbose");
+  assert.equal(zero.args, "git --redact --no-banner --verbose --log-opts=--diff-merges=first-parent --full-history --all");
 
   const empty = runScan("");
   assert.equal(empty.status, 0);
-  assert.equal(empty.args, "git --redact --no-banner --verbose");
+  assert.equal(empty.args, "git --redact --no-banner --verbose --log-opts=--diff-merges=first-parent --full-history --all");
 
   const leak = runScan(base, 1);
   assert.equal(leak.status, 1);
