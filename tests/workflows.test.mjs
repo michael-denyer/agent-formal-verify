@@ -175,11 +175,26 @@ test("the Bash 3.2 job uses a checked tarball the cache restored without reachin
   assert.equal(stale.checked.length, 2);
 });
 
+// The workflow commands that GitHub's runner acts on. It ends a line at \n, \r or \r\n, and reads ::name:: at the start of a
+// line or ##[name] anywhere in it, except between stop-commands and its token.
+const workflowCommands = (output) => {
+  const commands = [];
+  let resumeToken;
+  for (const line of output.split(/\r\n|\r|\n/)) {
+    const [, name, data] = /^\s*::(\S+?)(?: .*?)?::(.*)$/.exec(line) ?? /##\[([^\s\]]+)[^\]]*\](.*)$/.exec(line) ?? [];
+    if (resumeToken) {
+      if (name === resumeToken) resumeToken = undefined;
+    } else if (name === "stop-commands") resumeToken = data;
+    else if (name) commands.push([name, data]);
+  }
+  return commands;
+};
+
 test("gitleaks workflow scans only new commits when BASE_SHA is present, falls back to full history otherwise, and propagates failures", () => {
   const dir = fixture();
   const repo = join(dir, "repo");
   mkdirSync(repo);
-  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", env: gitEnv }).trim();
+  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", env: gitEnv, stdio: "pipe" }).trim();
   git("init", "-q");
   writeFileSync(join(repo, "a.txt"), "one\n");
   git("add", "a.txt");
@@ -190,7 +205,9 @@ test("gitleaks workflow scans only new commits when BASE_SHA is present, falls b
   git("commit", "-q", "-m", "second");
 
   const logFile = join(dir, "gitleaks.log");
+  // Like gitleaks, the stub prints text from the commits.
   command(dir, "gitleaks", `printf '%s\\n' "$*" > "${logFile}"
+printf '##[error]text\\r::error::text\\n' >&2
 exit "\${STUB_EXIT:-0}"`);
   const scanStep = jobStep("gitleaks.yml", "gitleaks", "Scan new commits");
   assert.equal(scanStep.if, undefined);
@@ -199,26 +216,49 @@ exit "\${STUB_EXIT:-0}"`);
     rmSync(logFile, { force: true });
     const result = spawnSync("bash", ["-euo", "pipefail", "-c", scanStep.run], {
       cwd: repo, encoding: "utf8",
-      env: { ...gitEnv, BASE_SHA: baseSha, STUB_EXIT: String(stubExit), PATH: `${join(dir, "bin")}:${gitEnv.PATH}` },
+      env: { ...gitEnv, BASE_SHA: baseSha, RUNNER_TEMP: dir, STUB_EXIT: String(stubExit), PATH: `${join(dir, "bin")}:${gitEnv.PATH}` },
     });
-    assert.ok(existsSync(logFile), "gitleaks was not invoked");
-    return { status: result.status, args: readFileSync(logFile, "utf8").trim() };
+    const args = existsSync(logFile) ? readFileSync(logFile, "utf8").trim() : undefined;
+    assert.equal(result.stderr, "", "the runner can read stderr before the command that pauses the others");
+    return { status: result.status, args, output: result.stdout, commands: workflowCommands(result.stdout) };
   };
 
   const range = runScan(base);
   assert.equal(range.status, 0);
-  assert.equal(range.args, `git --redact --no-banner --verbose --log-opts=--diff-merges=first-parent ${base}..HEAD`);
+  assert.equal(range.args, `git --redact --no-banner --verbose --log-opts=--text --diff-merges=first-parent ${base}..HEAD`);
 
   const zero = runScan("0".repeat(40));
   assert.equal(zero.status, 0);
-  assert.equal(zero.args, "git --redact --no-banner --verbose --log-opts=--diff-merges=first-parent --full-history --all");
+  assert.equal(zero.args, "git --redact --no-banner --verbose --log-opts=--text --diff-merges=first-parent --full-history --all");
 
   const empty = runScan("");
   assert.equal(empty.status, 0);
-  assert.equal(empty.args, "git --redact --no-banner --verbose --log-opts=--diff-merges=first-parent --full-history --all");
+  assert.equal(empty.args, "git --redact --no-banner --verbose --log-opts=--text --diff-merges=first-parent --full-history --all");
 
   const leak = runScan(base, 1);
   assert.equal(leak.status, 1);
+  assert.equal(leak.args, range.args);
+  for (const scan of [range, zero, empty, leak]) {
+    assert.match(scan.output, /##\[error\]text\r::error::text/);
+    assert.deepEqual(scan.commands, []);
+  }
+
+  // gitleaks reports no leaks when its own git log prints errors like these. Their text comes from the commit, so it must
+  // not reach the log as a workflow command.
+  const hidden = join(repo, "x\r::error::text");
+  mkdirSync(hidden);
+  writeFileSync(join(hidden, "b.txt"), "b\n");
+  writeFileSync(join(hidden, ".gitattributes"), "* -\n");
+  writeFileSync(join(repo, ".gitattributes"), "* ##[error]text\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "third");
+  for (const unread of [runScan(base), runScan("")]) {
+    assert.equal(unread.status, 1);
+    assert.equal(unread.args, undefined, "gitleaks ran on commits that git log cannot print cleanly");
+    assert.match(unread.output, /^##\[error\]text is not a valid attribute name/m);
+    assert.match(unread.output, /\r::error::text/);
+    assert.deepEqual(unread.commands, [["error", "git log exited 0 or wrote stderr that stops gitleaks scanning"]]);
+  }
 });
 
 test("publish workflow validates main ancestry, tag version, skips published versions, and verifies tarball SHA-256 before publishing", () => {

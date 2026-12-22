@@ -57,11 +57,11 @@ python3 "$skill/scripts/search-lean.py" queue-search/Model/BoundedQueue.mutation
   queue-search/search-domain.json --out queue-search-result
 ```
 
-The [example request](../examples/lean-template/search-domain.json) uses inclusive natural number ranges in theorem argument order. For each flat record argument, give one range per field in declaration order. The command defaults to 256 tuples and allows up to 4,096. The end-to-end deadline defaults to 120 seconds and can be lowered with `--timeout`.
+The [example request](../examples/lean-template/search-domain.json) uses inclusive natural number ranges in theorem argument order. For each flat record argument, give one range per field in declaration order. The command defaults to 256 tuples and allows up to 4,096. The end-to-end deadline defaults to 120 seconds. Set `--timeout` to change it, up to 600 seconds. The example request can take more than 90 seconds on a busy machine.
 
 Exit 0 retains a checked `candidate.json`, its refutation and a result report. Replay that candidate with `refute.py` in a fresh writable copy using the same mutation file and pin. Check that the theorem, edit and proof identities match. The search report's edit fields `offset`, `before_sha256` and `after_sha256` correspond to `byte_offset`, `old_sha256` and `new_sha256` in the `refute.py` report.
 
-Exit 1 retains the complete tuple inventory and a kernel-replayed certificate under the exact stated inputs and edit. Its claim covers the requested finite domain. An invalid request exits 2, unavailable tools exit 3, and an over-limit, unsupported or interrupted search exits 4. Report an inconclusive search separately from a certified finite miss.
+Exit 1 retains the complete tuple inventory and a kernel-replayed certificate under the exact stated inputs and edit. Its claim covers the requested finite domain. An invalid request exits 2, unavailable tools exit 3, and a search that is over the tuple limit, unsupported or past its deadline exits 4. A search stopped by a signal ends with that signal and prints no report; a shell shows status 130 for Ctrl+C and 143 for `SIGTERM`. Report an inconclusive search separately from a certified finite miss.
 
 ## Agreement at two scales
 

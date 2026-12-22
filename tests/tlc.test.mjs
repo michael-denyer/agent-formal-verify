@@ -177,7 +177,9 @@ test("the pinned TLC help command may return 1 after printing its help", () => {
   const dir = fixture();
   const jar = join(dir, "tools.jar");
   writeFileSync(jar, "supplied");
-  const java = command(dir, "help-java", '[ "$1" = "-version" ] && exit 0\necho "TLC - provides model checking and simulation of TLA+ specifications - Version 2.19"; exit 1');
+  const java = command(dir, "help-java", `[ "$1" = "-version" ] && exit 0
+if [[ "$*" == *" -help" ]]; then echo "TLC - provides model checking and simulation of TLA+ specifications - Version 2.19"; exit 1; fi
+${tlcSuccess()}`);
   const result = run(dir, "setup.sh", ["tla"], { JAVA: java, TLC_JAR: jar });
   assert.equal(result.status, 0, result.stdout);
   includes(result.stdout, "READY TLC");
