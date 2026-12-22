@@ -73,6 +73,7 @@ repos:
         entry: gitleaks cannot scan a file whose name ends in a backslash
         language: fail
         files: \\$
+        types: []
       - id: oxlint
         name: oxlint
         entry: oxlint --deny-warnings

@@ -329,6 +329,17 @@ jobs:
   assert.throws(() => checkRequirementsFile("inline-junk", `prek==0.5.13 --hash=sha256:${"a".repeat(64)}#junk\n`), /exact-pinned/);
 });
 
+test("the commit hook refuses files and symlinks that gitleaks skips", () => {
+  const hook = parseYaml(read(".pre-commit-config.yaml")).repos.flatMap((entry) => entry.hooks)
+    .find(({ id }) => id === "names-gitleaks-skips");
+  assert.equal(hook.language, "fail");
+  // Without types, a hook leaves symlinks out.
+  assert.deepEqual(hook.types, []);
+  const refused = ["odd\\", "a folder/odd\\\\", "in\nside\\", "in\\side", "odd\\\n", "folder\\/a.txt", "a.txt"]
+    .filter((name) => new RegExp(hook.files).test(name));
+  assert.deepEqual(refused, ["odd\\", "a folder/odd\\\\", "in\nside\\"]);
+});
+
 test("pre-commit hooks, Dependabot cooldowns, and tool version pins stay aligned across CI and scripts", () => {
   const preCommitText = read(".pre-commit-config.yaml");
   const preCommit = parseYaml(preCommitText);
