@@ -6,13 +6,14 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { root } from "./helpers.mjs";
 
-for (const [title, script] of [
+for (const [title, script, timeout = 10_000] of [
   ["matched evaluation schedules preserve order, budget reservations and conflicting evidence", "eval-schedule.py"],
   ["historical checker receipts use brokered outputs and preserve edit chronology", "eval-historical-controls.py"],
+  ["a recorded baseline counts in every typed form that the private journal supports", "eval-historical-forms.py", 60_000],
 ]) {
   test(title, () => {
     const run = spawnSync("python3", ["-I", join(root, "tests", script)],
-      { encoding: "utf8", timeout: 10_000 });
+      { encoding: "utf8", timeout });
     assert.ifError(run.error);
     assert.equal(run.status, 0, run.stdout + run.stderr);
   });

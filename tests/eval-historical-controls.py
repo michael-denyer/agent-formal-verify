@@ -572,7 +572,7 @@ class Admission(unittest.TestCase):
                     )
                 self.assertEqual(status, expected)
                 trial.match_historical.assert_called_once_with(
-                    call, observed_exits=True
+                    call, observed_exits=True, calls=run.calls
                 )
 
     def test_codec_checker_binds_final_source_and_follows_recorded_edits(self):
@@ -732,7 +732,9 @@ class Admission(unittest.TestCase):
             legacy_observation.grade_trace(check, run, root, trial, grade.run_check)[0],
             grade.FAIL,
         )
-        trial.match_historical.assert_called_once_with(call, observed_exits=True)
+        trial.match_historical.assert_called_once_with(
+            call, observed_exits=True, calls=run.calls
+        )
         trial.consume.assert_not_called()
 
     def test_changed_lean_pin_and_missing_build_manifest_reject_attribution(self):

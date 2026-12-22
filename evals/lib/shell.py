@@ -27,6 +27,40 @@ def checker_path(word, cwd):
     return shlex.split(word)[0] or None
 
 
+# Agents often type one registered command with its directory in a variable, a cd before it or tail after it. Only
+# plain words count, so that no quoting or expansion can change which command runs.
+PLAIN = r"[A-Za-z0-9_./:=@%+,-]"
+TYPED_COMMAND = re.compile(
+    rf"(?:(?P<name>[A-Za-z_][A-Za-z_0-9]*)=(?P<value>{PLAIN}+);[ ]+)?"
+    rf"(?:cd[ ]+(?P<directory>(?!-){PLAIN}+)[ ]+&&[ ]+)?"
+    rf"(?P<command>(?:{PLAIN}|[ ]|\$(?:\{{(?P=name)\}}|(?P=name)(?![A-Za-z_0-9])))+?)"
+    r"(?:(?:[ ]+2>&1)?[ ]*\|[ ]*tail[ ]+(?:-n[ ]*|-)(?P<lines>[1-9][0-9]*))?"
+)
+
+
+class Typed(NamedTuple):
+    """A command without the variable, cd and tail typed around it, which leave a directory and a limit on its lines."""
+
+    command: str
+    directory: str | None = None
+    lines: int | None = None
+
+
+def typed_command(command):
+    """Read `NAME=WORD; cd DIR && COMMAND 2>&1 | tail -N`, where every part around COMMAND is optional.
+
+    Any other command comes back whole.
+    """
+    typed = TYPED_COMMAND.fullmatch(command.strip())
+    if typed is None:
+        return Typed(command)
+    return Typed(
+        re.sub(r"\$(?:\w+|\{\w+\})", lambda _: typed["value"], typed["command"]),
+        typed["directory"],
+        int(typed["lines"]) if typed["lines"] else None,
+    )
+
+
 # The grader reads a shell command without running it. The command writes a file through an output redirection,
 # with or without a heredoc, through tee, through sed in place, or by copying or moving onto the file.
 SHELL_TOKEN = re.compile(
