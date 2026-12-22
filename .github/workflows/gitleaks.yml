@@ -43,7 +43,8 @@ jobs:
       # Scans only the commits this event adds; falls back to full history when
       # the base commit is absent (first push of a branch, force push). git log
       # shows no diff for merge commits by default, so --diff-merges=first-parent
-      # is needed to scan secrets added while merging.
+      # is needed to scan secrets added while merging. --text scans files that
+      # .gitattributes marks as binary, which git log would otherwise skip.
       # gitleaks can report no leaks and exit 0 without reading every commit
       # when its git log fails or writes a stderr line it does not tolerate, so
       # run the same git log first and fail on either. The tolerated lines are
@@ -54,16 +55,17 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           if [ -n "$BASE_SHA" ] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-            log_opts="--diff-merges=first-parent $BASE_SHA..HEAD"
+            log_opts="--text --diff-merges=first-parent $BASE_SHA..HEAD"
           else
-            log_opts="--diff-merges=first-parent --full-history --all"
+            log_opts="--text --diff-merges=first-parent --full-history --all"
           fi
           git_stderr="$RUNNER_TEMP/git-log.stderr"
           status=0
           # shellcheck disable=SC2086 # gitleaks splits --log-opts on spaces too
           git log -p -U0 $log_opts > /dev/null 2> "$git_stderr" || status=$?
-          # The prefix stops git's text from being read as a workflow command.
-          sed 's/^/[git] /' "$git_stderr" >&2
+          # Stop git's text from being read as a workflow command. The runner also
+          # ends a line at a carriage return and finds ##[ anywhere in a line.
+          tr '\r' '\n' < "$git_stderr" | sed -e 's/##\[/## [/g' -e 's/^/[git] /' >&2
           if [ "$status" -ne 0 ] || grep -v -F \
               -e 'exhaustive rename detection was skipped' \
               -e 'inexact rename detection was skipped' \

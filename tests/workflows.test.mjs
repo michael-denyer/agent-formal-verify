@@ -179,7 +179,7 @@ test("gitleaks workflow scans only new commits when BASE_SHA is present, falls b
   const dir = fixture();
   const repo = join(dir, "repo");
   mkdirSync(repo);
-  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", env: gitEnv }).trim();
+  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", env: gitEnv, stdio: "pipe" }).trim();
   git("init", "-q");
   writeFileSync(join(repo, "a.txt"), "one\n");
   git("add", "a.txt");
@@ -207,28 +207,35 @@ exit "\${STUB_EXIT:-0}"`);
 
   const range = runScan(base);
   assert.equal(range.status, 0);
-  assert.equal(range.args, `git --redact --no-banner --verbose --log-opts=--diff-merges=first-parent ${base}..HEAD`);
+  assert.equal(range.args, `git --redact --no-banner --verbose --log-opts=--text --diff-merges=first-parent ${base}..HEAD`);
 
   const zero = runScan("0".repeat(40));
   assert.equal(zero.status, 0);
-  assert.equal(zero.args, "git --redact --no-banner --verbose --log-opts=--diff-merges=first-parent --full-history --all");
+  assert.equal(zero.args, "git --redact --no-banner --verbose --log-opts=--text --diff-merges=first-parent --full-history --all");
 
   const empty = runScan("");
   assert.equal(empty.status, 0);
-  assert.equal(empty.args, "git --redact --no-banner --verbose --log-opts=--diff-merges=first-parent --full-history --all");
+  assert.equal(empty.args, "git --redact --no-banner --verbose --log-opts=--text --diff-merges=first-parent --full-history --all");
 
   const leak = runScan(base, 1);
   assert.equal(leak.status, 1);
   assert.equal(leak.args, range.args);
 
-  // gitleaks reports no leaks when its own git log prints an error like this one.
-  writeFileSync(join(repo, ".gitattributes"), "* -\n");
-  git("add", ".gitattributes");
+  // gitleaks reports no leaks when its own git log prints errors like these. Their text comes from the commit, so it must
+  // not reach the log as a workflow command.
+  const hidden = join(repo, "x\r::error::text");
+  mkdirSync(hidden);
+  writeFileSync(join(hidden, "b.txt"), "b\n");
+  writeFileSync(join(hidden, ".gitattributes"), "* -\n");
+  writeFileSync(join(repo, ".gitattributes"), "* ##[error]text\n");
+  git("add", ".");
   git("commit", "-q", "-m", "third");
   for (const unread of [runScan(base), runScan("")]) {
     assert.equal(unread.status, 1);
     assert.equal(unread.args, undefined, "gitleaks ran on commits that git log cannot print cleanly");
-    assert.match(unread.stderr, /^\[git\] .*\.gitattributes/m);
+    assert.match(unread.stderr, /^\[git\] ## \[error\]text is not a valid attribute name/m);
+    assert.match(unread.stderr, /^\[git\] ::error::text/m);
+    assert.doesNotMatch(unread.stderr, /##\[|(^|[\r\n])\s*::/);
   }
 });
 
