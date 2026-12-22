@@ -199,10 +199,10 @@ exit "\${STUB_EXIT:-0}"`);
     rmSync(logFile, { force: true });
     const result = spawnSync("bash", ["-euo", "pipefail", "-c", scanStep.run], {
       cwd: repo, encoding: "utf8",
-      env: { ...gitEnv, BASE_SHA: baseSha, STUB_EXIT: String(stubExit), PATH: `${join(dir, "bin")}:${gitEnv.PATH}` },
+      env: { ...gitEnv, BASE_SHA: baseSha, RUNNER_TEMP: dir, STUB_EXIT: String(stubExit), PATH: `${join(dir, "bin")}:${gitEnv.PATH}` },
     });
-    assert.ok(existsSync(logFile), "gitleaks was not invoked");
-    return { status: result.status, args: readFileSync(logFile, "utf8").trim() };
+    const args = existsSync(logFile) ? readFileSync(logFile, "utf8").trim() : undefined;
+    return { status: result.status, args, stderr: result.stderr };
   };
 
   const range = runScan(base);
@@ -219,6 +219,17 @@ exit "\${STUB_EXIT:-0}"`);
 
   const leak = runScan(base, 1);
   assert.equal(leak.status, 1);
+  assert.equal(leak.args, range.args);
+
+  // gitleaks reports no leaks when its own git log prints an error like this one.
+  writeFileSync(join(repo, ".gitattributes"), "* -\n");
+  git("add", ".gitattributes");
+  git("commit", "-q", "-m", "third");
+  for (const unread of [runScan(base), runScan("")]) {
+    assert.equal(unread.status, 1);
+    assert.equal(unread.args, undefined, "gitleaks ran on commits that git log cannot print cleanly");
+    assert.match(unread.stderr, /^\[git\] .*\.gitattributes/m);
+  }
 });
 
 test("publish workflow validates main ancestry, tag version, skips published versions, and verifies tarball SHA-256 before publishing", () => {
