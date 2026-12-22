@@ -933,19 +933,47 @@ def diagnostic_prefix(reader, records, workspace):
     return result
 
 
+MALFORMED_RECORD = "event stream contains an incomplete or malformed record"
+
+
+def bounded_lines(lines):
+    """Yield lines, reading a file no further than one byte or character past the event limit."""
+    if not hasattr(lines, "readline"):
+        yield from lines
+        return
+    while line := lines.readline(eval_json.EVENT_LIMIT + 1):
+        yield line
+
+
+class OversizedEvent(ValueError):
+    """An event line is longer than the limit for one event."""
+
+
+def strict_events(lines):
+    """Yield each event, refusing an over-limit line before decoding it."""
+    for number, line in enumerate(bounded_lines(lines), 1):
+        if len(line) > eval_json.EVENT_LIMIT:
+            limit = eval_json.EVENT_LIMIT // 2**20
+            raise OversizedEvent(
+                f"event line {number} exceeds the {limit} MiB limit for one event"
+            )
+        if isinstance(line, bytes):
+            line = line.decode("utf8")
+        if line.strip():
+            yield eval_json.strict_object(line, limit=eval_json.EVENT_LIMIT)
+
+
 def read_stream(harness, lines, workspace=None, *, strict):
-    """Decode once. Keep the valid prefix for diagnostics on malformed input."""
+    """Decode once. Keep the valid prefix for diagnostics on malformed or over-limit input."""
     records = []
-    malformed = False
+    refusal = None
     if strict:
         try:
-            for line in lines:
-                if isinstance(line, bytes):
-                    line = line.decode("utf8")
-                if line.strip():
-                    records.append(eval_json.strict_object(line))
+            records.extend(strict_events(lines))
+        except OversizedEvent as error:
+            refusal = str(error)
         except (TypeError, ValueError, RecursionError):
-            malformed = True
+            refusal = MALFORMED_RECORD
     else:
         records.extend(events(lines))
     try:
@@ -957,25 +985,22 @@ def read_stream(harness, lines, workspace=None, *, strict):
             status, problem = classify_stream(harness, records, strict=strict)
     except MALFORMED:
         status, problem = "unscored", None
-        malformed = True
+        refusal = MALFORMED_RECORD
 
     reader = {"claude": _claude, "pi": _pi, "opencode": _opencode}[harness]
     try:
         legacy = reader(records, workspace)
     except MALFORMED:
         legacy = diagnostic_prefix(reader, records, workspace)
-        malformed = True
+        refusal = MALFORMED_RECORD
     attribution = legacy if strict else None
-    if strict and not malformed and status == "completed" and harness == "opencode":
+    if strict and not refusal and status == "completed" and harness == "opencode":
         try:
             attribution = _opencode(records, workspace, isolated=True)
         except MALFORMED:
-            malformed = True
-    if malformed and status != "failed":
-        status, problem = (
-            "unscored",
-            "event stream contains an incomplete or malformed record",
-        )
+            refusal = MALFORMED_RECORD
+    if refusal and status != "failed":
+        status, problem = "unscored", refusal
     if status == "completed" and attribution is not None:
         attribution = replace(attribution, validated_completion=True)
     return Stream(status, problem, legacy, attribution)
