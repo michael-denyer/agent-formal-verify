@@ -52,8 +52,9 @@ ETC_FILES = """import json
 import os
 from pathlib import Path
 
-files = [str(path) for path in Path("/etc").rglob("*") if not path.is_dir()]
-print(json.dumps({"files": files, "writable": [name for name in files if os.access(name, os.W_OK)]}))
+files = [str(path) for path in Path("/etc").rglob("*") if path.is_file()]
+writable = [name for name in files if not os.statvfs(name).f_flag & os.ST_RDONLY]
+print(json.dumps({"files": files, "writable": writable}))
 """
 
 
