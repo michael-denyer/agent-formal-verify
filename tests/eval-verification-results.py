@@ -4,6 +4,7 @@
 
 import hashlib
 import importlib
+import io
 import json
 import sqlite3
 import sys
@@ -713,9 +714,119 @@ class Grader(unittest.TestCase):
             self.assertEqual(independent, "PASS")
             self.assert_reconciliation("claude", portable(trace), independent)
 
-    def test_strict_stream_rejects_duplicate_fields_and_invalid_utf8(self):
-        import io
+    def completed_stream(self, harness, output):
+        """Build a completed run whose shell result repeats output as each harness records it."""
+        events = self.events(harness, ["cat", "java"], output, 0)
+        if harness == "claude":
+            events[-1]["tool_use_result"] = {"stdout": output, "stderr": ""}
+            events.append({"type": "result", "subtype": "success", "is_error": False})
+            return [{**event, "session_id": "trial-session"} for event in events]
+        if harness == "pi":
+            events[1]["message"]["stopReason"] = "toolUse"
+            events[-1]["message"]["details"] = {"truncation": {"content": output}}
+            stop = {"role": "assistant", "stopReason": "stop"}
+            return [*events, {"type": "message_end", "message": stop}]
+        (call,) = events
+        call["part"]["state"]["metadata"]["content"] = [
+            {"type": "text", "text": output}
+        ]
+        events = [
+            {"type": "step_start", "part": {}},
+            call,
+            {"type": "step_finish", "part": {"reason": "stop"}},
+        ]
+        for event in events:
+            event["sessionID"] = "trial-session"
+            event["part"]["messageID"] = "first"
+        return events
 
+    def written(self, events):
+        """Encode events as JSON.stringify does, with non-ASCII characters left as UTF-8."""
+        return b"".join(
+            json.dumps(event, ensure_ascii=False).encode() + b"\n" for event in events
+        )
+
+    def test_strict_stream_reads_a_binary_file_printed_by_a_tool(self):
+        # Each harness keeps this many characters of shell output, and a NUL takes six in JSON.
+        for harness, kept in (("claude", 30_000), ("opencode", 51_200), ("pi", 51_200)):
+            output = "\x7fELF\ufffd".ljust(kept, "\0")
+            data = self.written(self.completed_stream(harness, output))
+            self.assertGreater(max(map(len, data.splitlines())), 256 * 1024)
+            for lines in (
+                io.BytesIO(data),
+                io.StringIO(data.decode()),
+                data.split(b"\n"),
+            ):
+                with self.subTest(harness=harness, lines=type(lines).__name__):
+                    stream = grade.transcript.read_stream(harness, lines, strict=True)
+                    self.assertEqual(
+                        (stream.status, stream.problem), ("completed", None)
+                    )
+                    self.assertTrue(stream.attribution.validated_completion)
+                    (call,) = stream.attribution.calls
+                    self.assertEqual(call.output, output)
+
+    def test_strict_stream_names_a_line_over_the_limit(self):
+        limit = 16 * 1024 * 1024
+        head, tail = b'{"type":"metadata","text":"', b'"}\n'
+        filled = head + b"a" * (limit - len(head) - len(tail)) + tail
+        over = head + b"a" + filled[len(head) :]
+        for harness in grade.transcript.READERS:
+            before = self.written(self.completed_stream(harness, "output"))
+            number = before.count(b"\n") + 1
+            with self.subTest(harness=harness):
+                stream = grade.transcript.read_stream(
+                    harness, io.BytesIO(before + filled), strict=True
+                )
+                self.assertEqual((stream.status, stream.problem), ("completed", None))
+                for lines in (
+                    io.BytesIO(before + over + before),
+                    (before + over + before).decode().splitlines(keepends=True),
+                ):
+                    stream = grade.transcript.read_stream(harness, lines, strict=True)
+                    self.assertEqual(stream.status, "unscored")
+                    self.assertEqual(
+                        stream.problem,
+                        f"event line {number} exceeds the 16 MiB limit for one event",
+                    )
+                    self.assertFalse(stream.attribution.validated_completion)
+                    self.assertEqual(stream.attribution.calls[0].output, "output")
+        source = io.BytesIO(over[:-3] * 2)
+        grade.transcript.read_stream("opencode", source, strict=True)
+        self.assertLessEqual(source.tell(), limit + 1)
+        stream = grade.transcript.read_stream(
+            "opencode", io.BytesIO(b'{"type":"error"}\n' + over), strict=True
+        )
+        self.assertEqual(stream.status, "failed")
+
+    def test_strict_stream_still_refuses_malformed_long_lines(self):
+        filler = b"a" * 300 * 1024
+        for harness in grade.transcript.READERS:
+            before = self.written(self.completed_stream(harness, "output"))
+            for bad in (
+                b'{"type":"metadata","text":"' + filler,
+                b'{"type":"metadata","type":"' + filler + b'"}',
+                b'{"type":"metadata","text":"' + filler + b'\xff"}',
+            ):
+                with self.subTest(harness=harness, bad=bad[-3:]):
+                    stream = grade.transcript.read_stream(
+                        harness, io.BytesIO(before + bad), strict=True
+                    )
+                    self.assertEqual(stream.status, "unscored")
+                    self.assertEqual(
+                        stream.problem,
+                        "event stream contains an incomplete or malformed record",
+                    )
+
+    def test_other_strict_documents_keep_the_smaller_limit(self):
+        import eval_json
+
+        filled = '{"a":"' + "a" * (256 * 1024 - 8) + '"}'
+        self.assertEqual(len(eval_json.strict_object(filled)["a"]), 256 * 1024 - 8)
+        with self.assertRaisesRegex(ValueError, "oversized"):
+            eval_json.strict_object(filled + " ")
+
+    def test_strict_stream_rejects_duplicate_fields_and_invalid_utf8(self):
         for harness in grade.transcript.READERS:
             for data in (b'{"type":"x","type":"y"}', b'{"text":"\xff"}'):
                 with io.TextIOWrapper(io.BytesIO(data), encoding="utf8") as lines:
@@ -724,8 +835,6 @@ class Grader(unittest.TestCase):
                 self.assertIn("malformed", stream.problem)
 
     def test_strict_stream_preserves_diagnostics_before_corrupt_input(self):
-        import io
-
         prefix = b'{"type":"text","part":{"text":"diagnostic"}}\n'
         for broken in (b'{"text":"\xff"}', b'{"type":"text","part":42}', b"{"):
             lines = io.BytesIO(prefix + broken)

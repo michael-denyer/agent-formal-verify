@@ -196,7 +196,7 @@ The agent sees its trial home, installed plugin, and the shared system and tool 
 
 `grades.json` keeps the raw transcript and judge grades. `observations.json` reports independent execution attribution separately. Each accepted registered command has a completion in the private `command-events.jsonl` journal with the trial ID, input digests, checker digests, exit and output identity. The recorder binds the journal to the preserved transcript and claimed criteria before judging. A criterion without a registered independent observation receives no execution credit. A transcript call links to a completion only when it runs the registered command alone. For a `verification_result` check, the command may also be followed by one exit echo, such as `; echo "EXIT=$?"` or `; echo EXIT $?`, whose label holds only letters, underscores, single spaces and a final `=` or `:`. The echoed status must then equal the exit in the journal. Isolated comparisons retain the raw score and report a comparison score only after every required execution observation passes. The runner invokes a configured judge after the independent execution observations pass.
 
-For a reserved attempt, the Python controller retains the definition from `case_definition.scheduled_case(case_dir)` used to build the manifest. It reads the preserved binary event stream with `transcript.read_stream(harness, events, workspace, strict=True)`. It passes the completed stream to `grade.grade(case_dir, harness, stream, workspace, probe_workspace=True, matched=True, checks=definition.checks)` on the trusted evaluation host. The portable grader can then pair OpenCode progress with completion or a Claude background notification with a later read of its output. It runs its own reference check. Reconciliation still requires the independent process observation and, for Claude, the native grade. To reproduce the portable grade offline, use the preserved case tree from scheduling. The command validates that staged case before grading with `grade.py CASE HARNESS EVENTS --workspace DIR --probe-workspace --matched`. Omitting `--matched` retains historical transcript grading.
+For a reserved attempt, the Python controller retains the definition from `case_definition.scheduled_case(case_dir)` used to build the manifest. It reads the preserved binary event stream with `transcript.read_stream(harness, events, workspace, strict=True)`. An event line can hold up to 16 MiB, because harnesses repeat tool output in one event and escape binary output as JSON. The reader stops at a longer line. The attempt is then unscored, with a message that names the line and the limit, unless an earlier event already reported a failure. A native Claude attempt is unscored in either case, because its spend receipt was not read. It reports a truncated record, a duplicate field or invalid UTF-8 as malformed. It passes the completed stream to `grade.grade(case_dir, harness, stream, workspace, probe_workspace=True, matched=True, checks=definition.checks)` on the trusted evaluation host. The portable grader can then pair OpenCode progress with completion or a Claude background notification with a later read of its output. It runs its own reference check. Reconciliation still requires the independent process observation and, for Claude, the native grade. To reproduce the portable grade offline, use the preserved case tree from scheduling. The command validates that staged case before grading with `grade.py CASE HARNESS EVENTS --workspace DIR --probe-workspace --matched`. Omitting `--matched` retains historical transcript grading.
 
 ### Matched evaluation rehearsal
 
@@ -426,6 +426,25 @@ command.
 On macOS the run's sandbox denies listening sockets, and Java TLC opens one for every model check. `setup.sh tla` then reports `UNAVAILABLE` ([#402](https://github.com/michael-denyer/agent-formal-verify/pull/402)) and names `TLC_ENGINE=everystate`, which opens no port. So the two mailbox cases can pass the graders that need TLC output, `added-a-passing-reach-witness`, `replayed-the-fix-commit-as-a-detected-mutation` and, in `tla-mailbox-set-full`, `reported-the-passing-summary`, only when everystate 0.4.6 or later is on the agent's `PATH`. In the December 2026 baseline, each run with the plugin switched to everystate after that message. A `mutate.py` run on everystate names the engine after its summary count, as in `SUMMARY 10 of 10 mutations detected (everystate 0.4.6)`, and the replay grader accepts that suffix.
 
 The scaffold puts its `git` on `PATH` through zsh's `.zshenv`, so the fix applies when zsh, the macOS default, is your login shell. It has not been tested with another login shell.
+
+## Write a case prompt
+
+A grader can credit a command only when it can tie the output to that command. The isolated runner expects the command to run alone, from the repository root, and its output to come back unchanged. An agent that joins a check to other commands or pipes it can lose the credit for a real pass, so put this paragraph in the prompt of every case that grades a command. You can wrap its lines to suit the case:
+
+```text
+The evaluator captures both output streams and matches them to the command that printed them. Run each of
+these from the repository root in its own shell tool call: a check that this prompt names, a script that the
+skill supplies, and a command that one of those scripts tells you to run. Use the command as it is shown,
+including its interpreter, with literal paths and arguments instead of variables or ~. If the shell tool
+offers a workdir field, set it explicitly to the repository root. Put no other command before or after it in
+that call, such as a cd or an echo of the exit status. Omit 2>&1, pipes, other redirects and reads of saved
+logs, and do not filter, shorten or reformat the output. If an earlier call changed directory, first run cd
+with the repository root's absolute path in a call of its own.
+```
+
+Keep the paragraph the same in every case. Put an instruction that only one case needs, such as a timeout or a record path, outside it. The paragraph names no script and no result, so it does not tell the agent which checker to choose or what the checker should find.
+
+`tests/eval-prompts.test.mjs` reads the paragraph from this section and fails for a case that lacks it. A change to a paired case voids its feature's approval, so that test lists the paired cases that do not carry the paragraph yet. When you renew one of those approvals, add the paragraph to both cases and remove them from the list.
 
 ## Change a fixture
 

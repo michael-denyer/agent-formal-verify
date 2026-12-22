@@ -290,11 +290,12 @@ def score(
 ):
     """Retain native transcript grades and gate all native explanation calls on evidence."""
     trace = events_path.read_text(encoding="utf8")
-    lines = trace.splitlines()
-    terminal, _ = run.stream_status("claude", lines, strict=True)
-    if terminal != "completed":
-        return {name: grade.SKIP for name, _, _, _ in native_graders(case_text)}
-    events = [eval_json.strict_object(line) for line in lines]
+    with events_path.open("rb") as source:
+        terminal, _ = run.stream_status("claude", source, strict=True)
+        if terminal != "completed":
+            return {name: grade.SKIP for name, _, _, _ in native_graders(case_text)}
+        source.seek(0)
+        events = list(transcript.strict_events(source))
     reply = terminal_reply(events)
     tools = {
         block.get("name")
@@ -465,8 +466,10 @@ def execute(reservation, attempt, checkout, tools, provider_env, *, spend_micros
                     attempt.directory / "stderr.txt",
                     timeout,
                 )
-            lines = events_path.read_text(encoding="utf8").splitlines()
-            stream = [eval_json.strict_object(line) for line in lines if line.strip()]
+            with events_path.open("rb") as source:
+                stream = list(transcript.strict_events(source))
+                source.seek(0)
+                lines = source.readlines()
             terminal = [event for event in stream if event.get("type") == "result"]
             record_spend(
                 attempt.directory / "agent-usage.json",
