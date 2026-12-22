@@ -6,6 +6,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { removeFixtures } from "./helpers.mjs";
+import { invalidRecords } from "./lean-fixture.mjs";
 import { models, baseline, lines, compared, compiles, edit, rewriteStatements, recordedThenEdited, assertChanged, assertUnchanged, crate, harness, cargoToml } from "./baseline-fixture.mjs";
 
 afterEach(removeFixtures);
@@ -36,6 +37,16 @@ test("changing the Lean statements format changes the baseline even when declara
   assertChanged(downgrade, "statements", "removed statements-format");
   const same = recordedThenEdited(withFormat(2), "statements", withFormat(2));
   assertUnchanged(same, "statements");
+});
+
+test("recording a Lean statements record with a non-integer format or a repeated field or declaration fails", () => {
+  const files = models();
+  for (const [label, text, reason] of invalidRecords(readFileSync(files.statements, "utf8"))) {
+    writeFileSync(files.statements, text);
+    const result = baseline(files.dir, "record", files.record, files.statements);
+    assert.equal(result.status, 1, label);
+    assert.equal(result.stdout.trim(), `FAIL baseline: ${files.statements}: ${reason}`, label);
+  }
 });
 
 test("a removed Lean declaration and a changed toolchain are changed", () => {

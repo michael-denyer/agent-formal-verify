@@ -37,9 +37,9 @@ repos:
         args: [--isolated]
       - id: ruff-format
         args: [--isolated]
-        # .github/check-promotion.py fails an approval when a file it covers changes, including
-        # paths that name a feature, so these keep their approved bytes until the feature's next
-        # review. comparison_tla.py also pins queue-comparison/projection.py by SHA-256.
+        # These files are not formatted yet. Formatting them changes shipped files, so it needs
+        # its own pull request. comparison_tla.py also pins queue-comparison/projection.py by
+        # SHA-256, so formatting that file means updating the pin.
         exclude: |
           (?x)^(
             skills/formal-verify/scripts/(refute|compare-steps|comparison_driver|comparison_tla)\.py
@@ -49,7 +49,7 @@ repos:
   - repo: local
     hooks:
       # ty.toml sets the checked roots, the sibling import paths and Python 3.9, and
-      # leaves out the files whose promotion approvals pin their bytes.
+      # leaves out the files that the ruff-format hook leaves out.
       - id: ty
         name: ty type check
         entry: ty check --error-on-warning

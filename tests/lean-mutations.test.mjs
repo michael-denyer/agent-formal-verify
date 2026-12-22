@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { assertProcessStopped, command, elanListsPin, excludes, fixture, includes, leanPin, logs, removeFixtures, run, scripts, writeLeanProject } from "./helpers.mjs";
+import { invalidRecords } from "./lean-fixture.mjs";
 
 afterEach(removeFixtures);
 
@@ -538,6 +539,23 @@ test("the mutation runner rejects a Lean model without a statements record befor
     + "freeze the model with lean-check.sh --freeze before checking its mutations\n");
   assert.equal(result.status, 1);
   assert.equal(existsSync(join(dir, "calls")), false);
+});
+
+test("the mutation runner refuses a statements record with a non-integer format or a repeated field or declaration before running Lean", () => {
+  const { dir, project } = leanProject();
+  const path = join(project, "Model/Step.statements");
+  writeFileSync(join(project, "Model/Step.lean"), "def step (n : Nat) : Nat := n + 1\n");
+  writeFileSync(join(project, "Model/Step.mutations"), "mutation no step\n- n + 1\n+ n\n");
+  command(dir, "elan", 'echo elan >> "$TASK_TRACE"; exit 0');
+  freezeRecord(path, ["Step.property"]);
+  for (const [label, text, reason] of invalidRecords(readFileSync(path, "utf8"))) {
+    writeFileSync(path, text);
+    const result = run(dir, "mutate.py", [join(project, "Model/Step.mutations")]);
+    assert.equal(result.status, 1, label);
+    includes(result.stdout, `FAIL invalid statements record ${realpathSync(path)}: `);
+    includes(result.stdout, reason);
+    assert.equal(existsSync(join(dir, "calls")), false, label);
+  }
 });
 
 test("Lean preserves unavailable status without reporting a missed mutation", () => {

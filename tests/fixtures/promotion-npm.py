@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Offline npm pack stand-in for the promotion tests' temporary Git histories."""
+"""Offline npm pack stand-in for the package tests' temporary Git repositories."""
 
 import gzip
 import io
