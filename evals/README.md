@@ -158,6 +158,16 @@ claude plugin eval . --scaffold --allow-tools Bash Write Edit --runs 1 --no-publ
 
 The cases disallow the `Agent` tool, so the agent follows the skill's single-thread path and every helper call stays in the transcript that the graders read.
 
+### Run a feature approval
+
+[Approving a new feature](../CONTRIBUTING.md#approving-a-new-feature) asks for three runs of one case. From the repository root, with `NAME` set to that case:
+
+```shell
+claude plugin eval . --case NAME --scaffold --allow-tools Bash Write Edit --runs 3 --ablation none --max-cost-usd 2.50 --no-publish
+```
+
+`--ablation none` skips the runs without the plugin. The cost limit is checked before each run starts, so a run already in progress can go over it.
+
 ## Run on OpenCode and Pi
 
 Install npm alongside Python. The runner and any independent verification checks each stage a fresh copy of the package selected by `--root`. Both use the file list from an offline `npm pack --dry-run --ignore-scripts` so they honour package exclusions even when two revisions share a linked `evals/` directory.
@@ -444,7 +454,7 @@ with the repository root's absolute path in a call of its own.
 
 Keep the paragraph the same in every case. Put an instruction that only one case needs, such as a timeout or a record path, outside it. The paragraph names no script and no result, so it does not tell the agent which checker to choose or what the checker should find.
 
-`tests/eval-prompts.test.mjs` reads the paragraph from this section and fails for a case that lacks it. A change to a paired case voids its feature's approval, so that test lists the paired cases that do not carry the paragraph yet. When you renew one of those approvals, add the paragraph to both cases and remove them from the list.
+`tests/eval-prompts.test.mjs` reads the paragraph from this section and fails for a case that lacks it. It lists eight cases that do not carry the paragraph yet. When you next change one of those prompts, add the paragraph and remove the case from the list.
 
 ## Change a fixture
 

@@ -64,10 +64,8 @@ jobs:
       - name: Install the locked skills CLI
         run: npm ci --ignore-scripts
         working-directory: tests/skills-cli
-      - name: Check release eligibility
-        run: |
-          tests/skills-cli/node_modules/.bin/skills add ./skills --skill '*' --agent codex --yes --copy
-          python3 -I .github/check-promotion.py "$(git rev-parse --verify HEAD^1)"
+      - name: Rehearse release inventories
+        run: bash .github/rehearse-release-inventories.sh
       - name: Skip a version that is already published
         id: published
         env:
