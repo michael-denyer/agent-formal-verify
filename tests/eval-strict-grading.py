@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Check what `grade.py --matched` adds: strict case files, complete runs, and other ways to type a baseline record."""
+"""Check strict case files, complete Claude runs, other ways to type a baseline record, and the workspace size limit."""
 
 import json
 import shutil
@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "evals/lib"))
 import grade
 import transcript
 from case_definition import case_prompt, strict_checks
+from eval_json import SOURCE_LIMIT
 
 SCRIPTS = "plugin/skills/formal-verify/scripts"
 RECORD = "record ../eval-baseline/record.json"
@@ -284,14 +285,16 @@ class CompleteClaudeRuns(unittest.TestCase):
         call["input"] = {"command": "true", **arguments}
         return {"type": "assistant", "message": {"content": [call]}}
 
-    def reply(self, *, failed=False, job=None):
+    def reply(self, *, failed=False, job=None, output="", report=None):
+        """Answer the call. Claude Code repeats a job's name or a command's error in the event's own report."""
         result = {"type": "tool_result", "tool_use_id": "call", "is_error": failed}
-        event = {"type": "user", "message": {"content": [{**result, "content": ""}]}}
-        return (
-            event
-            if job is None
-            else {**event, "tool_use_result": {"backgroundTaskId": job}}
-        )
+        event = {
+            "type": "user",
+            "message": {"content": [{**result, "content": output}]},
+        }
+        if job is not None:
+            report = {"backgroundTaskId": job}
+        return event if report is None else {**event, "tool_use_result": report}
 
     def read(self, events):
         lines = [json.dumps({"session_id": "session", **event}) for event in events]
@@ -319,6 +322,50 @@ class CompleteClaudeRuns(unittest.TestCase):
             with self.subTest(name):
                 stream = self.read((INIT, *body, END))
                 self.assertEqual((stream.status, stream.problem), ("completed", None))
+
+    def test_a_failed_foreground_command_keeps_the_exit_status_that_both_fields_give(
+        self,
+    ):
+        output = "Exit code 1\nFAIL actual counterexample"
+        ask, failed = self.request(), {**DONE, "status": "failed"}
+        agreed = self.reply(failed=True, output=output, report=f"Error: {output}")
+        for name, body, expected in (
+            ("both agree", (ask, agreed), (1, False)),
+            ("both agree on a task", (ask, STARTED, failed, agreed), (1, False)),
+            (
+                "another exit status",
+                (
+                    ask,
+                    self.reply(
+                        failed=True,
+                        output=output,
+                        report=f"Error: {output.replace('1', '2')}",
+                    ),
+                ),
+                (None, True),
+            ),
+            (
+                "a report that is no error",
+                (ask, self.reply(failed=True, output=output, report=output)),
+                (None, True),
+            ),
+            (
+                "no exit status",
+                (ask, self.reply(failed=True, output="FAIL", report="Error: FAIL")),
+                (None, True),
+            ),
+            (
+                "a background call",
+                (self.request(run_in_background=True), agreed),
+                (None, True),
+            ),
+        ):
+            with self.subTest(name):
+                stream = self.read((INIT, *body, END))
+                self.assertEqual((stream.status, stream.problem), ("completed", None))
+                (call,) = stream.attribution.calls
+                self.assertFalse(call.ok)
+                self.assertEqual((call.exit_code, call.invalid_reply), expected)
 
     def test_an_incomplete_run_is_refused(self):
         ask, reply, end = self.request(), self.reply(), END
@@ -508,6 +555,24 @@ class TypedRecords(unittest.TestCase):
                 attempt.record(command)
                 attempt.edit()
                 self.assertEqual(attempt.verdict(), "FAIL")
+
+
+class WorkspaceFiles(unittest.TestCase):
+    def test_a_file_over_the_size_limit_earns_no_credit(self):
+        attempt = Attempt(self, "tla-mailbox-close")
+        model = attempt.model.read_bytes()
+        run = transcript.read_claude([], str(attempt.work))
+        for size, refused in ((SOURCE_LIMIT, False), (SOURCE_LIMIT + 1, True)):
+            with self.subTest(size=size):
+                attempt.model.write_bytes(model.ljust(size, b"\n"))
+                verdict, reason = grade.run_check(
+                    {"name": "reached", "kind": "mailbox_reach"},
+                    run,
+                    None,
+                    workspace=str(attempt.work),
+                )
+                self.assertEqual(verdict, "FAIL")
+                self.assertEqual("exceeds the evaluation size limit" in reason, refused)
 
 
 if __name__ == "__main__":

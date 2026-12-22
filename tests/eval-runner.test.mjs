@@ -325,6 +325,16 @@ test("run.py completes when only an exited, unreaped process is left in the agen
   assert.match(done.stdout, /^SUMMARY 3 of 4 checks passed, 1 skipped$/m);
 });
 
+test("run.py reports a case whose package cannot be staged and starts nothing", () => {
+  const dir = fakeRoot();
+  writeFileSync(join(dir, "repo/package.json"), "{");
+  const done = runner(dir, ["--harness", "pi", "--model", "prov/m", "--case", "fake"]);
+  assert.equal(done.status, 1, done.stderr);
+  assert.match(done.stderr, /^PROBLEM fake: could not prepare case: npm pack failed for /m);
+  assert.doesNotMatch(done.stdout, /^SUMMARY /m);
+  assert.ok(!existsSync(join(runDir(done), "events.jsonl")), "the agent ran without its plugin");
+});
+
 test("run.py rejects an unknown case and a missing model with status 2", () => {
   const dir = fakeRoot();
   assert.equal(runner(dir, ["--harness", "pi", "--model", "m", "--case", "nonesuch"]).status, 2);

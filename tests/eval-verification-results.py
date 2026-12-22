@@ -419,7 +419,7 @@ class Grader(unittest.TestCase):
             "output_file": "/tmp/result",
         }
 
-        def read(content, ident="read"):
+        def read(content, ident="read", **status):
             request = {
                 "type": "tool_use",
                 "id": ident,
@@ -427,6 +427,7 @@ class Grader(unittest.TestCase):
                 "input": {"file_path": "/tmp/result"},
             }
             reply = {"type": "tool_result", "tool_use_id": ident, "content": content}
+            reply.update(status)
             return [
                 {"type": "assistant", "message": {"content": [request]}},
                 {"type": "user", "message": {"content": [reply]}},
@@ -439,28 +440,47 @@ class Grader(unittest.TestCase):
                 [{**event, "session_id": "session"} for event in (*events, end)],
             )
 
-        good = read(f"{receipt}\n[exited with code 0]")
+        passed = f"{receipt}\n[exited with code 0]"
+        good = read(passed)
         bad = f"{receipt}\n[exited with code 4]"
+        # An incomplete run is not graded. A complete one is graded, and its evidence falls short.
+        ungraded, failed = (2, None), (0, "FAIL")
         self.assertEqual(verdict(*launch, notice, *good), (0, "PASS"))
-        for reason, events in (
-            ("no completion", launch),
-            ("no output", [*launch, notice]),
-            ("another job", [*launch, {**notice, "task_id": "different-job"}, *good]),
-            ("a failed job", [*launch, {**notice, "status": "failed"}, *good]),
-            ("a failed exit", [*launch, notice, *read(bad)]),
+        for reason, events, expected in (
+            ("no completion", launch, ungraded),
+            ("no output", [*launch, notice], failed),
+            (
+                "another job",
+                [*launch, {**notice, "task_id": "different-job"}, *good],
+                ungraded,
+            ),
+            ("a failed job", [*launch, {**notice, "status": "failed"}, *good], failed),
+            ("a failed exit", [*launch, notice, *read(bad)], failed),
             (
                 "one read with two replies",
                 [*launch, notice, *good, read(bad)[1]],
+                ungraded,
             ),
             (
                 "two reads that disagree",
                 [*launch, notice, *read(bad, "first"), *good],
+                failed,
+            ),
+            (
+                "a read requested before the notification",
+                [*launch, good[0], notice, good[1]],
+                failed,
+            ),
+            (
+                "a read whose status is neither true nor false",
+                [*launch, notice, *read(passed, is_error=None)],
+                failed,
             ),
         ):
             with self.subTest(reason):
-                self.assertNotEqual(verdict(*events), (0, "PASS"))
+                self.assertEqual(verdict(*events), expected)
         launch[-1]["tool_use_result"]["returnCodeInterpretation"] = "Exit code 4"
-        self.assertNotEqual(verdict(*launch, notice, *good), (0, "PASS"))
+        self.assertEqual(verdict(*launch, notice, *good), failed)
 
     def completed_stream(self, harness, output):
         """Build a completed run whose shell result repeats output as each harness records it."""
