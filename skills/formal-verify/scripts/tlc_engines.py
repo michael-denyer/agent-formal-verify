@@ -594,22 +594,29 @@ class Tlc(_Engine):
             )
 
     def preflight(self):
-        """Check a one-state model, so that a sandbox that denies TLC its local port stops setup instead of the first model run."""
+        """Check a one-state model, which Java and TLC can fail even when their version and help commands work."""
         with tempfile.TemporaryDirectory(dir=storage.ensure_temp_root()) as work:
             directory = Path(work)
             (directory / "Preflight.tla").write_text(
                 "---- MODULE Preflight ----\nVARIABLE x\nInit == x = 0\nNext == UNCHANGED x\n====\n",
                 encoding="utf-8",
             )
-            # run raises Unavailable when TLC cannot listen; any other outcome is left for the model runs to report.
             # Setup reports free space after this, so the run's own low-space warning would repeat it.
             self._warned_disk = True
-            self.run(
+            status, log, timed_out = self.run(
                 directory,
                 "Preflight",
                 "INIT Init\nNEXT Next\n",
                 reach=False,
                 workers="1",
+            )
+        if timed_out:
+            raise runner.Unavailable(
+                f"UNAVAILABLE TLC did not finish a one-state model within {self.limit}; set TLC_TIMEOUT to change the limit"
+            )
+        if status or completed_search(log) is None:
+            raise runner.Unavailable(
+                f"UNAVAILABLE TLC did not complete a one-state model with {self.java} and {self.jar}\n{log.rstrip()}"
             )
 
     def list_actions(
