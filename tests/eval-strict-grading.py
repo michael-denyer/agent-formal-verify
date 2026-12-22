@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Check what `grade.py --matched` adds: strict case files, and other ways to type a baseline record."""
+"""Check what `grade.py --matched` adds: strict case files, complete runs, and other ways to type a baseline record."""
 
 import json
 import shutil
@@ -264,6 +264,164 @@ class Attempt:
             matched=strict,
         )
         return result[0]
+
+
+# The records around one shell call in a Claude Code transcript, some of them from a background job.
+INIT = {"type": "system", "subtype": "init", "cwd": "/work"}
+END = {"type": "result", "subtype": "success", "is_error": False}
+STARTED = {
+    "type": "system",
+    "subtype": "task_started",
+    "tool_use_id": "call",
+    "task_id": "job",
+}
+DONE = {**STARTED, "subtype": "task_notification", "status": "completed"}
+
+
+class CompleteClaudeRuns(unittest.TestCase):
+    def request(self, **arguments):
+        call = {"type": "tool_use", "name": "Bash", "id": "call"}
+        call["input"] = {"command": "true", **arguments}
+        return {"type": "assistant", "message": {"content": [call]}}
+
+    def reply(self, *, failed=False, job=None):
+        result = {"type": "tool_result", "tool_use_id": "call", "is_error": failed}
+        event = {"type": "user", "message": {"content": [{**result, "content": ""}]}}
+        return (
+            event
+            if job is None
+            else {**event, "tool_use_result": {"backgroundTaskId": job}}
+        )
+
+    def read(self, events):
+        lines = [json.dumps({"session_id": "session", **event}) for event in events]
+        return transcript.read_stream("claude", lines, "/work", strict=True)
+
+    def test_a_complete_run_is_read(self):
+        ask, background = self.request(), self.request(run_in_background=True)
+        for name, body in (
+            ("a foreground call", (ask, self.reply())),
+            (
+                "a failed foreground task",
+                (
+                    ask,
+                    STARTED,
+                    {**DONE, "status": "failed"},
+                    self.reply(failed=True),
+                ),
+            ),
+            ("a background job", (background, self.reply(job="job"), DONE)),
+            (
+                "a call that moved to the background",
+                (ask, self.reply(job="job"), DONE),
+            ),
+        ):
+            with self.subTest(name):
+                stream = self.read((INIT, *body, END))
+                self.assertEqual((stream.status, stream.problem), ("completed", None))
+
+    def test_an_incomplete_run_is_refused(self):
+        ask, reply, end = self.request(), self.reply(), END
+        background, launched = (
+            self.request(run_in_background=True),
+            self.reply(job="job"),
+        )
+        other = {"session_id": "other"}
+        for name, events, reason in (
+            ("no result", (INIT, ask, reply), "did not emit a terminal result"),
+            (
+                "out of turns",
+                (INIT, ask, reply, {**end, "subtype": "error_max_turns"}),
+                "failed terminal result",
+            ),
+            (
+                "another session's result",
+                (INIT, ask, reply, {**end, **other}),
+                "session identity",
+            ),
+            (
+                "another session's call",
+                (INIT, {**ask, **other}, reply, end),
+                "session identity",
+            ),
+            ("no session start", (ask, reply, end), "before its session start"),
+            ("an unanswered call", (INIT, ask, end), "unanswered tool request"),
+            (
+                "a call after the result",
+                (INIT, end, ask, reply),
+                "after the terminal result",
+            ),
+            (
+                "a job with no name",
+                (INIT, background, reply, end),
+                "launch lacks a unique identity",
+            ),
+            (
+                "a job with no ending",
+                (INIT, background, launched, end),
+                "matching completion",
+            ),
+            (
+                "a moved call with no ending",
+                (INIT, ask, launched, end),
+                "matching completion",
+            ),
+            (
+                "another job's ending",
+                (
+                    INIT,
+                    background,
+                    launched,
+                    {**DONE, "task_id": "other"},
+                    end,
+                ),
+                "notification is unmatched",
+            ),
+            (
+                "an ending with no job",
+                (INIT, DONE, end),
+                "notification is unmatched",
+            ),
+            (
+                "an ending before its start",
+                (INIT, ask, DONE, STARTED, reply, end),
+                "notification is unmatched",
+            ),
+            (
+                "an ending after the result",
+                (INIT, ask, STARTED, reply, end, DONE),
+                "after the terminal result",
+            ),
+            (
+                "a stopped job",
+                (
+                    INIT,
+                    ask,
+                    STARTED,
+                    {**DONE, "status": "stopped"},
+                    reply,
+                    end,
+                ),
+                "notification is unmatched or incomplete",
+            ),
+            (
+                "an ending that contradicts its reply",
+                (INIT, ask, STARTED, DONE, self.reply(failed=True), end),
+                "outcomes disagree",
+            ),
+        ):
+            with self.subTest(name):
+                stream = self.read(events)
+                self.assertNotEqual(stream.status, "completed")
+                self.assertRegex(stream.problem, reason)
+                with self.assertRaisesRegex(ValueError, "completed strict transcript"):
+                    grade.grade(
+                        ROOT / "evals/lean-step-east",
+                        "claude",
+                        stream,
+                        checks=[],
+                        matched=True,
+                    )
 
 
 class TypedRecords(unittest.TestCase):

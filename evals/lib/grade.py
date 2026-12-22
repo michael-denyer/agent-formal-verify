@@ -304,7 +304,7 @@ def recorded_edits(run, paths):
     for call in run.calls:
         if call.kind == "edit" and call.ok and call.path in paths:
             edits.append(call)
-        elif call.kind in {"shell", "unobserved_shell"} and (
+        elif call.kind == "shell" and (
             in_job := list(path_writes(call, paths, run.roots))
         ):
             edits.append(replace(call, answered=None) if any(in_job) else call)
@@ -320,7 +320,7 @@ def confirmed_edits(run, paths):
         and (
             call.kind == "edit"
             and call.path in paths
-            or call.kind in {"shell", "unobserved_shell"}
+            or call.kind == "shell"
             and any(
                 placed_path(write, run.roots) in paths
                 for write in direct_writes(call.command, call.cwd)
