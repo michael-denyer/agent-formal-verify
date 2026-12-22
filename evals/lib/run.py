@@ -18,7 +18,6 @@ import json
 import os
 import pwd
 import shutil
-import signal
 import sqlite3
 import subprocess
 import sys
@@ -38,7 +37,7 @@ import legacy_routes
 import transcript
 from case_definition import case_prompt, case_timeout, scheduled_case
 from eval_package import copy_package
-from probes import ProbeUnavailable
+from probes import ProbeUnavailable, kill_group
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 SCAFFOLD_TIMEOUT_SECONDS = 1800
@@ -189,14 +188,11 @@ def launch(command, env, workspace, events, stderr, timeout):
         try:
             process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
+            kill_group(process)
             process.wait()
             return "timeout", f"timed out after {timeout} seconds"
         # Background jobs the agent left stay in its group and could still write to the workspace while it is graded.
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        kill_group(process)
     if process.returncode != 0:
         return "failed", f"exited with status {process.returncode}"
     return "completed", None

@@ -1191,7 +1191,7 @@ def replay_modules(run, build, counts, require_replay):
         if require_replay:
             advice = (
                 "the build, declaration audit and witness checks passed without kernel replay; pin a toolchain that "
-                "ships leanchecker, such as leanprover/lean4:v4.35.0, re-freeze and rerun the completion check"
+                "ships leanchecker, such as leanprover/lean4:v4.37.1, re-freeze and rerun the completion check"
             )
             raise StageFailure(reason, [advice], 3)
     declared = "\n".join(

@@ -37,6 +37,7 @@ import runner
 DEFAULT_LIMIT = 256
 MAX_LIMIT = 4096
 DEFAULT_TIMEOUT = 120
+MAX_TIMEOUT = 600
 SCREEN_MARKER = "AFV_SEARCH "
 HIT_FILES = ("candidate.json", "refutation.json", "domain.json")
 MISS_FILES = ("finite-certificate.lean", "finite-rows.json", "domain.json")
@@ -225,7 +226,7 @@ def screen(work, prepared, theorem, plan, expected):
     result = processes.run_captured(
         ["elan", "run", prepared.pin, "lean", check.name],
         cwd=screening,
-        timeout=DEFAULT_TIMEOUT,
+        timeout=MAX_TIMEOUT,
         encoding="utf-8",
     )
     if result.returncode:
@@ -950,8 +951,12 @@ def run_search(args, deadline):
         try:
             report = json.loads(done.stdout, object_pairs_hook=refute.unique_object)
         except json.JSONDecodeError as error:
+            # A nested checker that reaches a time limit stops the worker's whole group, so no report arrives.
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(command, args.timeout) from error
             raise ValueError(
-                f"the search worker exited {done.returncode} without a report"
+                f"the search worker exited {done.returncode} without a report before the deadline; "
+                "a Lean step may have reached its own time limit"
             ) from error
         validate_worker_report(report, done.returncode)
         verify_locations(locations)
@@ -1005,26 +1010,33 @@ def main():
         "--timeout",
         type=float,
         default=DEFAULT_TIMEOUT,
-        help=f"end-to-end deadline in seconds (default and ceiling {DEFAULT_TIMEOUT})",
+        help=f"end-to-end deadline in seconds (default {DEFAULT_TIMEOUT}, ceiling {MAX_TIMEOUT})",
     )
     args = parser.parse_args()
-    if not 1 <= args.max_tuples <= MAX_LIMIT or not 0 < args.timeout <= DEFAULT_TIMEOUT:
+    if not 1 <= args.max_tuples <= MAX_LIMIT or not 0 < args.timeout <= MAX_TIMEOUT:
         report = incomplete(
             "invalid_input",
-            f"require 1 to {MAX_LIMIT} tuples and a timeout up to {DEFAULT_TIMEOUT}s",
+            f"require 1 to {MAX_LIMIT} tuples and a timeout up to {MAX_TIMEOUT}s",
         )
     else:
         try:
-            report = run_search(args, time.monotonic() + args.timeout)
+            deadline = time.monotonic() + args.timeout
+            report = run_search(args, deadline)
         except refute.BadInput as error:
             report = incomplete("invalid_input", error)
+        except subprocess.TimeoutExpired as error:
+            report = incomplete(
+                "inconclusive",
+                f"the search did not finish within {args.timeout:g} seconds"
+                if time.monotonic() >= deadline
+                else f"a Lean step did not finish within its own {error.timeout:g} second limit",
+            )
         except (
             ValueError,
             OSError,
             KeyError,
             TypeError,
             RuntimeError,
-            subprocess.TimeoutExpired,
             lean.CheckError,
             runner.Unavailable,
         ) as error:

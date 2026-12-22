@@ -166,7 +166,7 @@ test("Lean completion requires a kernel replayer even when standalone checking a
   includes(completion.stdout, "CHECKER UNAVAILABLE\n");
   includes(completion.stdout, "MUTATIONS PASS\n");
   includes(completion.stdout, "the build, declaration audit and witness checks passed without kernel replay; pin a "
-    + "toolchain that ships leanchecker, such as leanprover/lean4:v4.35.0, re-freeze and rerun the completion check\n");
+    + "toolchain that ships leanchecker, such as leanprover/lean4:v4.37.1, re-freeze and rerun the completion check\n");
   excludes(completion.stdout, "\nPASS ");
   assert.ok(completion.stdout.endsWith(`INCOMPLETE ${completion.modelPath}\n`), completion.stdout);
 });
