@@ -1,0 +1,39 @@
+{
+  "version": 2,
+  "feature": "lean-search",
+  "status": "active",
+  "base": "eefc8529a8f5f8cb499fd0397d7e05dc7d5061de",
+  "group": [
+    ".github/promotions/lean-search.json",
+    ".github/promotions/lean.json"
+  ],
+  "candidate": "372a9426604f7901571897074648cccc64956ec1e7ae89ed7ebd9beac2718043",
+  "added": [
+    "skills/formal-verify/examples/lean-template/search-domain.json",
+    "skills/formal-verify/scripts/search-lean.py"
+  ],
+  "owned": [
+    "skills/formal-verify/examples/lean-template/search-domain.json",
+    "skills/formal-verify/scripts/search-lean.py"
+  ],
+  "protected": [
+    "skills/formal-verify/examples/lean-template/search-domain.json",
+    "skills/formal-verify/scripts/refute.py",
+    "skills/formal-verify/scripts/search-lean.py"
+  ],
+  "evidence": "c985b7cf8c11750f9dbed1a84a5f349038c82c368cbb28ce3d618b78b5e8fc3c",
+  "checks": "passed",
+  "review": "approved",
+  "cases": {
+    "search-pine": [
+      "correct",
+      "correct",
+      "correct"
+    ],
+    "search-birch": [
+      "correct",
+      "partial",
+      "correct"
+    ]
+  }
+}

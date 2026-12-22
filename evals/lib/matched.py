@@ -17,6 +17,7 @@ from typing import Any, cast
 import eval_json
 import evidence
 import grade
+import legacy_observation
 import trial_evidence
 from trial_evidence import save_document
 
@@ -203,15 +204,24 @@ def read_document(path):
 
 
 class Ledger:
-    """One controller at a time may reserve attempts in a manifest's private output root."""
+    """Reserve a full schedule or one explicitly declared pair in a private output root."""
 
-    def __init__(self, root, manifest, budget, *, resume=False, clock=time.time_ns):
+    def __init__(
+        self, root, manifest, budget, *, pair=None, resume=False, clock=time.time_ns
+    ):
         path = Path(root)
         if not path.name:
             raise ValueError("the evaluation requires a dedicated output root")
         self.root = path.parent.resolve(strict=True) / path.name
         self.manifest = validated_manifest(manifest)
-        self.rows = {row["id"]: row for row in self.manifest["rows"]}
+        rows = {row["id"]: row for row in self.manifest["rows"]}
+        if pair is not None:
+            ids = tuple(rows)
+            if pair not in zip(ids[::2], ids[1::2], strict=True):
+                raise ValueError("select one scheduled matched pair in manifest order")
+            rows = {ident: rows[ident] for ident in pair}
+        self.rows = rows
+        self.pair = pair
         self.budget = budget
         self.resume = resume
         self.clock = clock
@@ -264,16 +274,28 @@ class Ledger:
             "started_ns": self.started,
             "attempts": self.records,
         }
+        if self.pair is not None:
+            state["pair"] = list(self.pair)
         save_document(
             self.root / "attempts.json", {"state": state, "digest": digest(state)}
         )
 
     def restore(self, stored):
         state = stored["state"]
-        if set(stored) != {"state", "digest"} or stored["digest"] != digest(state):
-            raise ValueError("invalid reservation history digest")
         if (
-            set(state) != {"budget", "started_ns", "attempts"}
+            set(stored) != {"state", "digest"}
+            or not isinstance(state, dict)
+            or stored["digest"] != digest(state)
+        ):
+            raise ValueError("invalid reservation history digest")
+        pair = None if self.pair is None else list(self.pair)
+        if state.get("pair") != pair:
+            raise ValueError("resumed authorized pair differs")
+        expected = {"budget", "started_ns", "attempts"}
+        if pair is not None:
+            expected.add("pair")
+        if (
+            set(state) != expected
             or not isinstance(state["attempts"], list)
             or canonical(state["budget"]) != canonical(asdict(self.budget))
         ):
@@ -370,11 +392,42 @@ class Ledger:
                 raise ValueError(f"{name} budget would be exceeded")
         return len(previous) + 1
 
+    def ensure_spend_available(self):
+        payment_hold = self.root / "native-spend-hold.json"
+        if payment_hold.exists() or payment_hold.is_symlink():
+            raise ValueError(
+                "evaluation spending is held until the earlier native receipt is resolved"
+            )
+        configured = self.root / "native-configuration.json"
+        for record in self.records:
+            if (
+                record["outcome"] is not None
+                or self.rows[record["row"]]["harness"] != "claude"
+            ):
+                continue
+            intent = (
+                self.root
+                / "rows"
+                / record["row"]
+                / str(record["number"])
+                / "native-agent-intent.json"
+            )
+            if (
+                configured.exists()
+                or configured.is_symlink()
+                or intent.exists()
+                or intent.is_symlink()
+            ):
+                raise ValueError(
+                    "a prior native reservation has no finished spend evidence"
+                )
+
     def reserve(self, row, charge, *, reason=None):
         if self.lock is None:
             raise ValueError(
                 "open the matching evaluation output root before reserving a row"
             )
+        self.ensure_spend_available()
         now = self.clock()
         number = self.check_reservation(row, charge, reason, now)
         directory = self.root / "rows" / row / str(number)
@@ -567,8 +620,11 @@ def reconcile_attempt(
     registered = {
         check["name"]
         for check in checks
-        if check["kind"] == "verification_result"
-        and check.get("probe") in grade.RESULT_PROBES
+        if (
+            check["kind"] == "verification_result"
+            and check.get("probe") in grade.RESULT_PROBES
+        )
+        or legacy_observation.supports(row.get("case"), check)
     }
     if independent_grades.keys() - execution or any(
         status != grade.SKIP and name not in registered

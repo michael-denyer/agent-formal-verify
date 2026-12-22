@@ -15,7 +15,10 @@ FORMAT = 2
 
 
 def read_record(path):
-    record = json.loads(path.read_text(encoding="utf-8"))
+    return validate_record(json.loads(path.read_text(encoding="utf-8")), path)
+
+
+def validate_record(record, path):
     if not isinstance(record, dict) or record.get("format") not in (
         LEGACY_FORMAT,
         FORMAT,

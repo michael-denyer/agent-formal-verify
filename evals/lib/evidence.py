@@ -314,12 +314,12 @@ def resolves_to_itself(file):
     return file.resolve() == file
 
 
-def source_path(workspace, relative):
+def source_path(workspace, relative, *, limit=SOURCE_LIMIT):
     """Select an ordinary workspace file without following a workspace-supplied link."""
     file = Path(workspace).resolve() / relative
     if not resolves_to_itself(file) or not file.is_file():
         raise ValueError(f"{relative} is missing or is not a regular workspace file")
-    if file.stat().st_size > SOURCE_LIMIT:
+    if file.stat().st_size > limit:
         raise ValueError(f"{relative} exceeds the evaluation size limit")
     return file
 

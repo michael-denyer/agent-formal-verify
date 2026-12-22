@@ -138,9 +138,11 @@ class Grader(unittest.TestCase):
         with self.assertRaises(ValueError):
             probes.packaged_helpers(alias, self.package, helpers, "fixture")
 
-    def events(self, harness, argv, output, status, *, ident="call", work=None):
+    def events(
+        self, harness, argv, output, status, *, ident="call", work=None, suffix=""
+    ):
         work = str(work or self.work)
-        cmd = shlex.join(argv)
+        cmd = shlex.join(argv) + suffix
         if harness == "opencode":
             return [
                 {
@@ -349,6 +351,126 @@ class Grader(unittest.TestCase):
             self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
         with self.trial("different-trial") as other:
             self.assertEqual(self.bound_result(spec, other, trace), "FAIL")
+
+    def test_one_trailing_exit_echo_links_the_checked_process(self):
+        spec = recipe("comparison")
+        for harness in ("claude", "opencode", "pi"):
+            for index, (suffix, label) in enumerate(
+                (
+                    ('; echo "EXIT=$?"', "EXIT="),
+                    ("; echo EXIT=$?", "EXIT="),
+                    ("; echo EXIT $?", "EXIT "),
+                    (';echo "exit code: $?"', "exit code: "),
+                    ("; echo $?", ""),
+                )
+            ):
+                with (
+                    self.subTest(harness=harness, suffix=suffix),
+                    self.trial(f"{harness}-{index}") as trial,
+                ):
+                    result = trial.execute(spec, spec.argv)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    wrong = self.events(
+                        harness,
+                        spec.argv,
+                        f"{result.stdout}{label}0\n",
+                        0,
+                        suffix=suffix,
+                    )
+                    self.assertEqual(
+                        self.bound_result(spec, trial, wrong, harness=harness), "FAIL"
+                    )
+                    trace = self.events(
+                        harness,
+                        spec.argv,
+                        f"{result.stdout}{label}1\n",
+                        0,
+                        suffix=suffix,
+                    )
+                    self.assertEqual(
+                        self.bound_result(spec, trial, trace, harness=harness), "PASS"
+                    )
+
+    def test_other_shell_text_after_the_check_does_not_link(self):
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            result = trial.execute(spec, spec.argv)
+            reply = f"{result.stdout}EXIT=1\n"
+            for suffix in (
+                "; echo EXIT=1",
+                "; echo 'EXIT=$?'",
+                "; echo EXIT=$? >&2",
+                "; echo EXIT=$?; true",
+                "; true; echo EXIT=$?",
+                " && echo EXIT=$?",
+                " || echo EXIT=$?",
+                " | cat; echo EXIT=$?",
+                " 2>&1; echo EXIT=$?",
+                "; echo -n EXIT=$?",
+                '; echo "$(id)EXIT=$?"',
+                '; echo "$HOME=$?"',
+                "\necho EXIT=$?",
+            ):
+                with self.subTest(suffix=suffix):
+                    trace = self.events("opencode", spec.argv, reply, 0, suffix=suffix)
+                    self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+            for changed, status in (
+                (result.stdout, 0),
+                (f"{result.stdout}RC=1\n", 0),
+                (f"{result.stdout}EXIT=1\nmore\n", 0),
+                (reply, 1),
+            ):
+                with self.subTest(reply=changed[-12:], status=status):
+                    trace = self.events(
+                        "opencode", spec.argv, changed, status, suffix="; echo EXIT=$?"
+                    )
+                    self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+            trace = self.events(
+                "opencode", spec.argv, reply, 0, suffix="; echo EXIT=$?"
+            )
+            self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
+
+    def test_supplied_stdout_must_carry_the_same_exit_echo(self):
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            result = trial.execute(spec, spec.argv)
+            reply = f"{result.stdout}EXIT=1"
+            for raw, expected in (
+                (f"{result.stdout}EXIT=0", "FAIL"),
+                (result.stdout, "FAIL"),
+                (reply, "PASS"),
+            ):
+                with self.subTest(raw=raw[-8:]):
+                    trace = self.events(
+                        "claude", spec.argv, reply, 0, suffix='; echo "EXIT=$?"'
+                    )
+                    trace[-1]["tool_use_result"] = {
+                        "interrupted": False,
+                        "stdout": raw,
+                        "stderr": "",
+                    }
+                    self.assertEqual(
+                        self.bound_result(spec, trial, trace, harness="claude"),
+                        expected,
+                    )
+
+    def test_echoed_and_plain_calls_both_count_as_observed_starts(self):
+        spec = recipe("comparison")
+        with self.trial("observer") as trial:
+            result = trial.execute(spec, spec.argv)
+            trace = self.events(
+                "opencode", spec.argv, result.stdout, 1, ident="first"
+            ) + self.events(
+                "opencode",
+                spec.argv,
+                f"{result.stdout}EXIT=1\n",
+                0,
+                ident="second",
+                suffix="; echo EXIT=$?",
+            )
+            self.assertEqual(self.bound_result(spec, trial, trace), "FAIL")
+            trial.execute(spec, spec.argv)
+            self.assertEqual(self.bound_result(spec, trial, trace), "PASS")
 
     def test_repeated_identical_calls_require_distinct_observed_invocations(self):
         spec = recipe("comparison")

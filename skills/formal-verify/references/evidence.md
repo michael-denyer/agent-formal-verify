@@ -47,6 +47,22 @@ For another target, give a version 1 candidate with the same fields. Supply natu
 
 A checked refutation exits 0. A rejected tuple exits 1. Invalid input (2), unavailable tools (3) and unsupported or unfinished checks (4) leave the request unresolved. Follow the diagnostic and rerun. A pin without kernel replay cannot certify a tuple. Report the ordinary completion result separately even when it says `COMPLETE`.
 
+## Search a finite Lean input domain
+
+Use the optional search when you have a frozen theorem and a named mutation in a trusted standalone Lean template project. From a fresh writable directory, copy the installed template and run the search with its pinned Lean toolchain installed.
+
+```sh
+cp -R "$skill/examples/lean-template" queue-search
+python3 "$skill/scripts/search-lean.py" queue-search/Model/BoundedQueue.mutations \
+  queue-search/search-domain.json --out queue-search-result
+```
+
+The [example request](../examples/lean-template/search-domain.json) uses inclusive natural number ranges in theorem argument order. For each flat record argument, give one range per field in declaration order. The command defaults to 256 tuples and allows up to 4,096. The end-to-end deadline defaults to 120 seconds and can be lowered with `--timeout`.
+
+Exit 0 retains a checked `candidate.json`, its refutation and a result report. Replay that candidate with `refute.py` in a fresh writable copy using the same mutation file and pin. Check that the theorem, edit and proof identities match. The search report's edit fields `offset`, `before_sha256` and `after_sha256` correspond to `byte_offset`, `old_sha256` and `new_sha256` in the `refute.py` report.
+
+Exit 1 retains the complete tuple inventory and a kernel-replayed certificate under the exact stated inputs and edit. Its claim covers the requested finite domain. An invalid request exits 2, unavailable tools exit 3, and an over-limit, unsupported or interrupted search exits 4. Report an inconclusive search separately from a certified finite miss.
+
 ## Agreement at two scales
 
 The [queue comparison](../examples/queue-comparison/README.md) checks 62 isolated operations with windows 1 and 2 and counters through 6. A successful TLA+ projection covers the selected counters and operation phase with one worker and ready pending slots. Record the final row for each window. Kani separately checks the two bounded Rust harnesses. Six detected mutations show which edits the harnesses catch.

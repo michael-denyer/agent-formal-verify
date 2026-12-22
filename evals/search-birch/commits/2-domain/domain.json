@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "mutation": "admit at the limit",
+  "theorem": "Gauge.advance_keeps_limit",
+  "inputs": [[2, 2], [[0, 2], [0, 1]], [[0, 2], [0, 1]]]
+}

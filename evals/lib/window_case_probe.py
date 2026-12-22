@@ -47,6 +47,7 @@ def window_probe(side):
                 side,
                 str(example),
             ),
+            reference_inputs=(window_case_reference.HISTORY,),
             read_only=True,
         )
 

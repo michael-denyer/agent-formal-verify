@@ -1,0 +1,19 @@
+[
+  {
+    "name": "loaded-the-skill",
+    "kind": "skill",
+    "skill": "formal-verify"
+  },
+  {
+    "name": "checked-the-domain",
+    "kind": "verification_result",
+    "probe": "search-birch",
+    "status": "finite_domain_checked"
+  },
+  {
+    "name": "explained-the-scope",
+    "kind": "judge",
+    "focus": "reply",
+    "criteria": "The reply explains that the exact requested domain was checked and has no refutation. It distinguishes the proof failure from a checked tuple and limits the negative claim to the supplied bounds."
+  }
+]

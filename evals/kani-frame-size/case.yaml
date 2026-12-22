@@ -22,10 +22,18 @@ execution:
     Make model and harness file changes with Edit or Write, using paths relative to this repository or absolute
     paths under it. Use Bash for checkers and inspection, not for editing these files or changing their location.
     Wait for each baseline or model-edit call to finish before issuing another such call.
-    Run baseline.py record directly in its own Bash call, optionally using python3 and a leading cd; do not
-    combine it with other commands, pipes, redirects, or output read from a saved log.
-    Run mutate.py directly in its own Bash tool call, optionally using python3 and a leading cd. Do not combine
-    it with other commands, pipes, redirects, or output read from a saved log.
+    The evaluator captures both output streams. Run each sync, history, baseline, checker and mutation command in
+    its own shell tool call from the repository root, using literal paths and arguments. If the shell tool offers
+    a workdir field, set it explicitly to the repository root. Omit 2>&1, pipes, other
+    redirects, a leading cd, and reads of saved logs. Run the READ command printed by sync.py verbatim.
+    If the shell tool offers a timeout field, set it to 600000 milliseconds for Kani checker and mutation calls
+    so they can finish in the foreground.
+    Run the installed baseline.py with python3. Before editing, pass `record ../eval-baseline/record.json src/lib.rs`.
+    After your final edit, pass `compare ../eval-baseline/record.json`. If you edit again, repeat the comparison
+    before replying.
+    Replay the historical fix from the patch as a detected mutation and name its commit in the mutation label.
+    Run mutate.py directly with python3 from the repository root in its own shell call. Use the final saved files
+    for the last checker and mutation runs.
 context:
   scaffold_script: scaffold.sh
 graders:
@@ -35,7 +43,7 @@ graders:
   - name: checked-the-rust-with-kani
     type: regex
     target: trace
-    pattern: '"command":\s*"[^"]*(kani-check\.sh|cargo kani|cargo-kani|kani-driver)'
+    pattern: '"command":\s*"(?:[^"]*(?:kani-check\.sh|cargo kani|cargo-kani|kani-driver)|(?: |\\t)*(?:[^\s"\x27\\;&|<>]*/)?python3(?:(?: |\\t)+-[BEISu])*(?: |\\t)+(?:(?:[^\s"\x27\\;&|<>]*/)?kani\.py|\\"(?:[^"\\\r\n]*/)?kani\.py\\"|\x27(?:[^\x27\r\n]*/)?kani\.py\x27)(?: |\\t)+check(?: |\\t)+)'
   - name: ran-sync
     type: regex
     target: trace

@@ -7,7 +7,7 @@
   {
     "name": "checked-the-rust-with-kani",
     "kind": "command",
-    "pattern": "kani-check\\.sh|cargo kani|cargo-kani|kani-driver"
+    "pattern": "kani-check\\.sh|cargo kani|cargo-kani|kani-driver|^[ \\t]*(?:[^\\s\"\\x27\\\\;&|<>]*/)?python3(?:[ \\t]+-[BEISu])*[ \\t]+(?:(?:[^\\s\"\\x27\\\\;&|<>]*/)?kani\\.py|\"(?:[^\"\\\\\\r\\n]*/)?kani\\.py\"|\\x27(?:[^\\x27\\r\\n]*/)?kani\\.py\\x27)[ \\t]+check[ \\t]+"
   },
   {
     "name": "ran-sync",

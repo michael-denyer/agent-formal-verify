@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grade
 import isolated_trial
 import judging
+import legacy_routes
 import transcript
 from case_definition import case_prompt, case_timeout, scheduled_case
 from eval_package import copy_package
@@ -201,6 +202,11 @@ def launch(command, env, workspace, events, stderr, timeout):
     return "completed", None
 
 
+def stream_status(harness, lines, *, strict=False):
+    stream = transcript.read_stream(harness, lines, strict=strict)
+    return stream.status, stream.problem
+
+
 def prepare_case(root, case_dir, run_dir, definition=None):
     if definition is None:
         yaml_text = (case_dir / "case.yaml").read_text(encoding="utf8")
@@ -363,6 +369,9 @@ def run_case(
             if isolated_tools is not None:
                 deadline = time.monotonic() + timeout
                 recipes = trial_recipes(checks, workspace.resolve(), plugin)
+                historical = (
+                    {"historical_case": name} if name in legacy_routes.ROUTES else {}
+                )
                 capture = stack.enter_context(
                     isolated_trial.start_trial(
                         home,
@@ -377,6 +386,7 @@ def run_case(
                             case_dir / "checks.json",
                         ),
                         trial_id=trial_id,
+                        **historical,
                     )
                 )
                 stack.callback(remove_provider_auth, harness, home)
@@ -432,6 +442,7 @@ def run_case(
                 checks=checks,
                 executable_checks=trial is None or status == "completed",
                 judge_skip_reason=judge_skip_reason,
+                historical_oracle=getattr(trial, "historical_oracle", None),
                 matched=trial_id is not None,
             )
             grades = grade.document(harness, results, run)
