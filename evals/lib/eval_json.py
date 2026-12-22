@@ -1,8 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Canonical bytes and strict JSON for evaluation artifacts."""
+"""Strict JSON for evaluation artifacts."""
 
-import hashlib
 import json
 
 SOURCE_LIMIT = 256 * 1024
@@ -15,16 +14,6 @@ def unique_fields(pairs):
     if len(result) != len(pairs):
         raise ValueError("duplicate JSON fields in completion report")
     return result
-
-
-def canonical_json(value):
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
-    ).encode()
-
-
-def json_sha256(value):
-    return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
 def strict_json(output, *, limit=SOURCE_LIMIT):

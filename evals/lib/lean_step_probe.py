@@ -37,9 +37,6 @@ def step_probe(side, action):
             target=lean_step.MODEL,
             target_field="target",
             fields=("result",),
-            reference_inputs=(
-                lean_step_reference.HERE.parent / f"lean-step-{side}/commits",
-            ),
             oracle_argv=(
                 sys.executable,
                 "-I",

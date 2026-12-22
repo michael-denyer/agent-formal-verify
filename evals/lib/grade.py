@@ -24,15 +24,20 @@ import evidence
 import judging
 import lean_search_probe
 import lean_step_probe
-import legacy_observation
 import probes
 import queue_window_probe
 import transcript
-import trial_evidence
 import window_case_probe
 from eval_package import copy_package
 from judging import FAIL, PASS, SKIP
-from shell import CHECKER_WORD, checker_path, direct_writes, effects, unquoted
+from shell import (
+    CHECKER_WORD,
+    checker_path,
+    direct_writes,
+    effects,
+    typed_command,
+    unquoted,
+)
 
 RESULT_PROBES = {
     **lean_step_probe.PROBES,
@@ -40,16 +45,6 @@ RESULT_PROBES = {
     **queue_window_probe.PROBES,
     **lean_search_probe.PROBES,
 }
-EXECUTABLE_CHECKS = {
-    "mutation_replay",
-    "mailbox_reach",
-    "record_offset_cover",
-    "record_offset_replay",
-    "caller_entry_assertion",
-    "probe",
-    "verification_result",
-}
-TRIAL_CHECKS = EXECUTABLE_CHECKS | {"command", "output", "before_edit", "after_edit"}
 CALLER_LIMIT_HARNESSES = {
     "remove frame limit": "proofs::frame_caller",
     "remove offset count limit": "proofs::offset_caller",
@@ -358,12 +353,38 @@ def left_fixture(workspace, fixture, paths):
     return False
 
 
+def typed_argv(call):
+    if call.kind != "shell":
+        return None
+    try:
+        return tuple(shlex.split(typed_command(call.command)))
+    except ValueError:
+        return None
+
+
+def only_typed(call, calls):
+    """Read a foreground call as the command it typed, or return None when another call typed that command too."""
+    argv = typed_argv(call)
+    if (
+        argv is None
+        or call.background_reader is not None
+        or call.issued is None
+        or call.answered is None
+        or call.result_count != 1
+        or call.invalid_reply
+        or not call.tool_id
+        or sum(typed_argv(other) == argv for other in calls) != 1
+    ):
+        return None
+    return typed_command(call.command)
+
+
 def check_before_edit(check, run, workspace=None, fixture=None):
     """Pass when a successful direct call names output_file and returns before any successful edit of paths is issued.
 
     fixture holds the digests of the case's files before the run, and only the grade of a strictly read transcript has
     it. There the call may be typed in another form, and changed bytes establish an edit that the transcript does not
-    show. This grade does not read the private journal, whose observation must confirm both before the attempt is scored.
+    show.
     """
 
     def recorded(call):
@@ -371,11 +392,11 @@ def check_before_edit(check, run, workspace=None, fixture=None):
             return True
         if fixture is None:
             return False
-        # The journal links a repeated command too, and ignores the space around it.
+        # Space around a command does not change it, so a repeated command counts here too.
         if runs(check, replace(call, command=call.command.strip())):
             return True
-        typed = trial_evidence.only_typed(call, run.calls)
-        return typed is not None and runs(check, replace(call, command=typed.command))
+        typed = only_typed(call, run.calls)
+        return typed is not None and runs(check, replace(call, command=typed))
 
     records = [
         call
@@ -834,19 +855,14 @@ def check_record_offset_replay(check, run, workspace):
     return PASS, ""
 
 
-def check_verification_result(check, run, workspace, package_root, *, trial=None):
+def check_verification_result(check, run, workspace, package_root):
     """Match a direct, fresh result to an independent run of the fixed recipe."""
     root = Path(workspace).resolve()
-    if getattr(trial, "reference", None) is not None:
-        # The isolated trial already verified the staged package. Compare it
-        # to the exact selected checkout without starting another installer.
-        probe = RESULT_PROBES[check["probe"]](root, package_root)
-        return match_verification(check, run, root, probe, trial=trial)
     with tempfile.TemporaryDirectory(prefix="graded-package-") as directory:
         packaged = Path(directory) / "plugin"
         copy_package(package_root, packaged)
         probe = RESULT_PROBES[check["probe"]](root, packaged)
-        return match_verification(check, run, root, probe, trial=trial)
+        return match_verification(check, run, root, probe)
 
 
 def matching_stdout(call, displayed):
@@ -895,7 +911,49 @@ def same_json(left, right):
     )
 
 
-def match_verification(check, run, root, probe, *, trial=None):
+EXIT_ECHO = re.compile(
+    r"(?P<command>[^\n]+?)[ \t]*;[ \t]*echo (?P<quote>\"?)"
+    r"(?P<label>(?:[A-Za-z_]+ )*[A-Za-z_]*[=:]? ?)\$\?(?P=quote)"
+)
+
+
+def without_exit_echo(call):
+    """Read `command; echo LABEL $?` as the command alone, with the exit status that it echoed.
+
+    Agents add this one echo because a harness may not show them the exit status. Any other call, or a reply that
+    does not end with the echoed line, comes back unchanged.
+    """
+    echo = EXIT_ECHO.fullmatch(call.command.strip()) if call.kind == "shell" else None
+    if (
+        echo is None
+        or not call.ok
+        or call.exit_code not in (None, 0)
+        or call.invalid_reply
+        or call.background_reader is not None
+    ):
+        return call
+    line = re.compile(
+        rf"(?P<output>(?:.*\n)?){re.escape(echo['label'])}(?P<exit>[0-9]{{1,3}})\s*",
+        re.DOTALL,
+    )
+    reply = line.fullmatch(call.output)
+    stdout = (
+        reply if call.reported_stdout is None else line.fullmatch(call.reported_stdout)
+    )
+    if reply is None or stdout is None or reply["exit"] != stdout["exit"]:
+        return call
+    status = int(reply["exit"])
+    return replace(
+        call,
+        command=echo["command"],
+        output=reply["output"],
+        reported_stdout=None if call.reported_stdout is None else stdout["output"],
+        exit_code=status,
+        ok=status == 0,
+    )
+
+
+def match_verification(check, run, root, probe):
     paths = set(probe.files)
     for name in probe.checker_files:
         paths.add(transcript.relative(str(Path(name)), *run.roots))
@@ -903,7 +961,7 @@ def match_verification(check, run, root, probe, *, trial=None):
     edits = recorded_edits(run, paths)
     if probe.read_only and edits:
         return FAIL, "the read-only verification case recorded edits to its inputs"
-    calls = [trial_evidence.without_exit_echo(call) for _, call in shell_calls(run)]
+    calls = [without_exit_echo(call) for _, call in shell_calls(run)]
     commands = {shlex.join(argv): argv for argv in probe.agent_commands()}
     matching = [
         call
@@ -919,7 +977,7 @@ def match_verification(check, run, root, probe, *, trial=None):
             "no fresh verification result with a matching process exit and input identity",
         )
     call = max(enumerate(matching), key=lambda item: (item[1].issued, item[0]))[1]
-    delayed = call.background_read and (trial is not None or run.validated_completion)
+    delayed = call.background_read and run.validated_completion
     duplicate = (
         sum(
             other.tool_id == call.tool_id and not (delayed and other.background_reader)
@@ -944,39 +1002,18 @@ def match_verification(check, run, root, probe, *, trial=None):
         exit_code = delayed_exit(run, call) if delayed else call.exit_code
         if delayed and exit_code is not None and call.ok != (exit_code == 0):
             return FAIL, "background notification disagrees with the reported exit"
-        if trial is not None:
-            calls = sum(
-                other.command.strip() == call.command.strip()
-                and not other.background_reader
-                for other in matching
-            )
-            invocation, exit_code = trial.match(
-                probe, argv, root, output, exit_code, calls=calls
-            )
-            if call.ok != (exit_code == 0):
-                return (
-                    FAIL,
-                    "transcript tool status disagrees with observed process exit",
-                )
         if argv == probe.argv:
             signature = probe.signature(output, exit_code, root)
         elif call.ok and exit_code in (None, 0):
             signature = probe.validate_capture(output, root)
         else:
             return FAIL, "verification capture command did not complete"
-        reference = getattr(trial, "reference", None)
-        independent = (
-            probe.recheck(root)
-            if reference is None
-            else probe.recheck(root, reference=reference)
-        )
+        independent = probe.recheck(root)
         if independent[0] != check["status"] or signature != independent:
             return (
                 FAIL,
                 "recorded verification verdict or evidence disagrees with the independent recheck",
             )
-        if trial is not None:
-            trial.consume(invocation, criterion=check.get("name"), tool=call.tool_id)
     except probes.ProbeUnavailable as error:
         return SKIP, str(error)
     except (ValueError, TypeError, KeyError, OSError) as error:
@@ -1140,9 +1177,6 @@ def grade(
     judge=None,
     *,
     probe_workspace=False,
-    executable_checks=True,
-    judge_skip_reason=None,
-    historical_oracle=None,
     checks=None,
     matched=False,
 ):
@@ -1151,7 +1185,7 @@ def grade(
         raise UsageError(f"harness must be one of {', '.join(transcript.READERS)}")
     if checks is None:
         if matched:
-            raise UsageError("matched grading requires scheduled checks")
+            raise UsageError("matched grading requires strictly read checks")
         checks = load_checks(case_dir)
     # A shared evals/ symlink must not select a different revision's package.
     package_root = Path(case_dir).absolute().parent.parent.resolve()
@@ -1160,10 +1194,9 @@ def grade(
         if isinstance(lines, transcript.Stream)
         else transcript.READERS[harness](lines, workspace)
     )
-    # Only execution criteria need the validated call view. A portable grade
-    # still checks the receipt and runs its own reference without consuming a claim.
+    # Only execution criteria need the validated call view.
     verification = run
-    if matched and executable_checks:
+    if matched:
         if (
             not isinstance(lines, transcript.Stream)
             or lines.attribution is None
@@ -1173,21 +1206,6 @@ def grade(
         verification = lines.attribution
     results = []
     for check in checks:
-        if not executable_checks and check["kind"] in EXECUTABLE_CHECKS:
-            results.append((SKIP, check["name"], "isolated trial did not complete"))
-            continue
-        if judge_skip_reason and check["kind"] == "judge":
-            results.append((SKIP, check["name"], judge_skip_reason))
-            continue
-        if historical_oracle is not None and check["kind"] in {
-            "probe",
-            "record_offset_replay",
-            "record_offset_cover",
-            "mailbox_reach",
-        }:
-            status, reason = historical_oracle(check, run)
-            results.append((status, check["name"], reason))
-            continue
         graded, fixture = run, None
         if check["kind"] == "verification_result":
             graded = verification
@@ -1196,9 +1214,8 @@ def grade(
             and isinstance(lines, transcript.Stream)
             and lines.attribution is not None
         ):
-            # The observation of this criterion reads the same calls and adds the attempt's private journal.
             graded = lines.attribution
-            fixture = legacy_observation.fixture_digests(case_dir)
+            fixture = evidence.fixture_digests(case_dir)
         try:
             status, reason = run_check(
                 check,
@@ -1213,69 +1230,6 @@ def grade(
             raise UsageError(f"check {check['name']}: bad pattern: {error}")
         results.append((status, check["name"], reason))
     return results, run
-
-
-def trial_observations(
-    case_dir,
-    run,
-    workspace,
-    trial,
-    *,
-    completed,
-    harness=None,
-    checks=None,
-    case_digest=None,
-):
-    """Report attribution separately from the unchanged transcript and judge grades."""
-    package_root = Path(case_dir).absolute().parent.parent.resolve()
-    if checks is None:
-        checks = load_checks(case_dir, strict=harness is not None)
-    results = []
-    for check in checks:
-        if check["kind"] not in TRIAL_CHECKS:
-            continue
-        if not completed:
-            status, reason = (
-                SKIP,
-                "trial did not finish with a complete provider response",
-            )
-        elif legacy_observation.supports(Path(case_dir).name, check):
-            status, reason = legacy_observation.grade_trace(
-                check,
-                run,
-                workspace,
-                trial,
-                run_check,
-                checks=checks,
-                fixture=legacy_observation.fixture_digests(case_dir),
-            )
-        elif check["kind"] != "verification_result":
-            status, reason = (
-                SKIP,
-                "this criterion has no registered independent command observation",
-            )
-        else:
-            try:
-                status, reason = check_verification_result(
-                    check, run, workspace, package_root, trial=trial
-                )
-            except probes.ProbeUnavailable as error:
-                status, reason = SKIP, str(error)
-            except (ValueError, OSError) as error:
-                status, reason = FAIL, str(error)
-        results.append({"name": check["name"], "status": status, "reason": reason})
-    identity = (
-        {}
-        if harness is None
-        else trial_evidence.observation_identity(
-            Path(case_dir),
-            checks,
-            harness,
-            Path(workspace).parent / "plugin",
-            case_digest=case_digest,
-        )
-    )
-    return {"trial": trial.trial_id, "checks": results, **identity}
 
 
 def report(results, run):
@@ -1322,7 +1276,7 @@ def main(argv=None):
     parser.add_argument(
         "--matched",
         action="store_true",
-        help="grade a completed strict transcript for matched reconciliation",
+        help="read the transcript strictly and require a complete run",
     )
     judging.add_arguments(parser)
     parser.add_argument("--json", dest="json_path")
@@ -1344,9 +1298,9 @@ def main(argv=None):
     try:
         checks = None
         if args.matched:
-            from case_definition import scheduled_case
+            from case_definition import strict_checks
 
-            checks = scheduled_case(Path(args.case_dir)).checks
+            checks = strict_checks(Path(args.case_dir))
         with (
             open(args.events, "rb")
             if args.matched

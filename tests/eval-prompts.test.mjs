@@ -20,7 +20,7 @@ const section = readFileSync(join(root, "evals/README.md"), "utf8").split(/^## /
   .find((part) => part.startsWith("Write a case prompt\n"));
 const paragraph = unwrapped(section.match(/^```text\n([\s\S]+?)^```$/m)[1]);
 
-// The graders name the kinds that need an observed command.
+// Every other kind of check needs a command's output.
 const survey = python(["-c", `
 import json, sys
 from pathlib import Path
@@ -29,7 +29,7 @@ import grade, run
 print(json.dumps([{
     "name": file.parent.name,
     "prompt": run.case_prompt(file.read_text(encoding="utf8")),
-    "gradesCommand": any(check["kind"] in grade.TRIAL_CHECKS for check in grade.load_checks(file.parent)),
+    "gradesCommand": any(check["kind"] not in {"skill", "file", "reply", "judge"} for check in grade.load_checks(file.parent)),
 } for file in sorted(Path(sys.argv[2]).glob("*/case.yaml"))]))
 `, lib, join(root, "evals")]);
 assert.equal(survey.status, 0, survey.stderr);

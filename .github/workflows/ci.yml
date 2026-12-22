@@ -28,44 +28,6 @@ jobs:
       - name: Validate repository
         run: '"$RUNNER_TEMP/prek/bin/prek" run --all-files'
 
-  isolated-trial:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Ubuntu's JDK keeps its settings in /etc, as on the evaluation host.
-      - name: Install Bubblewrap and Ubuntu's JDK
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap openjdk-21-jre-headless
-      # Ubuntu 24.04 restricts unprivileged user namespaces. Grant only the
-      # fixture's copy of Bubblewrap permission to create its sandbox.
-      - name: Allow trial namespaces
-        run: |
-          sudo install -m 0755 /usr/bin/bwrap /usr/local/bin/bwrap
-          sudo apparmor_parser -r <<'PROFILE'
-          abi <abi/4.0>,
-          include <tunables/global>
-          profile trial-bwrap /usr/local/bin/bwrap flags=(unconfined) {
-            userns,
-          }
-          PROFILE
-          echo /usr/local/bin >> "$GITHUB_PATH"
-      - name: Fetch the pinned TLC release
-        run: |
-          scripts=skills/formal-verify/scripts
-          pin=$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from tlc_engines import Tlc; print(Tlc.version, Tlc.cached_jar())' "$scripts")
-          read -r version jar <<< "$pin"
-          mkdir -p "$(dirname "$jar")"
-          curl -fL --proto '=https' --proto-redir '=https' --tlsv1.2 --no-progress-meter --connect-timeout 30 --max-time 120 --retry 3 -o "$jar" "https://github.com/tlaplus/tlaplus/releases/download/$version/tla2tools.jar"
-          python3 "$scripts/tlc.py" ready
-      - name: Exercise the offline trial and checker
-        run: PATH="/usr/lib/jvm/java-21-openjdk-amd64/bin:$PATH" python3 -I tests/eval-isolation.py
-
   skills-only:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
