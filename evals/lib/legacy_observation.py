@@ -12,6 +12,7 @@ from pathlib import Path
 
 import evidence
 import legacy_routes
+import shell
 from trial_evidence import (
     completed_historical_calls,
     conflicting_historical_calls,
@@ -377,7 +378,12 @@ def grade_trace(check, run, workspace, trial, check_run, *, checks=(), fixture=N
                 continue
             latest = max(preceding, key=lambda item: item.answered)
             read = re.findall(r"(?m)^READ (.+)$", latest.output)
-            if len(read) != 1 or typed_argv(call) != tuple(shlex.split(read[0])):
+            # Output cut by tail can miss commits that the agent had to read.
+            if (
+                len(read) != 1
+                or typed_argv(call) != tuple(shlex.split(read[0]))
+                or shell.typed_command(call.command).lines is not None
+            ):
                 continue
         verified_run = replace(run, calls=calls)
         if check["kind"] == "before_edit" and not pre_edit_call(

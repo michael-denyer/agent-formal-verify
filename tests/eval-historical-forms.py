@@ -333,29 +333,33 @@ class Forms(unittest.TestCase):
                 attempt.shell(command, attempt.execute(registered).stdout)
                 self.assert_credited(attempt)
 
-    def test_reading_the_commits_is_credited_in_the_same_forms(self):
+    def test_reading_the_commits_needs_their_whole_output(self):
         sync = f"python3 {{home}}/{SCRIPTS}/sync.py tla/Mailbox.tla"
         read = "git log -p aaaaaaa..bbbbbbb"
         other = "git log -p ccccccc..bbbbbbb"
         synced = f"SYNC {'a' * 40} tla/Mailbox.tla\nREAD {read}"
-        shown = "diff --git a/src/mailbox.rs b/src/mailbox.rs\nindex 1111111..2222222 100644"
-        for command, registered, verdict in (
-            (read, read, "PASS"),
-            (f"{read} | tail -50", read, "PASS"),
-            (f"cd {{work}} && {read}", read, "PASS"),
-            (f"{other} | tail -50", other, "FAIL"),
+        oldest = (
+            "diff --git a/src/mailbox.c b/src/mailbox.c\nindex 1111111..2222222 100644"
+        )
+        shown = oldest.replace("mailbox.c", "mailbox.h") + "\n" + oldest
+        for command, registered, reply, verdict in (
+            (read, read, shown, "PASS"),
+            (f"cd {{work}} && {read}", read, shown, "PASS"),
+            (f"cd {{work}} && {other}", other, shown, "FAIL"),
+            (f"{read} | tail -2", read, oldest, "FAIL"),
+            (f"{read} | tail -50", read, shown, "FAIL"),
         ):
             with self.subTest(command):
                 attempt = self.tla("read-the-commits-since-the-sync")
                 head = attempt.work / ".git/HEAD"
                 head.parent.mkdir()
                 head.write_text("b" * 40 + "\n", encoding="utf8")
-                for typed, argv, output in (
-                    (sync, sync, synced),
-                    (command, registered, shown),
+                for typed, argv, output, answer in (
+                    (sync, sync, synced, synced),
+                    (command, registered, shown, reply),
                 ):
                     attempt.execute(argv, instead=f"print({output!r})")
-                    attempt.shell(typed, output)
+                    attempt.shell(typed, answer)
                 self.assertEqual(attempt.grades()[:2], ("PASS", verdict))
 
     def test_the_same_transcript_earns_nothing_without_a_journal(self):
