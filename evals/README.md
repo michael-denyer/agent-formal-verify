@@ -429,7 +429,7 @@ The scaffold puts its `git` on `PATH` through zsh's `.zshenv`, so the fix applie
 
 ## Write a case prompt
 
-A grader can credit a command only when it can tie the output to that command. The isolated runner expects the command to run alone, from the repository root, and its output to come back unchanged. An agent that joins a check to other commands or pipes it loses the credit for a real pass, so put this paragraph in the prompt of every case that grades a command. You can wrap its lines to suit the case:
+A grader can credit a command only when it can tie the output to that command. The isolated runner expects the command to run alone, from the repository root, and its output to come back unchanged. An agent that joins a check to other commands or pipes it can lose the credit for a real pass, so put this paragraph in the prompt of every case that grades a command. You can wrap its lines to suit the case:
 
 ```text
 The evaluator captures both output streams and matches them to the command that printed them. Run each of
