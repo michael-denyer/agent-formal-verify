@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -289,6 +290,13 @@ def probe_env(work):
     return env
 
 
+def kill_group(process):
+    """Kill whatever still runs in the group that this process leads."""
+    # macOS raises PermissionError when every process left in the group has exited but one is not reaped yet.
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
 def invoke(work, env, command, timeout):
     """Use fixed argv with no shell, private process group and an elapsed-time bound."""
     executable = shutil.which(command[0], path=env["PATH"])
@@ -307,10 +315,7 @@ def invoke(work, env, command, timeout):
             try:
                 return process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                kill_group(process)
                 process.wait()
                 raise ValueError(
                     f"{Path(command[0]).name} timed out after {timeout}s"
