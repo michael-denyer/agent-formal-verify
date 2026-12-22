@@ -209,14 +209,23 @@ test("gitleaks workflow scans only new commits when BASE_SHA is present, falls b
   command(dir, "gitleaks", `printf '%s\\n' "$*" > "${logFile}"
 printf '##[error]text\\r::error::text\\n' >&2
 exit "\${STUB_EXIT:-0}"`);
+  command(dir, "git", `PATH="\${PATH#*:}"
+if [ "$1" = log ] && [ -n "\${STUB_GIT_LOG_EXIT:-}" ]; then
+  printf '%s' "$STUB_GIT_LOG_STDERR" >&2
+  exit "$STUB_GIT_LOG_EXIT"
+fi
+exec git "$@"`);
   const scanStep = jobStep("gitleaks.yml", "gitleaks", "Scan new commits");
   assert.equal(scanStep.if, undefined);
   assert.ok(!scanStep["continue-on-error"]);
-  const runScan = (baseSha, stubExit = 0) => {
+  const runScan = (baseSha, stubExit = 0, gitLog = {}) => {
     rmSync(logFile, { force: true });
     const result = spawnSync("bash", ["-euo", "pipefail", "-c", scanStep.run], {
       cwd: repo, encoding: "utf8",
-      env: { ...gitEnv, BASE_SHA: baseSha, RUNNER_TEMP: dir, STUB_EXIT: String(stubExit), PATH: `${join(dir, "bin")}:${gitEnv.PATH}` },
+      env: {
+        ...gitEnv, BASE_SHA: baseSha, RUNNER_TEMP: dir, STUB_EXIT: String(stubExit), PATH: `${join(dir, "bin")}:${gitEnv.PATH}`,
+        STUB_GIT_LOG_EXIT: String(gitLog.exit ?? ""), STUB_GIT_LOG_STDERR: gitLog.stderr ?? "",
+      },
     });
     const args = existsSync(logFile) ? readFileSync(logFile, "utf8").trim() : undefined;
     assert.equal(result.stderr, "", "the runner can read stderr before the command that pauses the others");
@@ -241,6 +250,22 @@ exit "\${STUB_EXIT:-0}"`);
   for (const scan of [range, zero, empty, leak]) {
     assert.match(scan.output, /##\[error\]text\r::error::text/);
     assert.deepEqual(scan.commands, []);
+  }
+
+  // gitleaks keeps scanning after these warnings, so they must not fail the job unless git log itself fails.
+  const stderr = `warning: exhaustive rename detection was skipped due to too many files.
+warning: inexact rename detection was skipped due to too many files.
+warning: you may want to set your diff.renameLimit variable to at least 9000 and retry the command.
+Auto packing the repository in background for optimum performance.
+See "git help gc" for manual housekeeping.
+`;
+  const tolerated = runScan(base, 0, { exit: 0, stderr });
+  assert.equal(tolerated.status, 0, tolerated.output);
+  assert.equal(tolerated.args, range.args);
+  for (const failed of [runScan(base, 0, { exit: 3 }), runScan(base, 0, { exit: 3, stderr })]) {
+    assert.equal(failed.status, 1);
+    assert.equal(failed.args, undefined, "gitleaks ran after git log failed");
+    assert.deepEqual(failed.commands, [["error", "git log exited 3 or wrote stderr that stops gitleaks scanning"]]);
   }
 
   // gitleaks reports no leaks when its own git log prints errors like these. Their text comes from the commit, so it must
