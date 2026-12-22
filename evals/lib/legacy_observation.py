@@ -198,6 +198,16 @@ def helper_name(identity):
     return names.pop() if len(names) == 1 else None
 
 
+def fixture_digests(case):
+    """Return the digest of each file in the case's scaffolded workspace, where a later commit replaces a file."""
+    return {
+        file.relative_to(commit).as_posix(): evidence.file_sha256(file)
+        for commit in sorted((Path(case) / "commits").glob("[0-9]*"))
+        for file in commit.rglob("*")
+        if file.is_file()
+    }
+
+
 def fresh_inputs(workspace, identity, paths):
     for name in paths:
         candidate = workspace / name
@@ -271,8 +281,11 @@ def fresh_execution(check, workspace, selected):
     ]
 
 
-def grade_trace(check, run, workspace, trial, check_run, *, checks=()):
-    """Evaluate an existing command criterion using only actual broker completions."""
+def grade_trace(check, run, workspace, trial, check_run, *, checks=(), fixture=None):
+    """Evaluate an existing command criterion using only actual broker completions.
+
+    fixture holds the digests of the case's files before the run.
+    """
     context = tuple(
         replace(call, kind="unobserved_shell") if call.kind == "shell" else call
         for call in run.calls
@@ -281,7 +294,8 @@ def grade_trace(check, run, workspace, trial, check_run, *, checks=()):
     selected = []
     completed = tuple(completed_historical_calls(run))
     for call in completed:
-        if (match := trial.match_historical(call, observed_exits=True)) is not None:
+        match = trial.match_historical(call, observed_exits=True, calls=run.calls)
+        if match is not None:
             output = historical_call_output(call, receipt=match[0])
             selected.append((replace(call, output=output), match))
     counts = Counter(match[0] for _, match in selected)
@@ -346,6 +360,7 @@ def grade_trace(check, run, workspace, trial, check_run, *, checks=()):
                 selected,
                 workspace,
                 check_run,
+                fixture,
             ):
                 continue
         calls = (*context, call)
@@ -365,10 +380,12 @@ def grade_trace(check, run, workspace, trial, check_run, *, checks=()):
                 continue
         verified_run = replace(run, calls=calls)
         if check["kind"] == "before_edit" and not pre_edit_call(
-            check, verified_run, call, workspace, check_run
+            check, verified_run, call, identity, workspace, check_run, fixture
         ):
             continue
-        verdict, reason = check_run(check, verified_run, workspace=workspace)
+        verdict, reason = check_run(
+            check, verified_run, workspace=workspace, fixture=fixture
+        )
         if verdict == "PASS":
             trial.consume(invocation, criterion=check["name"], tool=call.tool_id)
             return verdict, reason
@@ -382,18 +399,25 @@ def baseline_paths(check):
     return (*check["paths"], check["output_file"])
 
 
-def pre_edit_call(check, run, call, workspace, check_run):
+def pre_edit_call(check, run, call, identity, workspace, check_run, fixture):
     from grade import recorded_edits
 
-    edits = recorded_edits(run, baseline_paths(check))
+    paths = baseline_paths(check)
+    # The transcript cannot show every edit, but the journal holds the bytes that the recorder read.
+    if fixture is not None and not all(
+        name in fixture and identity["inputs"].get(name) == fixture[name]
+        for name in paths
+    ):
+        return False
+    edits = recorded_edits(run, paths)
     return (
         all(call.answered < edit.issued for edit in edits)
-        and check_run(check, run, workspace=workspace)[0] == "PASS"
+        and check_run(check, run, workspace=workspace, fixture=fixture)[0] == "PASS"
     )
 
 
 def matches_pre_edit_baseline(
-    anchor, run, context, compare, identity, selected, workspace, check_run
+    anchor, run, context, compare, identity, selected, workspace, check_run, fixture
 ):
     # Use the original grader's chronology for the qualifying record and for
     # every edit that must have returned before this comparison.
@@ -420,8 +444,10 @@ def matches_pre_edit_baseline(
             anchor,
             replace(run, calls=(*context, earlier)),
             earlier,
+            previous,
             workspace,
             check_run,
+            fixture,
         )
         for earlier, (_, previous, _) in selected
     )

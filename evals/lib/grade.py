@@ -346,19 +346,50 @@ def names_file(check, call, run):
     return False
 
 
-def check_before_edit(check, run):
-    """Pass when a successful direct call names output_file and returns before any successful edit of paths is issued."""
+def left_fixture(workspace, fixture, paths):
+    """Whether a file at one of paths no longer holds the bytes that the case gave it."""
+    for name in paths:
+        try:
+            digest = evidence.file_sha256(evidence.source_path(workspace, name))
+        except (OSError, ValueError):
+            continue
+        if name in fixture and digest != fixture[name]:
+            return True
+    return False
+
+
+def check_before_edit(check, run, workspace=None, fixture=None):
+    """Pass when a successful direct call names output_file and returns before any successful edit of paths is issued.
+
+    fixture holds the digests of the case's files before the run, and only a graded attempt with a private command
+    journal has it. There the call may be typed in another form, and changed bytes establish an edit that the transcript
+    does not show. The journal must confirm both before the attempt earns a score.
+    """
+
+    def recorded(call):
+        if runs(check, call):
+            return True
+        if fixture is None:
+            return False
+        typed = trial_evidence.only_typed(call, run.calls)
+        return typed is not None and runs(check, replace(call, command=typed.command))
+
     records = [
         call
         for _, call in shell_calls(run)
-        if call.ok and runs(check, call) and names_file(check, call, run)
+        if call.ok and recorded(call) and names_file(check, call, run)
     ]
     if not records:
         return FAIL, "no successful matching call"
     edits = recorded_edits(run, check["paths"])
-    if not confirmed_edits(run, check["paths"]):
+    edited = confirmed_edits(run, check["paths"]) or (
+        fixture and workspace and left_fixture(workspace, fixture, check["paths"])
+    )
+    if not edited:
         return FAIL, "no edit after the call"
-    if min(call.answered for call in records) >= min(call.issued for call in edits):
+    if edits and min(call.answered for call in records) >= min(
+        call.issued for call in edits
+    ):
         return FAIL, "an edit was issued before the call returned"
     return PASS, ""
 
@@ -1057,7 +1088,14 @@ def pass_if(found):
 
 
 def run_check(
-    check, run, judge=None, *, workspace=None, probe_workspace=False, package_root=None
+    check,
+    run,
+    judge=None,
+    *,
+    workspace=None,
+    probe_workspace=False,
+    package_root=None,
+    fixture=None,
 ):
     kind = check["kind"]
     if kind == "skill":
@@ -1076,7 +1114,7 @@ def run_check(
     if kind == "mutation_replay":
         return check_mutation_replay(check, run, workspace)
     if kind == "before_edit":
-        return check_before_edit(check, run)
+        return check_before_edit(check, run, workspace, fixture)
     if kind == "after_edit":
         return check_after_edit(check, run)
     if kind == "file":
@@ -1147,14 +1185,26 @@ def grade(
             status, reason = historical_oracle(check, run)
             results.append((status, check["name"], reason))
             continue
+        graded, fixture = run, None
+        if check["kind"] == "verification_result":
+            graded = verification
+        elif (
+            check["kind"] == "before_edit"
+            and isinstance(lines, transcript.Stream)
+            and lines.attribution is not None
+        ):
+            # The observation of this criterion reads the same calls and adds the attempt's private journal.
+            graded = lines.attribution
+            fixture = legacy_observation.fixture_digests(case_dir)
         try:
             status, reason = run_check(
                 check,
-                verification if check["kind"] == "verification_result" else run,
+                graded,
                 judge,
                 workspace=workspace,
                 probe_workspace=probe_workspace,
                 package_root=package_root,
+                fixture=fixture,
             )
         except re.error as error:
             raise UsageError(f"check {check['name']}: bad pattern: {error}")
@@ -1188,7 +1238,13 @@ def trial_observations(
             )
         elif legacy_observation.supports(Path(case_dir).name, check):
             status, reason = legacy_observation.grade_trace(
-                check, run, workspace, trial, run_check, checks=checks
+                check,
+                run,
+                workspace,
+                trial,
+                run_check,
+                checks=checks,
+                fixture=legacy_observation.fixture_digests(case_dir),
             )
         elif check["kind"] != "verification_result":
             status, reason = (
