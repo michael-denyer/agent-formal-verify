@@ -214,6 +214,7 @@ if [ "$1" = log ] && [ -n "\${STUB_GIT_LOG_EXIT:-}" ]; then
   printf '%s' "$STUB_GIT_LOG_STDERR" >&2
   exit "$STUB_GIT_LOG_EXIT"
 fi
+case "$*" in "log "*" --name-status "*) [ -z "\${STUB_GIT_NAMES_EXIT:-}" ] || exit "$STUB_GIT_NAMES_EXIT" ;; esac
 exec git "$@"`);
   const scanStep = jobStep("gitleaks.yml", "gitleaks", "Scan new commits");
   assert.equal(scanStep.if, undefined);
@@ -225,6 +226,7 @@ exec git "$@"`);
       env: {
         ...gitEnv, BASE_SHA: baseSha, RUNNER_TEMP: dir, STUB_EXIT: String(stubExit), PATH: `${join(dir, "bin")}:${gitEnv.PATH}`,
         STUB_GIT_LOG_EXIT: String(gitLog.exit ?? ""), STUB_GIT_LOG_STDERR: gitLog.stderr ?? "",
+        STUB_GIT_NAMES_EXIT: String(gitLog.namesExit ?? ""),
       },
     });
     const args = existsSync(logFile) ? readFileSync(logFile, "utf8").trim() : undefined;
@@ -267,6 +269,10 @@ See "git help gc" for manual housekeeping.
     assert.equal(failed.args, undefined, "gitleaks ran after git log failed");
     assert.deepEqual(failed.commands, [["error", "git log exited 3 or wrote stderr that stops gitleaks scanning"]]);
   }
+  const unnamed = runScan(base, 0, { namesExit: 3 });
+  assert.equal(unnamed.status, 1);
+  assert.equal(unnamed.args, undefined, "gitleaks ran without a check of the file names");
+  assert.deepEqual(unnamed.commands, [["error", "git log could not list the names of the changed files"]]);
 
   // gitleaks reports no leaks in a file whose name, or whose name before a rename, ends in a backslash.
   const scanChange = (change) => {
@@ -276,7 +282,7 @@ See "git help gc" for manual housekeeping.
     git("commit", "-m", "change");
     return runScan(parent);
   };
-  const [odd, inside] = [join(repo, "odd\\"), join(repo, "in\\side")];
+  const [odd, inside] = [join(repo, "odd\\"), join(repo, "in\\\nside")];
   const added = scanChange(() => writeFileSync(odd, "odd\n"));
   const edited = scanChange(() => writeFileSync(odd, "edited\n"));
   const renamed = scanChange(() => renameSync(odd, inside));
