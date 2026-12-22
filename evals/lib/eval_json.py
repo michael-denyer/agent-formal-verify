@@ -6,6 +6,8 @@ import hashlib
 import json
 
 SOURCE_LIMIT = 256 * 1024
+# One event can repeat a whole tool result, a NUL takes six characters in JSON, and Pi's last event repeats the run.
+EVENT_LIMIT = 16 * 1024 * 1024
 
 
 def unique_fields(pairs):
