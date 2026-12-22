@@ -427,6 +427,25 @@ On macOS the run's sandbox denies listening sockets, and Java TLC opens one for 
 
 The scaffold puts its `git` on `PATH` through zsh's `.zshenv`, so the fix applies when zsh, the macOS default, is your login shell. It has not been tested with another login shell.
 
+## Write a case prompt
+
+A grader can credit a command only when it can tie the output to that command. The isolated runner expects the command to run alone, from the repository root, and its output to come back unchanged. An agent that joins a check to other commands or pipes it can lose the credit for a real pass, so put this paragraph in the prompt of every case that grades a command. You can wrap its lines to suit the case:
+
+```text
+The evaluator captures both output streams and matches them to the command that printed them. Run each of
+these from the repository root in its own shell tool call: a check that this prompt names, a script that the
+skill supplies, and a command that one of those scripts tells you to run. Use the command as it is shown,
+including its interpreter, with literal paths and arguments instead of variables or ~. If the shell tool
+offers a workdir field, set it explicitly to the repository root. Put no other command before or after it in
+that call, such as a cd or an echo of the exit status. Omit 2>&1, pipes, other redirects and reads of saved
+logs, and do not filter, shorten or reformat the output. If an earlier call changed directory, first run cd
+with the repository root's absolute path in a call of its own.
+```
+
+Keep the paragraph the same in every case. Put an instruction that only one case needs, such as a timeout or a record path, outside it. The paragraph names no script and no result, so it does not tell the agent which checker to choose or what the checker should find.
+
+`tests/eval-prompts.test.mjs` reads the paragraph from this section and fails for a case that lacks it. A change to a paired case voids its feature's approval, so that test lists the paired cases that do not carry the paragraph yet. When you renew one of those approvals, add the paragraph to both cases and remove them from the list.
+
 ## Change a fixture
 
 The scaffold commits each directory under `commits/` in order, with a fixed author and date, so every run gets the same commit hashes. The models' `Source read at` lines and the graders name these hashes. After you edit a commit's files, rebuild the repository, read the new hashes, and update the later commits and `case.yaml` to match:
