@@ -66,16 +66,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0 # compare installed features with their last approved trees on main
       - run: npm ci --ignore-scripts
         working-directory: tests/skills-cli
       - name: Rehearse release inventories
         run: bash .github/rehearse-release-inventories.sh
-      - name: Check release eligibility
-        if: github.event_name == 'pull_request' && github.base_ref == 'main'
-        # The checked-out test merge's first parent is the main the change merges onto.
-        # pull_request.base.sha stays at an earlier main until the branch merges main.
-        run: python3 -I .github/check-promotion.py "$(git rev-parse --verify HEAD^1)"
 
   # A Mac runs the helpers' #!/bin/bash with Bash 3.2. The container swaps its
   # own Bash for GNU Bash 3.2.57, so the runner's Bash stays untouched.

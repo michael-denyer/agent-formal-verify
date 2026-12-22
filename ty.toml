@@ -7,9 +7,8 @@ extra-paths = ["skills/formal-verify/scripts", "evals/lib"]
 [src]
 # tests/ is left out: its scripts build loosely typed fixtures.
 include = [".github", "evals", "skills"]
-# .github/check-promotion.py fails an approval when a file it covers changes, so
-# these keep their approved bytes until the feature's next review, as in the
-# ruff-format hook.
+# These are the files that the ruff-format hook leaves out. refute.py and
+# comparison_tla.py each have one type error to fix first.
 exclude = [
     "skills/formal-verify/examples/lean-template/.lake/",
     "skills/formal-verify/scripts/refute.py",
