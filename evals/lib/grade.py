@@ -361,9 +361,9 @@ def left_fixture(workspace, fixture, paths):
 def check_before_edit(check, run, workspace=None, fixture=None):
     """Pass when a successful direct call names output_file and returns before any successful edit of paths is issued.
 
-    fixture holds the digests of the case's files before the run, and only a graded attempt with a private command
-    journal has it. There the call may be typed in another form, and changed bytes establish an edit that the transcript
-    does not show. The journal must confirm both before the attempt earns a score.
+    fixture holds the digests of the case's files before the run, and only the grade of a strictly read transcript has
+    it. There the call may be typed in another form, and changed bytes establish an edit that the transcript does not
+    show. This grade does not read the private journal, whose observation must confirm both before the attempt is scored.
     """
 
     def recorded(call):

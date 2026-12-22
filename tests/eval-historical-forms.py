@@ -363,14 +363,19 @@ class Forms(unittest.TestCase):
         for command in (VARIABLE, TAIL, CD_TAIL):
             with self.subTest(command):
                 self.assert_calls_refused(attempt, (command, REPLY, 0))
-                (result,), _ = grade.grade(
-                    attempt.case,
-                    "claude",
-                    attempt.lines(),
-                    str(attempt.work),
-                    checks=[attempt.check],
+                # A run without the isolated tools has no journal, and the runner reads its transcript this way.
+                stream = transcript.read_stream(
+                    "claude", attempt.lines(), str(attempt.work), strict=False
                 )
-                self.assertEqual(result[0], "FAIL")
+                for lines in (attempt.lines(), stream):
+                    (result,), _ = grade.grade(
+                        attempt.case,
+                        "claude",
+                        lines,
+                        str(attempt.work),
+                        checks=[attempt.check],
+                    )
+                    self.assertEqual(result[0], "FAIL")
 
     def test_a_run_that_does_not_support_the_reply_is_refused(self):
         for name, process, output, status in (
