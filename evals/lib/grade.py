@@ -869,7 +869,7 @@ def match_verification(check, run, root, probe, *, trial=None):
     edits = recorded_edits(run, paths)
     if probe.read_only and edits:
         return FAIL, "the read-only verification case recorded edits to its inputs"
-    calls = [call for _, call in shell_calls(run)]
+    calls = [trial_evidence.without_exit_echo(call) for _, call in shell_calls(run)]
     commands = {shlex.join(argv): argv for argv in probe.agent_commands()}
     matching = [
         call

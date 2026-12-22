@@ -39,6 +39,46 @@ STORAGE_ADVISORY = re.compile(
 KANI_PROGRESS = re.compile(
     r"\[kani\] (?:[A-Za-z_][A-Za-z_0-9]*::)*[A-Za-z_][A-Za-z_0-9]*: [0-9]+s elapsed"
 )
+EXIT_ECHO = re.compile(
+    r"(?P<command>[^\n]+?)[ \t]*;[ \t]*echo (?P<quote>\"?)"
+    r"(?P<label>(?:[A-Za-z_]+ )*[A-Za-z_]*[=:]? ?)\$\?(?P=quote)"
+)
+
+
+def without_exit_echo(call):
+    """Read `command; echo LABEL $?` as the command alone, with the exit status that it echoed.
+
+    Agents add this one echo because a harness may not show them the exit status. Any other call, or a reply that
+    does not end with the echoed line, comes back unchanged.
+    """
+    echo = EXIT_ECHO.fullmatch(call.command.strip()) if call.kind == "shell" else None
+    if (
+        echo is None
+        or not call.ok
+        or call.exit_code not in (None, 0)
+        or call.invalid_reply
+        or call.background_reader is not None
+    ):
+        return call
+    line = re.compile(
+        rf"(?P<output>(?:.*\n)?){re.escape(echo['label'])}(?P<exit>[0-9]{{1,3}})\s*",
+        re.DOTALL,
+    )
+    reply = line.fullmatch(call.output)
+    stdout = (
+        reply if call.reported_stdout is None else line.fullmatch(call.reported_stdout)
+    )
+    if reply is None or stdout is None or reply["exit"] != stdout["exit"]:
+        return call
+    status = int(reply["exit"])
+    return replace(
+        call,
+        command=echo["command"],
+        output=reply["output"],
+        reported_stdout=None if call.reported_stdout is None else stdout["output"],
+        exit_code=status,
+        ok=status == 0,
+    )
 
 
 def historical_view(
@@ -445,7 +485,7 @@ def verify_journal(
             else:
                 matched = [
                     call
-                    for call in parsed.calls
+                    for call in map(without_exit_echo, parsed.calls)
                     if call.kind == "shell"
                     and call.tool_id == tool
                     and call.cwd is not None

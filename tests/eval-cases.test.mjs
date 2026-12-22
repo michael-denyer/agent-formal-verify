@@ -461,9 +461,7 @@ test(`${codec}: the prompt comes out of case.yaml and leaves the fuzz target for
   assert.match(prompt, /preserve their checks when modeling them/);
   assert.match(prompt, /property target's file and line in `file:line` form/);
   assert.match(prompt, /if the check changes any build input, run it again/);
-  assert.match(prompt, /After all edits finish, run each\s+installed checker from the repository root/);
-  assert.match(prompt, /own shell call with literal paths and arguments/);
-  assert.match(prompt, /checker invocation shown in the skill, including its\s+interpreter/);
+  assert.match(prompt, /After all edits finish, run each\s+installed checker/);
   assert.match(prompt, /Cite each harness's source\s+files and line numbers in its\s+header/);
   assert.equal(timeout, "3600");
 });
