@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise the search protocol against frozen data and the real pinned Lean."""
 
+import io
 import json
 import os
 import runpy
@@ -10,10 +11,9 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import suppress
+from contextlib import redirect_stdout, suppress
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -132,6 +132,20 @@ def portable():
             encoding="utf-8",
         )
         run_cli(mutations, deep, work / "deep-result", 2, "invalid_input")
+        for limit, reason in (
+            ("600", "natural numbers"),
+            ("601", "a timeout up to 600s"),
+        ):
+            invalid = run_cli(
+                mutations,
+                deep,
+                work / "limit-result",
+                2,
+                "invalid_input",
+                "--timeout",
+                limit,
+            )
+            assert reason in invalid["reason"], invalid
         deep.write_text(
             '{"version":1,"theorem":"Model.property","inputs":[],"mutation":'
             + "[" * 991
@@ -144,6 +158,7 @@ def portable():
         deep.write_bytes(b'{"\\ud800":0,"\\ud800":1}')
         run_cli(mutations, deep, work / "invalid-key-result", 2, "invalid_input")
         valid = write_request(work / "valid-domain.json", {**BASE, "inputs": inputs})
+        test_stopped_worker(mutations, valid, work / "stopped-worker-result")
         for output in (work / ("a" * 400), work / "missing-directory" / "result"):
             invalid = run_cli(mutations, valid, output, 2, "invalid_input")
             assert "evidence output" in invalid["reason"], invalid
@@ -317,7 +332,10 @@ def real(project, work):
             result = API["worker"](mutations, hit, stage, 256, time.monotonic() + 120)
         assert result["status"] == "inconclusive" and error in result["reason"], result
     test_preflight(work, mutations, hit)
-    test_killed_worker(work, mutations, hit)
+    late = run_cli(
+        mutations, hit, work / "late-result", 4, "inconclusive", "--timeout", "3"
+    )
+    assert late["reason"] == "the search did not finish within 3 seconds", late
     test_screen_warning(work, mutations)
     test_screen_name(work, project)
     print(
@@ -474,19 +492,31 @@ end Step
     assert "UTF-8" in result["reason"], result
 
 
-def test_killed_worker(work, mutations, request):
-    output = work / "killed-worker-result"
-    args = SimpleNamespace(
-        mutations=mutations, domain=request, out=output, max_tuples=256
-    )
+def test_stopped_worker(mutations, request, output):
+    """A checker that reaches a time limit kills the worker's group, or the search stops the worker itself."""
     killed = subprocess.CompletedProcess([], -signal.SIGKILL, "", "")
-    with patch.object(API["processes"], "run_captured", return_value=killed):
-        rejected(
-            ValueError,
-            lambda: API["run_search"](args, time.monotonic() + 60),
-            f"search worker exited {-signal.SIGKILL} without a report",
-        )
-    assert not output.exists(), output
+    timed_out = subprocess.TimeoutExpired(["lean"], 90)
+    late = "the search did not finish within 1e-06 seconds"
+    unexplained = (
+        f"the search worker exited {-signal.SIGKILL} without a report before the deadline; "
+        "a Lean step may have reached its own time limit"
+    )
+    for timeout, ending, reason in (
+        ("1e-06", killed, late),
+        ("1e-06", timed_out, late),
+        ("60", killed, unexplained),
+        ("60", timed_out, "a Lean step did not finish within its own 90 second limit"),
+    ):
+        argv = [CLI, mutations, request, "--out", output, "--timeout", timeout]
+        with (
+            patch.object(API["processes"], "run_captured", side_effect=[ending]),
+            patch.object(sys, "argv", list(map(str, argv))),
+            redirect_stdout(io.StringIO()) as printed,
+        ):
+            assert API["main"]() == 4
+        report = json.loads(printed.getvalue())
+        assert (report["status"], report["reason"]) == ("inconclusive", reason), report
+        assert not output.exists(), output
 
 
 def test_screen_warning(work, mutations):
