@@ -6,7 +6,7 @@ Instructions for coding agents working in this repository. [CONTRIBUTING.md](CON
 
 - `prek run --all-files` runs every lint and the metadata tests. CI runs the same checks.
 - `node --test 'tests/*.test.mjs'` runs the helper and metadata tests alone.
-- `bash tests/models.sh` runs the bundled examples and their mutations through TLC, Lean and Kani and checks bounded Lean search. CI runs `examples`, `lean-mutations` and `lean-search` in parallel. The required `Example models` check requires all three to pass.
+- `bash tests/models.sh` runs the bundled examples and their mutations through TLC, Lean and Kani and checks bounded Lean search. CI runs the jobs `Examples with TLC, Lean and Kani`, `Lean mutation regressions`, `Lean bounded search` and `Lean search evaluation fixtures` in parallel. `python3 -I tests/lean-search-pair.py` runs the fixtures locally; `bash tests/models.sh` does not. The required `Example models` check requires all four jobs to pass.
 
 ## Release
 

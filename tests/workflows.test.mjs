@@ -139,6 +139,25 @@ test("the required Example models check passes only when all model suites have p
   assert.ok(!evalStep["continue-on-error"]);
 });
 
+test("AGENTS.md and CONTRIBUTING.md name the jobs the Example models check needs and count them", () => {
+  const { jobs } = loadWorkflow("ci.yml");
+  const needs = jobs.models.needs;
+  const counts = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
+  // The guides name jobs as the checks list shows them, because the directory scanner reads one of the job IDs in documentation.
+  const expected = needs.map((id) => jobs[id].name).sort();
+  for (const file of ["AGENTS.md", "CONTRIBUTING.md"]) {
+    const text = read(file);
+    const parallel = /\bCI runs\b[^.]*? in parallel/.exec(text);
+    assert.ok(parallel, `${file} does not say which jobs CI runs in parallel`);
+    const named = [...parallel[0].matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+    assert.deepEqual(named.sort(), expected, `${file} lists other jobs than the models job needs`);
+    assert.equal(/requires all (\w+)\b/.exec(text)?.[1], counts[needs.length - 1],
+      `${file} counts the required jobs wrongly`);
+  }
+  // Both guides say models.sh leaves out the fourth job's check.
+  assert.ok(!read("tests/models.sh").includes("lean-search-pair"), "models.sh now runs the fixtures; update the guides");
+});
+
 test("models.sh rejects an argument other than --without-lean-mutations before it runs a check", () => {
   const usage = spawnSync("bash", [join(root, "tests/models.sh"), "--without-lean-mutation"], { encoding: "utf8" });
   assert.equal(usage.status, 2);
