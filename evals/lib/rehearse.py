@@ -139,6 +139,22 @@ if config['lean']:
 print(json.dumps(tools))
 """
 
+# Java answers -version and TLC answers -help even when neither can run a program, so check a model.
+MODEL_CHECK = """
+import sys, tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path('../plugin/skills/formal-verify/scripts').resolve(strict=True)))
+from tlc_engines import Tlc
+
+with tempfile.TemporaryDirectory() as work:
+    Path(work, 'Ready.tla').write_text(
+        '---- MODULE Ready ----\\nVARIABLE x\\nInit == x = 0\\nNext == UNCHANGED x\\n====\\n')
+    status, log, _ = Tlc().run(Path(work), 'Ready', 'INIT Init\\nNEXT Next\\n', reach=False, workers='1')
+if status or 'No error has been found' not in log:
+    raise SystemExit(f'TLC exited {status} on a one-state model: {log}')
+"""
+
 
 class Unavailable(ValueError):
     """An explicitly selected checker or host tool could not be used."""
@@ -459,6 +475,14 @@ def rehearse_runner(
                     error_type=Unavailable,
                 )
             )
+            if checkers["tla"]:
+                command(
+                    wrap(["/usr/bin/python3", "-I", "-c", MODEL_CHECK]),
+                    cwd=workspace,
+                    env=env,
+                    deadline=deadline,
+                    error_type=Unavailable,
+                )
             mock = [
                 "/usr/bin/python3",
                 "-I",

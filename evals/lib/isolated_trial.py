@@ -3,6 +3,7 @@
 """Run a portable agent and its registered checks without the grader's filesystem."""
 
 import json
+import os
 import shutil
 import socketserver
 import subprocess
@@ -57,6 +58,26 @@ def tool_environment(tools):
     }
 
 
+def java_settings(tools):
+    """Return the paths outside the selected JDK that its own links point to.
+
+    Ubuntu keeps java.security and a JDK's other settings under /etc and links to them from the JDK's folder.
+    """
+    launcher = shutil.which("java", path=tool_search_path(tools))
+    if launcher is None:
+        return set()
+    home = Path(launcher).resolve().parents[1]
+    # A java script has no runtime image beside it, so the folder above it is not a JDK.
+    if not (home / "lib/modules").is_file():
+        return set()
+    targets = {
+        Path(os.path.normpath(link.parent / os.readlink(link)))
+        for link in home.rglob("*")
+        if link.is_symlink() and link.exists()
+    }
+    return {path for path in targets if not path.is_relative_to(home)}
+
+
 class Sandbox:
     def __init__(self, home, tools, runner_roots, frozen=()):
         binary = shutil.which("bwrap")
@@ -65,13 +86,23 @@ class Sandbox:
                 "isolated evidence requires Linux and an installed Bubblewrap executable"
             )
         mounts = [Path(path) for path in SYSTEM_PATHS if Path(path).exists()]
+        settings = sorted(
+            path
+            for path in java_settings(tools)
+            if not any(path.is_relative_to(shared) for shared in (*mounts, tools))
+        )
+        mounts += settings
         if any(
             root.is_relative_to(path.resolve())
             for root in runner_roots
             for path in (*mounts, tools)
         ):
             raise ValueError("a sandbox mount would expose the runner or another trial")
-        if any(tools.is_relative_to(root) for root in runner_roots):
+        if any(
+            path.resolve().is_relative_to(root)
+            for root in runner_roots
+            for path in (tools, *settings)
+        ):
             raise ValueError(
                 "provision the trial tools outside the runner and trial directories"
             )

@@ -337,6 +337,78 @@ class Schedule(unittest.TestCase):
                 [{"type": "result", "modelUsage": {"other": {}}}], "scheduled"
             )
 
+    def test_sandbox_mounts_only_the_outside_files_that_the_jdk_links_to(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            jdk = root / "usr/lib/jvm/jdk"
+            files = (
+                "usr/lib/jvm/jdk/bin/java",
+                "usr/lib/jvm/jdk/lib/modules",
+                "usr/lib/jvm/jdk/legal/java.base/LICENSE",
+                "etc/java/security/java.security",
+                "etc/java/net.properties",
+                "etc/java/unlinked.properties",
+                "etc/java/policy/default.policy",
+                "etc/ssl/cacerts",
+                "etc/shadow",
+            )
+            for name in files:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).touch(mode=0o755)
+            for link, target in {
+                "conf/security/java.security": root / "etc/java/security/java.security",
+                "conf/security/policy": root / "etc/java/policy",
+                "conf/net.properties": "../../../../../etc/java/net.properties",
+                "lib/security/cacerts": root / "etc/ssl/cacerts",
+                "lib/src.zip": root / "etc/java/missing.zip",
+                "legal/java.xml": "java.base",
+            }.items():
+                (jdk / link).parent.mkdir(parents=True, exist_ok=True)
+                (jdk / link).symlink_to(target)
+            tools, home = root / "tools", root / "home"
+            (tools / "bin").mkdir(parents=True)
+            shared = (str(root / "usr"), str(root / "etc/ssl"))
+
+            def bound(*runner_roots):
+                argv = isolated_trial.Sandbox(home, tools, runner_roots).empty_jail
+                binds = [
+                    argv[index + 1 : index + 3]
+                    for index, word in enumerate(argv)
+                    if word == "--ro-bind"
+                ]
+                self.assertTrue(all(source == target for source, target in binds))
+                return {source for source, _ in binds} - {*shared, str(tools)}
+
+            with (
+                mock.patch.object(isolated_trial, "SYSTEM_PATHS", shared),
+                mock.patch.object(isolated_trial.sys, "platform", "linux"),
+                mock.patch.dict("os.environ", {"PATH": str(root / "host")}),
+            ):
+                (root / "host").mkdir()
+                (root / "host/bwrap").touch(mode=0o755)
+                java = tools / "bin/java"
+                java.symlink_to(jdk / "bin/java")
+                self.assertEqual(
+                    bound(),
+                    {
+                        str(root / "etc/java" / name)
+                        for name in (
+                            "security/java.security",
+                            "net.properties",
+                            "policy",
+                        )
+                    },
+                )
+                with self.assertRaisesRegex(ValueError, "expose the runner"):
+                    bound(root / "etc/java/policy/trial")
+                with self.assertRaisesRegex(ValueError, "outside the runner"):
+                    bound(root / "etc/java/security")
+                java.unlink()
+                java.write_text("#!/bin/sh\n")
+                java.chmod(0o755)
+                (tools / "bin/other").symlink_to(root / "etc/shadow")
+                self.assertEqual(bound(), set())
+
     def test_expired_trial_cannot_start_its_reference(self):
         sandbox = object.__new__(isolated_trial.Sandbox)
         oracle = mock.Mock()

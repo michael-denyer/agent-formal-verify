@@ -1,7 +1,12 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Exercise the real portable trial boundary on a Linux host with Bubblewrap."""
+"""Exercise the real portable trial boundary on a Linux host with Bubblewrap.
 
+Put an Ubuntu JDK's bin directory first on PATH, and the pinned TLC JAR under TLC_CACHE or its default cache.
+"""
+
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +20,7 @@ import eval_json
 import isolated_trial
 import rehearse
 from probes import ResultProbe
+from tlc_engines import Tlc
 
 AGENT = """import os
 import subprocess
@@ -42,6 +48,38 @@ assert check.stdout.strip() == '{"result": "observed"}'
 assert os.environ.get("HOME") == str(Path.cwd().parent)
 print("isolated agent observed the real nonzero exit")
 """
+ETC_FILES = """import json
+import os
+from pathlib import Path
+
+files = [str(path) for path in Path("/etc").rglob("*") if not path.is_dir()]
+print(json.dumps({"files": files, "writable": [name for name in files if os.access(name, os.W_OK)]}))
+"""
+
+
+def provide_java(tools):
+    """Link the first JDK on PATH into tools and return the /etc files that its links name."""
+    launcher = shutil.which("java")
+    if launcher is None:
+        raise SystemExit("put an Ubuntu JDK's bin directory first on PATH")
+    java = Path(launcher).resolve()
+    (tools / "bin").mkdir(parents=True)
+    (tools / "bin/java").symlink_to(java)
+    linked = {
+        os.readlink(path)
+        for path in java.parents[1].rglob("*")
+        if path.is_symlink() and path.is_file()
+    }
+    settings = {
+        name
+        for name in linked
+        if name.startswith("/etc/") and not name.startswith(isolated_trial.SYSTEM_PATHS)
+    }
+    if not settings:
+        raise SystemExit(
+            f"{java} keeps its settings in its own folder; use Ubuntu's openjdk-21-jre-headless"
+        )
+    return settings
 
 
 def main():
@@ -50,7 +88,7 @@ def main():
         private = root / "grader"
         private.mkdir()
         profile = root / "tools"
-        profile.mkdir()
+        settings = provide_java(profile)
         runs = root / "runs"
         runs.mkdir()
         run = runs / "current"
@@ -105,6 +143,24 @@ def main():
                 )
                 if result.returncode:
                     raise SystemExit(result.stderr or result.stdout)
+                etc = eval_json.strict_object(
+                    subprocess.run(
+                        wrap(("/usr/bin/python3", "-I", "-c", ETC_FILES)),
+                        cwd=workspace,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        check=True,
+                    ).stdout
+                )
+                visible = {
+                    name
+                    for name in etc["files"]
+                    if not name.startswith(isolated_trial.SYSTEM_PATHS)
+                }
+                assert visible == settings, visible ^ settings
+                assert not etc["writable"], etc["writable"]
             invocation, exit_code = trial.match(
                 probe,
                 command,
@@ -142,13 +198,35 @@ def rehearsal():
     ):
         root = Path(temp).resolve()
         tools = root / "tools"
-        tools.mkdir()
-        scratch = root / "runs" / "trial"
-        scratch.parent.mkdir()
-        result = rehearse.rehearse_runner(
-            source, "claude", tools, scratch, (source,), {}, time.monotonic() + 60
-        )
+        provide_java(tools)
+        (tools / "tlc").mkdir()
+        shutil.copy(Tlc.cached_jar(), tools / "tlc")
+        runs = root / "runs"
+        runs.mkdir()
+
+        def attempt(name):
+            threads.clear()
+            return rehearse.rehearse_runner(
+                source,
+                "claude",
+                tools,
+                runs / name,
+                (source,),
+                {"tla": True},
+                time.monotonic() + 60,
+            )
+
+        result = attempt("trial")
         assert result["observations"][0]["status"] == "PASS"
+        print("offline rehearsal checked a model with TLC")
+        with mock.patch.object(isolated_trial, "java_settings", return_value=set()):
+            try:
+                attempt("without-java-settings")
+            except rehearse.Unavailable as error:
+                assert "Error loading java.security file" in str(error), error
+            else:
+                raise AssertionError("the rehearsal passed although TLC cannot run")
+        print("offline rehearsal refused a JDK without its settings")
 
 
 if __name__ == "__main__":
