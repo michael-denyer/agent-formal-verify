@@ -942,7 +942,7 @@ class Schedule(unittest.TestCase):
                 self.assertNotEqual(starts[0], starts[1])
         tools = rehearse.required_checkers(root, definitions)
         self.assertTrue(all(tools[name] for name in ("tla", "lean", "rust")))
-        self.assertIn("leanprover/lean4:v4.35.0", tools["lean_pins"])
+        self.assertIn("leanprover/lean4:v4.37.1", tools["lean_pins"])
         with self.assertRaisesRegex(ValueError, "must exist"):
             rehearse.select_cases(root, [], [], ["absent"])
 
