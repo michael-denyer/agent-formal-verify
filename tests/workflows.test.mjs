@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { command, fixture, gitEnv, removeFixtures, root } from "./helpers.mjs";
@@ -267,6 +267,28 @@ See "git help gc" for manual housekeeping.
     assert.equal(failed.args, undefined, "gitleaks ran after git log failed");
     assert.deepEqual(failed.commands, [["error", "git log exited 3 or wrote stderr that stops gitleaks scanning"]]);
   }
+
+  // gitleaks reports no leaks in a file whose name, or whose name before a rename, ends in a backslash.
+  const scanChange = (change) => {
+    const parent = git("rev-parse", "HEAD");
+    change();
+    git("add", "-A");
+    git("commit", "-m", "change");
+    return runScan(parent);
+  };
+  const [odd, inside] = [join(repo, "odd\\"), join(repo, "in\\side")];
+  const added = scanChange(() => writeFileSync(odd, "odd\n"));
+  const edited = scanChange(() => writeFileSync(odd, "edited\n"));
+  const renamed = scanChange(() => renameSync(odd, inside));
+  for (const unscanned of [added, edited, renamed]) {
+    assert.equal(unscanned.status, 1);
+    assert.equal(unscanned.args, undefined, "gitleaks ran on a file that it skips");
+    assert.deepEqual(unscanned.commands, [["error",
+      "gitleaks cannot scan a file whose name, or whose name before a rename, ends in a backslash"]]);
+  }
+  assert.equal(scanChange(() => writeFileSync(inside, "a backslash elsewhere in the name\n")).status, 0);
+  scanChange(() => writeFileSync(odd, "odd\n"));
+  assert.equal(scanChange(() => rmSync(odd)).status, 0, "the file cannot be removed");
 
   // gitleaks reports no leaks when its own git log prints errors like these. Their text comes from the commit, so it must
   // not reach the log as a workflow command.
