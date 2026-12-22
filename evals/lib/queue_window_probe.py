@@ -38,10 +38,6 @@ def queue_probe(side):
             target=queue_window.TARGET,
             target_field="target",
             fields=("observations",),
-            reference_inputs=(
-                queue_window_reference.HERE.parent
-                / f"queue-window-{side}/commits/2-guard",
-            ),
             oracle_argv=(
                 sys.executable,
                 "-I",

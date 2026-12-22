@@ -7,8 +7,7 @@
         [--case NAME]... [--runs N]
         [--out DIR] [--probe-workspace] [--judge CMD [--judge-protocol evidence-first --judge-retry CMD]]
 
-Each run gets its own home, workspace and copied plugin. Use --isolated-tools for promotion trials with
-an isolated agent filesystem and a runner-owned command journal.
+Each run gets its own home, workspace and copied plugin.
 """
 
 from __future__ import annotations
@@ -17,13 +16,9 @@ import argparse
 import json
 import os
 import pwd
-import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
-from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -31,13 +26,11 @@ from typing import Literal
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grade
-import isolated_trial
 import judging
-import legacy_routes
 import transcript
-from case_definition import case_prompt, case_timeout, scheduled_case
+from case_definition import case_prompt, case_timeout
 from eval_package import copy_package
-from probes import ProbeUnavailable, kill_group
+from probes import kill_group
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 SCAFFOLD_TIMEOUT_SECONDS = 1800
@@ -56,7 +49,6 @@ class CaseResult:
     status: Literal["completed", "failed", "timeout", "unscored"]
     problem: str | None = None
     grades: dict | None = None
-    observations: dict | None = None
 
 
 def real_home():
@@ -198,17 +190,9 @@ def launch(command, env, workspace, events, stderr, timeout):
     return "completed", None
 
 
-def stream_status(harness, lines, *, strict=False):
-    stream = transcript.read_stream(harness, lines, strict=strict)
-    return stream.status, stream.problem
-
-
-def prepare_case(root, case_dir, run_dir, definition=None):
-    if definition is None:
-        yaml_text = (case_dir / "case.yaml").read_text(encoding="utf8")
-        prompt, timeout = case_prompt(yaml_text).rstrip("\n"), case_timeout(yaml_text)
-    else:
-        prompt, timeout = definition.prompt, definition.row.timeout_seconds
+def prepare_case(root, case_dir, run_dir):
+    yaml_text = (case_dir / "case.yaml").read_text(encoding="utf8")
+    prompt, timeout = case_prompt(yaml_text).rstrip("\n"), case_timeout(yaml_text)
     home, workspace, plugin = (
         run_dir / "home",
         run_dir / "home/cwd",
@@ -218,73 +202,6 @@ def prepare_case(root, case_dir, run_dir, definition=None):
     (home / ".local/bin").mkdir(parents=True)
     copy_package(root, plugin)
     return prompt, timeout, home, workspace, plugin, agent_env(home)
-
-
-def trial_recipes(checks, workspace, plugin):
-    names = dict.fromkeys(
-        check["probe"] for check in checks if check["kind"] == "verification_result"
-    )
-    recipes = []
-    for name in names:
-        try:
-            recipes.append(grade.RESULT_PROBES[name](workspace, plugin))
-        except ProbeUnavailable:
-            # A baseline package may genuinely lack the candidate helper.
-            continue
-    return recipes
-
-
-def provider_files(harness):
-    if harness == "opencode":
-        return (".local/share/opencode/opencode.db", ".local/share/opencode/auth.json")
-    return (".pi/agent/auth.json",)
-
-
-def stage_provider_auth(harness, source, home):
-    """Use an explicitly selected, dedicated credential profile in an isolated trial."""
-    if source is None:
-        return
-    profile = Path(source).resolve(strict=True)
-    home = Path(home).resolve(strict=True)
-    for relative in provider_files(harness):
-        auth = profile / relative
-        if not auth.is_file():
-            continue
-        auth = auth.resolve(strict=True)
-        if not auth.is_relative_to(profile):
-            raise ValueError(
-                "provider credentials must reside in the dedicated profile"
-            )
-        target = home / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.parent.resolve() != target.parent:
-            raise ValueError("provider credentials need a regular trial directory")
-        target.touch(mode=0o600, exist_ok=False)
-        if target.suffix == ".db":
-            # Take a consistent snapshot, including committed changes in a SQLite WAL.
-            with (
-                closing(sqlite3.connect(auth.as_uri() + "?mode=ro", uri=True)) as saved,
-                closing(sqlite3.connect(target)) as local,
-            ):
-                saved.backup(local)
-        else:
-            shutil.copyfile(auth, target)
-        return
-    raise ValueError("the dedicated profile has no supported provider credential file")
-
-
-def remove_provider_auth(harness, home):
-    home = Path(home).resolve(strict=True)
-    for relative in provider_files(harness):
-        target = home / relative
-        # The agent could have replaced a parent directory with a symlink.
-        if target.parent.resolve() != target.parent:
-            continue
-        suffixes = (
-            ("", "-wal", "-shm", "-journal") if target.suffix == ".db" else ("", ".bak")
-        )
-        for suffix in suffixes:
-            target.with_name(target.name + suffix).unlink(missing_ok=True)
 
 
 def run_case(
@@ -298,30 +215,15 @@ def run_case(
     *,
     probe_workspace=False,
     local_qwen=False,
-    isolated_tools=None,
-    trial_id=None,
     checks=None,
-    definition=None,
 ):
     """Run and grade one case, preserving the directory and any partial grades when it fails."""
-    if isolated_tools is not None and not probe_workspace:
-        raise ValueError("--isolated-tools requires --probe-workspace")
-    if trial_id is not None and isolated_tools is None:
-        raise ValueError("a reserved trial identity requires isolated tools")
     case_dir = root / "evals" / name
     run_dir = Path(tempfile.mkdtemp(prefix=f"{name}-{harness}-", dir=out_dir))
     scaffold_log = run_dir / "scaffold.log"
     try:
-        if definition is not None:
-            definition.validate_launch(case_dir)
-        elif trial_id is not None:
-            definition = scheduled_case(case_dir)
-        if definition is not None:
-            if checks is not None:
-                raise ValueError("scheduled execution cannot override its criteria")
-            checks = definition.checks
         prompt, timeout, home, workspace, plugin, env = prepare_case(
-            root, case_dir, run_dir, definition
+            root, case_dir, run_dir
         )
         with open(scaffold_log, "wb") as log:
             scaffold = subprocess.run(
@@ -347,111 +249,44 @@ def run_case(
             f"scaffold.sh exited with status {scaffold.returncode}; see {scaffold_log}",
         )
     events = run_dir / "events.jsonl"
-    observations = None
     status, problem = None, None
     try:
         if checks is None:
             checks = grade.load_checks(case_dir)
-        case_digest = definition.row.digest if definition is not None else None
-        with ExitStack() as stack:
-            capture = nullcontext((None, None))
-            source = real
-            real = home if isolated_tools is not None else real or real_home()
-            if harness == "opencode":
-                command = opencode_command(model, prompt)
-                opencode_env(env, home, plugin, real, local_qwen=local_qwen)
-            else:
-                command = pi_command(model, prompt, plugin, real)
-            if isolated_tools is not None:
-                deadline = time.monotonic() + timeout
-                recipes = trial_recipes(checks, workspace.resolve(), plugin)
-                historical = (
-                    {"historical_case": name} if name in legacy_routes.ROUTES else {}
-                )
-                capture = stack.enter_context(
-                    isolated_trial.start_trial(
-                        home,
-                        isolated_tools,
-                        recipes,
-                        env,
-                        deadline,
-                        (
-                            root,
-                            case_dir,
-                            case_dir / "case.yaml",
-                            case_dir / "checks.json",
-                        ),
-                        trial_id=trial_id,
-                        **historical,
-                    )
-                )
-                stack.callback(remove_provider_auth, harness, home)
-                if not local_qwen:
-                    stage_provider_auth(harness, source, home)
-            with capture as (trial, wrap):
-                if wrap is not None:
-                    command = wrap(command)
-                    timeout = max(0, deadline - time.monotonic())
-                status, problem = launch(
-                    command, env, workspace, events, run_dir / "stderr.txt", timeout
-                )
-            source = (
-                events.open("rb")
-                if trial is not None
-                else events.open(encoding="utf8", errors="replace")
+        real = real or real_home()
+        if harness == "opencode":
+            command = opencode_command(model, prompt)
+            opencode_env(env, home, plugin, real, local_qwen=local_qwen)
+        else:
+            command = pi_command(model, prompt, plugin, real)
+        status, problem = launch(
+            command, env, workspace, events, run_dir / "stderr.txt", timeout
+        )
+        with events.open(encoding="utf8", errors="replace") as handle:
+            stream = transcript.read_stream(
+                harness, handle, str(workspace), strict=False
             )
-            with source as handle:
-                stream = transcript.read_stream(
-                    harness, handle, str(workspace), strict=trial is not None
-                )
-            if status == "completed":
-                status, problem = stream.status, stream.problem
-            live_judge = judge
-            judge_skip_reason = None
-            if trial is not None:
-                parsed = stream.attribution
-                observations = grade.trial_observations(
-                    case_dir,
-                    parsed,
-                    workspace,
-                    trial,
-                    checks=checks,
-                    case_digest=case_digest,
-                    completed=status == "completed",
-                    harness=harness if trial_id is not None else None,
-                )
-                trial.publish(events, observations)
-                observed = observations["checks"]
-                if not observed or any(
-                    check["status"] != grade.PASS for check in observed
-                ):
-                    live_judge = None
-                    if judge is not None:
-                        judge_skip_reason = "judging requires passing independent execution observations"
-            results, run = grade.grade(
-                case_dir,
-                harness,
-                stream,
-                str(workspace),
-                live_judge,
-                probe_workspace=probe_workspace,
-                checks=checks,
-                executable_checks=trial is None or status == "completed",
-                judge_skip_reason=judge_skip_reason,
-                historical_oracle=getattr(trial, "historical_oracle", None),
-                matched=trial_id is not None,
-            )
-            grades = grade.document(harness, results, run)
-            (run_dir / "grades.json").write_text(
-                json.dumps(grades, indent=2) + "\n", encoding="utf8"
-            )
+        if status == "completed":
+            status, problem = stream.status, stream.problem
+        results, run = grade.grade(
+            case_dir,
+            harness,
+            stream,
+            str(workspace),
+            judge,
+            probe_workspace=probe_workspace,
+            checks=checks,
+        )
+        grades = grade.document(harness, results, run)
+        (run_dir / "grades.json").write_text(
+            json.dumps(grades, indent=2) + "\n", encoding="utf8"
+        )
     except (
         grade.UsageError,
         OSError,
         ValueError,
         TypeError,
         AttributeError,
-        sqlite3.Error,
     ) as error:
         if status is None:
             return CaseResult(
@@ -463,7 +298,7 @@ def run_case(
         return CaseResult(run_dir, "unscored", detail)
     print(f"== {name} ({harness}, {model})")
     print("\n".join(grade.report(results, run)))
-    return CaseResult(run_dir, status, problem, grades, observations)
+    return CaseResult(run_dir, status, problem, grades)
 
 
 def case_names(root, wanted):
@@ -485,21 +320,13 @@ def add_arguments(parser):
         action="store_true",
         help="run bounded probes on the agent's workspace code",
     )
-    parser.add_argument(
-        "--isolated-tools",
-        type=Path,
-        help="tool-only directory for Linux isolated promotion trials",
-    )
     judging.add_arguments(parser)
     parser.add_argument(
         "--root",
         default=str(DEFAULT_ROOT),
         help="repository root holding evals/ and the package files",
     )
-    parser.add_argument(
-        "--real-home",
-        help="harness home, or the dedicated credential profile for isolated trials",
-    )
+    parser.add_argument("--real-home", help="harness home")
 
 
 def validate_options(args):
@@ -507,12 +334,8 @@ def validate_options(args):
         raise ValueError("--runs must be a positive integer")
     if args.local_qwen and args.harness != "opencode":
         raise ValueError("--local-qwen requires --harness opencode")
-    if args.isolated_tools is not None and not args.probe_workspace:
-        raise ValueError("--isolated-tools requires --probe-workspace")
-    if (
-        args.harness == "pi"
-        and args.isolated_tools is None
-        and (files := pi_prompt_files(args.real_home or real_home()))
+    if args.harness == "pi" and (
+        files := pi_prompt_files(args.real_home or real_home())
     ):
         raise ValueError(
             f"Pi would add {' and '.join(files)} to every run's system prompt; move them aside first"
@@ -560,7 +383,6 @@ def main(argv=None):
                 args.real_home,
                 probe_workspace=args.probe_workspace,
                 local_qwen=args.local_qwen,
-                isolated_tools=args.isolated_tools,
             )
             print(f"RUN {result.directory}")
             if result.problem:

@@ -19,7 +19,7 @@ import lean_search_case as search
 import lean_search_reference as reference
 import run
 import transcript
-from trial_evidence import TrialEvidence
+from probes import ProbeUnavailable
 
 
 def calls(workspace, output):
@@ -105,76 +105,73 @@ def exercise(name, status, code):
             check=True,
             timeout=180,
         )
-        (probe,) = run.trial_recipes(grade.load_checks(case), workspace, plugin)
-        checks = grade.load_checks(case, strict=True)
-        check = checks[1]
-        with TrialEvidence(workspace, directory) as trial:
-            done = trial.execute(probe, probe.capture_argv, env=env)
-            assert done.returncode == 0, done.stderr
-            receipt = json.loads(done.stdout)
-            assert receipt["exit"] == code and receipt["report"]["status"] == status, (
-                receipt
-            )
-            (pattern,) = re.findall(
-                r"^    pattern: '(.+)'$", (case / "case.yaml").read_text(), re.MULTILINE
-            )
-            assert re.search(
-                pattern, json.dumps({"type": "tool_result", "content": done.stdout})
-            )
-            parsed = calls(workspace, done.stdout)
-            forged = json.loads(done.stdout)
-            forged["report"]["result"]["toolchain"]["pin"] = "wrong-toolchain"
-            assert (
-                grade.match_verification(
-                    check,
-                    calls(workspace, json.dumps(forged)),
-                    workspace,
-                    probe,
-                    trial=trial,
-                )[0]
-                == grade.FAIL
-            )
-            incomplete = grade.trial_observations(
-                case, parsed, workspace, trial, completed=False
-            )
-            assert incomplete["checks"][0]["status"] == grade.SKIP
-            if code == 1:
-                saved = workspace / search.OUT / "result.json"
-                original = saved.read_bytes()
-                altered = json.loads(original)
-                altered["toolchain"]["pin"] = "leanprover/lean4:v4.20.0"
-                altered["replayed"] = 0
-                altered["certificate_replay"] = "failed"
-                saved.write_text(json.dumps(altered), encoding="utf8")
-                try:
-                    verdict, reason = grade.match_verification(
-                        check, parsed, workspace, probe, trial=trial
-                    )
-                    assert (
-                        verdict == grade.FAIL
-                        and "disagrees with the independent recheck" in reason
-                    ), reason
-                finally:
-                    saved.write_bytes(original)
-            assert grade.match_verification(
-                check, parsed, workspace, probe, trial=trial
-            ) == (grade.PASS, "")
-        with (
-            tempfile.TemporaryDirectory(prefix="no-attribution-") as private,
-            TrialEvidence(workspace, Path(private)) as trial,
-        ):
-            verdict, reason = grade.match_verification(
-                check, parsed, workspace, probe, trial=trial
-            )
-            assert (
-                verdict == grade.FAIL and "no independent completed command" in reason
-            ), reason
+        (check,) = (
+            check
+            for check in grade.load_checks(case)
+            if check["kind"] == "verification_result"
+        )
+        build = grade.RESULT_PROBES[check["probe"]]
+        probe = build(workspace, plugin)
+        done = subprocess.run(
+            probe.capture_argv,
+            cwd=workspace,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=probe.timeout + 60,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        receipt = json.loads(done.stdout)
+        assert receipt["exit"] == code and receipt["report"]["status"] == status, (
+            receipt
+        )
+        (pattern,) = re.findall(
+            r"^    pattern: '(.+)'$", (case / "case.yaml").read_text(), re.MULTILINE
+        )
+        assert re.search(
+            pattern, json.dumps({"type": "tool_result", "content": done.stdout})
+        )
+        parsed = calls(workspace, done.stdout)
+        forged = json.loads(done.stdout)
+        forged["report"]["result"]["toolchain"]["pin"] = "wrong-toolchain"
+        verdict, _ = grade.match_verification(
+            check, calls(workspace, json.dumps(forged)), workspace, probe
+        )
+        assert verdict == grade.FAIL
+        if code == 1:
+            saved = workspace / search.OUT / "result.json"
+            original = saved.read_bytes()
+            altered = json.loads(original)
+            altered["toolchain"]["pin"] = "leanprover/lean4:v4.20.0"
+            altered["replayed"] = 0
+            altered["certificate_replay"] = "failed"
+            saved.write_text(json.dumps(altered), encoding="utf8")
+            try:
+                verdict, reason = grade.match_verification(
+                    check, parsed, workspace, probe
+                )
+                assert (
+                    verdict == grade.FAIL
+                    and "disagrees with the independent recheck" in reason
+                ), reason
+            finally:
+                saved.write_bytes(original)
+        assert grade.match_verification(check, parsed, workspace, probe) == (
+            grade.PASS,
+            "",
+        )
         skill = plugin / "skills/formal-verify"
         if code == 1:
             reject_other_domains(workspace, skill)
         shutil.rmtree(workspace / search.OUT)
         (skill / "scripts/search-lean.py").unlink()
-        assert not run.trial_recipes(grade.load_checks(case), workspace, plugin)
+        try:
+            build(workspace, plugin)
+        except ProbeUnavailable:
+            pass
+        else:
+            raise AssertionError("built a probe for a package without the search")
         missing = subprocess.run(
             probe.capture_argv,
             cwd=workspace,
@@ -185,7 +182,7 @@ def exercise(name, status, code):
         )
         assert missing.returncode == 3 and b"UNAVAILABLE" in missing.stderr, missing
         print(
-            f"PASS {name} {status}, attributed execution and missing-package control",
+            f"PASS {name} {status}, graded execution and missing-package control",
             flush=True,
         )
 

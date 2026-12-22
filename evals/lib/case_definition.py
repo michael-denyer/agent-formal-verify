@@ -1,16 +1,13 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Load the scheduled criteria and their fingerprint from the same inputs."""
+"""Read and validate a case's case.yaml and the checks it names."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from pathlib import Path
 
 import evidence
 import grade
-import matched
 
 
 def execution_block(yaml_text):
@@ -187,7 +184,7 @@ def yaml_grader_blocks(lines):
     return blocks
 
 
-def case_metadata(case, checks, data):
+def validate_case(case, checks, data):
     if len(data) > evidence.SOURCE_LIMIT or any(
         "\t" in row[: len(row) - len(row.lstrip())] for row in data.splitlines()
     ):
@@ -227,7 +224,6 @@ def case_metadata(case, checks, data):
     ):
         raise ValueError(f"unsupported scaffold for {case.name}")
     names = []
-    native_judges = 0
     for block in yaml_grader_blocks(yaml_section(lines, "graders")):
         fields = yaml_fields(block, 4)
         names.append(fields.get("name", "").strip("'\""))
@@ -239,65 +235,22 @@ def case_metadata(case, checks, data):
             raise ValueError(
                 f"invalid native grader type or required field for {case.name}"
             )
-        native_judges += kind == "llm"
         for key in ("target", "focus"):
             if key in fields and not yaml_scope(fields[key]):
                 raise ValueError(f"invalid native grader {key} in {case.name}")
     if names != [check["name"] for check in checks] or len(names) != len(set(names)):
         raise ValueError(f"native and portable grading criteria differ for {case.name}")
-    tags = yaml_inline_list(
+    yaml_inline_list(
         top.get("tags", "[]"), f"{case.name} tags", r"[a-z0-9]+(?:-[a-z0-9]+)*"
     )
-    return timeout, tags, native_judges
 
 
-@dataclass(frozen=True)
-class CaseDefinition:
-    row: matched.Case
-    checks: list
-    tags: tuple
-    history: Path | None
-    directory: Path
-    prompt: str
-    inputs: tuple
-
-    def validate_launch(self, directory):
-        """Pin the scheduled criteria and check the on-disk fixture used at launch."""
-        if (
-            self.row.name != directory.name
-            or self.directory != directory.resolve()
-            or matched.digest(self.checks) != self.row.checks_digest
-            or evidence.case_sha256(
-                directory, history=self.history, inputs=dict(self.inputs)
-            )
-            != self.row.digest
-        ):
-            raise ValueError("scheduled criteria or fixture changed before launch")
-
-
-def scheduled_case(case, common=None, repeats=1):
-    inputs = {name: (case / name).read_bytes() for name in ("case.yaml", "checks.json")}
-    data = inputs["case.yaml"].decode("utf8")
-    checks = grade.load_checks(
-        case, strict=True, raw=inputs["checks.json"].decode("utf8")
+def strict_checks(case):
+    """Load a case's checks after validating its case.yaml and checks.json together."""
+    data, raw = (
+        (case / name).read_bytes().decode("utf8")
+        for name in ("case.yaml", "checks.json")
     )
-    timeout, tags, native_judges = case_metadata(case, checks, data)
-    history = evidence.fixture_history(case)
-    row = matched.Case(
-        case.name,
-        evidence.case_sha256(case, shared=common, history=history, inputs=inputs),
-        repeats,
-        sum(check["kind"] == "judge" for check in checks),
-        native_judges,
-        timeout,
-        matched.digest(checks),
-    )
-    return CaseDefinition(
-        row,
-        checks,
-        tuple(tags),
-        history,
-        case.resolve(),
-        case_prompt(data).rstrip("\n"),
-        tuple(inputs.items()),
-    )
+    checks = grade.load_checks(case, strict=True, raw=raw)
+    validate_case(case, checks, data)
+    return checks

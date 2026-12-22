@@ -34,9 +34,6 @@ def search_probe(name, code):
             target=lean_search_case.MODEL,
             target_field="target",
             fields=("result",),
-            reference_inputs=(
-                lean_search_reference.HERE.parent / name / "commits/2-domain",
-            ),
             oracle_argv=(
                 sys.executable,
                 "-I",

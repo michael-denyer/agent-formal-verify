@@ -67,8 +67,6 @@ class ResultProbe:
     timeout: int = 60
     read_only: bool = False
     artifacts: tuple = ()
-    reference_inputs: tuple = ()
-
     capture_only: bool = False
 
     def agent_commands(self):
@@ -105,15 +103,14 @@ class ResultProbe:
             for name in self.checker_files
         }
 
-    def capture(self, workspace, *, env=None, wrap=None):
+    def capture(self, workspace, *, env=None):
         """Run the fixed checker, capturing its real exit and parsed stdout together."""
         root = Path(workspace).resolve()
         before = self.snapshot(root)
         checkers = self.checkers()
         try:
-            command = wrap(self.argv) if wrap is not None else self.argv
             done = processes.run_captured(
-                command,
+                self.argv,
                 cwd=root,
                 env=env,
                 timeout=self.timeout,
@@ -193,7 +190,7 @@ class ResultProbe:
             [report[field] for field in self.fields], sort_keys=True, allow_nan=False
         )
 
-    def recheck(self, workspace, *, reference=None):
+    def recheck(self, workspace):
         """Run the case's independent reference command in a fresh root."""
         if not self.oracle_argv or self.oracle_argv == self.argv:
             raise ValueError("verification probe needs a separate reference command")
@@ -213,13 +210,10 @@ class ResultProbe:
                 or self.artifact_snapshot(work) != artifacts
             ):
                 raise ValueError("verification inputs changed during staging")
-            if reference is None:
-                env = probe_env(work)
-                elan_home = os.environ.get("ELAN_HOME") or Path.home() / ".elan"
-                env["ELAN_HOME"] = str(Path(elan_home).expanduser().resolve())
-                receipt = oracle.capture(work, env=env)
-            else:
-                receipt = reference(oracle, work)
+            env = probe_env(work)
+            elan_home = os.environ.get("ELAN_HOME") or Path.home() / ".elan"
+            env["ELAN_HOME"] = str(Path(elan_home).expanduser().resolve())
+            receipt = oracle.capture(work, env=env)
             answer = oracle.validate_capture(receipt, work)
             if self.artifact_snapshot(work) != artifacts:
                 raise ValueError("staged verification artifacts changed during recheck")

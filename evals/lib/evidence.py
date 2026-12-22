@@ -8,9 +8,7 @@ import contextlib
 import hashlib
 import io
 import json
-import os
 import re
-import stat
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -25,7 +23,7 @@ import mutate
 import rust_evidence
 import rust_source
 import tlc_matrix
-from eval_json import SOURCE_LIMIT, json_sha256, unique_fields
+from eval_json import SOURCE_LIMIT, unique_fields
 from rust_source import PUNCTUATION, rust_masks
 
 MODEL = "tla/Mailbox.tla"
@@ -592,50 +590,14 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def inventory(directory, *, ignored=(), inputs=None):
-    """Hash reviewed files and their executable modes without following links."""
-    entries = []
-    for parent, dirs, files in os.walk(directory):
-        dirs[:] = sorted(name for name in dirs if name not in ignored)
-        for name in sorted([*dirs, *(name for name in files if name not in ignored)]):
-            path = Path(parent) / name
-            relative = path.relative_to(directory)
-            if path.is_symlink() or not (path.is_file() or path.is_dir()):
-                raise ValueError(f"unexpected installed entry {relative}")
-            if path.is_file():
-                entries.append(
-                    {
-                        "path": relative.as_posix(),
-                        "sha256": hashlib.sha256(
-                            inputs[relative.as_posix()]
-                        ).hexdigest()
-                        if inputs and relative.as_posix() in inputs
-                        else file_sha256(path),
-                        "executable": bool(path.stat().st_mode & stat.S_IXUSR),
-                    }
-                )
-    if not entries:
-        raise ValueError(f"empty file inventory in {directory}")
-    return sorted(entries, key=lambda entry: entry["path"])
-
-
-def fixture_history(case):
-    if case.name in ("window-base-north", "window-base-south"):
-        return case.parent / "lean-receive-window/commits"
-    return None
-
-
-def case_sha256(case, *, history, shared=None, inputs=None):
-    """Include the common fixture drivers and the reviewed history they share."""
-    if shared is None:
-        shared = inventory(case.parent / "lib", ignored=("__pycache__",))
-    source = {
-        "case": inventory(case, ignored=("__pycache__",), inputs=inputs),
-        "shared": shared,
+def fixture_digests(case):
+    """Return the digest of each file in the case's scaffolded workspace, where a later commit replaces a file."""
+    return {
+        file.relative_to(commit).as_posix(): file_sha256(file)
+        for commit in sorted((Path(case) / "commits").glob("[0-9]*"))
+        for file in commit.rglob("*")
+        if file.is_file()
     }
-    if history is not None:
-        source["history"] = inventory(history, ignored=("__pycache__",))
-    return json_sha256(source)
 
 
 def verification_report(report, kind, exit_code, statuses):

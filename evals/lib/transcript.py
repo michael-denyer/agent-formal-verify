@@ -697,12 +697,12 @@ def opencode_tool_identity(part):
     return ident
 
 
-def _opencode(records, workspace=None, *, isolated=False):
+def _opencode(records, workspace=None, *, strict=False):
     """Read `opencode run --format json`. Events carry no cwd, so the workspace is passed in.
 
     A tool part arrives when its tool has finished, so its start and end times order the calls. If any part lacks
-    them, every call uses the order of the parts instead. For isolated attribution, the runner validates progress
-    updates by call ID. Use the completion as one call and retain the first activity for its issue order.
+    them, every call uses the order of the parts instead. In a strict reading, whose progress updates are already
+    validated by call ID, the completion is the one call and the first activity gives its issue order.
     """
     entries, texts, positions = [], [], []
     tool_positions, tool_starts = {}, {}
@@ -721,7 +721,7 @@ def _opencode(records, workspace=None, *, isolated=False):
             tokens_out += counts.get("output", 0) + counts.get("reasoning", 0)
         elif event.get("type") == "tool_use":
             issued = position
-            if isolated:
+            if strict:
                 state = part.get("state") or {}
                 ident = opencode_tool_identity(part)
                 issued = tool_positions.setdefault(ident, position)
@@ -731,7 +731,7 @@ def _opencode(records, workspace=None, *, isolated=False):
                 if state.get("status") not in ("completed", "error"):
                     continue
             for entry in _opencode_calls(part):
-                if isolated and ident in tool_starts:
+                if strict and ident in tool_starts:
                     entry["issued"] = tool_starts[ident]
                 entries.append(entry)
                 positions.append((issued, position))
@@ -742,7 +742,7 @@ def _opencode(records, workspace=None, *, isolated=False):
     ):
         for index, (entry, (issued, answered)) in enumerate(zip(entries, positions)):
             entry["issued"], entry["answered"] = (
-                (issued, answered) if isolated else (index, index)
+                (issued, answered) if strict else (index, index)
             )
     return _run((workspace,), entries, texts, Usage(requests, tokens_in, tokens_out))
 
@@ -889,8 +889,8 @@ def read_claude(lines, workspace=None):
     return _claude(events(lines), workspace)
 
 
-def read_opencode(lines, workspace=None, *, isolated=False):
-    return _opencode(events(lines), workspace, isolated=isolated)
+def read_opencode(lines, workspace=None):
+    return _opencode(events(lines), workspace)
 
 
 def read_pi(lines, workspace=None):
@@ -996,7 +996,7 @@ def read_stream(harness, lines, workspace=None, *, strict):
     attribution = legacy if strict else None
     if strict and not refusal and status == "completed" and harness == "opencode":
         try:
-            attribution = _opencode(records, workspace, isolated=True)
+            attribution = _opencode(records, workspace, strict=True)
         except MALFORMED:
             refusal = MALFORMED_RECORD
     if refusal and status != "failed":
