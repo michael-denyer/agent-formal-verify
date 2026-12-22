@@ -207,15 +207,15 @@ exit "\${STUB_EXIT:-0}"`);
 
   const range = runScan(base);
   assert.equal(range.status, 0);
-  assert.equal(range.args, `git --redact --no-banner --verbose --log-opts=${base}..HEAD`);
+  assert.equal(range.args, `git --redact --no-banner --verbose --log-opts=--diff-merges=first-parent ${base}..HEAD`);
 
   const zero = runScan("0".repeat(40));
   assert.equal(zero.status, 0);
-  assert.equal(zero.args, "git --redact --no-banner --verbose");
+  assert.equal(zero.args, "git --redact --no-banner --verbose --log-opts=--diff-merges=first-parent --full-history --all");
 
   const empty = runScan("");
   assert.equal(empty.status, 0);
-  assert.equal(empty.args, "git --redact --no-banner --verbose");
+  assert.equal(empty.args, "git --redact --no-banner --verbose --log-opts=--diff-merges=first-parent --full-history --all");
 
   const leak = runScan(base, 1);
   assert.equal(leak.status, 1);
@@ -390,18 +390,18 @@ if [ "\${STUB_PUBLISHED:-}" = "1" ]; then printf '%s\\n' "${pkgVersion}"; else e
   assert.equal(readFileSync(pubLog, "utf8").trim(), `publish ${tarballPath} --provenance --ignore-scripts`);
 });
 
-test("publish eligibility and archive verification run before the job with publication credentials", () => {
+test("the installation rehearsal and archive verification run before the job with publication credentials", () => {
   const jobs = loadWorkflow("publish.yml").jobs;
   assert.deepEqual(jobs.verify.permissions, { contents: "read" });
   assert.equal(jobs.npm.needs, "verify");
   const steps = jobs.verify.steps;
   const install = steps.findIndex((step) => step.run === "npm ci --ignore-scripts");
-  const eligibility = steps.findIndex((step) => step.name === "Check release eligibility");
+  const rehearsal = steps.findIndex((step) => step.name === "Rehearse release inventories");
   const pack = steps.findIndex((step) => step.id === "pack");
   const upload = steps.findIndex((step) => String(step.uses || "").startsWith("actions/upload-artifact@"));
-  assert.ok(install >= 0 && install < eligibility && eligibility < pack && pack < upload);
+  assert.ok(install >= 0 && install < rehearsal && rehearsal < pack && pack < upload);
   assert.equal(steps[install]["working-directory"], "tests/skills-cli");
-  assert.match(steps[eligibility].run, /check-promotion\.py.*HEAD\^1/);
+  assert.equal(steps[rehearsal].run, "bash .github/rehearse-release-inventories.sh");
   assert.match(steps[pack].run, /check-promotion\.py --verify-archive "\$tarball"/);
 });
 

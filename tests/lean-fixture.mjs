@@ -45,5 +45,22 @@ export const statement = (name, kind = "theorem", typeExpr = "type", valueExpr =
 
 export const statementAudit = (...records) => [...records, audited].join("\n");
 
+// Variants of a valid statements record that every reader must refuse, with the reason it names. They are
+// edited as text because JSON.stringify writes 1.0 as 1 and cannot repeat a field.
+export function invalidRecords(text) {
+  const format = (value) => text.replace(/"format": ?\d+/, `"format": ${value}`);
+  const repeated = (field, value) => text.replace(`"${field}":`, `"${field}": ${JSON.stringify(value)}, "${field}":`);
+  const record = JSON.parse(text);
+  const [first] = record.declarations;
+  return [
+    ["a boolean format", format("true"), "unsupported statements format"],
+    ["a floating-point legacy format", format("1.0"), "unsupported statements format"],
+    ["a floating-point current format", format("2.0"), "unsupported statements format"],
+    ["a repeated record field", repeated("module", "Wrong"), "duplicate field module"],
+    ["a repeated declaration field", repeated("typeHash", "0".repeat(64)), "duplicate field typeHash"],
+    ["a repeated declaration", JSON.stringify({ ...record, declarations: [...record.declarations, first] }), `duplicate declaration ${first.name}`],
+  ];
+}
+
 // A model source whose header comment holds an Approximations section with these entries, from line 6.
 export const ledgerModel = (...entries) => ["/-!", "Header.", "", "## Approximations", "", ...entries, "-/", "namespace Model", ""].join("\n");

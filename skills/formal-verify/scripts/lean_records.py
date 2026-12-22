@@ -15,13 +15,24 @@ FORMAT = 2
 
 
 def read_record(path):
-    return validate_record(json.loads(path.read_text(encoding="utf-8")), path)
+    def unique_fields(pairs):
+        fields = {}
+        for key, value in pairs:
+            if key in fields:
+                raise ValueError(f"{path}: duplicate field {key}")
+            fields[key] = value
+        return fields
+
+    text = path.read_text(encoding="utf-8")
+    return validate_record(json.loads(text, object_pairs_hook=unique_fields), path)
 
 
 def validate_record(record, path):
-    if not isinstance(record, dict) or record.get("format") not in (
-        LEGACY_FORMAT,
-        FORMAT,
+    # JSON true and 1.0 compare equal to 1 in Python.
+    if (
+        not isinstance(record, dict)
+        or type(record.get("format")) is not int
+        or record["format"] not in (LEGACY_FORMAT, FORMAT)
     ):
         raise ValueError(f"{path}: unsupported statements format")
     if not isinstance(record.get("toolchain"), str) or not isinstance(
