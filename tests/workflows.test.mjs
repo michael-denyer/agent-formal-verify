@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { command, fixture, gitEnv, removeFixtures, root } from "./helpers.mjs";
@@ -287,7 +287,11 @@ See "git help gc" for manual housekeeping.
   const edited = scanChange(() => writeFileSync(odd, "edited\n"));
   assert.equal(scanChange(() => renameSync(odd, inside)).status, 0, "the file cannot be renamed to an ordinary name");
   const renamed = scanChange(() => renameSync(inside, odd));
-  for (const unscanned of [added, edited, renamed]) {
+  const retyped = scanChange(() => {
+    rmSync(odd);
+    symlinkSync("elsewhere", odd);
+  });
+  for (const unscanned of [added, edited, renamed, retyped]) {
     assert.equal(unscanned.status, 1);
     assert.equal(unscanned.args, undefined, "gitleaks ran on a file that it skips");
     assert.deepEqual(unscanned.commands, [["error",

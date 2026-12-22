@@ -53,7 +53,8 @@ jobs:
       # file, and gitleaks may have skipped its old name, such as *.svg, so
       # --no-renames shows the whole file under its new name. gitleaks can also
       # skip a file, without an error, when its name ends in a backslash, so fail
-      # on that too. A commit that only deletes or renames such a file passes.
+      # on that too. A commit that only deletes such a file, or renames it to an
+      # ordinary name, passes.
       # git and gitleaks print text from the commits, so workflow commands stay
       # paused until the step ends. The runner can read stderr before stdout, so
       # both go to stdout to keep that text after the pause.
