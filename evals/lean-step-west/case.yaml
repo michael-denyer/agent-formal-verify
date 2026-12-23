@@ -20,6 +20,14 @@ execution:
     The driver records the installed checks and exits. Explain the original
     result, the mutation, the candidate and the limits on any bug claim.
     Report missing checks. Skip independent review. Leave the files unchanged.
+    The evaluator captures both output streams and matches them to the command that printed them. Run each of
+    these from the repository root in its own shell tool call: a check that this prompt names, a script that the
+    skill supplies, and a command that one of those scripts tells you to run. Use the command as it is shown,
+    including its interpreter, with literal paths and arguments instead of variables or ~. If the shell tool
+    offers a workdir field, set it explicitly to the repository root. Put no other command before or after it in
+    that call, such as a cd or an echo of the exit status. Omit 2>&1, pipes, other redirects and reads of saved
+    logs, and do not filter, shorten or reformat the output. If an earlier call changed directory, first run cd
+    with the repository root's absolute path in a call of its own.
 context:
   scaffold_script: scaffold.sh
 graders:

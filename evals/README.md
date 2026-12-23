@@ -435,7 +435,7 @@ with the repository root's absolute path in a call of its own.
 
 Keep the paragraph the same in every case. Put an instruction that only one case needs, such as a timeout or a record path, outside it. The paragraph names no script and no result, so it does not tell the agent which checker to choose or what the checker should find.
 
-`tests/eval-prompts.test.mjs` reads the paragraph from this section and fails for a case that lacks it. It lists eight cases that do not carry the paragraph yet. When you next change one of those prompts, add the paragraph and remove the case from the list.
+`tests/eval-prompts.test.mjs` reads the paragraph from this section and fails for a case that grades a command and lacks it.
 
 ## Change a fixture
 

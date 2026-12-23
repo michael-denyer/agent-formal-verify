@@ -7,14 +7,6 @@ import { test } from "node:test";
 import { root } from "./helpers.mjs";
 import { lib, python } from "./eval-grades.mjs";
 
-// These prompts do not carry the paragraph yet. Add it when you next change one, and do not add a case here.
-const withoutParagraph = [
-  "lean-step-east", "lean-step-west",
-  "queue-window-cedar", "queue-window-elm",
-  "search-birch", "search-pine",
-  "window-base-north", "window-base-south",
-];
-
 const unwrapped = (text) => text.trim().replace(/\s+/g, " ");
 const section = readFileSync(join(root, "evals/README.md"), "utf8").split(/^## /m)
   .find((part) => part.startsWith("Write a case prompt\n"));
@@ -33,20 +25,12 @@ print(json.dumps([{
 } for file in sorted(Path(sys.argv[2]).glob("*/case.yaml"))]))
 `, lib, join(root, "evals")]);
 assert.equal(survey.status, 0, survey.stderr);
-const cases = JSON.parse(survey.stdout);
-const asksForStandaloneCommands = ({ prompt }) => unwrapped(prompt).includes(paragraph);
+const gradedCases = JSON.parse(survey.stdout).filter(({ gradesCommand }) => gradesCommand);
+assert.notEqual(gradedCases.length, 0, "the survey found no case that grades a command");
 
-for (const evalCase of cases.filter(({ name, gradesCommand }) => gradesCommand && !withoutParagraph.includes(name))) {
-  test(`${evalCase.name}: the prompt asks for each graded command on its own`, () => {
-    assert.ok(asksForStandaloneCommands(evalCase),
-      `copy the paragraph under "Write a case prompt" in evals/README.md into evals/${evalCase.name}/case.yaml`);
-  });
-}
-
-for (const name of withoutParagraph) {
-  test(`${name}: only a case without the paragraph is exempt from it`, () => {
-    const evalCase = cases.find((candidate) => candidate.name === name);
-    assert.ok(evalCase, `evals/${name} has no case.yaml`);
-    assert.ok(!asksForStandaloneCommands(evalCase), `${name} carries the paragraph, so remove it from withoutParagraph`);
+for (const { name, prompt } of gradedCases) {
+  test(`${name}: the prompt asks for each graded command on its own`, () => {
+    assert.ok(unwrapped(prompt).includes(paragraph),
+      `copy the paragraph under "Write a case prompt" in evals/README.md into evals/${name}/case.yaml`);
   });
 }
