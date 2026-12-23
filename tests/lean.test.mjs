@@ -154,14 +154,16 @@ test("the Lean checker builds every project source by path and audits only the m
 test("the Lean checker gives Lake the sources in a linked folder outside the project", () => {
   const { dir, project, check } = leanFixture("lake-search.log");
   const [shared, input] = [join(dir, "shared"), join(dir, "input")];
-  for (const folder of [shared, input, join(project, ".direnv")]) mkdirSync(folder);
-  for (const source of [join(shared, "Extra.lean"), join(input, "Input.lean")]) writeFileSync(source, "");
+  for (const folder of [join(shared, "package/.lake"), input, join(project, ".direnv")]) mkdirSync(folder, { recursive: true });
+  // A linked folder can hold a whole package. Its configuration and build folder are not sources.
+  for (const source of ["Extra.lean", "package/Package.lean", "package/lakefile.lean", "package/.lake/Old.lean"]) writeFileSync(join(shared, source), "");
+  writeFileSync(join(input, "Input.lean"), "");
   // Only Model/Shared leads to new sources. The others lead to a folder already seen, to one that holds the project, or
   // from a hidden folder.
   for (const [target, link] of [[shared, "Model/Shared"], [shared, "../shared/loop"], [".", "Model/loop"], ["Model", "Alias"], ["..", "up"], [input, ".direnv/input"]])
     symlinkSync(target, join(project, link));
   check();
-  const sources = ["Model.lean", "Model/Shared/Extra.lean", "Model/Sub.lean"];
+  const sources = ["Model.lean", "Model/Shared/Extra.lean", "Model/Shared/package/Package.lean", "Model/Sub.lean"];
   assert.equal(readFileSync(join(dir, "built"), "utf8"), sources.map((source) => `${project}/${source}:olean\n`).join(""));
 });
 
@@ -182,6 +184,11 @@ test("the Lean checker fails when a checked module imports one of the project's 
   assert.equal(result.status, 1);
   includes(result.stdout, `FAIL ${project}: the audit left out Ghost\n`);
   assert.equal(check(["Model.lean"]).status, 0);
+  // A folder name can hold a dot.
+  const hidden = join(project, ".lake/build/lib/lean/.h");
+  mkdirSync(hidden);
+  writeFileSync(join(hidden, "Extra.olean"), "");
+  includes(check([], `${audit}\nIMPORTED .h.Extra`).stdout, `FAIL ${project}: the audit left out .h.Extra, Ghost\n`);
 });
 
 test("the Lean checker explains a source file that no library owns, without auditing", () => {

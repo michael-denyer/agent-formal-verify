@@ -433,7 +433,7 @@ def native_analysis(tools):
 
 
 def folders(project):
-    """Walk the project, then each folder outside it that a link leads to, without their Lake build directories.
+    """Yield each folder of the project, then of each folder outside it that a link leads to, with the names in it.
 
     A folder that cannot be read raises an error, so that the check never leaves out a source without saying so.
     """
@@ -447,9 +447,13 @@ def folders(project):
             continue
         for top, directories, names in os.walk(start, onerror=fail):
             reached.add(os.path.realpath(top))
-            if top == start and ".lake" in directories:
-                directories.remove(".lake")
-            yield top, directories, names
+            # Lake's build folder and configuration are not sources. A linked folder can hold whole packages, but below the
+            # project's root a module can have either name.
+            if top == project or start != project:
+                for entries, name in (directories, ".lake"), (names, "lakefile.lean"):
+                    if name in entries:
+                        entries.remove(name)
+            yield top, directories + names
             for name in directories:
                 path = os.path.join(top, name)
                 # nix-direnv links whole source trees into a hidden folder, and none of them is a model.
@@ -463,8 +467,8 @@ def folders(project):
 def project_files(project):
     """Find model sources and orphan records in the same walk."""
     sources, records = set(), []
-    for top, directories, names in folders(project):
-        for name in directories + names:
+    for top, names in folders(project):
+        for name in names:
             # Old caches can remain in the project even after LEAN_ANALYSIS_CACHE moves. Ignore only the
             # exact helper those builds copied; a changed file or a neighboring model is still a Lake target.
             if (
@@ -473,7 +477,7 @@ def project_files(project):
                 and legacy_analysis_copy(Path(top, name))
             ):
                 continue
-            if name.endswith(".lean") and (top != project or name != "lakefile.lean"):
+            if name.endswith(".lean"):
                 sources.add(os.path.join(top, name))
             elif name.endswith(".statements"):
                 records.append(Path(top, name))
@@ -860,14 +864,12 @@ class Build:
             for line in self.audit
             if line.startswith("IMPORTED ")
         }
-        return sorted(
-            module
-            for module in imported.difference(self.modules)
-            if any(
-                (library / (module.replace(".", "/") + ".olean")).is_file()
-                for library in self.libraries
-            )
-        )
+        built = {
+            ".".join(olean.relative_to(library).with_suffix("").parts)
+            for library in self.libraries
+            for olean in library.rglob("*.olean")
+        }
+        return sorted(imported.difference(self.modules) & built)
 
 
 def build_and_audit(run):
