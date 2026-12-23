@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { command, fixture, removeFixtures, root } from "./helpers.mjs";
@@ -33,7 +33,7 @@ function repository() {
 }
 
 function provide(dir, env = {}, library = "evals/lib/fixture.sh") {
-  return spawnSync("bash", ["-c", 'source "$1"; provide_tools tla', "bash", join(dir, library)], {
+  return spawnSync("bash", ["-c", 'source "$1"; provide_tools tla', "bash", `${dir}/${library}`], {
     cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, HOME: join(dir, "home"), ...env },
   });
 }
@@ -70,6 +70,35 @@ test("prepared evals survive the scaffold's stripped environment without changin
   assert.notEqual(prepare().stdout.trim(), stage);
   writeFileSync(join(dir, stage, ".tools/tla", filename), "tampered jar");
   assert.notEqual(provide(dir, {}, `${stage}/lib/fixture.sh`).status, 0);
+});
+
+test("a package that reaches a shared evals folder through a link prepares its own TLC fixture", () => {
+  const first = repository();
+  const second = fixture();
+  symlinkSync(join(first, "evals"), join(second, "evals"));
+  // Only the second package has the TLC pin that the fixture reads.
+  renameSync(join(first, "skills"), join(second, "skills"));
+  const env = { PATH: process.env.PATH, TLC_CACHE: join(first, "custom cache") };
+  const prepared = spawnSync("python3", ["-I", "evals/lib/tlc-fixture.py", "prepare"], { cwd: second, encoding: "utf8", env });
+  assert.equal(prepared.status, 0, prepared.stderr);
+  assert.ok(existsSync(join(second, prepared.stdout.trim(), "tla-example/case.yaml")));
+  // A case's scaffold names the library through its own directory.
+  const scaffolded = provide(second, env, "evals/tla-example/../lib/fixture.sh");
+  assert.equal(scaffolded.status, 0, scaffolded.stderr);
+});
+
+test("a link to the TLC fixture from a folder that is no package prepares the script's own package", () => {
+  const dir = repository();
+  const links = fixture();
+  symlinkSync(join(dir, "evals/lib/tlc-fixture.py"), join(links, "prepare-tlc"));
+  symlinkSync(join(dir, "evals"), join(links, "evals"));
+  symlinkSync(join(dir, "evals/lib"), join(links, "lib"));
+  const env = { PATH: process.env.PATH, TLC_CACHE: join(dir, "custom cache") };
+  for (const link of ["prepare-tlc", "evals/lib/tlc-fixture.py", "lib/tlc-fixture.py"]) {
+    const prepared = spawnSync("python3", ["-I", join(links, link), "prepare"], { encoding: "utf8", env });
+    assert.equal(prepared.status, 0, `${link}: ${prepared.stderr}`);
+    assert.ok(existsSync(join(dir, prepared.stdout.trim(), "tla-example/case.yaml")), link);
+  }
 });
 
 test("TLC fixture uses the operator's default cache when no override is selected", () => {

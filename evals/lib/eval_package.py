@@ -3,11 +3,24 @@
 """Stage the same package for the agent and the independent evaluator."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+
+def package_root(script):
+    """Return the package that a script in its evals/lib was started from.
+
+    Two revisions can share evals/ through a link, so the path that names the script picks the package. When that path
+    leads to no package, the script's real place does.
+    """
+    named = Path(os.path.abspath(f"{script}/../../.."))
+    if (named / "skills/formal-verify").is_dir():
+        return named
+    return Path(script).resolve().parents[2]
 
 
 def copy_package(root, plugin):

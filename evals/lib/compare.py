@@ -217,7 +217,7 @@ def compare(args, root, models, checks_by_case, judge):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    run.add_arguments(parser)
+    run.add_arguments(parser, __file__)
     parser.add_argument(
         "--model",
         action="append",

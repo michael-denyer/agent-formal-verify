@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, removeFixtures, root } from "./helpers.mjs";
 
@@ -333,6 +333,28 @@ test("run.py reports a case whose package cannot be staged and starts nothing", 
   assert.match(done.stderr, /^PROBLEM fake: could not prepare case: npm pack failed for /m);
   assert.doesNotMatch(done.stdout, /^SUMMARY /m);
   assert.ok(!existsSync(join(runDir(done), "events.jsonl")), "the agent ran without its plugin");
+});
+
+test("run.py takes --root and --out relative to the caller's directory", () => {
+  const dir = fakeRoot();
+  const from = (name) => relative(process.cwd(), join(dir, name));
+  const done = runner(dir, ["--harness", "opencode", "--model", "stub/x", "--case", "fake", "--root", from("repo"), "--out", from("out")]);
+  assert.equal(done.status, 0, done.stdout + done.stderr);
+  assert.match(readFileSync(join(runDir(done), "home/cwd/env.txt"), "utf8"), /^HOME=\//m);
+});
+
+test("run.py and compare.py default to the package that holds a shared evals link", () => {
+  const dir = fakeRoot();
+  const shared = join(dir, "repo/evals/lib");
+  symlinkSync(lib, shared);
+  // The error for an unknown case lists the cases of the package in use.
+  const cases = (script) => python([script, "--harness", "opencode", "--model", "m", "--case", "nonesuch", "--out", join(dir, "out")]).stderr;
+  for (const script of ["run.py", "compare.py"]) assert.match(cases(join(shared, script)), /available: fake, slow$/m);
+  // A link from a folder that is no package leads to the script's own package.
+  symlinkSync(join(lib, "run.py"), join(dir, "bin/run"));
+  symlinkSync(join(root, "evals"), join(dir, "evals"));
+  symlinkSync(lib, join(dir, "lib"));
+  for (const link of ["bin/run", "evals/lib/run.py", "lib/run.py"]) assert.match(cases(join(dir, link)), /available: .*kani-frame-size/, link);
 });
 
 test("run.py rejects an unknown case and a missing model with status 2", () => {
