@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { locales } from "./helpers.mjs";
 import { freshProbe, observedWindow, variants } from "./window-fixture.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -92,6 +93,16 @@ test("a probe returning 2.0 contradicts an expected integer 2", (t) => {
   const digest = record(cwd);
   const probe = "import json, sys; print(json.dumps({'half': json.load(sys.stdin)['half'] / 2}))";
   outcome(check(cwd, digest, probe), 1, /^CONTRADICTION 1\/1 cases differed\n  'half': expected 2, observed 2\.0\n$/);
+});
+
+test("a contradiction in a case that the locale cannot encode is still a contradiction", (t) => {
+  const cwd = fixture(t);
+  writeFileSync(join(cwd, "cases.json"), JSON.stringify({ "length ≥ capacity": { input: 0, expected: false } }));
+  const args = ["check", "cases.json", record(cwd), "--", "python3", "-c", "import sys; print(sys.stdin.read().replace('0', 'true'))"];
+  for (const locale of locales) {
+    const result = spawnSync("python3", [script, ...args], { cwd, encoding: "utf8", env: { ...process.env, ...locale } });
+    outcome(result, 1, /^CONTRADICTION 1\/1 cases differed\n  'length ≥ capacity': expected false, observed true\n$/);
+  }
 });
 
 test("missing, malformed and inconclusive checks have distinct results", (t) => {

@@ -15,6 +15,7 @@ def copy_modules(spec, directory, source=None):
             continue
         destination = directory / module.name
         if source is not None and module.name == spec.name:
-            destination.write_text(source, encoding="utf-8")
+            # mutate.py keeps a byte that is not UTF-8 as a surrogate.
+            destination.write_text(source, encoding="utf-8", errors="surrogateescape")
         else:
             shutil.copyfile(module, destination)
