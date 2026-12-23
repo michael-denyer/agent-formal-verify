@@ -14,7 +14,9 @@ LEGACY_FORMAT = 1
 FORMAT = 2
 
 
-def read_record(path):
+def read_json(path):
+    """Return the JSON value in the file at path, or raise an error that names the file."""
+
     def unique_fields(pairs):
         fields = {}
         for key, value in pairs:
@@ -25,7 +27,7 @@ def read_record(path):
 
     try:
         text = path.read_text(encoding="utf-8")
-        record = json.loads(text, object_pairs_hook=unique_fields)
+        return json.loads(text, object_pairs_hook=unique_fields)
     except OSError as error:
         # An error from reading an open file does not name it.
         error.filename = error.filename or str(path)
@@ -34,7 +36,10 @@ def read_record(path):
         raise ValueError(f"{path}: {error}") from error
     except RecursionError as error:
         raise ValueError(f"{path}: JSON is nested too deeply") from error
-    return validate_record(record, path)
+
+
+def read_record(path):
+    return validate_record(read_json(path), path)
 
 
 def validate_record(record, path):

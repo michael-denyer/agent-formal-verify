@@ -63,6 +63,7 @@ from kani_reader import (
     kani_surface,
 )
 from lean_records import LEGACY_FORMAT as LEGACY_LEAN_FORMAT
+from lean_records import read_json
 from lean_records import read_record as read_lean_record
 from rust_source import normalized, rust_masks, unsuffixed
 from surface import STRING, Surface, collapse
@@ -592,7 +593,7 @@ def joined(surface, new, existing):
 
 
 def read_record(path, kinds):
-    record = json.loads(path.read_text(encoding="utf-8"))
+    record = read_json(path)
     models = record.get("models") if isinstance(record, dict) else None
     if not isinstance(models, dict) or record.get("format") != FORMAT:
         raise ValueError(

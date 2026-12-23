@@ -113,6 +113,23 @@ test("a record in an earlier format is refused by compare, record and move", () 
   }
 });
 
+test("a record that cannot be read is named", () => {
+  const files = models();
+  assert.equal(baseline(files.dir, "record", files.record, files.rust).status, 0);
+  const valid = readFileSync(files.record, "utf8");
+  for (const [data, reason] of [
+    ["", "Expecting value: line 1 column 1 (char 0)"],
+    [Buffer.from([0xff]), "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"],
+    ["[".repeat(1_000_000), "JSON is nested too deeply"],
+    [valid.replace('"format"', '"format": 9, "format"'), "duplicate field format"],
+  ]) {
+    writeFileSync(files.record, data);
+    const result = baseline(files.dir, "compare", files.record);
+    assert.equal(result.status, 1, reason);
+    assert.equal(result.stdout.trim(), `FAIL baseline: ${files.record}: ${reason}`);
+  }
+});
+
 test("a surface-only format-4 digest cannot migrate a Kani record", () => {
   const dir = crate({ "Cargo.toml": cargoToml, "src/lib.rs": "mod proofs;\n", "src/proofs.rs": harness });
   const [record, proofs, fresh] = ["previous.json", "src/proofs.rs", "baseline.json"].map((name) => join(dir, name));
