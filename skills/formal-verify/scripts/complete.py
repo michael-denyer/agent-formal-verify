@@ -146,6 +146,21 @@ class Preparation:
         self.original = plan
 
 
+def locate(path):
+    """Follow a link to the model, unless the link has a matrix of its own or lies in another crate."""
+    linked, target = path.parent.resolve() / path.name, path.resolve()
+    if linked.suffix == ".tla":
+        matrix = linked.with_suffix(".matrix")
+        own = matrix.is_file() and matrix.resolve().parent == linked.parent
+    else:
+        crate = mutate.project_root(linked, "Cargo.toml")
+        own = linked.suffix == ".rs" and crate not in (
+            None,
+            mutate.project_root(target, "Cargo.toml"),
+        )
+    return linked if own else target
+
+
 def check_target(model, evidence, preparation):
     if model.suffix == ".tla":
         matrix = model.with_suffix(".matrix")
@@ -169,7 +184,7 @@ def check_target(model, evidence, preparation):
     crate = mutate.project_root(model, "Cargo.toml")
     if crate is None:
         return fail(f"{model} is in no Rust crate", evidence)
-    return kani.check_crate(crate, source=model, evidence=evidence)
+    return kani.check_crate(crate, source=model.resolve(), evidence=evidence)
 
 
 def check_reach(model, preparation, required, checker_status, evidence):
@@ -189,7 +204,7 @@ def check_reach(model, preparation, required, checker_status, evidence):
             missing = True
             result.update(status="missing", reason=str(error))
             continue
-        outcomes = preparation.reaches.get((model, name), ())
+        outcomes = preparation.reaches.get((model.resolve(), name), ())
         if any(outcome is not Outcome.WITNESS for outcome in outcomes):
             result["status"] = "failed"
         elif len(outcomes) == len(tasks):
@@ -513,7 +528,7 @@ def main():
         parser.error("--contract needs -- followed by a probe command")
     if args.no_contract is not None and not args.no_contract.strip():
         parser.error("--no-contract needs a nonempty reason")
-    model = args.model.resolve()
+    model = locate(args.model)
     if model.suffix not in BASELINE_SUFFIX:
         parser.error("target must be a .tla, .lean or .rs file")
     if (model.suffix == ".tla") != bool(args.reach or args.no_reach):
