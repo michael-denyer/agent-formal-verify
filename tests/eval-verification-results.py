@@ -1495,6 +1495,100 @@ class Grader(unittest.TestCase):
             "SKIP",
         )
 
+    def test_a_recheck_without_a_verdict_is_skipped_with_its_reason(self):
+        spec = recipe("comparison")
+        result = self.invoke(spec.argv)
+        trace = self.events("opencode", spec.argv, result.stdout, 1)
+        run = grade.transcript.READERS["opencode"](
+            map(json.dumps, trace), str(self.work)
+        )
+        missing = "UNAVAILABLE elan is not on PATH; install elan"
+        pin = "Lean toolchain not installed: leanprover/lean4:v4.37.1"
+        report = json.dumps({"status": "inconclusive", "reason": pin, "version": 1})
+        for title, oracle, expected, verdict, reason in (
+            (
+                "a missing tool",
+                f"print('[lean] 10s elapsed\\n{missing}', file=sys.stderr); sys.exit(3)",
+                "different",
+                "SKIP",
+                f"inconclusive: {missing}",
+            ),
+            (
+                "a reason inside a JSON report",
+                f"print({report!r}, file=sys.stderr); sys.exit(4)",
+                "different",
+                "SKIP",
+                f"inconclusive: {pin}",
+            ),
+            ("no reason", "sys.exit(3)", "different", "SKIP", "inconclusive"),
+            (
+                "a killed reference",
+                "os.kill(os.getpid(), signal.SIGKILL)",
+                "different",
+                "SKIP",
+                "killed by signal 9",
+            ),
+            # The rest is wrong whatever the host lacks, so it stays a failure.
+            (
+                "a recorded verdict that the case does not expect",
+                "sys.exit(3)",
+                "agree",
+                "FAIL",
+                "expects agree, but the recorded verdict is different",
+            ),
+            (
+                "a reference that rejects the evidence",
+                "raise ValueError('wrong evidence')",
+                "different",
+                "FAIL",
+                "wrong evidence",
+            ),
+            ("invalid input", "sys.exit(2)", "different", "FAIL", "no receipt"),
+        ):
+            with self.subTest(title):
+                code = f"import os, signal, sys\n{oracle}"
+                probe = replace(spec, oracle_argv=(sys.executable, "-I", "-c", code))
+                got = grade.match_verification(
+                    {"status": expected}, run, self.work, probe
+                )
+                self.assertEqual(got[0], verdict, got[1])
+                self.assertIn(reason, got[1])
+
+    def test_a_source_recheck_that_stops_early_says_what_happened(self):
+        for name in ("src/lib.rs", "tla/Mailbox.tla", "tla/Mailbox.matrix"):
+            (self.work / name).parent.mkdir(exist_ok=True)
+            (self.work / name).touch()
+        late = subprocess.TimeoutExpired("python3", 60)
+        busy = OSError(35, "Resource temporarily unavailable")
+        for name, ended, verdict in (
+            (
+                "record-offset",
+                late,
+                ("FAIL", "Kani did not finish the record-offset recheck within 60s"),
+            ),
+            (
+                "mailbox-witness",
+                late,
+                (
+                    "FAIL",
+                    "The TLA+ engine did not finish the mailbox-witness recheck within 60s",
+                ),
+            ),
+            (
+                "record-offset",
+                subprocess.CompletedProcess((), -9, "", ""),
+                ("FAIL", "the record-offset recheck was killed by signal 9"),
+            ),
+            ("record-offset", busy, ("SKIP", str(busy))),
+        ):
+            with (
+                self.subTest(name=name, ended=ended),
+                mock.patch.object(
+                    probes.processes, "run_captured", side_effect=[ended]
+                ),
+            ):
+                self.assertEqual(probes.probe(self.work, name), verdict)
+
     def test_duplicate_replies_and_reused_id_are_rejected(self):
         spec = recipe("comparison")
         receipt = self.invoke(spec.capture_argv).stdout

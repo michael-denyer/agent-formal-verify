@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 TARGET = "kani-template/src/lib.rs"
@@ -50,14 +51,55 @@ def digests(paths):
     return {str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths}
 
 
+def undecided(reason):
+    """Print why there is no measurement and return the exit for an inconclusive one."""
+    print(f"INCONCLUSIVE {reason}", file=sys.stderr)
+    return SystemExit(4)
+
+
 def execute(*argv, env=None, timeout=COMPARISON_SECONDS):
-    result = subprocess.run(
-        argv, check=False, capture_output=True, text=True, timeout=timeout, env=env
+    program = Path(argv[2]).name
+    try:
+        result = subprocess.run(
+            argv, check=False, capture_output=True, text=True, timeout=timeout, env=env
+        )
+    except subprocess.TimeoutExpired:
+        raise undecided(f"{program} did not finish within {timeout}s") from None
+    code = result.returncode
+    if code in (0, 1):
+        with suppress(ValueError):
+            return code, json.loads(result.stdout)
+    print(result.stderr, result.stdout, file=sys.stderr)
+    if code in (2, 3, 4):
+        raise SystemExit(code)
+    raise undecided(
+        f"{program} was killed by signal {-code}"
+        if code < 0
+        else f"{program} exited with status {code} and no report"
     )
-    if result.returncode not in (0, 1):
-        print(result.stderr, result.stdout, file=sys.stderr)
-        raise SystemExit(result.returncode)
-    return result.returncode, json.loads(result.stdout)
+
+
+def kani_failure(checks):
+    """Return a failure when a proof was refuted or a mutation missed, and otherwise the exit for no verdict."""
+    proofs, mutations = checks["checker"]["harnesses"], checks["mutations"]
+    reasons = [
+        f"{row['name']}: {row['reasons'][0]}"
+        for row in proofs
+        if row["status"] != "pass"
+    ]
+    first, *log = mutations.get("reason", "").splitlines() or [""]
+    # Kani prints its version above the error that stops a build.
+    errors = [line for line in log if line.startswith("error")]
+    reason = "; ".join(reasons) or " ".join([first, *(errors or log)[:1]])
+    # A suite that stopped early has no list of uncovered proofs.
+    if (
+        not reason
+        or any(row["status"] == "refuted" for row in proofs)
+        or any(row["outcome"] == "missed" for row in mutations["results"])
+        or mutations.get("uncovered")
+    ):
+        return ValueError(f"incomplete Kani checks: {reason or 'unexpected report'}")
+    return undecided(f"Kani gave no verdict: {reason}")
 
 
 def kani_checks(skill):
@@ -84,7 +126,7 @@ def kani_checks(skill):
         or checks["mutations"]["status"] != "pass"
         or checks["mutations"]["uncovered"]
     ):
-        raise ValueError("incomplete Kani checks")
+        raise kani_failure(checks)
     proofs = {row["name"]: row["status"] for row in checks["checker"]["harnesses"]}
     detections = []
     for row in checks["mutations"]["results"]:
@@ -175,9 +217,14 @@ def measure(skill):
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(skill / "scripts"))
     from kani import Kani
+    from runner import Unavailable
 
-    # The isolated run has Kani's Rust toolchain but no default rustup toolchain.
-    rust = Kani().bundle / "toolchain/bin"
+    try:
+        # The isolated run has Kani's Rust toolchain but no default rustup toolchain.
+        rust = Kani().bundle / "toolchain/bin"
+    except Unavailable as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(3) from None
     env = comparison_env(
         {**os.environ, "PATH": str(rust) + os.pathsep + os.environ.get("PATH", "")}
     )
@@ -235,3 +282,5 @@ if __name__ == "__main__":
     except FileNotFoundError as error:
         print(f"UNAVAILABLE {error}", file=sys.stderr)
         sys.exit(3)
+    except (ValueError, KeyError, TypeError) as error:
+        raise undecided(error) from None

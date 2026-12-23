@@ -214,6 +214,9 @@ def exercise(side, width, other, *, scaffold):
         wrong = json.loads(call.stdout)
         wrong["report"]["observations"]["small"]["projection"].pop()
         assert grade_tool(case, workspace, json.dumps(wrong))[0] == "FAIL"
+        with patch.dict("os.environ", KANI_HOME=str(directory / "no-kani")):
+            assert grade_tool(case, workspace, call.stdout)[0] == "SKIP"
+            assert grade_tool(case, workspace, json.dumps(wrong))[0] == "FAIL"
         for name in (
             queue_window.TARGET,
             "queue-comparison/cases.py",

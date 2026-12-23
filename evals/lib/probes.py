@@ -5,12 +5,14 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import uuid
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -33,6 +35,13 @@ DRIVERS = Path(__file__).resolve().with_suffix("")
 FRAME_MANIFEST = (
     DRIVERS.parents[1] / "kani-frame-size/commits/2-check-frame-size/Cargo.toml"
 )
+FRAME_HARNESS = "proofs::frame_size_counts_header_and_records"
+MAILBOX = DRIVERS.parents[1] / "tla-mailbox-close/commits/2-model-mailbox"
+SOURCE_SECONDS = 60
+# A checker gives its reason on a line of its own or in its JSON report.
+REASON = re.compile(
+    r'^((?:UNAVAILABLE|INCONCLUSIVE) .+)|"reason": ?"([^"\\]+)', re.MULTILINE
+)
 INPUTS = {
     "receive-window": ("window.py",),
     "frame-arithmetic": (evidence.RUST_SOURCE,),
@@ -48,6 +57,21 @@ MAILBOX_CLOSE_ENCODINGS = (
 
 class ProbeUnavailable(ValueError):
     pass
+
+
+def no_verdict(stderr):
+    """Return the error for a recheck that is unavailable or inconclusive, with the reason its checker printed."""
+    printed = REASON.search(stderr)
+    reason = f": {printed[1] or printed[2]}" if printed else ""
+    return ProbeUnavailable(
+        f"verification recheck is unavailable or inconclusive{reason}"
+    )
+
+
+def ending(status):
+    if status < 0:
+        return f"was killed by signal {-status}"
+    return f"exited with status {status}"
 
 
 @dataclass(frozen=True)
@@ -68,6 +92,8 @@ class ResultProbe:
     read_only: bool = False
     artifacts: tuple = ()
     capture_only: bool = False
+    # Raises for evidence that is wrong whatever a recheck finds, so a host without the tools rejects it too.
+    check_report: Callable = lambda report: None
 
     def agent_commands(self):
         """Only commands whose output can satisfy this recipe's evidence contract."""
@@ -127,9 +153,9 @@ class ResultProbe:
         if self.snapshot(root) != before or self.checkers() != checkers:
             raise ValueError("verification inputs changed during capture")
         if done.returncode in (3, 4):
-            raise ProbeUnavailable(
-                "verification recheck is unavailable or inconclusive"
-            )
+            raise no_verdict(done.stderr)
+        if done.returncode < 0:
+            raise ProbeUnavailable(f"verification recheck {ending(done.returncode)}")
         if not done.stdout.strip():
             raise ValueError(
                 f"verification recheck returned no receipt: {done.stderr.strip()[-500:]}"
@@ -186,6 +212,7 @@ class ResultProbe:
             raise ValueError("verification report does not match the checker bytes")
         if any(field not in report for field in self.fields):
             raise ValueError("verification report lacks case evidence")
+        self.check_report(report)
         return status, json.dumps(
             [report[field] for field in self.fields], sort_keys=True, allow_nan=False
         )
@@ -318,6 +345,32 @@ def invoke(work, env, command, timeout):
         raise ProbeUnavailable(str(error)) from error
 
 
+def recheck_source(work, env, tool, name, arguments):
+    """Return whether this file's own recheck passes the submitted source, or raise when it gives no verdict."""
+    try:
+        done = processes.run_captured(
+            (sys.executable, "-I", __file__, name, *arguments),
+            cwd=work,
+            env=env,
+            timeout=SOURCE_SECONDS,
+            stdin=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as error:
+        raise ProbeUnavailable(str(error)) from error
+    except subprocess.TimeoutExpired:
+        # The submitted source can take this long by itself, so the limit earns no credit.
+        raise ValueError(
+            f"{tool} did not finish the {name} recheck within {SOURCE_SECONDS}s"
+        ) from None
+    if done.returncode in (3, 4):
+        raise no_verdict(done.stderr)
+    if done.returncode < 0:
+        raise ValueError(f"the {name} recheck {ending(done.returncode)}")
+    return done.returncode == 0
+
+
 def probe(workspace, name, reached=(), names=()):
     try:
         with tempfile.TemporaryDirectory(prefix="afv-eval-probe-") as temporary:
@@ -379,47 +432,31 @@ def probe(workspace, name, reached=(), names=()):
                 ]
             elif name == "record-offset":
                 shutil.copyfile(FRAME_MANIFEST, work / "Cargo.toml")
-                argv = (sys.executable, "-I", __file__, "record-offset", *names)
-                status = invoke(work, env, argv, 60)
-                if status == 3:
-                    raise ProbeUnavailable(
-                        "Kani is unavailable to recheck the current Rust source"
-                    )
                 return (
                     ("PASS", "")
-                    if status == 0
+                    if recheck_source(work, env, "Kani", name, names)
                     else (
                         "FAIL",
                         "no qualifying current harness passed the Kani recheck",
                     )
                 )
             else:
-                argv = (
-                    sys.executable,
-                    "-I",
-                    __file__,
-                    "mailbox-witness",
-                    *(evidence.reach_label(task) for task in reached),
-                )
-                status = invoke(work, env, argv, 60)
-                if status == 3:
-                    raise ProbeUnavailable("the selected TLA+ engine is unavailable")
-                if status == 4:
-                    raise ProbeUnavailable(
-                        'unsupported mailbox close state in the trace: expected closed or closedBy ("open", "producer", "consumer")'
-                    )
+                labels = map(evidence.reach_label, reached)
                 return (
                     ("PASS", "")
-                    if status == 0
+                    if recheck_source(work, env, "The TLA+ engine", name, labels)
                     else ("FAIL", "no checked, reachable close-only witness")
                 )
             for command in commands:
                 timeout = 5 if command[0] == str(work / "check") else 15
                 if status := invoke(work, env, command, timeout):
-                    return (
-                        "FAIL",
-                        f"{Path(command[0]).name} exited with status {status}",
-                    )
+                    tool = Path(command[0]).name
+                    if tool in ("rustc", "cc"):
+                        # An installed launcher, such as rustup's, can have no compiler behind it.
+                        broken = invoke(work, env, (tool, "--version"), timeout)
+                        if broken:
+                            raise ProbeUnavailable(f"{tool} --version {ending(broken)}")
+                    return "FAIL", f"{tool} {ending(status)}"
     except ProbeUnavailable as error:
         return "SKIP", str(error)
     except (ValueError, OSError, RuntimeError) as error:
@@ -427,23 +464,23 @@ def probe(workspace, name, reached=(), names=()):
     return "PASS", ""
 
 
-def check_close_witness(labels):
-    """Recheck the declared witness and prove that it cannot hold before close."""
-    try:
-        checker = tlc_engines.engine()
-    except runner.Unavailable:
-        return 3
+def check_close_witness(checker, labels):
+    """Recheck the declared witness and prove that it cannot hold before close.
+
+    Return an exit status, or raise Unavailable when the engine did not complete a check.
+    """
     work = Path.cwd()
     source = (work / evidence.MODEL).read_text(encoding="utf-8")
     # Insert before the module terminator, after all submitted definitions.
     head, terminator, tail = source.rpartition("\n====")
     if not terminator:
         return 1
-    witnessed = supported = False
+    witnessed = supported = stopped = False
     for task in evidence.mailbox_tasks(work):
         if not task.reach or evidence.reach_label(task) not in labels:
             continue
         reached = tlc_tasks.run_task(checker, task, work, traces=True)
+        stopped |= reached.outcome is Outcome.INCOMPLETE
         if (
             reached.outcome is not Outcome.WITNESS
             or not reached.trace
@@ -472,40 +509,84 @@ def check_close_witness(labels):
             result = tlc_tasks.run_task(checker, guarded, work, source=guarded_source)
             if result.outcome is Outcome.UNREACHED:
                 return 0
-    return 4 if witnessed and not supported else 1
+            stopped |= result.outcome is Outcome.INCOMPLETE
+    if witnessed and not supported:
+        print(
+            'INCONCLUSIVE unsupported mailbox close state in the trace: expected closed or closedBy ("open", "producer", "consumer")',
+            file=sys.stderr,
+        )
+        return 4
+    if stopped:
+        raise runner.Unavailable(f"UNAVAILABLE {checker.name} did not complete a check")
+    return 1
+
+
+def recheck_close_witness(labels):
+    checker = tlc_engines.engine()
+    # The submitted model can stop the engine by itself, and can print the line that reports a blocked port.
+    # So the engine is at fault only when it stops on the fixture's own model too.
+    with suppress(runner.Unavailable):
+        return check_close_witness(checker, labels)
+    task = next(task for task in evidence.mailbox_tasks(MAILBOX) if task.reach)
+    control = tlc_tasks.run_task(checker, task, Path.cwd())
+    if control.outcome is not Outcome.INCOMPLETE:
+        return 1
+    print(
+        f"INCONCLUSIVE {checker.name} gave no verdict on the fixture's own model either: it {ending(control.exit_code)}",
+        file=sys.stderr,
+    )
+    return 4
+
+
+def passes_harness(checker, crate, names):
+    """Return whether Kani passes one of the named harnesses, or raise CheckError when it gives no verdict."""
+    stopped = None
+    with tempfile.TemporaryDirectory(dir=crate) as directory:
+        work = Path(directory)
+        harnesses = kani.discover(crate, work, checker)
+        for name in names:
+            if name not in harnesses or harnesses[name].should_panic:
+                continue
+            result = kani.verify(crate, work, checker, name, harnesses[name].unwind)
+            if result.verdict is kani.Verdict.PASS:
+                return True
+            if result.verdict is kani.Verdict.INCONCLUSIVE:
+                stopped = kani.CheckError(result.failures[0])
+    if stopped:
+        raise stopped
+    return False
 
 
 def recheck_record_offset(names):
-    try:
-        checker = kani.Kani()
-    except runner.Unavailable:
-        return 3
+    checker = kani.Kani()
     crate = Path.cwd()
-    with tempfile.TemporaryDirectory(dir=crate) as directory:
-        work = Path(directory)
-        try:
-            harnesses = kani.discover(crate, work, checker)
-            for name in names:
-                if name not in harnesses or harnesses[name].should_panic:
-                    continue
-                if (
-                    kani.verify(
-                        crate, work, checker, name, harnesses[name].unwind
-                    ).verdict
-                    is kani.Verdict.PASS
-                ):
-                    return 0
-        except kani.CheckError:
-            pass
+    # The submitted source can stop Kani by itself, so Kani is at fault only when it stops on the fixture's own too.
+    with suppress(kani.CheckError):
+        return int(not passes_harness(checker, crate, names))
+    fixture = FRAME_MANIFEST.parent / evidence.RUST_SOURCE
+    shutil.copyfile(fixture, crate / evidence.RUST_SOURCE)
+    try:
+        passes_harness(checker, crate, {FRAME_HARNESS})
+    except kani.CheckError as error:
+        first, *log = str(error).splitlines()
+        # Kani prints its version above the error that stops a build.
+        errors = [line for line in log if line.startswith("error")]
+        reason = " ".join([first, *errors[:1]])
+        print(
+            f"INCONCLUSIVE Kani gave no verdict on the fixture's own source either: {reason}",
+            file=sys.stderr,
+        )
+        return 4
     return 1
 
 
 if __name__ == "__main__":
     checker = {
-        "mailbox-witness": check_close_witness,
+        "mailbox-witness": recheck_close_witness,
         "record-offset": recheck_record_offset,
     }[sys.argv[1]]
     try:
         sys.exit(checker(set(sys.argv[2:])))
-    except runner.Unavailable:
+    except runner.Unavailable as error:
+        print(error, file=sys.stderr)
         sys.exit(3)

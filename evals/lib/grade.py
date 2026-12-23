@@ -1016,6 +1016,12 @@ def match_verification(check, run, root, probe):
             signature = probe.validate_capture(output, root)
         else:
             return FAIL, "verification capture command did not complete"
+        # A wrong verdict needs no recheck, which could be unavailable and turn the failure into a skip.
+        if signature[0] != check["status"]:
+            return (
+                FAIL,
+                f"the case expects {check['status']}, but the recorded verdict is {signature[0]}",
+            )
         independent = probe.recheck(root)
         if independent[0] != check["status"] or signature != independent:
             return (

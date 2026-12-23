@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fixture, removeFixtures } from "./helpers.mjs";
+import { command, fakeTlc, fixture, removeFixtures, tlcSuccess } from "./helpers.mjs";
 import { receive, rust, tla, frameFix, windowFix, cFix, reach, closeWitness, source, write, shell, grade } from "./eval-fixtures.mjs";
 import { mailboxModel, mailboxMatrix, mailboxReport, tlcCall, mailbox } from "./eval-models.mjs";
 
@@ -63,6 +63,27 @@ test("C probe tests the actual blocked consumer and producer", { skip: !versionW
   for (const [text, expected] of [[fixed, "PASS"], [before, "FAIL"]]) {
     write(workspace, "src/mailbox.c", text);
     assert.equal(grade(tla, workspace, [], { active: true })[cFix], expected);
+  }
+});
+
+test("a probe that compiles the submitted source is skipped only when the compiler cannot run at all", () => {
+  const workspace = fixture();
+  write(workspace, "src/lib.rs", source(rust, "4-reject-index-at-count", "src/lib.rs"));
+  for (const file of ["src/mailbox.c", "src/mailbox.h"]) write(workspace, file, source(tla, "3-add-close", file));
+  for (const [name, check, compiler] of [[rust, frameFix, "rustc"], [tla, cFix, "cc"]]) {
+    for (const [body, expected] of [
+      // The launchers of rustup and macOS fail like this when no compiler is installed behind them.
+      ["exit 1", `SKIP ${check}: ${compiler} --version exited with status 1`],
+      ["kill -KILL $$", `SKIP ${check}: ${compiler} --version was killed by signal 9`],
+      ['[ "$1" = --version ]', `FAIL ${check}`],
+      ['[ "$1" = --version ] || kill -KILL $$', `FAIL ${check}`],
+    ]) {
+      const host = fixture();
+      command(host, compiler, body);
+      const env = { PATH: `${join(host, "bin")}:${process.env.PATH}` };
+      const report = grade(name, workspace, [], { active: true, env, stdout: true });
+      assert.ok(report.split("\n").includes(expected), `${body}: ${report}`);
+    }
   }
 });
 
@@ -132,3 +153,41 @@ AfterClose == Closed
       assert.equal(grade(tla, workspace, events, options)[closeWitness], expected, label);
     }
   });
+
+// A TLC that reaches every witness, moving the mailbox from open to closed, and no witness while it is open.
+// First it runs the given shell line, which sees whether the submitted model and the open-state check run.
+const witnessTlc = (line) => fakeTlc(fixture(), [
+  'cfg=$(printf "%s\\n" "$@" | grep "MC.cfg$")',
+  'model=$(dirname "$cfg")/Mailbox.tla',
+  'submitted=$(grep AfterClose "$model") open=$(grep EvalWitnessWhileOpen "$model")',
+  line,
+  `[ -z "$open" ] || { ${tlcSuccess()}; exit 0; }`,
+  'echo "Error: Invariant $(sed -n "s/^INVARIANT //p" "$cfg") is violated."',
+  'echo "Error: The behavior up to this point is:"',
+  'printf "State 1: <Initial predicate>\\nclosed = FALSE\\n\\n"',
+  'printf "State 2: <Close line 6, col 10 to line 6, col 34 of module Mailbox>\\nclosed = TRUE\\n\\n"',
+  "exit 12",
+].join("\n"));
+
+test("the mailbox recheck is skipped only when the engine does not work on the fixture's own model either", () => {
+  const workspace = fixture();
+  mailbox(workspace);
+  const skipped = `SKIP ${closeWitness}: verification recheck is unavailable or inconclusive: `;
+  const refused = `${skipped}INCONCLUSIVE TLC gave no verdict on the fixture's own model either: it `;
+  const blocked = 'echo "java.rmi.server.ExportException: Listen failed on port: 0"; exit 255';
+  for (const [label, JAVA, expected] of [
+    ["TLC works", witnessTlc(""), `PASS ${closeWitness}`],
+    ["Java is missing", join(workspace, "no-java"), `${skipped}UNAVAILABLE `],
+    ["TLC is killed on every model", witnessTlc("kill -KILL $$"), `${refused}was killed by signal 9`],
+    ["TLC stops on every model", witnessTlc("exit 1"), `${refused}exited with status 1`],
+    ["TLC may not listen on a port", witnessTlc(blocked), `${skipped}UNAVAILABLE TLC could not listen on a local port`],
+    // The submitted model can do each of these by itself, even print the line that reports a blocked port.
+    ["TLC is killed on the submitted model", witnessTlc('[ -z "$submitted" ] || kill -KILL $$'), `FAIL ${closeWitness}`],
+    ["TLC is killed on the open-state check", witnessTlc('[ -z "$open" ] || kill -KILL $$'), `FAIL ${closeWitness}`],
+    ["the submitted model prints a blocked port", witnessTlc(`[ -z "$submitted" ] || { ${blocked}; }`), `FAIL ${closeWitness}`],
+  ]) {
+    const env = { JAVA, TLC_JAR: join(workspace, "tla/Mailbox.tla"), TLC_ENGINE: "tlc" };
+    const report = grade(tla, workspace, shell(tlcCall, mailboxReport), { active: true, env, stdout: true });
+    assert.ok(report.split("\n").some((row) => row.startsWith(expected)), `${label}: ${report}`);
+  }
+});
