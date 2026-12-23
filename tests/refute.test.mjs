@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { command, fixture, python, removeFixtures, root, scripts } from "./helpers.mjs";
@@ -71,6 +71,56 @@ with tempfile.TemporaryDirectory() as work:
  code, report = refute.outcome(mutations, Path('candidate.json'), Path(work))
  assert (code, report['status'], report['reason']) == (2, 'invalid_input', f'{mutations}:2: unknown directive: replace n'), report
 `);
+});
+
+test("a reason names the user's files in place of their copies, through either path to the copies", () => {
+  pythonCheck(`from pathlib import Path
+import tempfile
+with tempfile.TemporaryDirectory() as folder:
+ # As on macOS, where /var links to /private/var, the resolved path ends with the given one.
+ link = Path(folder).resolve() / 'work'
+ work = Path(f'{link.parent}/private{link}')
+ work.mkdir(parents=True)
+ link.symlink_to(work)
+ for copies in (work, link):
+  reason = f'{copies}/selected.mutations:2: {copies}/original ({copies}/original/Model/Step.lean only): {copies}/original-environment.json'
+  named = refute.name_sources(reason, Path('/project/Model/Step.mutations'), link)
+  assert named == f'/project/Model/Step.mutations:2: /project (/project/Model/Step.lean only): {copies}/original-environment.json', named
+`);
+});
+
+for (const [script, request, args] of [
+  ["refute.py", "claim.json", ["--json"]],
+  ["search-lean.py", "search-domain.json", ["--out", "evidence"]],
+]) {
+  test(`${script} names the user's statements record when it refuses one, not a deleted copy`, () => {
+    const work = fixture();
+    cpSync(join(root, "skills/formal-verify/examples/lean-template"), work, { recursive: true });
+    const record = join(work, "Model/BoundedQueue.statements");
+    writeFileSync(record, readFileSync(record, "utf8").replace('"kind"', '"sort"'));
+    const result = spawnSync(python, ["-B", join(scripts, script), "Model/BoundedQueue.mutations", request, ...args],
+      { cwd: work, encoding: "utf8" });
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.equal(JSON.parse(result.stdout).reason, `${realpathSync(record)}: malformed declaration`);
+  });
+}
+
+test("each command names the user's mutations file in the errors that its worker prints", () => {
+  const work = realpathSync(fixture());
+  const [mutations, request] = ["Step.mutations", "request.json"].map((name) => join(work, name));
+  writeFileSync(mutations, "");
+  writeFileSync(request, "");
+  for (const [module, ...args] of [["refute", "--json"], ["search-lean", "--out", join(work, "evidence")]]) {
+    const printed = pythonCheck(`import contextlib, importlib, subprocess
+def worker(command, **_kwargs):
+ work = command[command.index('--worker') + 3]
+ return subprocess.CompletedProcess(command, 2, '', f'FAIL {work}/selected.mutations:2: unknown directive\\n')
+refute.processes.run_captured = worker
+sys.argv = ${JSON.stringify([module, mutations, request, ...args])}
+with contextlib.redirect_stderr(sys.stdout):
+ importlib.import_module(${JSON.stringify(module)}).main()`);
+    assert.equal(printed.split("\n")[0], `FAIL ${mutations}:2: unknown directive`);
+  }
 });
 
 test("the public JSON command rejects malformed data without needing Lean", () => {

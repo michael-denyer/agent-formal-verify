@@ -431,6 +431,14 @@ def check_candidate(mutation_path, candidate_path, work):
                                "unsatisfied": unsatisfied}}
 
 
+def name_sources(text, mutation_path, work):
+    """Name the user's files in text in place of their copies in work, which is deleted after the check."""
+    # On macOS a message can name work through /var or through /private/var.
+    folder = rf"(?:{re.escape(str(work))}|{re.escape(str(work.resolve()))})"
+    text = re.sub(rf"{folder}/selected\.mutations(?![\w.-])", lambda _: str(mutation_path), text)
+    return re.sub(rf"{folder}/original(?![\w.-])", lambda _: str(mutation_path.parent.parent), text)
+
+
 def outcome(mutation_path, candidate_path, work):
     try:
         return check_candidate(mutation_path, candidate_path, work)
@@ -449,7 +457,7 @@ def outcome(mutation_path, candidate_path, work):
         reason = str(error)
     return code, {"kind": "lean_refutation", "version": 1, "status": status,
                   "target": str(mutation_path.with_suffix(".lean")), "mutation_file": str(mutation_path),
-                  "candidate": str(candidate_path), "reason": reason}
+                  "candidate": str(candidate_path), "reason": name_sources(reason, mutation_path, work)}
 
 
 def emit(report, structured):
@@ -509,7 +517,7 @@ def run_candidate(args):
         try:
             done = processes.run_captured(command, timeout=args.timeout, env=env, encoding="utf-8")
             if done.stderr:
-                print(done.stderr, end="", file=sys.stderr)
+                print(name_sources(done.stderr, mutation_path, Path(temporary)), end="", file=sys.stderr)
             try:
                 report = json.loads(done.stdout, object_pairs_hook=unique_object)
             except ValueError as error:
