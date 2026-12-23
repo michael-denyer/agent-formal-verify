@@ -313,6 +313,43 @@ test("completion needs a fresh detection for the specific historical fix", () =>
   status(complete([...args, "--fix", second]), 1, "names multiple required fixes", "REPLAY INCOMPLETE");
 });
 
+test("completion gives git's own reason when git cannot look up a required fix", () => {
+  const { dir, complete } = queue();
+  const git = (args, extra = {}) => spawnSync("git", args, { cwd: dir, env: { ...gitEnv, ...extra }, encoding: "utf8" });
+  const commit = (message) => {
+    assert.equal(git(["commit", "--allow-empty", "-m", message]).status, 0);
+    return git(["rev-parse", "HEAD"]).stdout.trim();
+  };
+  assert.equal(git(["init"]).status, 0);
+  const fix = commit("Fix the guard"), between = commit("Edit");
+  commit("Edit again");
+  const reason = (name, extra) => {
+    const [replayed] = report(complete(["--new", "--reach", "Full", "--fix", name, ...noContract, "--json"], extra), 1).checks.replay.fixes;
+    assert.equal(replayed.status, "invalid");
+    return replayed.reason;
+  };
+  const absent = git(["rev-parse", "--verify", "0123456^{commit}"]).stderr.trim();
+  assert.equal(reason("0123456"), `cannot resolve fix commit 0123456 in the target repository: git rev-parse exited 128: ${absent}`);
+  // With this variable, git's own tests treat every checkout as another user's, as one mounted in a container can be.
+  const other = { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+  const refused = git(["rev-parse", "HEAD"], other).stderr.trim();
+  includes(refused, "git config --global --add safe.directory");
+  assert.equal(reason(fix, other), `cannot resolve fix commit ${fix} in the target repository: git rev-parse exited 128: ${refused}`);
+  // The history of a shallow clone ends early, so git can lack the fix, or its link to HEAD.
+  const boundary = join(dir, ".git/shallow");
+  writeFileSync(boundary, git(["rev-parse", "HEAD"]).stdout);
+  const advice = "; the clone is shallow, and git fetch --unshallow gets the full history";
+  assert.equal(reason("0123456"), `cannot resolve fix commit 0123456 in the target repository: git rev-parse exited 128: ${absent}${advice}`);
+  assert.equal(reason(fix), `cannot find fix commit ${fix} in the target repository's HEAD history${advice}`);
+  rmSync(boundary);
+  // git finds the fix but cannot read the history from it to HEAD.
+  rmSync(join(dir, ".git/objects", between.slice(0, 2), between.slice(2)));
+  const unreadable = git(["merge-base", "--is-ancestor", fix, "HEAD"]);
+  includes(unreadable.stderr, between);
+  // git 2.39 exits 1 here, as it does for a commit that is not in HEAD's history.
+  assert.equal(reason(fix), `cannot search HEAD's history for fix commit ${fix}: git merge-base exited ${unreadable.status}: ${unreadable.stderr.trim()}`);
+});
+
 test("completion compares the target against the saved baseline digest", () => {
   const { dir, model, matrix, complete } = queue();
   const record = join(dir, "before.json"), wrong = join(dir, "wrong.json");
