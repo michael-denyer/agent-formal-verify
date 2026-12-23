@@ -50,10 +50,12 @@ def main(request):
             if args[2] is not None or args[3] is not None:
                 raise RuntimeError('custom subprocess cwd or environment is unsupported')
             executable_path = pathlib.Path(shutil.which(args[0]) or args[0]).resolve(strict=True)
-            executable = executable_path.name.lower()
+            # sh can be a link to a program with another name, such as busybox.
+            names = (pathlib.Path(args[0]).name.lower(), executable_path.name.lower())
             with executable_path.open('rb') as stream:
                 scripted = stream.read(2) == b'#!'
-            if scripted or 'python' in executable or 'pypy' in executable or executable in ('sh', 'bash', 'zsh', 'env'):
+            if scripted or any('python' in name or 'pypy' in name or name in (
+                    'sh', 'ash', 'bash', 'busybox', 'csh', 'dash', 'env', 'fish', 'ksh', 'tcsh', 'zsh') for name in names):
                 raise RuntimeError('Python children and shell wrappers have no established provenance')
         if event == 'exec':
             filename = pathlib.Path(args[0].co_filename)

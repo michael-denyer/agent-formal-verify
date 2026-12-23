@@ -228,7 +228,7 @@ def compare(args, report):
             try:
                 process = run_driver(
                     [sys.executable, '-I', '-S', '-B', '-X', f'pycache_prefix={work / "bytecode"}',
-                     str(Path(__file__).with_name('comparison_driver.py'))],
+                     str(Path(__file__).resolve().with_name('comparison_driver.py'))],
                     request, work, args.timeout)
             except subprocess.TimeoutExpired as error:
                 raise RuntimeError(f'{side} driver timed out') from error
@@ -318,7 +318,7 @@ def main():
     report = {'kind': 'step-comparison', 'version': 1, 'status': 'inconclusive',
               'scope': 'complete declared finite inputs; trusted drivers and native tools',
               'python': sys.version.split()[0],
-              'bootstrap_sha256': digest(Path(__file__).with_name('comparison_driver.py'))}
+              'bootstrap_sha256': digest(Path(__file__).resolve().with_name('comparison_driver.py'))}
     try:
         if args.tla is not None and not args.tla.strip():
             raise ValueError('--tla requires a nonempty entry path')

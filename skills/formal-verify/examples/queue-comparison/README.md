@@ -45,8 +45,9 @@ are unsupported, so executable classification and execution share one context. T
 tools remain trusted. Drivers must declare all source and build inputs and
 faithfully report settings, versions and observations. They are adapters, not
 hostile programs in a sandbox. Custom loaders and native wrappers must not hide
-dependencies. Interpreter children, executable scripts and shell wrappers are rejected; drivers
-requiring them need a provenance-aware adapter. A native tool's own dependencies
+dependencies. Python children, executable scripts and shell wrappers are rejected; drivers
+requiring them need a provenance-aware adapter. Any other interpreter counts as a
+native tool. A native tool's own dependencies, the files that it reads
 and system libraries remain outside the source digest. Neither side of a
 discrepancy is automatically correct.
 

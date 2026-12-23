@@ -261,6 +261,24 @@ test('child-specific PATH and working directories cannot change executable class
     assert.equal(r.code, 4); assert.match(r.report.reason, /cwd or environment is unsupported/);
   }
 });
+test('a driver cannot start a shell through a link', t => {
+  const f = fixture(t);
+  // Only the link has a shell's name in the first case, and only its target in the second.
+  for (const [link, target] of [['sh', 'step'], ['tool', 'dash']]) {
+    writeFileSync(join(f.root, target), '', { mode: 0o755 });
+    symlinkSync(target, join(f.root, link));
+    writeFileSync(join(f.root, 'code.py'), `import subprocess\n${driver.replace('VALUE', `subprocess.call(['${link}'])`)}`);
+    const r = f.run([], { ...process.env, PATH: f.root + ':' + process.env.PATH });
+    assert.equal(r.code, 4, link); assert.match(r.report.reason, /shell wrappers have no established provenance/);
+  }
+});
+test('the helper runs through a link to it', t => {
+  const f = fixture(t); f.save();
+  const link = join(f.root, 'compare');
+  symlinkSync(helper, link);
+  const p = spawnSync('python3', [link, ...f.args().slice(1)], { encoding: 'utf8' });
+  assert.equal(p.status, 0, p.stderr);
+});
 test('the same driver cannot supply both sides through a hardlink or symlink', t => {
   const f = fixture(t);
   assert.equal(f.run().code, 0);
