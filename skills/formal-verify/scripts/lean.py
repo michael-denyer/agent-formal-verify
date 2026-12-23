@@ -162,6 +162,18 @@ def pin(project):
     return toolchain
 
 
+def elan_output(*arguments):
+    """Return what an elan command prints, or raise ChildProcessError with its status and output when it fails."""
+    done = processes.run_captured(
+        ["elan", *arguments], encoding="utf-8", errors="replace"
+    )
+    if done.returncode:
+        raise ChildProcessError(
+            f"elan {' '.join(arguments)} exited {done.returncode}\n{done.stdout}{done.stderr}".rstrip()
+        )
+    return done.stdout
+
+
 def installed(toolchain):
     """Whether elan lists the toolchain, under the name elan gives a pin, so that no elan run downloads it.
 
@@ -175,35 +187,32 @@ def installed(toolchain):
         channel = "v" + channel
     if channel.startswith("nightly-") and not origin.endswith("-nightly"):
         origin += "-nightly"
-    listed = processes.run_captured(
-        ["elan", "toolchain", "list"], encoding="utf-8", errors="replace"
-    )
-    names = {line.split()[0] for line in listed.stdout.splitlines() if line.strip()}
-    return listed.returncode == 0 and bool(names & {toolchain, f"{origin}:{channel}"})
+    listed = elan_output("toolchain", "list")
+    names = {line.split()[0] for line in listed.splitlines() if line.strip()}
+    return bool(names & {toolchain, f"{origin}:{channel}"})
 
 
 def pin_ready(toolchain):
-    """Whether the toolchain is installed and runs Lake. elan run installs a missing toolchain, so check first."""
+    """Return whether the toolchain is installed and runs Lake, and the error of an elan command that failed.
+
+    elan run installs a missing toolchain, so check first.
+    """
     try:
-        return (
-            installed(toolchain)
-            and processes.run_captured(
-                ["elan", "run", toolchain, "lake", "--version"],
-                encoding="utf-8",
-                errors="replace",
-            ).returncode
-            == 0
-        )
-    except OSError:
-        return False
+        found = installed(toolchain)
+        if found:
+            elan_output("run", toolchain, "lake", "--version")
+    except OSError as error:
+        return False, f"\n{error}"
+    return found, ""
 
 
 def ready_pin(project):
     """Return the project's pin when its toolchain runs, or raise with the remedy."""
     toolchain = pin(project)
-    if not pin_ready(toolchain):
+    runs, error = pin_ready(toolchain)
+    if not runs:
         raise runner.Unavailable(
-            f"UNAVAILABLE {toolchain} is not ready; run bash {HERE}/setup.sh lean {project}"
+            f"UNAVAILABLE {toolchain} is not ready; run bash {HERE}/setup.sh lean {project}{error}"
         )
     return toolchain
 
@@ -1341,17 +1350,18 @@ def ready(project):
     except CheckError as error:
         print(error)
         return 1
-    if not pin_ready(toolchain):
+    if not pin_ready(toolchain)[0]:
         status, log, _ = step(["elan", "toolchain", "install", toolchain])
         log = log.rstrip("\n")
         if status:
             raise runner.Unavailable(
                 f"UNAVAILABLE cannot install {toolchain}; run elan toolchain install {toolchain}\n{log}"
             )
-        if not pin_ready(toolchain):
+        runs, error = pin_ready(toolchain)
+        if not runs:
             raise runner.Unavailable(
                 f"UNAVAILABLE {toolchain} does not run after installation; "
-                f"check elan toolchain list and reinstall it\n{log}"
+                f"check elan toolchain list and reinstall it{error}\n{log}"
             )
         if log:
             print(log)

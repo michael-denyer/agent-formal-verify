@@ -87,7 +87,7 @@ def assess(results, module, groups, projection):
     for result in results:
         if isinstance(result, ActionResult):
             if result.module != module or result.outcome not in (Outcome.PASS, Outcome.NOTE):
-                raise ValueError('unexpected or incomplete projection action result')
+                raise ValueError(f'unexpected or incomplete projection action result: {result.detail}')
             continue
         if not isinstance(result, RunResult):
             raise TypeError('unexpected projection result')
@@ -108,7 +108,8 @@ def assess(results, module, groups, projection):
         reached = tasks[window, 'reach']
         if (reached.outcome is not Outcome.WITNESS or reached.transitions != len(rows) - 1
                 or reached.exit_code != 12 or not reached.trace_finished):
-            raise ValueError(f'window {window} has no exact last-row witness')
+            cause = f': {reached.detail}' if reached.outcome is Outcome.INCOMPLETE else ''
+            raise ValueError(f'window {window} has no exact last-row witness{cause}')
         last_id = projection.trace_rows(reached.trace, rows, complete=True)
         if last_id != rows[-1]['input']['id']:
             raise ValueError(f'window {window} witness did not identify the expected final input')
@@ -218,7 +219,7 @@ def compare(raw_module, data, rows, report, *, initial=None):
                 if (checked.outcome is not Outcome.FAIL or checked.exit_code != 12 or not checked.trace_finished
                         or checked.violation is None or checked.violation.kind != 'Invariant'
                         or checked.violation.name != 'ProjectionOK' or not checked.violation.initial):
-                    raise ValueError('the attributed row did not independently violate ProjectionOK')
+                    raise ValueError(f'the attributed row did not independently violate ProjectionOK: {checked.detail}')
                 if projection.trace_rows(checked.trace, [groups[window][cursor - 1]], complete=True) != difference['id']:
                     raise ValueError('isolated row replay did not identify the attributed input')
             if status != int(bool(differences)):

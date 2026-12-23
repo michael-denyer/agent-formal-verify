@@ -352,7 +352,18 @@ test("reach does not confuse a runtime error with an unreachable state", () => {
   const result = matrix();
   assert.equal(result.status, 1);
   excludes(result.stdout, "the model never reaches this state");
-  includes(result.stdout, "undefined operator Full");
+  includes(result.stdout, "FAIL One reach Full n=1: TLC did not complete the reach check: Error: undefined operator Full\n");
+});
+
+// A TLC that the system kills, as when memory runs out, prints no line that starts with "Error:".
+test("a TLC that ends without an error line is named with its exit status in a run and in a reach check", () => {
+  for (const [body, status] of [["kill -KILL $$", -9], ['echo "Progress(9): 3 states left on queue."; exit 137', 137]]) {
+    const { matrix } = reachFixture(["spec a/One.tla", "reach Full | n=1", "run n=1 | N=1"], body);
+    const result = matrix();
+    assert.equal(result.status, 1, result.stdout);
+    includes(untimed(result.stdout), `FAIL One n=1 in <t>s: TLC exited ${status}\n`);
+    includes(result.stdout, `FAIL One reach Full n=1: TLC did not complete the reach check: TLC exited ${status}\n`);
+  }
 });
 
 test("reach searches do not inherit ordinary checks", () => {
@@ -802,7 +813,7 @@ test("timed-out TLC runs terminate their child process and report ordinary failu
   assert.equal(result.status, 1);
   assert.match(result.stdout, /^FAIL One n=1 in \d+\.\ds: TLC timed out after 1s; set TLC_TIMEOUT to change the limit$/m);
   includes(result.stdout, "Progress(1)");
-  includes(result.stdout, "FAIL One reach Full n=1: TLC did not complete the reach check");
+  includes(result.stdout, "FAIL One reach Full n=1: TLC did not complete the reach check: TLC timed out after 1s; set TLC_TIMEOUT to change the limit\n");
   excludes(result.stdout, "the model never reaches this state");
   const pid = Number(readFileSync(pidFile, "utf8").trim());
   assertProcessStopped(pid);

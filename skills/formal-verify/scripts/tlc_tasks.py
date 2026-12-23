@@ -159,7 +159,7 @@ def ordinary(task, status, log, timeout_limit=None, traces=False, *, engine_name
         )
     lines = re.split(r"\r\n|\r|\n", log)
     errors = [line for line in lines if line.startswith("Error:")]
-    first = errors[0] if errors else ""
+    first = errors[0] if errors else f"{engine_name} exited {status}"
     return RunResult(
         task,
         Outcome.FAIL,
@@ -180,9 +180,9 @@ def witness(
         return RunResult(
             task,
             Outcome.INCOMPLETE,
-            detail=incomplete,
+            detail=f"{incomplete}: {message}",
             search_finished=False,
-            lines=(message, *tail),
+            lines=tail,
         )
     lines = re.split(r"\r\n|\r|\n", log)
     if status == 12:
@@ -198,10 +198,14 @@ def witness(
             )
     if status == 0 and (search := completed_search(log)) is not None:
         return _searched(task, search, incomplete, engine_name, Outcome.UNREACHED)
+    cause = next(
+        (line for line in lines if line.startswith("Error:")),
+        f"{engine_name} exited {status}",
+    )
     return RunResult(
         task,
         Outcome.INCOMPLETE,
-        detail=incomplete,
+        detail=f"{incomplete}: {cause}",
         search_finished=False,
         lines=tuple(log.removesuffix("\n").split("\n")) if log else (),
     )

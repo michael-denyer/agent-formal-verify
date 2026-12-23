@@ -135,6 +135,18 @@ test("completion JSON records unfinished everystate searches as incomplete", () 
   assert.deepEqual(reach.required, [{ operator: "Full", status: "failed" }]);
 });
 
+test("completion JSON names an everystate that ends without an error line, with its exit status", () => {
+  const { dir, complete } = queue();
+  const args = ["--json", "--new", "--no-fixes", "--reach", "Full", ...noContract];
+  const payload = report(complete(args, { EVERYSTATE: fakeEverystate(dir, "kill -KILL $$") }), 1);
+  assert.equal(payload.status, "incomplete");
+  const { runs, reaches } = payload.checks.checker;
+  assert.deepEqual([...runs, ...reaches].map(({ status, detail }) => [status, detail]), [
+    ["fail", "everystate exited -9"],
+    ["incomplete", "everystate did not complete the reach check: everystate exited -9"],
+  ]);
+});
+
 test("an empty matrix instance blocks completion even when another instance passes", () => {
   const { dir, matrix, mutations, complete } = queue();
   writeFileSync(matrix, section("One", "reach Full | n=4\nreach Full | n=0\n") + "run n=0 | N=0\n");

@@ -90,6 +90,10 @@ class Timeout(CheckError):
     pass
 
 
+class OutOfMemory(CheckError):
+    pass
+
+
 class Verdict(IntEnum):
     """A check's or harness's result, ordered so the worst check decides the harness."""
 
@@ -276,8 +280,11 @@ class Kani:
         if done.returncode or not done.stdout.startswith(
             f"Kani Rust Verifier {self.version} (cargo plugin)\n"
         ):
+            said = ""
+            if done.returncode:
+                said = f"\nkani-driver --version exited {done.returncode}\n{done.stdout}{done.stderr}".rstrip()
             raise runner.Unavailable(
-                f"UNAVAILABLE Kani {self.version} is required; {remedy}"
+                f"UNAVAILABLE Kani {self.version} is required; {remedy}{said}"
             )
 
     def run(self, *arguments, cwd=None, tmpdir=None, label=None):
@@ -418,7 +425,7 @@ def compiled(crate, work, kani, *, cwd=None):
                 "in production code or a dependency, report the Kani target as not checked; a feature "
                 "attribute would change the production crate."
             )
-        raise CheckError(f"Kani discovery failed:\n{output}")
+        raise CheckError(f"Kani discovery failed (exit {done.returncode}):\n{output}")
     found = []
     try:
         for metadata in (work / "target").rglob("*.kani-metadata.json"):
@@ -499,15 +506,25 @@ def harness_result(report, kani, name, returncode):
         or report["metadata"].get("kani_version") != kani.version
     ):
         raise CheckError("unsupported Kani result schema or version")
-    if any(
-        detail.get("harness_id") == name and detail.get("exit_status") == "timeout"
+    statuses = [
+        detail.get("exit_status")
         for detail in report.get("error_details", [])
-    ):
+        if detail.get("harness_id") == name
+    ]
+    advice = (
+        "stub the standard-library function the formula comes from, or give the length a "
+        "concrete value or a small symbolic range, and {} only when "
+        "the harness is already as small as its property allows"
+    )
+    if "timeout" in statuses:
         raise Timeout(
             f"the solver did not finish within the {kani.limit} harness limit; "
-            "stub the standard-library function the formula comes from, or give the length a "
-            "concrete value or a small symbolic range, and raise KANI_HARNESS_TIMEOUT only when "
-            "the harness is already as small as its property allows"
+            + advice.format("raise KANI_HARNESS_TIMEOUT")
+        )
+    if "out_of_memory" in statuses:
+        raise OutOfMemory(
+            "Kani reports that the solver ran out of memory; "
+            + advice.format("use a machine with more memory")
         )
     verification = report["verification_results"]
     summary, results = verification["summary"], verification["results"]
@@ -521,7 +538,10 @@ def harness_result(report, kani, name, returncode):
         raise CheckError("Kani returned an unexpected harness")
     result = results[0]
     if not isinstance(result["checks"], list) or not result["checks"]:
-        raise CheckError("Kani returned no property checks")
+        ended = "".join(
+            f"; its solver ended with {status}" for status in statuses if status
+        )
+        raise CheckError(f"Kani returned no property checks{ended}")
     if result["status"] not in {"Success", "Failure"}:
         raise CheckError("unknown Kani harness status")
     failed = result["status"] == "Failure"
@@ -668,6 +688,8 @@ def verify(crate, work, kani, name, bound, *, cwd=None, playback=False):
     output = done.stdout + done.stderr
     covers = None
     try:
+        if not result_file.exists():
+            raise CheckError(f"Kani wrote no report (exit {done.returncode})")
         result = harness_result(read_json(result_file), kani, name, done.returncode)
         verdicts, harness_verdict = result.checks, result.verdict
         covers = tuple(
@@ -712,8 +734,8 @@ def verify(crate, work, kani, name, bound, *, cwd=None, playback=False):
             failures[:0] = filter(None, [most_unwound(output, remedy=undetermined)])
     except (KeyError, TypeError, AttributeError, CheckError) as error:
         failures = [f"verification did not complete: {error}"]
-        if isinstance(error, Timeout):
-            # The timeout message already gives the remedy.
+        if isinstance(error, (Timeout, OutOfMemory)):
+            # The message already gives the remedy.
             failures += filter(None, [most_unwound(output, remedy=False)])
         return Outcome(Verdict.INCONCLUSIVE, 0, failures, output, covers)
     # A refuted cover has no trace to play back. A failed property has one, even beside an inconclusive check.

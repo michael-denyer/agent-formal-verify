@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, test } from "node:test";
 import { bundle, command, disconnectProgress, DRIVER, excludes, fixture, includes, KANI, locales, logs, python, removeFixtures, run, scripts, TOOLCHAIN, writeJson } from "./helpers.mjs";
@@ -191,11 +191,24 @@ test("Kani setup accepts the pinned version", () => {
   includes(result.stdout, `READY Kani ${KANI}`);
 });
 
+const kaniRequired = `UNAVAILABLE Kani ${KANI} is required; run cargo install --locked kani-verifier --version ${KANI} then cargo kani setup\n`;
+
 test("Kani setup rejects a different verifier version", () => {
   const dir = kaniBundle({ version: "0.67.0" });
   const result = runKani(dir, "setup.sh", ["rust"]);
   assert.equal(result.status, 3);
-  includes(result.stdout, "UNAVAILABLE");
+  assert.equal(result.stdout, kaniRequired);
+});
+
+test("Kani setup adds what the installed driver said when it cannot start", () => {
+  const dir = kaniBundle();
+  const loader = "/lib/x86_64-linux-gnu/libc.so.6: version 'GLIBC_2.35' not found (required by kani-driver)";
+  for (const [body, said] of [[`echo "${loader}" >&2; exit 1`, `exited 1\n${loader}\n`], ["kill -KILL $$", "exited -9\n"]]) {
+    writeFileSync(join(bundle(dir), "bin/kani-driver"), `#!/bin/bash\n${body}\n`);
+    const result = runKani(dir, "setup.sh", ["rust"]);
+    assert.equal(result.status, 3, result.stdout + result.stderr);
+    assert.equal(result.stdout, `${kaniRequired}kani-driver --version ${said}`);
+  }
 });
 
 test("Kani reports an unexecutable bundle as unavailable without a traceback", () => {
@@ -405,8 +418,24 @@ test("Kani adds no toolchain note to other discovery failures", () => {
   const { dir } = kaniFixture("success", { listError: "error[E0425]: cannot find value `x` in this scope" });
   const result = runKani(dir, "kani-check.sh", [dir]);
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  includes(result.stdout, "Kani discovery failed");
+  includes(result.stdout, "Kani discovery failed (exit 1):\nerror[E0425]");
   excludes(result.stdout, TOOLCHAIN);
+});
+
+test("a Kani driver that is killed is named with its exit status, in discovery and in a harness check", () => {
+  for (const [step, said] of [
+    ["--only-codegen", "Kani discovery failed (exit -9)"],
+    ["--export-json", "verification did not complete: Kani wrote no report (exit -9)"],
+  ]) {
+    const { dir } = kaniFixture();
+    const driver = join(bundle(dir), "bin/kani-driver");
+    renameSync(driver, `${driver}.real`);
+    writeFileSync(driver, `#!/bin/bash\n[[ " $* " == *" ${step} "* ]] && kill -KILL $$\nexec "${driver}.real" "$@"\n`);
+    chmodSync(driver, 0o755);
+    const result = runKani(dir, "kani-check.sh", [dir]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    includes(result.stdout, said);
+  }
 });
 
 test("Kani distinguishes malformed projects from unavailable tools", () => {
@@ -727,6 +756,33 @@ test("a Rust mutation that reaches the harness timeout never counts as detected"
   includes(result.stdout, timeoutRemedy);
   excludes(result.stdout, "DETECTED");
 });
+
+// Kani 0.68.0 reports out_of_memory when the system kills CBMC and exit_code_6 when CBMC exits 6, each time without checks.
+// The loops to stub follow the first one, as they follow a timeout.
+for (const [exitStatus, reason, loops] of [
+  ["out_of_memory", "Kani reports that the solver ran out of memory; stub the standard-library function the formula comes "
+    + "from, or give the length a concrete value or a small symbolic range, and use a machine with more memory only when "
+    + "the harness is already as small as its property allows", [unwound]],
+  ["exit_code_6", "Kani returned no property checks; its solver ended with exit_code_6", []],
+]) {
+  test(`Kani names a solver that ended with ${exitStatus}, and the harness and a mutation get no verdict`, () => {
+    const { dir, name, report } = kaniFixture("timeout", { log: join(logs, "kani-unwinding.log") });
+    Object.assign(report.error_details[0], { error_type: "verification_failure", failed_properties_type: "Other", exit_status: exitStatus });
+    writeJson(join(dir, "report.json"), report);
+    const mutated = runKani(dir, "mutate.py", [rustMutation(dir, name)]);
+    assert.equal(mutated.status, 1, mutated.stdout + mutated.stderr);
+    includes(mutated.stdout, "did not reach a verdict");
+    includes(mutated.stdout, `verification did not complete: ${reason}`);
+    excludes(mutated.stdout, "DETECTED");
+
+    rmSync(join(dir, "baseline.json"));
+    const checked = runKani(dir, "complete.py", [join(dir, "src/lib.rs"), "--new", "--no-fixes", "--json", "--no-contract", "fixture"]);
+    assert.equal(checked.status, 1, checked.stdout + checked.stderr);
+    const [harness] = JSON.parse(checked.stdout).checks.checker.harnesses;
+    assert.equal(harness.status, "inconclusive");
+    assert.deepEqual(harness.reasons, [`verification did not complete: ${reason}`, ...loops]);
+  });
+}
 
 for (const outcome of ["unwind", "recursion"]) {
   test(`an insufficient Rust ${outcome} bound never counts as a detected mutation`, () => {
