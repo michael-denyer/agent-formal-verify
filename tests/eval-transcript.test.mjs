@@ -503,13 +503,17 @@ test("a malformed tool call earns no credit, and the rest of the run is graded",
   }
 });
 
-test("an event that is nested too deeply to read is skipped, and the rest of the run is graded", () => {
-  const checks = [{ name: "in-the-nested-event", kind: "command", pattern: "cargo" }, { name: "after-it", kind: "command", pattern: "kani-check" }];
+test("a stream with an event that is nested too deeply to read is refused, because the event can hide an edit", () => {
   const nested = "[".repeat(1_000_000) + "]".repeat(1_000_000);
-  for (const [harness, shell] of harnessTools) {
-    const steps = [step(shell, { command: "cargo kani", nested: 0 }), step(shell, { command: "bash kani-check.sh ." })];
-    const stream = session[harness](steps).replace('"nested":0', `"nested":${nested}`);
-    const v = gradeChecks(fixture(), checks, stream, { harness });
-    assert.deepEqual([v["in-the-nested-event"], v["after-it"]], ["FAIL", "PASS"], harness);
+  for (const [harness, shell, edit, path] of harnessTools) {
+    const steps = [
+      step(edit, { [path]: "src/lib.rs", nested: 0 }, "ok"),
+      step(shell, { command: "python3 baseline.py record src/lib.rs" }, recordedLib),
+      step(edit, { [path]: "src/lib.rs" }, "ok"),
+    ];
+    const grade = (depth) => gradeChecks(fixture(), recordCheck, session[harness](steps).replace('"nested":0', `"nested":${depth}`),
+      { harness, args: ["--workspace", "/tmp/ws"] });
+    assert.equal(grade("[]").b, "FAIL", harness);
+    assert.throws(() => grade(nested), { message: /^grade\.py: event stream contains a record that is nested too deeply$/m, actual: 2 }, harness);
   }
 });

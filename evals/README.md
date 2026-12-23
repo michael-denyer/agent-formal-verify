@@ -200,7 +200,7 @@ For baseline ordering and freshness, even a possible write can invalidate earlie
 
 ### Strict transcripts
 
-Add `--matched` to `grade.py`, with `--workspace DIR --probe-workspace`, to read a saved transcript strictly. The command first validates the case's `case.yaml` and `checks.json`. It exits with status 2 and gives the reason when the run did not complete, or when a record is truncated, repeats a field, holds invalid UTF-8, is nested too deeply or is longer than 16 MiB. The limit is that high because harnesses repeat tool output in one event and escape binary output as JSON. Without `--matched`, the grader still refuses invalid UTF-8, but it skips a record that is truncated or nested too deeply and grades the rest.
+Add `--matched` to `grade.py`, with `--workspace DIR --probe-workspace`, to read a saved transcript strictly. The command first validates the case's `case.yaml` and `checks.json`. It exits with status 2 and gives the reason when the run did not complete, or when a record is truncated, repeats a field, holds invalid UTF-8, is nested too deeply or is longer than 16 MiB. The limit is that high because harnesses repeat tool output in one event and escape binary output as JSON. Without `--matched`, the grader still refuses invalid UTF-8 and a record that is nested too deeply, but it skips a truncated record and grades the rest.
 
 A strict `verification_result` grade pairs an OpenCode call's progress events with its completion, and a Claude background notification with a later read of its output.
 

@@ -81,16 +81,25 @@ class Run:
     validated_completion: bool = False
 
 
+NESTED_RECORD = "event stream contains a record that is nested too deeply"
+
+
+class NestedEvent(ValueError):
+    """An event is nested too deeply to decode. The model chooses that depth, so skipping the event could hide an edit."""
+
+
 def events(lines):
-    """Parse JSON lines, skipping blank, malformed and too deeply nested ones."""
+    """Parse JSON lines, skipping blank and malformed ones."""
     for line in lines:
         line = line.strip()
         if not line:
             continue
         try:
             event = json.loads(line)
-        except (ValueError, RecursionError):
+        except ValueError:
             continue
+        except RecursionError as error:
+            raise NestedEvent(NESTED_RECORD) from error
         if isinstance(event, dict):
             yield event
 
@@ -979,11 +988,14 @@ def read_stream(harness, lines, workspace=None, *, strict):
         except OversizedEvent as error:
             refusal = str(error)
         except RecursionError:
-            refusal = "event stream contains a record that is nested too deeply"
+            refusal = NESTED_RECORD
         except (TypeError, ValueError):
             refusal = MALFORMED_RECORD
     else:
-        records.extend(events(lines))
+        try:
+            records.extend(events(lines))
+        except NestedEvent as error:
+            refusal = str(error)
     try:
         if harness == "claude":
             status, problem = claude_terminal_status(records)

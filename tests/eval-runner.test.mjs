@@ -445,14 +445,15 @@ test("compare.py uses Pi's final assistant stop reason after possible retries", 
   assert.match(runs[3].problem, /Pi truncated the final model response/);
 });
 
-test("compare.py scores a run with a malformed or deeply nested tool call, and the runs after it, on both harnesses", () => {
-  const scored = ["completed", { passed: 2, failed: 0, skipped: 1 }];
+test("compare.py scores a run with a malformed tool call, and the runs after one that is nested too deeply to read, on both harnesses", () => {
+  const scored = ["completed", { passed: 2, failed: 0, skipped: 1 }, null];
+  const refused = ["unscored", null, "event stream contains a record that is nested too deeply"];
   for (const harness of ["opencode", "pi"]) {
     const dir = fakeRoot();
     const done = compare(dir, ["--harness", harness, "--case", "fake",
       "--model", `stub/${harness}-malformed`, "--model", "stub/nested", "--model", "stub/steady"]);
-    assert.equal(done.status, 0, done.stderr);
-    assert.deepEqual(comparison(dir).runs.map((r) => [r.status, r.score]), [scored, scored, scored]);
+    assert.equal(done.status, 1, done.stderr);
+    assert.deepEqual(comparison(dir).runs.map((r) => [r.status, r.score, r.problem]), [scored, refused, scored]);
   }
 });
 
