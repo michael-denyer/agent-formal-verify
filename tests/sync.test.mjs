@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { command, excludes, fixture, gitEnv, keepFixture, removeFixtures, scripts } from "./helpers.mjs";
@@ -244,6 +244,24 @@ test("sync finds a file renamed away without a content change, and reads changed
   assert.deepEqual(lines(result.stdout, "PATH"), ["PATH src/[id].c", "PATH src/helpers.c", "PATH src/queue.c", "PATH src/util.c"]);
   const log = git(dir, "log", "--format=%H", `${read}..HEAD`, "--", "src/[id].c", "src/helpers.c", "src/queue.c", "src/util.c");
   assert.ok(log.split("\n").includes(call), log);
+});
+
+test("sync lists each link that leads to a source, so that a commit which points one at other code is read", () => {
+  const dir = fixture();
+  git(dir, "init", "-b", "main");
+  commit(dir, { "v1/limits.h": "int limit = 3;\n", "v2/limits.h": "int limit = 4;\n", "include/queue.h": "int claim(void);\n", README: "Call drain first.\n" }, "code");
+  symlinkSync("v1", join(dir, "current"));
+  symlinkSync("../current/limits.h", join(dir, "include/limits.h"));
+  const read = commit(dir, {}, "link the first version");
+  commit(dir, { "Slots.tla": `(* Source read at ${read} *)\n` }, "model");
+  rmSync(join(dir, "current"));
+  symlinkSync("v2", join(dir, "current"));
+  commit(dir, {}, "link the second version");
+  const result = sync(dir, ["Slots.tla", "--source", "include/limits.h", "--name", "drain"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(lines(result.stdout, "PATH"), ["PATH current", "PATH include/limits.h", "PATH v2/limits.h"]);
+  // The link current has no extension, which must not make README a file that could define the name.
+  assert.deepEqual(lines(result.stdout, "MISSING"), ["MISSING drain: no commit since the sync removed it"]);
 });
 
 test("sync reports a name as missing when only documents and other models still mention it", () => {
