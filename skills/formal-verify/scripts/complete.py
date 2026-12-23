@@ -148,14 +148,12 @@ class Preparation:
 
 def locate(path):
     """Follow a link to the model, unless the link has a matrix of its own or leads out of its crate's folder."""
-    linked, target = path.parent.resolve() / path.name, path.resolve()
+    linked = path.parent.resolve() / path.name
     if linked.suffix == ".tla":
         matrix = linked.with_suffix(".matrix")
-        own = matrix.is_file() and matrix.resolve().parent == linked.parent
-    else:
-        crate = mutate.project_root(linked, "Cargo.toml")
-        own = linked.suffix == ".rs" and crate not in (None, *target.parents)
-    return linked if own else target
+        if matrix.is_file() and matrix.resolve().parent == linked.parent:
+            return linked
+    return baseline.model_path(path)
 
 
 def check_target(model, evidence, preparation):
@@ -321,9 +319,13 @@ def check_replay(model, fixes, suite, mutation_status, evidence):
 
 def check_baseline(model, record_path, expected_digest, evidence):
     file = model.with_suffix(BASELINE_SUFFIX[model.suffix])
-    surface = str(file.resolve())
     kinds = baseline.model_kinds()
-    entry = baseline.read_record(record_path, kinds).get(surface)
+    models = baseline.read_record(record_path, kinds)
+    surface, real = str(baseline.model_path(file)), str(file.resolve())
+    # The entry can name the file that a symlink leads to, when a crate there compiles it.
+    if surface not in models and "compiled" in models.get(real, ()):
+        surface = real
+    entry = models.get(surface)
     if entry is None:
         return fail(
             f"baseline record {record_path} has no entry for {surface}", evidence

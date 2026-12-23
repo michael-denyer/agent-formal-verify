@@ -46,6 +46,7 @@ import difflib
 import fcntl
 import hashlib
 import json
+import os
 import re
 import sys
 from contextlib import contextmanager
@@ -637,6 +638,22 @@ def write_record(path, models):
     )
 
 
+def model_path(file):
+    """Return the path that names file in a record: its real path, or, when a symlink takes a Rust file out of its Cargo
+    package, its path in that package, where Kani compiles it."""
+    real, given = file.resolve(), Path(os.path.abspath(file))
+    package = cargo_package(given)
+    # A typed path such as link/../x.rs can name another file once abspath removes its `..`.
+    if (
+        file.suffix == ".rs"
+        and package is not None
+        and package.resolve() not in real.parents
+        and given.resolve() == real
+    ):
+        return package.resolve() / given.relative_to(package)
+    return real
+
+
 def record(record_path, files):
     kinds = model_kinds()
     by_suffix = {kind.suffix: kind for kind in kinds.values()}
@@ -648,8 +665,9 @@ def record(record_path, files):
             return 2
     updates, notes = {}, {}
     for file in files:
-        model = str(file.resolve())
-        updates[model], note = by_suffix[file.suffix].entry(file.resolve())
+        path = model_path(file)
+        model = str(path)
+        updates[model], note = by_suffix[file.suffix].entry(path)
         if note:
             notes[model] = note
     with locked_models(record_path, kinds) as models:
@@ -666,7 +684,7 @@ def record(record_path, files):
 
 def move(record_path, old_file, new_file, module):
     kinds = model_kinds()
-    old, new = str(old_file.resolve()), str(new_file.resolve())
+    old, new = str(model_path(old_file)), str(model_path(new_file))
     with locked_models(record_path, kinds) as models:
         if old not in models:
             print(f"usage: {old} has no record entry; record it before the move")
