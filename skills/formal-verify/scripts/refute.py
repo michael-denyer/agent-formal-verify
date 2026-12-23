@@ -434,9 +434,12 @@ def check_candidate(mutation_path, candidate_path, work):
 def outcome(mutation_path, candidate_path, work):
     try:
         return check_candidate(mutation_path, candidate_path, work)
-    except (BadInput, mutate.Stopped) as error:
+    except BadInput as error:
         code, status = 2, "invalid_input"
         reason = str(error)
+    except mutate.Stopped as error:
+        code, status = 2, "invalid_input"
+        reason = error.reason
     except runner.Unavailable as error:
         code, status = 3, "unavailable"
         reason = str(error)
@@ -507,7 +510,10 @@ def run_candidate(args):
             done = processes.run_captured(command, timeout=args.timeout, env=env, encoding="utf-8")
             if done.stderr:
                 print(done.stderr, end="", file=sys.stderr)
-            report = json.loads(done.stdout, object_pairs_hook=unique_object)
+            try:
+                report = json.loads(done.stdout, object_pairs_hook=unique_object)
+            except json.JSONDecodeError as error:
+                raise Rejected(f"the refutation worker exited {done.returncode} without a report") from error
             code = done.returncode
             statuses = {"counterexample_checked": 0, "candidate_rejected": 1, "invalid_input": 2,
                         "unavailable": 3, "inconclusive": 4}
@@ -517,9 +523,12 @@ def run_candidate(args):
                 raise Rejected("worker did not return a versioned result")
         except (subprocess.TimeoutExpired, ValueError, OSError) as error:
             code = 4
+            reason = str(error)
+            if isinstance(error, subprocess.TimeoutExpired):
+                reason = f"check did not complete within {args.timeout:g}s: {reason}"
             report = {"kind": "lean_refutation", "version": 1, "status": "inconclusive",
                       "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),
-                      "reason": f"check did not complete within {args.timeout:g}s: {error}"}
+                      "reason": reason}
     if (resolved[str(launch[0])] != str(mutation_path) or resolved[str(launch[1])] != str(candidate_path) or
             {str(path): str(path.resolve()) for path in lexical} != resolved):
         code = 4
