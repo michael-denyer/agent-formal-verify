@@ -23,7 +23,8 @@ follow a rename into a branch merged after it when such a branch changed the old
 parent's old path that it does not hold, and each source that a merge holds under no path git finds renamed to it,
 which the walk stops following there. In a shallow clone it also follows when the header's commit is not in the history
 that the clone holds, or when that history ends before the search finds a commit, or on a branch merged since the commit,
-since git shows the commit there as if it had added every file. Each source path is followed through every rename since
+since git shows the commit there as if it had added every file, or when such a branch holds a commit that may be older
+than the sync commit. Each source path is followed through every rename since
 the sync commit in both directions. Each symlink in the repository on the way to a source is followed too, because a
 commit that points it at another file changes the covered code. Each name adds the files where git grep finds it as a whole
 word now, outside the model files that are not also a --source, such as a Kani harness kept
@@ -385,6 +386,12 @@ def cut_off(root):
     }
 
 
+def committed(root, *revisions):
+    """Return the committer time of each commit that git rev-list gives for the revisions."""
+    fields = git(root, "rev-list", "--timestamp", *revisions).stdout.split()
+    return dict(zip(fields[1::2], map(int, fields[::2])))
+
+
 def sync_commit(root, models, shared):
     """Return the sync commit and where it came from, or (None, reason); shared are the models also given as --source."""
     unused, cut = [], cut_off(root)
@@ -403,9 +410,26 @@ def sync_commit(root, models, shared):
         )
 
     def start(commit, reason):
-        """Return both, unless the clone also ends after the commit, as it can on a branch merged since."""
-        later = git(root, "rev-list", f"{commit}..HEAD").stdout.split() if cut else []
-        return next((ends_at(end) for end in later if end in cut), (commit, reason))
+        """Return both, unless the clone lacks a commit that came after this one or cannot tell which ones did."""
+        if not cut:
+            return commit, reason
+        later = committed(root, f"{commit}..HEAD")
+        for end in later:
+            if end in cut:
+                return ends_at(end)
+        # The history before an end is hidden. So if a branch merged since holds a commit from there, git lists it as a
+        # later one. Such a commit is not newer than the end and does not descend from this commit.
+        ends = {
+            time: end for end, time in committed(root, commit).items() if end in cut
+        }
+        if ends:
+            after = committed(root, "--ancestry-path", f"{commit}..HEAD")
+            for other, time in later.items():
+                if time <= max(ends) and other not in after:
+                    return cut_short(
+                        f"ends at {ends[max(ends)]}, so git cannot tell whether {other} came before {commit}"
+                    )
+        return commit, reason
 
     for model in models:
         text = model.read_text(encoding="utf-8", errors="replace")
@@ -420,7 +444,8 @@ def sync_commit(root, models, shared):
                 ancestor = git(
                     root, "merge-base", "--is-ancestor", read, "HEAD", check=False
                 )
-                if ancestor.returncode > 1:
+                # Older versions, such as 2.39, exit 1 when they cannot read the history, as they do for "no".
+                if ancestor.returncode > 1 or "Could not read" in ancestor.stderr:
                     raise RuntimeError(
                         f"git merge-base for {found[1]} exited {ancestor.returncode}: {ancestor.stderr.strip()}"
                     )
@@ -709,9 +734,10 @@ def links(root, path):
 
 def main():
     # Whatever the locale, print a path as the bytes that it came as, so that the READ command names the same file.
-    sys.stdout.reconfigure(  # ty: ignore[missing-union-attribute]  # a script's stdout is a TextIOWrapper
-        encoding=sys.getfilesystemencoding(), errors="surrogateescape"
-    )
+    if sys.stdout:  # None when the caller closed it
+        sys.stdout.reconfigure(  # ty: ignore[missing-union-attribute]  # a script's stdout is a TextIOWrapper
+            encoding=sys.getfilesystemencoding(), errors="surrogateescape"
+        )
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -767,7 +793,10 @@ def main():
                 root, "log", "-1", "--format=%H", "--", str(path.relative_to(root))
             ).stdout
         ):
-            print(f"FAIL --source {source} is {path}, which no commit in {root} has")
+            advice = "; the clone is shallow, and git fetch --unshallow gets the full history"
+            print(
+                f"FAIL --source {source} is {path}, which no commit in {root} has{advice if cut_off(root) else ''}"
+            )
             return 1
         sources.append(str(path.relative_to(root)))
     source_paths = renamed(root, sync, sources)

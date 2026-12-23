@@ -332,9 +332,10 @@ test("completion gives git's own reason when git cannot look up a required fix",
   rmSync(boundary);
   // git finds the fix but cannot read the history from it to HEAD.
   rmSync(join(dir, ".git/objects", between.slice(0, 2), between.slice(2)));
-  const unreadable = git(["merge-base", "--is-ancestor", fix, "HEAD"]).stderr.trim();
-  includes(unreadable, between);
-  assert.equal(reason(fix), `cannot search HEAD's history for fix commit ${fix}: git merge-base exited 128: ${unreadable}`);
+  const unreadable = git(["merge-base", "--is-ancestor", fix, "HEAD"]);
+  includes(unreadable.stderr, between);
+  // git 2.39 exits 1 here, as it does for a commit that is not in HEAD's history.
+  assert.equal(reason(fix), `cannot search HEAD's history for fix commit ${fix}: git merge-base exited ${unreadable.status}: ${unreadable.stderr.trim()}`);
 });
 
 test("completion compares the target against the saved baseline digest", () => {

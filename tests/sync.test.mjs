@@ -462,6 +462,43 @@ test("sync gives no range in a shallow clone that ends on a branch merged after 
   }
 });
 
+test("sync gives no range in a shallow clone that holds a commit from before the sync only through a later merge", () => {
+  const args = ["tla/Queue.tla", "--source", "src/queue.c", "--name", "claim", "--name", "drain"];
+  const dir = fixture();
+  const at = clocked(dir);
+  const save = (path, content) => {
+    mkdirSync(join(dir, path, ".."), { recursive: true });
+    writeFileSync(join(dir, path), content);
+    at("add", "-A");
+    at("commit", "-m", path);
+    return at("rev-parse", "HEAD");
+  };
+  at("init", "-b", "main");
+  save("src/queue.c", "int claim(void);\nint drain(void);\n");
+  const dropped = save("src/queue.c", "int claim(void);\n");
+  at("branch", "old");
+  const [first, second, third] = ["1", "2", "3"].map((note) => save("README", note));
+  at("branch", "new");
+  const read = save("README", "read");
+  save("tla/Queue.tla", `(* Source read at ${read} *)\n`);
+  at("switch", "old");
+  save("old.txt", "old");
+  at("switch", "main");
+  at("merge", "--no-edit", "old");
+  assert.deepEqual(lines(printed(dir, args), "MISSING"), ["MISSING drain: no commit since the sync removed it"]);
+  // In these clones git lists the commit that dropped drain after the sync, since the path from the sync to it is cut.
+  const unsure = (end) => cutShort(`ends at ${end}, so git cannot tell whether ${dropped} came before ${read}`);
+  assert.deepEqual([4, 5, 6].map((depth) => printed(shallow(dir, depth), args)), [unsure(third), unsure(second), unsure(first)]);
+
+  // Every commit of this branch is newer than the commit where the clone ends, so none of them came before that one.
+  at("reset", "--hard", "HEAD^");
+  at("switch", "new");
+  save("new.txt", "new");
+  at("switch", "main");
+  at("merge", "--no-edit", "new");
+  assert.equal(printed(shallow(dir, 4), args), printed(dir, args));
+});
+
 test("sync's fallback for a harness in a source stops at a commit where a shallow clone ends", () => {
   const proofs = (name, value) => `\n#[cfg(kani)]\nmod ${name} {\n    #[kani::proof]\n    fn check() { assert!(super::claim() == ${value}); }\n}\n`;
   const code = (value) => `pub fn claim() -> u8 { ${value} }\n`;
@@ -1056,6 +1093,10 @@ test("sync follows a rename between non-ASCII paths and searches for a name as a
   const ascii = sync(dir, ["tla/Queue.tla", "--source", "src/café.cpp", "--name", "operator[]"], dir, { ...gitEnv, ...locales[0] });
   assert.equal(ascii.status, 0, ascii.stdout + ascii.stderr);
   assert.equal(ascii.stdout, result.stdout);
+
+  // A caller that needs only the exit status can close stdout.
+  const closed = spawnSync("bash", ["-c", 'python3 "$0" tla/Queue.tla >&-', join(scripts, "sync.py")], { cwd: dir, encoding: "utf8", env: gitEnv });
+  assert.equal(closed.status, 0, closed.stderr);
 });
 
 test("sync's search for files that hold a name keeps the bytes of a path that is not UTF-8 or holds a carriage return", () => {
@@ -1117,6 +1158,16 @@ test("sync fails for a source path that no commit has", () => {
   const result = sync(dir, ["../tla/Queue.tla", "--source", "src/queue.c"], join(dir, "src"));
   assert.equal(result.status, 1);
   assert.match(result.stdout, /^SYNC [0-9a-f]{40} from the last commit of the model files\nFAIL --source src\/queue\.c is .*src\/src\/queue\.c, which no commit in .* has\n$/);
+
+  // A shallow clone can end after the commit that removed the source.
+  git(dir, "rm", "src/queue.c");
+  git(dir, "commit", "-m", "remove");
+  for (const files of [{ README: "1\n" }, { "tla/Queue.tla": "claim, drain\n" }, { README: "2\n" }]) commit(dir, files, "later");
+  const args = ["tla/Queue.tla", "--source", "src/queue.c"];
+  assert.deepEqual(lines(printed(dir, args), "PATH"), ["PATH src/queue.c"]);
+  const failed = sync(shallow(dir, 3), args);
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stdout, /\nFAIL --source src\/queue\.c is .*, which no commit in .* has; the clone is shallow, and git fetch --unshallow gets the full history\n$/);
 });
 
 test("sync fails outside a git repository", () => {
@@ -1185,7 +1236,8 @@ test("sync fails when git cannot read the history after the header's commit, and
   // Run directly, since the sync function above keeps a fixture whose object git cannot read.
   const result = spawnSync("python3", [join(scripts, "sync.py"), "Queue.tla", "--source", "src/queue.c"], { cwd: dir, encoding: "utf8", env: gitEnv });
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, new RegExp(`^FAIL git merge-base for ${read} exited 128: .*${lost}`));
+  // git 2.39 exits 1 here, as it does for a commit that is not in HEAD's history.
+  assert.match(result.stdout, new RegExp(`^FAIL git merge-base for ${read} exited (1|128): .*${lost}`));
 });
 
 test("Ctrl-C while sync waits for git ends it by the signal and prints no traceback", async () => {

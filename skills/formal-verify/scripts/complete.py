@@ -255,7 +255,8 @@ def commit_id(model, abbreviation):
     ancestor = processes.run_captured(
         [*git, "merge-base", "--is-ancestor", commit, "HEAD"]
     )
-    if ancestor.returncode == 1:
+    # Older versions of git, such as 2.39, exit 1 when they cannot read the history, as they do for "no".
+    if ancestor.returncode == 1 and "Could not read" not in ancestor.stderr:
         raise ValueError(
             f"cannot find fix commit {abbreviation} in the target repository's HEAD history{shallow_advice(git)}"
         )
