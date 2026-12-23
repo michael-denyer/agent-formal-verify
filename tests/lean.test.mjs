@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lutimesSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lutimesSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { assertProcessStopped, command, disconnectProgress, elanListsPin, excludes, fixture, includes, leanPin, logs, removeFixtures, run, scripts, writeLeanProject } from "./helpers.mjs";
@@ -149,6 +149,39 @@ test("the Lean checker builds every project source by path and audits only the m
   const { dir, project, result } = leanFixture("lake-search.log", { audit: "AUDITED 0 declarations" });
   assert.equal(readFileSync(join(dir, "built"), "utf8"), `${project}/Model.lean:olean\n${project}/Model/Sub.lean:olean\n`);
   includes(result.stdout, "module Model\nmodule Model.Sub\nAUDITED 0");
+});
+
+test("the Lean checker gives Lake the sources in a linked folder outside the project", () => {
+  const { dir, project, check } = leanFixture("lake-search.log");
+  const [shared, input] = [join(dir, "shared"), join(dir, "input")];
+  for (const folder of [shared, input, join(project, ".direnv")]) mkdirSync(folder);
+  for (const source of [join(shared, "Extra.lean"), join(input, "Input.lean")]) writeFileSync(source, "");
+  // Only Model/Shared leads to new sources. The others lead to a folder already seen, to one that holds the project, or
+  // from a hidden folder.
+  for (const [target, link] of [[shared, "Model/Shared"], [shared, "../shared/loop"], [".", "Model/loop"], ["Model", "Alias"], ["..", "up"], [input, ".direnv/input"]])
+    symlinkSync(target, join(project, link));
+  check();
+  const sources = ["Model.lean", "Model/Shared/Extra.lean", "Model/Sub.lean"];
+  assert.equal(readFileSync(join(dir, "built"), "utf8"), sources.map((source) => `${project}/${source}:olean\n`).join(""));
+});
+
+test("the Lean checker fails when it cannot read a folder of the project", { skip: process.getuid?.() === 0 }, () => {
+  const { project, check } = leanFixture("lake-search.log");
+  const closed = join(project, "Model/Closed");
+  mkdirSync(closed, { mode: 0 });
+  const [whole, named] = [check(), check(["Model.lean"])];
+  chmodSync(closed, 0o700);
+  assert.equal(whole.status, 1);
+  assert.equal(whole.stdout, `FAIL ${project}: cannot read ${closed}: Permission denied\n`);
+  assert.equal(named.status, 0);
+});
+
+test("the Lean checker fails when a checked module imports one of the project's that it did not audit", () => {
+  const audit = ["IMPORTED Model", "IMPORTED Model.Sub", "IMPORTED Ghost", "IMPORTED Lean", audited].join("\n");
+  const { project, check, result } = leanFixture("lake-search.log", { audit });
+  assert.equal(result.status, 1);
+  includes(result.stdout, `FAIL ${project}: the audit left out Ghost\n`);
+  assert.equal(check(["Model.lean"]).status, 0);
 });
 
 test("the Lean checker explains a source file that no library owns, without auditing", () => {

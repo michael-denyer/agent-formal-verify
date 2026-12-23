@@ -432,12 +432,38 @@ def native_analysis(tools):
     return program
 
 
+def folders(project):
+    """Walk the project, then each folder outside it that a link leads to, without their Lake build directories.
+
+    A folder that cannot be read raises an error, so that the check never leaves out a source without saying so.
+    """
+
+    def fail(error):
+        raise error
+
+    home, reached, starts = os.path.realpath(project), set(), [project]
+    for start in starts:
+        if os.path.realpath(start) in reached:
+            continue
+        for top, directories, names in os.walk(start, onerror=fail):
+            reached.add(os.path.realpath(top))
+            if top == start and ".lake" in directories:
+                directories.remove(".lake")
+            yield top, directories, names
+            for name in directories:
+                path = os.path.join(top, name)
+                # nix-direnv links whole source trees into a hidden folder, and none of them is a model.
+                if os.path.islink(path) and "/." not in path[len(project) :]:
+                    target = os.path.realpath(path)
+                    # The walk sees a folder inside the project anyway, and one that holds the project is not part of it.
+                    if os.path.commonpath((home, target)) not in (home, target):
+                        starts.append(path)
+
+
 def project_files(project):
-    """Find model sources and orphan records in the same walk, outside the root Lake build directory."""
+    """Find model sources and orphan records in the same walk."""
     sources, records = set(), []
-    for top, directories, names in os.walk(project):
-        if top == project and ".lake" in directories:
-            directories.remove(".lake")
+    for top, directories, names in folders(project):
         for name in directories + names:
             # Old caches can remain in the project even after LEAN_ANALYSIS_CACHE moves. Ignore only the
             # exact helper those builds copied; a changed file or a neighboring model is still a Lake target.
@@ -826,6 +852,23 @@ class Build:
         """Share the decoded audit between frozen statements and the approximation ledger."""
         return declarations(self.audit)
 
+    @functools.cached_property
+    def unaudited(self):
+        """The modules that the audited ones import from the same libraries and that the audit did not check."""
+        imported = {
+            line.removeprefix("IMPORTED ")
+            for line in self.audit
+            if line.startswith("IMPORTED ")
+        }
+        return sorted(
+            module
+            for module in imported.difference(self.modules)
+            if any(
+                (library / (module.replace(".", "/") + ".olean")).is_file()
+                for library in self.libraries
+            )
+        )
+
 
 def build_and_audit(run):
     lake, sources = run.lake, run.sources
@@ -943,7 +986,8 @@ def check_proof(run, build):
         shown += failed_build(log)
     if any(line.startswith("error: unknown module source path") for line in log):
         shown.append(
-            "no library owns that file; import it from a built module or move it out of the project"
+            "no library owns that file; import it from a built module, move it out of the project, or if a link leads to "
+            "it, replace the link with a copy"
         )
     if any(OLD_LAKE.match(line) for line in log):
         shown.append(
@@ -1117,13 +1161,7 @@ def check_ledgers(run, build, required):
 
 
 def replay_modules(run, build, counts, require_replay):
-    modules, libraries, audit, toolchain, scope = (
-        build.modules,
-        build.libraries,
-        build.audit,
-        run.toolchain,
-        run.scope,
-    )
+    audit, toolchain, scope = build.audit, run.toolchain, run.scope
     # The build trusts a declaration that a command adds to the environment without a kernel check. leanchecker
     # replays every declaration of the built modules through the kernel and rejects it. Use its exact-module
     # replayer rather than its CLI's prefix search, which also finds deleted sources' cached objects. A named
@@ -1149,19 +1187,7 @@ def replay_modules(run, build, counts, require_replay):
     replay = "unavailable"
     # The replayer imports LeanChecker. The installed CLI marks support even if its execute bit was lost.
     if os.path.lexists(f"{prefix}/bin/leanchecker"):
-        imported = [
-            line.removeprefix("IMPORTED ")
-            for line in audit
-            if line.startswith("IMPORTED ")
-        ]
-        replayed = set(modules) | {
-            module
-            for module in imported
-            if any(
-                (library / (module.replace(".", "/") + ".olean")).is_file()
-                for library in libraries
-            )
-        }
+        replayed = {*build.modules, *build.unaudited}
         replay_list = run.work / "replay-modules"
         replay_list.write_text(
             "".join(module + "\n" for module in sorted(replayed)), encoding="utf-8"
@@ -1247,7 +1273,11 @@ def checked(
                 out(f"FAIL {source} does not exist")
                 return 1
     else:
-        sources, orphans = project_files(project)
+        try:
+            sources, orphans = project_files(project)
+        except OSError as error:
+            out(f"FAIL {project}: cannot read {error.filename}: {error.strerror}")
+            return 1
         if not freeze:
             status, output = statements(lambda sink: check_orphans(orphans, sink))
             if status:
@@ -1275,6 +1305,14 @@ def checked(
                     for line in differences.lines:
                         out(line)
             return 1
+        if not files and build.unaudited:
+            raise StageFailure(
+                "the audit left out modules of the project",
+                [
+                    f"FAIL {scope}: the audit left out {', '.join(build.unaudited)}",
+                    "no source under the project folder belongs to them; move the sources there or name the files to check",
+                ],
+            )
         # #eval output arrives as info blocks that can span lines.
         for line in compare_records(run, build) + [
             line for line in build.log if not BLANK.fullmatch(line)
