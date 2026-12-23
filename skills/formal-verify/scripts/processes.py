@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import signal
 import subprocess
@@ -53,6 +54,35 @@ class SignalTerminated(BaseException):
         signal.signal(self.signum, signal.SIG_DFL)
         os.kill(os.getpid(), self.signum)
         sys.exit(self.status)
+
+
+def replace_closed_output():
+    """Open the null device at the descriptor of each output stream that the caller closed, so that children have it too.
+
+    Such a stream is None. Its methods fail, print sends text for stderr to stdout, and a traceback's exit status 1
+    reads as a verdict. In a command that Bash 5 runs, a closed stderr is instead a stream that can only be read:
+    Bash opens its script at the free descriptor 2 and leaves it there.
+    """
+    for descriptor, name in ((1, "stdout"), (2, "stderr")):
+        stream = getattr(sys, name)
+        if stream is None or _read_only(stream):
+            null = os.open(os.devnull, os.O_WRONLY)
+            # It lands at 0 when stdin is closed too, and above 2 when Bash's script is at 2.
+            if null != descriptor:
+                os.dup2(null, descriptor)
+                os.close(null)
+            os.set_inheritable(descriptor, True)
+            null_stream = os.fdopen(
+                descriptor, "w", errors="backslashreplace", closefd=False
+            )
+            setattr(sys, name, null_stream)
+
+
+def _read_only(stream):
+    return (
+        isinstance(stream, TextIOWrapper)
+        and fcntl.fcntl(stream, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY
+    )
 
 
 def write_utf8(*streams, errors="surrogateescape"):

@@ -52,6 +52,7 @@ ln -s missing.tla "$example/.#Notes.tla"
 check "$example/sequential.capture" | tee "$work/match.out"
 grep -q '^Operation 4 (id 4): take() returned 2$' "$work/match.out"
 grep -q '^MATCH MailboxHistory operations=4 ' "$work/match.out"
+check "$example/sequential.capture" >&-
 
 # Change only the return after the second value has been taken.
 sed 's/return value;/return value == 2 ? 1 : value;/' "$original/mailbox.c" > "$work/mailbox.c"

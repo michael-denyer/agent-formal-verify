@@ -66,6 +66,7 @@ def atomic_write(path, text):
 
 def run(main):
     """Exit with main's status: 1 when TMPDIR is unusable, 3 when a tool is unavailable, or by a handled signal."""
+    processes.replace_closed_output()
     processes.write_utf8(sys.stdout)
     try:
         with processes.signal_cleanup():

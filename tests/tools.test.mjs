@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, excludes, fakeTlc, fixture, includes, leanPin, python, removeFixtures, run, runPython, scripts, tlcSuccess, writeLeanProject } from "./helpers.mjs";
+import { assertProcessStopped, command, excludes, fakeTlc, fixture, includes, leanPin, locales, python, removeFixtures, run, runPython, scripts, tlcSuccess, writeLeanProject } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -200,6 +200,17 @@ test("an explicitly configured TMPDIR that cannot be created fails cleanly witho
   }
 });
 
+test("setup.sh storage names the temporary folder in any locale", () => {
+  const dir = fixture();
+  const tmp = join(dir, "λ");
+  mkdirSync(tmp);
+  for (const locale of locales) {
+    const result = run(dir, "setup.sh", ["storage"], { TMPDIR: tmp, FORMAL_MIN_FREE_GIB: "0", ...locale });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    includes(result.stdout, tmp);
+  }
+});
+
 test("a TMPDIR in which no folder can be created is not writable", { skip: process.getuid?.() === 0 }, () => {
   const dir = fixture();
   const closed = join(dir, "closed");
@@ -226,6 +237,12 @@ test("tlc-matrix warns on stderr once per run when FORMAL_MIN_FREE_GIB exceeds a
   assert.equal(matrix.status, 0, matrix.stdout + matrix.stderr);
   includes(matrix.stdout, "PASS One n=1 4 distinct states found");
   includes(matrix.stderr, "WARN low free space on temp dir");
+
+  const silent = spawnSync("bash", ["-c", 'exec bash "$@" 2>&-', "bash", join(scripts, "tlc-matrix.sh"), join(dir, "One.matrix")], {
+    encoding: "utf8", env: { ...process.env, JAVA: java, TLC_JAR: join(dir, "tools.jar"), FORMAL_MIN_FREE_GIB: "999999" },
+  });
+  assert.equal(silent.status, 0, silent.stdout);
+  includes(silent.stdout, "PASS One n=1 4 distinct states found");
 
   const mutated = run(dir, "mutate.py", [join(dir, "One.mutations")], {
     JAVA: java, TLC_JAR: join(dir, "tools.jar"), FORMAL_MIN_FREE_GIB: "999999",
