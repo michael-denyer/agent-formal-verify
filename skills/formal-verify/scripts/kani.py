@@ -48,8 +48,15 @@ BOUNDS = {
 OUTCOMES = {
     "cover": ({"Satisfied"}, {"Unsatisfiable", "Unreachable"}),
     **{bound: ({"Success", "Unreachable"}, set()) for bound in BOUNDS},
+    # Kani fails this check when the code reaches something that Kani cannot model.
+    "unsupported_construct": ({"Success", "Unreachable"}, set()),
 }
 PROPERTY_OUTCOMES = ({"Success", "Unreachable"}, {"Failure"})
+# Kani fails `assertion` checks for limits of its own too, so only these texts tell them from a failed property.
+KANI_LIMIT = re.compile(
+    r"Function `.+` with missing definition is unreachable"
+    r"|The .+ supported by Kani's shadow memory model \(\d+\)"
+)
 # CBMC prints one such line for each loop iteration it unrolls into the formula. A loop in its own builtin library,
 # such as memcmp, has no column.
 UNWINDING = re.compile(
@@ -534,7 +541,9 @@ def classify(check):
     passes, refutes = OUTCOMES.get(category, PROPERTY_OUTCOMES)
     if status in passes:
         return Verdict.PASS
-    return Verdict.REFUTED if status in refutes else Verdict.INCONCLUSIVE
+    if status in refutes and not KANI_LIMIT.fullmatch(check["description"]):
+        return Verdict.REFUTED
+    return Verdict.INCONCLUSIVE
 
 
 def describe(check):
