@@ -1,10 +1,11 @@
 // Copyright (c) 2026 Michael Denyer
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { removeFixtures, root } from "./helpers.mjs";
+import { fixture, gitEnv, removeFixtures, root } from "./helpers.mjs";
 import { read, workflows, parseYaml, shellCommands, jobStep } from "./workflow-source.mjs";
 
 afterEach(removeFixtures);
@@ -338,6 +339,28 @@ test("the commit hook refuses files and symlinks that gitleaks skips", () => {
   const refused = ["odd\\", "a folder/odd\\\\", "in\nside\\", "in\\side", "odd\\\n", "folder\\/a.txt", "a.txt"]
     .filter((name) => new RegExp(hook.files).test(name));
   assert.deepEqual(refused, ["odd\\", "a folder/odd\\\\", "in\nside\\"]);
+});
+
+test("the commit hook shows gitleaks the text of staged files that git diff hides", () => {
+  const { env } = parseYaml(read(".pre-commit-config.yaml")).repos.flatMap((entry) => entry.hooks)
+    .find(({ id }) => id === "gitleaks");
+  const dir = fixture();
+  const git = (args, extra) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env: { ...gitEnv, ...extra }, stdio: "pipe" });
+  git(["init"]);
+  cpSync(join(root, ".github/gitleaks.gitattributes"), join(dir, ".github/gitleaks.gitattributes"));
+  writeFileSync(join(dir, "binary.env"), "\0\ntext of binary.env\n");
+  writeFileSync(join(dir, "marked.env"), "text of marked.env\n");
+  writeFileSync(join(dir, "wide.env"), Buffer.from("text of wide.env\n", "utf16le"));
+  // Git reads the working file in place of the staged text only when the file is older than the index.
+  utimesSync(join(dir, "wide.env"), 1, 1);
+  writeFileSync(join(dir, ".gitattributes"), "marked.env -diff\nwide.env working-tree-encoding=UTF-16LE\n");
+  git(["add", "."]);
+  // gitleaks git --pre-commit --staged runs this command.
+  const shown = git(["diff", "-U0", "--no-ext-diff", "--staged", "."], env);
+  const hidden = ["binary.env", "marked.env", "wide.env"].filter((name) => !shown.includes(`\n+text of ${name}\n`));
+  // Git before 2.41 has no GIT_ATTR_SOURCE, so there .gitattributes can still hide a file.
+  const sourced = spawnSync("git", ["--attr-source=HEAD", "version"], { env: gitEnv }).status === 0;
+  assert.deepEqual(hidden, sourced ? [] : ["marked.env"]);
 });
 
 test("pre-commit hooks, Dependabot cooldowns, and tool version pins stay aligned across CI and scripts", () => {
