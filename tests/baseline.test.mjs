@@ -39,7 +39,7 @@ test("changing the Lean statements format changes the baseline even when declara
   assertUnchanged(same, "statements");
 });
 
-test("recording a Lean statements record with a non-integer format or a repeated field or declaration fails", () => {
+test("recording a Lean statements record with unreadable JSON, a non-integer format or a repeated field or declaration fails", () => {
   const files = models();
   for (const [label, text, reason] of invalidRecords(readFileSync(files.statements, "utf8"))) {
     writeFileSync(files.statements, text);
