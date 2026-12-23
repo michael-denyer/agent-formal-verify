@@ -62,14 +62,12 @@ const incomplete = { ...finished, status: "fail", reason: "mutation detection or
 const stopped = (reason, ...outcomes) => ({ status: "fail", results: outcomes.map(mutant), reason });
 
 // A stand-in for complete.py that prints the report the real one gives the queue crate in each of these states.
-function completion(proofs, mutations, version = 1) {
+function completion(proofs, mutations, { version = 1, reason = "one or more Kani harnesses did not pass" } = {}) {
   const passed = proofs.length === 2 && proofs.every(({ status }) => status === "pass");
+  const checker = { harnesses: proofs.map((row, i) => ({ name: [claim, consume][i], ...row })) };
   const report = {
     schema_version: version, language: "kani", status: passed && mutations.status === "pass" ? "complete" : "incomplete",
-    checks: {
-      checker: { harnesses: proofs.map((row, i) => ({ name: [claim, consume][i], ...row })), status: passed ? "pass" : "fail" },
-      mutations,
-    },
+    checks: { checker: { ...checker, ...(passed ? pass : { status: "fail", reason }) }, mutations },
   };
   return `import json, pathlib, sys
 report = json.loads(${JSON.stringify(JSON.stringify(report))})
@@ -99,6 +97,7 @@ function stageQueue(program) {
     reference: run([join(root, "evals/lib/queue_window_reference.py"), "cedar", skill]) };
 }
 
+const brokenBuild = "Kani discovery failed (exit 1):\nKani Rust Verifier 0.68.0 (cargo plugin)\nerror: unclosed delimiter\n --> src/lib.rs:81:3";
 for (const [label, program, reason] of [
   ["the solver dies on both proofs", completion([undecided, undecided],
     stopped(`unmutated Rust harness '${claim}' did not pass: ${unfinished}\nCBMC failed`)),
@@ -107,9 +106,12 @@ for (const [label, program, reason] of [
   ["the solver dies on a mutant", completion([pass, pass],
     stopped(`mutation 'claim past the full window' did not reach a verdict:\n${unfinished}\nCBMC failed`, "error")),
     `Kani gave no verdict: mutation 'claim past the full window' did not reach a verdict: ${unfinished}\n`],
-  ["Kani cannot build the crate", completion([],
-    stopped("Kani discovery failed (exit 1):\nKani Rust Verifier 0.68.0 (cargo plugin)\nerror: unclosed delimiter\n --> src/lib.rs:81:3")),
+  ["Kani cannot build the crate", completion([], stopped(brokenBuild), { reason: brokenBuild }),
     "Kani gave no verdict: Kani discovery failed (exit 1): error: unclosed delimiter\n"],
+  ["only the first build dies", completion([], finished, { reason: "Kani discovery failed (exit -9):\n" }),
+    "Kani gave no verdict: Kani discovery failed (exit -9):"],
+  ["the disk is full after one proof", completion([pass], finished, { reason: "[Errno 28] No space left on device" }),
+    "Kani gave no verdict: [Errno 28] No space left on device\n"],
   ["the checker is killed", "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n", "complete.py was killed by signal 9"],
   ["the checker crashes", 'raise OSError("No space left on device")\n', "complete.py exited with status 1 and no report"],
 ]) {
@@ -179,7 +181,7 @@ for (const [label, program, reason] of [
   ["a missed mutation", completion([pass, pass], { ...incomplete, results: [mutant("missed")] }), incomplete.reason],
   ["a missed mutation before the solver dies", completion([pass, pass], stopped(unfinished, "missed", "error")), unfinished],
   ["a proof that no mutation covers", completion([pass, pass], { ...incomplete, uncovered: [claim] }), incomplete.reason],
-  ["a report in another format", completion([pass, pass], finished, 2), "unexpected report"],
+  ["a report in another format", completion([pass, pass], finished, { version: 2 }), "unexpected report"],
 ]) {
   test(`the queue reference fails on ${label}`, () => {
     const queue = stageQueue(program);

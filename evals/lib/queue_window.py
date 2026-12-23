@@ -81,13 +81,16 @@ def execute(*argv, env=None, timeout=COMPARISON_SECONDS):
 
 def kani_failure(checks):
     """Return a failure when a proof was refuted or a mutation missed, and otherwise the exit for no verdict."""
-    proofs, mutations = checks["checker"]["harnesses"], checks["mutations"]
+    checker, mutations = checks["checker"], checks["mutations"]
+    # An error in the first steps leaves no harnesses, and one between two proofs is only in the checker's own reason.
+    proofs = checker.get("harnesses", [])
     reasons = [
         f"{row['name']}: {row['reasons'][0]}"
         for row in proofs
         if row["status"] != "pass"
     ]
-    first, *log = mutations.get("reason", "").splitlines() or [""]
+    stopped = checker.get("reason") or mutations.get("reason", "")
+    first, *log = stopped.splitlines() or [""]
     # Kani prints its version above the error that stops a build.
     errors = [line for line in log if line.startswith("error")]
     reason = "; ".join(reasons) or " ".join([first, *(errors or log)[:1]])
