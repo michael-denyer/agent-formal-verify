@@ -29,7 +29,7 @@ import grade
 import judging
 import transcript
 from case_definition import case_prompt, case_timeout
-from eval_package import copy_package
+from eval_package import copy_package, package_root
 from probes import kill_group
 
 SCAFFOLD_TIMEOUT_SECONDS = 1800
@@ -311,9 +311,6 @@ def case_names(root, wanted):
 
 
 def add_arguments(parser, script):
-    # Two revisions can share evals/ through a link, so follow a link to the script but not one to a folder above it.
-    script = Path(os.path.abspath(script))
-    root = (script.resolve() if script.is_symlink() else script).parents[2]
     parser.add_argument("--harness", required=True, choices=HARNESSES)
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--runs", type=int, default=1)
@@ -325,7 +322,7 @@ def add_arguments(parser, script):
     judging.add_arguments(parser)
     parser.add_argument(
         "--root",
-        default=str(root),
+        default=str(package_root(script)),
         help="repository root holding evals/ and the package files",
     )
     parser.add_argument("--real-home", help="harness home")

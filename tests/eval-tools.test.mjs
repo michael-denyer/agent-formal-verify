@@ -87,13 +87,18 @@ test("a package that reaches a shared evals folder through a link prepares its o
   assert.equal(scaffolded.status, 0, scaffolded.stderr);
 });
 
-test("a link to the TLC fixture script prepares the script's own package", () => {
+test("a link to the TLC fixture from a folder that is no package prepares the script's own package", () => {
   const dir = repository();
-  symlinkSync(join(dir, "evals/lib/tlc-fixture.py"), join(dir, "prepare-tlc"));
+  const links = fixture();
+  symlinkSync(join(dir, "evals/lib/tlc-fixture.py"), join(links, "prepare-tlc"));
+  symlinkSync(join(dir, "evals"), join(links, "evals"));
+  symlinkSync(join(dir, "evals/lib"), join(links, "lib"));
   const env = { PATH: process.env.PATH, TLC_CACHE: join(dir, "custom cache") };
-  const prepared = spawnSync("python3", ["-I", join(dir, "prepare-tlc"), "prepare"], { encoding: "utf8", env });
-  assert.equal(prepared.status, 0, prepared.stderr);
-  assert.ok(existsSync(join(dir, prepared.stdout.trim(), "tla-example/case.yaml")));
+  for (const link of ["prepare-tlc", "evals/lib/tlc-fixture.py", "lib/tlc-fixture.py"]) {
+    const prepared = spawnSync("python3", ["-I", join(links, link), "prepare"], { encoding: "utf8", env });
+    assert.equal(prepared.status, 0, `${link}: ${prepared.stderr}`);
+    assert.ok(existsSync(join(dir, prepared.stdout.trim(), "tla-example/case.yaml")), link);
+  }
 });
 
 test("TLC fixture uses the operator's default cache when no override is selected", () => {

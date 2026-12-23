@@ -350,9 +350,11 @@ test("run.py and compare.py default to the package that holds a shared evals lin
   // The error for an unknown case lists the cases of the package in use.
   const cases = (script) => python([script, "--harness", "opencode", "--model", "m", "--case", "nonesuch", "--out", join(dir, "out")]).stderr;
   for (const script of ["run.py", "compare.py"]) assert.match(cases(join(shared, script)), /available: fake, slow$/m);
-  // A link to the script itself leads to the script's own package.
+  // A link from a folder that is no package leads to the script's own package.
   symlinkSync(join(lib, "run.py"), join(dir, "bin/run"));
-  assert.match(cases(join(dir, "bin/run")), /available: .*kani-frame-size/);
+  symlinkSync(join(root, "evals"), join(dir, "evals"));
+  symlinkSync(lib, join(dir, "lib"));
+  for (const link of ["bin/run", "evals/lib/run.py", "lib/run.py"]) assert.match(cases(join(dir, link)), /available: .*kani-frame-size/, link);
 });
 
 test("run.py rejects an unknown case and a missing model with status 2", () => {
