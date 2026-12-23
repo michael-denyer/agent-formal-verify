@@ -22,7 +22,7 @@ A release is a version bump and a tag, and a bump without the tag publishes noth
 
 2. Confirm that the `Publish` workflow run for the tag succeeded. It publishes to npm with provenance and skips a version that is already on npm. The registry can list the new version a few minutes after the run ends.
 
-The Claude directory scans `main` after the push. A held version appears on the plugin's **Versions** tab in the portal; [Claude directory validation](CONTRIBUTING.md#claude-directory-validation) says how to read a hold and how to test a fix without a release.
+The Claude directory scans `main` after each push and refuses the version, because it accepts scripts only from Verified organizations. Do not change a release to get past this. [Claude directory validation](CONTRIBUTING.md#claude-directory-validation) explains the rule and what else would need fixing.
 
 ## Rules
 

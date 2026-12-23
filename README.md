@@ -59,6 +59,8 @@ Run these commands in Claude Code:
 /plugin install agent-formal-verify@agent-formal-verify
 ```
 
+These commands install the current version from GitHub. The copy in the Claude plugin directory stays at version 0.3.2, because the directory accepts scripts only from organizations that Anthropic has marked Verified. If that copy already syncs from claude.ai, Claude Code loads the GitHub version instead.
+
 ### Codex
 
 Run these commands in your terminal:
