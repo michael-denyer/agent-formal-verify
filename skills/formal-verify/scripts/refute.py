@@ -26,6 +26,7 @@ import lean
 import lean_mutations
 import mutate
 import processes
+import storage
 from lean_records import FORMAT, LEGACY_FORMAT, read_record, validate_record
 
 HERE = Path(__file__).resolve().parent
@@ -508,7 +509,14 @@ def run_candidate(args):
               "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),
               "reason": "--timeout must be a finite positive number"}, args.json)
         return 2
-    with tempfile.TemporaryDirectory(prefix="afv-refute-") as temporary:
+    try:
+        temp_root = storage.ensure_temp_root()
+    except storage.TempDirError as error:
+        emit({"kind": "lean_refutation", "version": 1, "status": "inconclusive",
+              "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),
+              "reason": str(error)}, args.json)
+        return 4
+    with tempfile.TemporaryDirectory(prefix="afv-refute-", dir=temp_root) as temporary:
         # Bound the entire worker, including tool discovery, Lake, audit and kernel replay.
         # The owning process removes every fresh build directory even after a timeout.
         env = {key: value for key, value in os.environ.items() if not key.startswith(("LEAN_", "LAKE_"))}

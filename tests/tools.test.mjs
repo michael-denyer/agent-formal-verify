@@ -172,6 +172,20 @@ test("an explicitly configured TMPDIR that cannot be created fails cleanly witho
     includes(result.stdout, "TMPDIR");
     excludes(result.stderr, "Traceback");
   }
+  // Status 1 of these two is a verdict: a rejected candidate and a search that found nothing.
+  writeFileSync(join(dir, "request.json"), "{}");
+  for (const [script, options] of [["refute.py", ["--json"]], ["search-lean.py", ["--out", join(dir, "found")]]]) {
+    const args = [join(dir, "One.mutations"), join(dir, "request.json"), ...options];
+    const result = run(dir, script, args, { TMPDIR: badTmp });
+    assert.equal(result.status, 4, script + ": " + result.stdout + result.stderr);
+    const { status, reason } = JSON.parse(result.stdout);
+    assert.equal(status, "inconclusive");
+    includes(reason, `TMPDIR='${badTmp}' cannot be created`);
+
+    const newTmp = join(dir, `new-${script}`);
+    run(dir, script, args, { TMPDIR: newTmp });
+    assert.ok(existsSync(newTmp), `${script} left out a TMPDIR that does not exist yet`);
+  }
 });
 
 test("tlc-matrix warns on stderr once per run when FORMAL_MIN_FREE_GIB exceeds available temp space", () => {
