@@ -1,11 +1,12 @@
 // Copyright (c) 2026 Michael Denyer
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { command, excludes, fixture, gitEnv, keepFixture, removeFixtures, scripts } from "./helpers.mjs";
+import { command, excludes, fixture, gitEnv, includes, keepFixture, locales, python, removeFixtures, scripts } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -41,8 +42,8 @@ function commit(dir, files, message) {
   return git(dir, "rev-parse", "HEAD");
 }
 
-function sync(dir, args, cwd = dir) {
-  const result = spawnSync("python3", [join(scripts, "sync.py"), ...args], { cwd, encoding: "utf8", env: gitEnv });
+function sync(dir, args, cwd = dir, env = gitEnv) {
+  const result = spawnSync("python3", [join(scripts, "sync.py"), ...args], { cwd, encoding: "utf8", env });
   if (result.status !== 0) result.stdout += diagnosis(dir, result.stdout + result.stderr);
   return result;
 }
@@ -375,6 +376,138 @@ test("sync falls back to the last commit of the model files when the header's co
   const off = sync(dir, ["tla/Queue.tla"]);
   assert.equal(off.status, 0, off.stdout + off.stderr);
   assert.equal(off.stdout, `SYNC ${quoted} from the last commit of the model files; the Source read at line in Queue.tla names no commit hash\n`);
+});
+
+// A clone that holds the last depth commits, as CI often makes one. git keeps to the depth only for a URL.
+function shallow(dir, depth) {
+  const at = join(fixture(), "clone");
+  git(dir, "clone", "--depth", String(depth), `file://${dir}`, at);
+  assert.equal(git(at, "rev-parse", "--is-shallow-repository"), "true");
+  return at;
+}
+
+// What sync prints, with the repository's folder left out, so that two clones can be compared.
+function printed(dir, args) {
+  const result = sync(dir, args);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return result.stdout.replaceAll(git(dir, "rev-parse", "--show-toplevel"), "<clone>");
+}
+
+const cutShort = (how) => `SYNC none: the clone is shallow and its history ${how} (git fetch --unshallow gets the full history); compare the model with the code in full\n`;
+const endsAt = (commit) => cutShort(`ends at ${commit}, so git cannot show what that commit changed`);
+
+test("sync gives no range in a shallow clone that lacks the header's commit, and the full clone's range in a deeper one", () => {
+  const dir = fixture();
+  git(dir, "init", "-b", "main");
+  commit(dir, { "src/queue.c": "int claim(void);\n" }, "queue");
+  const read = commit(dir, { "src/queue.c": "int claim(int);\n" }, "read");
+  commit(dir, { "tla/Queue.tla": `(* Source read at ${read} *)\n` }, "model");
+  const edit = commit(dir, { "src/queue.c": "int claim(long);\n" }, "edit");
+  const args = ["tla/Queue.tla", "--source", "src/queue.c"];
+  const full = printed(dir, args);
+  assert.deepEqual(lines(full, "SYNC"), [`SYNC ${read} from the Source read at line in Queue.tla`]);
+  const none = cutShort(`does not reach the Source read at commit ${read} in Queue.tla`);
+  assert.deepEqual([1, 2, 3, 4].map((depth) => printed(shallow(dir, depth), args)), [none, none, full, full]);
+
+  // The later commit in another model's header does not stand in, since its range would leave out the edit.
+  commit(dir, { "tla/Other.tla": `(* Source read at ${edit} *)\n` }, "other model");
+  const both = ["tla/Queue.tla", "tla/Other.tla", "--source", "src/queue.c"];
+  assert.deepEqual(lines(printed(dir, both), "SYNC"), [`SYNC ${read} from the Source read at line in Queue.tla`]);
+  assert.equal(printed(shallow(dir, 2), both), none);
+});
+
+test("sync does not fall back to the commit where a shallow clone ends, which seems to have added every file", () => {
+  const dir = fixture();
+  git(dir, "init", "-b", "main");
+  commit(dir, { "src/queue.c": "int claim(void);\n" }, "queue");
+  const model = commit(dir, { "tla/Queue.tla": "claim\n" }, "model");
+  const edit = commit(dir, { "src/queue.c": "int claim(int);\n" }, "edit");
+  const args = ["tla/Queue.tla", "--source", "src/queue.c"];
+  const full = printed(dir, args);
+  assert.deepEqual(lines(full, "SYNC"), [`SYNC ${model} from the last commit of the model files`]);
+  assert.deepEqual([1, 2, 3].map((depth) => printed(shallow(dir, depth), args)), [endsAt(edit), endsAt(model), full]);
+
+  // A clone exactly as deep as the history ends at its first commit, which did add its files. No commit is missing.
+  const whole = fixture();
+  git(whole, "init", "-b", "main");
+  const lost = "0123456789abcdef0123456789abcdef01234567";
+  const first = commit(whole, { "src/queue.c": "int claim(void);\n", "tla/Queue.tla": `(* Source read at ${lost} *)\n` }, "first");
+  commit(whole, { "src/queue.c": "int claim(int);\n" }, "edit");
+  const complete = printed(whole, args);
+  assert.deepEqual(lines(complete, "SYNC"), [`SYNC ${first} from the last commit of the model files; the Source read at commit ${lost} in Queue.tla is not in HEAD's history`]);
+  assert.deepEqual([1, 2].map((depth) => printed(shallow(whole, depth), args)), [cutShort(`does not reach the Source read at commit ${lost} in Queue.tla`), complete]);
+});
+
+test("sync gives no range in a shallow clone that ends on a branch merged after the sync", () => {
+  const dir = fixture();
+  git(dir, "init", "-b", "main");
+  commit(dir, { "src/queue.c": "int claim(void);\n" }, "queue");
+  git(dir, "switch", "-c", "side");
+  const added = commit(dir, { "src/extra.c": "int claim(void);\n" }, "add");
+  git(dir, "rm", "src/extra.c");
+  git(dir, "commit", "-m", "remove");
+  const removed = git(dir, "rev-parse", "HEAD");
+  commit(dir, { "src/queue.c": "int claim(int);\n" }, "edit");
+  git(dir, "switch", "main");
+  const read = commit(dir, { README: "notes\n" }, "read");
+  const model = commit(dir, { "tla/Queue.tla": `(* Source read at ${read} *)\n`, "tla/Plain.tla": "claim\n" }, "models");
+  git(dir, "merge", "--no-edit", "side");
+  for (const [name, start] of [["Queue", `${read} from the Source read at line in Queue.tla`], ["Plain", `${model} from the last commit of the model files`]]) {
+    const args = [`tla/${name}.tla`, "--source", "src/queue.c", "--name", "claim"];
+    const full = printed(dir, args);
+    assert.deepEqual(lines(full, "SYNC"), [`SYNC ${start}`]);
+    assert.deepEqual(lines(full, "PATH"), ["PATH src/extra.c", "PATH src/queue.c"]);
+    // Both clones hold the start commit, but the first lacks the commit that added extra.c and the second its parent.
+    assert.deepEqual([3, 4].map((depth) => printed(shallow(dir, depth), args)), [endsAt(removed), endsAt(added)]);
+  }
+});
+
+test("sync's fallback for a harness in a source stops at a commit where a shallow clone ends", () => {
+  const proofs = (name, value) => `\n#[cfg(kani)]\nmod ${name} {\n    #[kani::proof]\n    fn check() { assert!(super::claim() == ${value}); }\n}\n`;
+  const code = (value) => `pub fn claim() -> u8 { ${value} }\n`;
+  const args = ["lib.rs", "--source", "lib.rs"];
+  const from = (commit) => [`SYNC ${commit} from the last commit of the model files that changed no production code in lib.rs`];
+  const dir = fixture();
+  git(dir, "init", "-b", "main");
+  commit(dir, { "lib.rs": code(1) }, "production");
+  const harness = commit(dir, { "lib.rs": code(1) + proofs("below", 1) }, "harness");
+  const edit = commit(dir, { "lib.rs": code(2) + proofs("below", 1) }, "production edit");
+  const full = printed(dir, args);
+  assert.deepEqual(lines(full, "SYNC"), from(harness));
+  assert.deepEqual([1, 2, 3].map((depth) => printed(shallow(dir, depth), args)), [endsAt(edit), endsAt(harness), full]);
+
+  // A clone that ends at the branch's harness commit holds main's earlier one, but the full clone does not use that.
+  const merged = fixture();
+  const at = clocked(merged);
+  const save = (above, value, below, message) => {
+    writeFileSync(join(merged, "lib.rs"), proofs("above", above) + code(value) + "//\n".repeat(12) + proofs("below", below));
+    at("add", "-A");
+    at("commit", "-m", message);
+    return at("rev-parse", "HEAD");
+  };
+  at("init", "-b", "main");
+  save(1, 1, 1, "production and harness");
+  at("branch", "side");
+  const earlier = save(1, 1, 2, "harness on main");
+  at("switch", "side");
+  const later = save(2, 1, 1, "harness on the branch");
+  save(2, 3, 1, "production edit on the branch");
+  at("switch", "main");
+  at("merge", "--no-edit", "side");
+  assert.deepEqual(lines(printed(merged, args), "SYNC"), from(later));
+  const ending = shallow(merged, 3);
+  assert.equal(git(ending, "rev-parse", `${earlier}^@`), git(merged, "rev-parse", "side~2"));
+  assert.equal(printed(ending, args), endsAt(later));
+
+  // This clone holds the harness commit that sync starts from, but ends on a branch merged after it.
+  at("switch", "-c", "other");
+  const cut = save(2, 4, 2, "production edit on another branch");
+  save(2, 5, 2, "second production edit there");
+  at("switch", "main");
+  const last = save(2, 3, 3, "last harness on main");
+  at("merge", "--no-edit", "other");
+  assert.deepEqual(lines(printed(merged, args), "SYNC"), from(last));
+  assert.equal(printed(shallow(merged, 3), args), endsAt(cut));
 });
 
 test("sync reports a model with no sync commit, and searches a model file only when it is also a source", () => {
@@ -918,6 +1051,36 @@ test("sync follows a rename between non-ASCII paths and searches for a name as a
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(lines(result.stdout, "PATH"), ["PATH src/café.cpp", "PATH src/naïve.cpp"]);
   assert.deepEqual(lines(result.stdout, "MISSING"), []);
+
+  // The output is the same in a locale that cannot encode the paths.
+  const ascii = sync(dir, ["tla/Queue.tla", "--source", "src/café.cpp", "--name", "operator[]"], dir, { ...gitEnv, ...locales[0] });
+  assert.equal(ascii.status, 0, ascii.stdout + ascii.stderr);
+  assert.equal(ascii.stdout, result.stdout);
+});
+
+test("sync's search for files that hold a name keeps the bytes of a path that is not UTF-8 or holds a carriage return", () => {
+  const dir = fixture();
+  git(dir, "init", "-b", "main");
+  const read = commit(dir, { "src/queue.c": "int claim(void);\n" }, "queue");
+  commit(dir, { "tla/Queue.tla": `(* Source read at ${read} *)\n`, "src/new\rname.c": "int claim(void);\n" }, "model");
+  // A Mac's disk refuses a name that is not UTF-8, so these two files are in git's index and commits only.
+  const index = (input, ...args) => {
+    const result = spawnSync("git", ["-C", dir, "update-index", "-z", ...args], { input: Buffer.from(input, "latin1"), encoding: "utf8", env: gitEnv });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  const blob = git(dir, "rev-parse", `${read}:src/queue.c`);
+  index(`100644 ${blob}\tsrc/now\xe9.c\x00100644 ${blob}\tsrc/once\xe9.c\0`, "--index-info");
+  // Marked so, the file is read from the index and not from the disk when git grep searches the current files.
+  index("src/now\xe9.c\0", "--assume-unchanged", "--stdin");
+  git(dir, "commit", "-m", "add");
+  index(`0 ${"0".repeat(40)}\tsrc/once\xe9.c\0`, "--index-info");
+  git(dir, "commit", "-m", "remove one");
+  const args = [join(scripts, "sync.py"), "tla/Queue.tla", "--source", "src/queue.c", "--name", "claim"];
+  const result = spawnSync("python3", args, { cwd: dir, encoding: "latin1", env: gitEnv });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const paths = ["src/new\rname.c", "src/now\xe9.c", "src/once\xe9.c", "src/queue.c"];
+  assert.deepEqual(lines(result.stdout, "PATH"), paths.map((path) => `PATH ${path}`));
+  assert.ok(result.stdout.endsWith(` -- 'src/new\rname.c' 'src/now\xe9.c' 'src/once\xe9.c' src/queue.c\n`), result.stdout);
 });
 
 test("sync's tests keep a fixture whose object git cannot read and say whether the object is missing", () => {
@@ -962,4 +1125,86 @@ test("sync fails outside a git repository", () => {
   const result = sync(dir, ["Queue.tla"]);
   assert.equal(result.status, 1);
   assert.match(result.stdout, /^FAIL .*Queue\.tla is in no git repository\n$/);
+
+  // git translates the message that sync looks for, except in the C locale.
+  const german = '[[ ${LC_ALL:-} == C ]] || { echo "Schwerwiegend: Kein Git-Repository: .git" >&2; exit 128; }';
+  assert.equal(sync(dir, ["Queue.tla"], dir, interceptGit(dir, "rev-parse", german)).stdout, result.stdout);
+});
+
+test("sync shows git's own message when git refuses the repository", () => {
+  const dir = fixture();
+  git(dir, "init", "-b", "main");
+  commit(dir, { "Queue.tla": "claim\n" }, "model");
+  // With this variable, git's own tests treat every checkout as another user's, as one mounted in a container can be.
+  const env = { ...gitEnv, LC_ALL: "C", GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+  const refused = spawnSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8", env });
+  assert.equal(refused.status, 128, refused.stdout);
+  includes(refused.stderr, "git config --global --add safe.directory");
+  const result = sync(dir, ["Queue.tla"], dir, env);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(result.stdout, `FAIL git rev-parse --show-toplevel exited 128: ${refused.stderr.trim()}\n`);
+});
+
+test("sync reports a missing git as an unavailable tool", () => {
+  const dir = fixture();
+  writeFileSync(join(dir, "Queue.tla"), "\n");
+  const result = spawnSync(python, [join(scripts, "sync.py"), "Queue.tla"], { cwd: dir, encoding: "utf8", env: { ...gitEnv, PATH: join(dir, "bin") } });
+  assert.equal(result.status, 3, result.stdout + result.stderr);
+  assert.match(result.stdout, /^UNAVAILABLE git cannot run: .+; put git 2\.31 or later on PATH\n$/);
+  assert.equal(result.stderr, "");
+});
+
+// Runs body, a line of bash, when sync asks git for one command, and the real git for the others.
+function interceptGit(dir, name, body) {
+  const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8", env: gitEnv }).stdout.trim();
+  command(dir, "git", `if [[ $3 == ${name} ]]; then ${body}; fi\nexec "${real}" "$@"`);
+  return { ...gitEnv, PATH: `${join(dir, "bin")}:${gitEnv.PATH}` };
+}
+
+test("sync fails when a signal ends a git command whose status it reads as an answer", () => {
+  const dir = fixture();
+  git(dir, "init", "-b", "main");
+  const read = commit(dir, { "src/queue.c": "int claim(void);\n" }, "queue");
+  commit(dir, { "Queue.tla": `Source read at ${read}\n` }, "model");
+  for (const name of ["merge-base", "grep"]) {
+    const result = sync(dir, ["Queue.tla", "--source", "src/queue.c", "--name", "claim"], dir, interceptGit(dir, name, "kill -KILL $$"));
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.deepEqual(lines(result.stdout, "FAIL"), [`FAIL git ${name} was ended by signal 9`]);
+  }
+});
+
+test("sync fails when git cannot read the history after the header's commit, and does not call that commit absent", () => {
+  const dir = fixture();
+  git(dir, "init", "-b", "main");
+  const read = commit(dir, { "src/queue.c": "int claim(void);\n" }, "queue");
+  const lost = commit(dir, { "src/queue.c": "int claim(int);\n" }, "edit");
+  commit(dir, { README: "notes\n" }, "notes");
+  commit(dir, { "Queue.tla": `Source read at ${read}\n` }, "model");
+  commit(dir, { "src/queue.c": "int claim(long);\n" }, "edit again");
+  rmSync(join(dir, ".git/objects", lost.slice(0, 2), lost.slice(2)));
+  // Run directly, since the sync function above keeps a fixture whose object git cannot read.
+  const result = spawnSync("python3", [join(scripts, "sync.py"), "Queue.tla", "--source", "src/queue.c"], { cwd: dir, encoding: "utf8", env: gitEnv });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, new RegExp(`^FAIL git merge-base for ${read} exited 128: .*${lost}`));
+});
+
+test("Ctrl-C while sync waits for git ends it by the signal and prints no traceback", async () => {
+  const dir = fixture();
+  git(dir, "init", "-b", "main");
+  commit(dir, { "Queue.tla": "claim\n" }, "model");
+  const started = join(dir, "started");
+  const env = interceptGit(dir, "log", `echo > "${started}"; sleep 30`);
+  const child = spawn("python3", [join(scripts, "sync.py"), "Queue.tla"], { cwd: dir, detached: true, env, stdio: ["ignore", "ignore", "pipe"] });
+  let errors = "";
+  child.stderr.on("data", (text) => { errors += text; });
+  const closed = once(child, "close");
+  const wait = setInterval(() => {
+    if (!existsSync(started)) return;
+    clearInterval(wait);
+    process.kill(-child.pid, "SIGINT");
+  }, 20);
+  const [, signal] = await closed;
+  clearInterval(wait);
+  assert.equal(signal, "SIGINT", errors);
+  assert.equal(errors, "");
 });

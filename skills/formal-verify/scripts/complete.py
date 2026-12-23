@@ -221,6 +221,14 @@ def check_reach(model, preparation, required, checker_status, evidence):
     return 3 if checker_status is StageStatus.UNAVAILABLE else 0
 
 
+def shallow_advice(git):
+    """Return what to add when the repository is a shallow clone, which can lack a fix or its link to HEAD."""
+    shallow = processes.run_captured([*git, "rev-parse", "--is-shallow-repository"])
+    if shallow.stdout.strip() != "true":
+        return ""
+    return "; the clone is shallow, and git fetch --unshallow gets the full history"
+
+
 def commit_id(model, abbreviation):
     """Resolve a required fix in the target repository's history."""
     git = ["git", "-C", str(model.parent)]
@@ -235,16 +243,26 @@ def commit_id(model, abbreviation):
         ]
     )
     if resolved.returncode or not resolved.stdout.strip().startswith(abbreviation):
+        reason = (
+            resolved.stderr.strip()
+            or f"it named {resolved.stdout.strip() or 'no commit'}"
+        )
         raise ValueError(
-            f"cannot resolve fix commit {abbreviation} in the target repository"
+            f"cannot resolve fix commit {abbreviation} in the target repository: "
+            f"git rev-parse exited {resolved.returncode}: {reason}{shallow_advice(git)}"
         )
     commit = resolved.stdout.strip()
     ancestor = processes.run_captured(
         [*git, "merge-base", "--is-ancestor", commit, "HEAD"]
     )
+    if ancestor.returncode == 1:
+        raise ValueError(
+            f"cannot find fix commit {abbreviation} in the target repository's HEAD history{shallow_advice(git)}"
+        )
     if ancestor.returncode:
         raise ValueError(
-            f"cannot find fix commit {abbreviation} in the target repository's HEAD history"
+            f"cannot search HEAD's history for fix commit {abbreviation}: "
+            f"git merge-base exited {ancestor.returncode}: {ancestor.stderr.strip() or 'no message'}"
         )
     return commit
 

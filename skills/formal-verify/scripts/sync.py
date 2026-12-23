@@ -21,7 +21,9 @@ a walk each, read together newest commit first, and a commit two walks reach und
 SYNC none follows when none of the last 100 commits of the model files it reads qualifies, and adds that it did not
 follow a rename into a branch merged after it when such a branch changed the old path, each parent read under another
 parent's old path that it does not hold, and each source that a merge holds under no path git finds renamed to it,
-which the walk stops following there. Each source path is followed through every rename since
+which the walk stops following there. In a shallow clone it also follows when the header's commit is not in the history
+that the clone holds, or when that history ends before the search finds a commit, or on a branch merged since the commit,
+since git shows the commit there as if it had added every file. Each source path is followed through every rename since
 the sync commit in both directions. Each symlink in the repository on the way to a source is followed too, because a
 commit that points it at another file changes the covered code. Each name adds the files where git grep finds it as a whole
 word now, outside the model files that are not also a --source, such as a Kani harness kept
@@ -32,7 +34,7 @@ or only in the comments and strings of Rust files, is MISSING. Each name also ad
 added or removed it as a whole word, which git log -S finds, renames included. A path that held
 the code only under another name, such as code renamed as it moved, is not found, nor is one
 whose commits all kept the number of times the name appears. Exits 1 outside a git
-repository, for a source path that no commit has, or when git grep fails.
+repository, for a source path that no commit has, or when git fails, and 3 when git cannot run.
 
 Usage: sync.py <model file>... [--source <path>]... [--name <name>]...
 """
@@ -49,7 +51,7 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-import runner  # noqa: F401 -- first, since it stops a Python that cannot load the others
+import runner
 import rust_source
 
 HEADER = re.compile(r"Source read at ([0-9a-fA-F]{7,40})\b")
@@ -147,16 +149,27 @@ def role(file, paths, suffixes):
     return "uses" if suffix in SELDOM_DEFINE else "defines"
 
 
-def git(root, *arguments, check=True, text=True):
+def git(root, *arguments, check=True, text=True, env=None):
     done = subprocess.run(
         ["git", "-C", str(root), *arguments],
         capture_output=True,
-        text=text,
         check=False,
+        env=env,
     )
+    if text:
+        # Decode as Python decodes a path, so that one that is not UTF-8 or holds a carriage return stays the same.
+        done = subprocess.CompletedProcess(
+            done.args,
+            done.returncode,
+            os.fsdecode(done.stdout),
+            os.fsdecode(done.stderr),
+        )
+    if done.returncode < 0:
+        # That is no answer, even where the caller reads the status as one.
+        raise RuntimeError(f"git {arguments[0]} was ended by signal {-done.returncode}")
     if check and done.returncode:
         raise RuntimeError(
-            f"git {' '.join(arguments)} failed: {os.fsdecode(done.stderr).strip()}"
+            f"git {' '.join(arguments)} exited {done.returncode}: {os.fsdecode(done.stderr).strip()}"
         )
     return done
 
@@ -358,23 +371,65 @@ class Walk:
         return self.pending[0] if self.pending else None
 
 
+def cut_off(root):
+    """Return the commits where a shallow clone ends HEAD's history. git shows each as if it had added every file."""
+    if git(root, "rev-parse", "--is-shallow-repository").stdout.strip() != "true":
+        return set()
+    # A clone exactly as deep as the history also ends at the true root, which did add its files. The record of any
+    # other end still names its parents. A line of the message cannot match, since git indents those.
+    roots = git(root, "rev-list", "--max-parents=0", "--header", "HEAD").stdout
+    return {
+        record.partition("\n")[0]
+        for record in roots.split("\0")
+        if "\nparent " in record
+    }
+
+
 def sync_commit(root, models, shared):
     """Return the sync commit and where it came from, or (None, reason); shared are the models also given as --source."""
-    unused = []
+    unused, cut = [], cut_off(root)
+
+    def cut_short(how):
+        return None, "; ".join(
+            [
+                f"the clone is shallow and its history {how} (git fetch --unshallow gets the full history)",
+                *unused,
+            ]
+        )
+
+    def ends_at(commit):
+        return cut_short(
+            f"ends at {commit}, so git cannot show what that commit changed"
+        )
+
+    def start(commit, reason):
+        """Return both, unless the clone also ends after the commit, as it can on a branch merged since."""
+        later = git(root, "rev-list", f"{commit}..HEAD").stdout.split() if cut else []
+        return next((ends_at(end) for end in later if end in cut), (commit, reason))
+
     for model in models:
         text = model.read_text(encoding="utf-8", errors="replace")
         found = HEADER.search(text)
-        if (
-            found
-            and git(
-                root, "merge-base", "--is-ancestor", found[1], "HEAD", check=False
-            ).returncode
-            == 0
-        ):
-            return git(
-                root, "rev-parse", found[1]
-            ).stdout.strip(), f"from the Source read at line in {model.name}"
         if found:
+            # git merge-base exits 128 for a commit that git lacks, but also when it cannot read the history, so look
+            # the commit up first.
+            read = git(
+                root, "rev-parse", "--verify", f"{found[1]}^{{commit}}", check=False
+            ).stdout.strip()
+            if read:
+                ancestor = git(
+                    root, "merge-base", "--is-ancestor", read, "HEAD", check=False
+                )
+                if ancestor.returncode > 1:
+                    raise RuntimeError(
+                        f"git merge-base for {found[1]} exited {ancestor.returncode}: {ancestor.stderr.strip()}"
+                    )
+                if not ancestor.returncode:
+                    return start(read, f"from the Source read at line in {model.name}")
+            if cut:
+                return cut_short(
+                    f"does not reach the Source read at commit {found[1]} in {model.name}"
+                )
             unused.append(
                 f"the Source read at commit {found[1]} in {model.name} is not in HEAD's history"
             )
@@ -413,6 +468,8 @@ def sync_commit(root, models, shared):
         while queue and left:
             walk = heapq.heappop(queue)[2]
             commit = walk.pending.pop(0)[1]
+            if commit in cut:
+                return ends_at(commit)
             key = (commit, tuple(walk.paths), tuple(walk.sources))
             if key not in done:
                 left -= 1
@@ -420,11 +477,14 @@ def sync_commit(root, models, shared):
                     root, commit, walk.paths, walk.sources
                 )
                 if found:
-                    return commit, "; ".join(
-                        [
-                            f"from the last commit of the model files that changed no production code in {names}",
-                            *unused,
-                        ]
+                    return start(
+                        commit,
+                        "; ".join(
+                            [
+                                f"from the last commit of the model files that changed no production code in {names}",
+                                *unused,
+                            ]
+                        ),
                     )
                 news = {new for olds in renames.values() for new in olds}
                 lost = [
@@ -516,8 +576,12 @@ def sync_commit(root, models, shared):
         ]
         return None, "; ".join([*reasons, *unused])
     last = git(root, "log", "-1", "--format=%H", "--", *relative).stdout.strip()
+    if last in cut:
+        return ends_at(last)
     if last:
-        return last, "; ".join(["from the last commit of the model files", *unused])
+        return start(
+            last, "; ".join(["from the last commit of the model files", *unused])
+        )
     return None, "; ".join(
         [
             "the model files have no commit and no Source read at line in HEAD's history",
@@ -600,7 +664,9 @@ def held(root, sync, name, pathspec):
             check=False,
         )
         if found.returncode > 1:
-            raise RuntimeError(f"git grep for {name} failed: {found.stderr.strip()}")
+            raise RuntimeError(
+                f"git grep for {name} exited {found.returncode}: {found.stderr.strip()}"
+            )
         hits = (hit.partition(":") for hit in found.stdout.split("\0") if hit)
         files.update(file for revision, _, file in hits if file in changed[revision])
     return files
@@ -617,11 +683,11 @@ def batches(changed, limit=100_000):
         for path in sorted(files):
             grown = (revision not in revisions) * (len(revision) + 1) + (
                 path not in paths
-            ) * (len(path.encode()) + 12)
+            ) * (len(os.fsencode(path)) + 12)
             if paths and size + grown > limit:
                 yield sorted(revisions), sorted(paths)
                 revisions, paths, size = set(), set(), 0
-                grown = len(revision) + 1 + len(path.encode()) + 12
+                grown = len(revision) + 1 + len(os.fsencode(path)) + 12
             revisions.add(revision)
             paths.add(path)
             size += grown
@@ -642,6 +708,10 @@ def links(root, path):
 
 
 def main():
+    # Whatever the locale, print a path as the bytes that it came as, so that the READ command names the same file.
+    sys.stdout.reconfigure(  # ty: ignore[missing-union-attribute]  # a script's stdout is a TextIOWrapper
+        encoding=sys.getfilesystemencoding(), errors="surrogateescape"
+    )
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -664,8 +734,18 @@ def main():
         if not model.is_file():
             print(f"FAIL {model} does not exist")
             return 1
-    found = git(models[0].parent, "rev-parse", "--show-toplevel", check=False)
-    if found.returncode:
+    try:
+        # git translates its messages, except in the C locale.
+        english = {**os.environ, "LC_ALL": "C"}
+        found = git(models[0].parent, "rev-parse", "--show-toplevel", env=english)
+    except OSError as error:
+        raise runner.Unavailable(
+            f"UNAVAILABLE git cannot run: {error}; put git 2.31 or later on PATH"
+        ) from error
+    except RuntimeError as error:
+        # git goes on to name the parent directories, or the mount point where its search stopped.
+        if "not a git repository (or any" not in str(error):
+            raise
         print(f"FAIL {models[0]} is in no git repository")
         return 1
     root = Path(found.stdout.strip())
@@ -717,7 +797,9 @@ def main():
             check=False,
         )
         if found.returncode > 1:
-            raise RuntimeError(f"git grep for {name} failed: {found.stderr.strip()}")
+            raise RuntimeError(
+                f"git grep for {name} exited {found.returncode}: {found.stderr.strip()}"
+            )
         roles = {
             file: role(file, source_paths, suffixes)
             for file in found.stdout.split("\0")
@@ -771,7 +853,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        runner.run(main)
     except (RuntimeError, ValueError) as error:
         print(f"FAIL {error}")
         sys.exit(1)
