@@ -13,6 +13,7 @@ import threading
 import time
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+from io import TextIOWrapper
 
 _capture_deadline = ContextVar("capture_deadline", default=None)
 _checker_group: ContextVar[int | None] = ContextVar("checker_group", default=None)
@@ -52,6 +53,16 @@ class SignalTerminated(BaseException):
         signal.signal(self.signum, signal.SIG_DFL)
         os.kill(os.getpid(), self.signum)
         sys.exit(self.status)
+
+
+def write_utf8(*streams, errors="surrogateescape"):
+    """Make the streams write UTF-8 whatever the locale.
+
+    A character that the locale cannot encode would end the script in a traceback, and its exit status 1 reads as a verdict.
+    """
+    for stream in streams:
+        if isinstance(stream, TextIOWrapper):  # None when the caller closed it
+            stream.reconfigure(encoding="utf-8", errors=errors)
 
 
 @contextmanager

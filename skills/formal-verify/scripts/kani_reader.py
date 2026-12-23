@@ -128,7 +128,10 @@ def kani_surface(path, omit=()):
     whole file when a harness sits at its root. It leaves out the modules inside it that hold a harness, which have
     texts of their own, and each harness that omit names.
     """
-    raw = path.read_text(encoding="utf-8")
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{path}: {error}") from error
     source = rust_masks(raw)
     text, mask = source.uncommented, source.without_comments_or_strings
     if renaming := RENAMING_IMPORT.search(mask):

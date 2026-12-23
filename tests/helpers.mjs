@@ -43,6 +43,8 @@ export const gitEnv = {
   GIT_COMMITTER_NAME: "Test",
   GIT_COMMITTER_EMAIL: "test@example.invalid",
 };
+// A helper's output and exit status must be the same in a locale that has only ASCII and in a UTF-8 one.
+export const locales = [{ PYTHONUTF8: "0", PYTHONCOERCECLOCALE: "0", LC_ALL: "C" }, { LC_ALL: "C.UTF-8" }];
 export const includes = (text, part) => assert.ok(text.includes(part), `${JSON.stringify(text)} lacks ${JSON.stringify(part)}`);
 export const excludes = (text, part) => assert.ok(!text.includes(part), `${JSON.stringify(text)} has ${JSON.stringify(part)}`);
 

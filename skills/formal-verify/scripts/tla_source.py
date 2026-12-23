@@ -420,7 +420,9 @@ def imported_detector(module, name, imports, cache):
         seen.add(path)
         key = path, name
         if key not in cache:
-            cache[key] = detector_sources(path.read_text(encoding="utf-8"), {name})
+            cache[key] = detector_sources(
+                path.read_text(encoding="utf-8", errors="replace"), {name}
+            )
         definitions, dependencies = cache[key]
         if name in definitions and not re.match(r"\s*LOCAL\b", definitions[name]):
             return True

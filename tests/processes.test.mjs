@@ -25,6 +25,17 @@ test("progress follows Python's redirected stderr", () => {
   assert.equal(result.stderr, "");
 });
 
+test("a script whose output streams are closed keeps its exit status", () => {
+  for (const [closed, ...args] of [
+    [">&-", "compare-steps.py"],
+    [">&-", "tlc_trace.py", "no-such.log"],
+    [">&- 2>&-", "refute.py", "no-such.mutations", "no-such.json", "--timeout", "0"],
+  ]) {
+    const result = spawnSync("sh", ["-c", `exec python3 -B "$@" ${closed}`, "sh", ...args], { cwd: scripts, encoding: "utf8" });
+    assert.equal(result.status, 2, `${args[0]}: ${result.stderr}`);
+  }
+});
+
 test("a timed capture sends byte input once across progress reports", () => {
   const program = [
     "import processes, sys",

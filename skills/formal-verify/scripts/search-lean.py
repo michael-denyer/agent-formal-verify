@@ -1053,6 +1053,8 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--worker"]:
+        # run_search reads the diagnostics as UTF-8.
+        processes.write_utf8(sys.stderr, errors="backslashreplace")
         with (
             processes.signal_cleanup(),
             processes.keep_checker_group(),

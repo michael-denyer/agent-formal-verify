@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fixture, removeFixtures, run, scripts } from "./helpers.mjs";
+import { fixture, locales, removeFixtures, run, scripts } from "./helpers.mjs";
 import { models, baseline, lines, edit, recordedThenEdited, assertChanged, assertUnchanged, tla } from "./baseline-fixture.mjs";
 
 afterEach(removeFixtures);
@@ -407,6 +407,17 @@ test("a TLA+ property that names a missing operator fails", () => {
   assert.equal(result.status, 1);
   assert.ok(lines(result)[0].startsWith("FAIL baseline:"));
   assert.ok(result.stdout.includes("NoSuchProperty"));
+});
+
+test("compare names a change that the locale cannot encode", () => {
+  const files = models();
+  edit(files.matrix, "run window=4 items=5 | Window=4 Items=5", "run items≤5 | Window=4 Items=5");
+  assert.equal(baseline(files.dir, "record", files.record, files.matrix).status, 0);
+  edit(files.matrix, "run items≤5 | Window=4 Items=5", "run items≤5 | Window=4 Items=6");
+  for (const locale of locales) {
+    const result = run(files.dir, "baseline.py", ["compare", files.record], locale);
+    assertChanged({ files, result, out: lines(result) }, "matrix", "changed run BoundedQueue.tla items≤5");
+  }
 });
 
 test("a malformed matrix line fails the record", () => {

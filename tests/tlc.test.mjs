@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, disconnectProgress, excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, root, run, scripts, tlcSuccess, tlcSuccessBanner, untimed } from "./helpers.mjs";
+import { assertProcessStopped, command, disconnectProgress, excludes, fakeEverystate, fakeTlc, fixture, includes, locales, logs, removeFixtures, root, run, scripts, tlcSuccess, tlcSuccessBanner, untimed } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -20,10 +20,11 @@ function matrixFixture(lines, java, log = "tlc-invariant.log") {
   const passing = tlcSuccess();
   return {
     dir,
-    matrix: (args = []) => run(dir, "tlc-matrix.sh", [join(dir, "checks.matrix"), ...args], {
+    matrix: (args = [], extra = {}) => run(dir, "tlc-matrix.sh", [join(dir, "checks.matrix"), ...args], {
       JAVA: fakeTlc(dir, java ?? passing),
       TLC_JAR: join(dir, "tools.jar"),
       TLC_LOG: join(logs, log),
+      ...extra,
     }),
   };
 }
@@ -119,6 +120,15 @@ test("the matrix runner reads a matrix that holds bytes that are not UTF-8", () 
   const result = matrix();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   includes(untimed(result.stdout), "PASS One n=1 4 distinct states found in <t>s\n");
+});
+
+test("the matrix runner prints a label that the locale cannot encode, and the same verdict", () => {
+  const { matrix } = matrixFixture(["spec a/One.tla", "run max≤2 | N=2"]);
+  for (const locale of locales) {
+    const result = matrix([], locale);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    includes(untimed(result.stdout), "PASS One max≤2 4 distinct states found in <t>s\n");
+  }
 });
 
 test("the matrix runner fails a run line without a bar instead of inventing a constant", () => {

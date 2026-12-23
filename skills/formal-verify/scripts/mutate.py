@@ -222,10 +222,18 @@ def stop(message, status=1) -> NoReturn:
     raise Stopped(message, status)
 
 
+def read_utf8(path, errors="strict"):
+    """Return the file's text, or stop with a line that names the file when it is not UTF-8."""
+    try:
+        return path.read_text(encoding="utf-8", errors=errors)
+    except UnicodeDecodeError as error:
+        stop(f"{path} is not UTF-8: {error}")
+
+
 def parse(path):
     """Return each mutation's label with its directives as (keyword, rest) pairs, in file order."""
     mutations = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(read_utf8(path).splitlines(), 1):
         if not line.strip() or line.startswith("#"):
             continue
         keyword, _, rest = line.partition(" ")
@@ -665,8 +673,6 @@ LANGUAGES = {
 
 
 def main():
-    # A FAIL line can carry Lean's UTF-8 messages, so write them as UTF-8 whatever the locale, as lean.py does.
-    sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")  # ty: ignore[missing-union-attribute]  # a script's stdout is a TextIOWrapper
     if len(sys.argv) != 2:
         stop("usage: mutate.py <Name.mutations>", 2)
     return check(Path(sys.argv[1]).resolve())
@@ -690,7 +696,9 @@ def check(path, *, expected_model=None, suite=None, original=None):
         if model.resolve() != expected_model.resolve():
             stop(f"{path} selects {model}, not the requested model {expected_model}")
         model = expected_model
-    language, text = LANGUAGES[model.suffix], model.read_text(encoding="utf-8")
+    language = LANGUAGES[model.suffix]
+    # TLC reads a module with a byte that is not UTF-8, so the mutated copy has to keep that byte. Lake and rustc refuse it.
+    text = read_utf8(model, "surrogateescape" if model.suffix == ".tla" else "strict")
     mutations, errors = [], []
     for label, directives in parse(path):
         try:

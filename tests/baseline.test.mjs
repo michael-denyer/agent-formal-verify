@@ -49,6 +49,14 @@ test("recording a Lean statements record with unreadable JSON, a non-integer for
   }
 });
 
+test("recording a Rust file that is not UTF-8 names the file", () => {
+  const files = models();
+  writeFileSync(files.rust, "// caf\xe9\n", "latin1");
+  const result = baseline(files.dir, "record", files.record, files.rust);
+  assert.equal(result.stdout, `FAIL baseline: ${files.rust}: 'utf-8' codec can't decode byte 0xe9 in position 6: invalid continuation byte\n`);
+  assert.equal(result.status, 1);
+});
+
 test("a removed Lean declaration and a changed toolchain are changed", () => {
   const removed = recordedThenEdited(null, "statements", ({ statements }) =>
     rewriteStatements(statements, (record) => {
