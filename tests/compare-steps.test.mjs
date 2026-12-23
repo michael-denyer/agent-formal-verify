@@ -309,6 +309,21 @@ test('a driver cannot start a shell through a link', t => {
     if (code) assert.match(r.report.reason, /shell wrappers have no established provenance/);
   }
 });
+test('a driver can start a program by its path and cannot call posix_spawn itself', t => {
+  const f = fixture(t);
+  // Python starts such a program with posix_spawn: from 3.13 on Linux, and with close_fds=False on every system.
+  const start = options => `subprocess.call(['/usr/bin/true']${options})`;
+  for (const [value, code] of [
+    [start(''), 0],
+    [start(', close_fds=False'), 0],
+    [`${start(', close_fds=False')} + os.posix_spawn('/usr/bin/true', ['true'], {})`, 4],
+  ]) {
+    writeFileSync(join(f.root, 'code.py'), `import os, subprocess\n${driver.replace('VALUE', `1 + ${value}`)}`);
+    const r = f.run();
+    assert.equal(r.code, code, `${value}: ${r.report.reason}`);
+    if (code) assert.match(r.report.reason, /untracked process launch/);
+  }
+});
 test('the helper runs through a link to it', t => {
   const f = fixture(t); f.save();
   const link = join(f.root, 'compare');
