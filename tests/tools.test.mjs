@@ -192,10 +192,7 @@ test("a TMPDIR in which no folder can be created is not writable", { skip: proce
   const dir = fixture();
   const closed = join(dir, "closed");
   mkdirSync(closed, { mode: 0o600 });
-  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\nSmall == TRUE\n====\n");
-  writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small\nrun n=1 | N=1\n");
-  writeFileSync(join(dir, "One.mutations"), "mutation m\ndetects Small\n- x + 1\n+ x\n");
-  const result = run(dir, "mutate.py", [join(dir, "One.mutations")], { TMPDIR: closed });
+  const result = run(dir, "setup.sh", ["storage"], { TMPDIR: closed });
   assert.equal(result.stdout + result.stderr, `FAIL TMPDIR='${closed}' is not a writable directory\n`);
   assert.equal(result.status, 1);
 });
