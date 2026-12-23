@@ -674,10 +674,12 @@ for (const outcome of ["unwind", "recursion"]) {
   });
 }
 
-// The checks that Kani 0.68.0 fails for a call to a foreign function, without and with its unstable c-ffi feature.
+// The checks that Kani 0.68.0 fails for limits of its own. The first two come from a call to a foreign function, without
+// and with the unstable c-ffi feature, and the third from the unstable shadow memory.
 for (const [label, category, description] of [
   ["a construct Kani does not support", "unsupported_construct", 'call to foreign "C" function `clock` is not currently supported by Kani'],
   ["a function without a definition", "assertion", "Function `clock` with missing definition is unreachable"],
+  ["the size limit of Kani's shadow memory", "assertion", "The object size exceeds the maximum size supported by Kani's shadow memory model (64)"],
 ]) {
   test(`a Rust mutation that reaches ${label} never counts as detected`, () => {
     const { dir, name, report } = kaniFixture("failure");
