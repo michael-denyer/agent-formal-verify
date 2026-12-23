@@ -347,6 +347,19 @@ echo 'theorem unfinished : False := by trivial' > "$p/Model/lakefile.lean"
 rejected bash "$scripts/lean-check.sh" "$p" | tee "$work/lean.out"
 grep -q 'Model/lakefile.lean:1:' "$work/lean.out"
 
+# Lake builds a module behind a link and one from a library outside the project folder, so neither may pass unchecked.
+scenario lean-outside
+mkdir "$work/outside"
+echo 'axiom outside : (1 : Nat) = 2' > "$work/outside/Outside.lean"
+ln -s "$work/outside" "$p/Model/Linked"
+rejected bash "$scripts/lean-check.sh" "$p" | tee "$work/lean.out"
+grep -q "unknown module source path .*/Model/Linked/Outside.lean" "$work/lean.out"
+rm "$p/Model/Linked"
+printf '\n[[lean_lib]]\nname = "Outside"\nsrcDir = "../outside"\n' >> "$p/lakefile.toml"
+echo 'import Outside' > "$p/Model/Importer.lean"
+rejected bash "$scripts/lean-check.sh" "$p" | tee "$work/lean.out"
+grep -q "^FAIL .*: the audit left out Outside$" "$work/lean.out"
+
 # An unfinished proof in a file that no library owns, named like a built module.
 scenario lean-unowned
 mkdir -p "$p/Scratch/Model"
