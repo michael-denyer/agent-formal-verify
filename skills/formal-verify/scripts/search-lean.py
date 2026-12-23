@@ -561,11 +561,11 @@ def worker(mutations, request, work, limit, deadline):
         with processes.deadline_until(deadline):
             return search(mutations, request, work, limit, deadline)
     except refute.BadInput as error:
-        return incomplete("invalid_input", error)
+        status, reason = "invalid_input", str(error)
     except mutate.Stopped as error:
-        return incomplete("invalid_input", error.reason)
+        status, reason = "invalid_input", error.reason
     except runner.Unavailable as error:
-        return incomplete("unavailable", error)
+        status, reason = "unavailable", str(error)
     except (
         ValueError,
         OSError,
@@ -577,7 +577,8 @@ def worker(mutations, request, work, limit, deadline):
         lean_mutations.AnalysisError,
         lean_mutations.AnalysisTimeout,
     ) as error:
-        return incomplete("inconclusive", error)
+        status, reason = "inconclusive", str(error)
+    return incomplete(status, refute.name_sources(reason, mutations, work))
 
 
 def evidence_files(work, report):
@@ -947,7 +948,8 @@ def run_search(args, deadline):
             encoding="utf-8",
         )
         if done.stderr:
-            print(done.stderr, end="", file=sys.stderr)
+            errors = refute.name_sources(done.stderr, mutation_path, Path(temporary))
+            print(errors, end="", file=sys.stderr)
         try:
             report = json.loads(done.stdout, object_pairs_hook=refute.unique_object)
         except json.JSONDecodeError as error:
