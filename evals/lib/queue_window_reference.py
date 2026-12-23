@@ -49,9 +49,10 @@ def check_evidence(side, report):
         raise ValueError("wrong queue detection count")
     for got, expected in zip(detections, DETECTIONS):
         label, _, assertion, line = expected
+        *found, detail = got
         if (
-            tuple(got[:3]) != expected[:3]
-            or f'assertion Failure: "{assertion}" at src/lib.rs:{line}:' not in got[3]
+            tuple(found) != expected[:3]
+            or f'assertion Failure: "{assertion}" at src/lib.rs:{line}:' not in detail
         ):
             raise ValueError(f"wrong queue detector for {label}")
     small = evidence["small"]

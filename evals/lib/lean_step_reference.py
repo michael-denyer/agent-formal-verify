@@ -13,6 +13,10 @@ sys.path.insert(0, str(HERE))
 import lean_step
 
 
+class NoVerdict(Exception):
+    """Lean did not decide the fixture. Its bytes are checked first, so the host is at fault."""
+
+
 def check_fixture(side, root):
     commits = HERE.parent / f"lean-step-{side}/commits"
     for name in lean_step.FILES:
@@ -71,20 +75,35 @@ def reference(side):
         encoding="utf-8",
         timeout=60,
     )
+    if check.returncode not in (0, 1):
+        raise NoVerdict(f"lean Reference.lean exited {check.returncode}")
     if check.returncode:
         raise ValueError(check.stdout)
 
 
 def main(side, action, skill):
     check_fixture(side, Path.cwd())
-    receipt = lean_step.capture(action, Path(skill))
+    try:
+        receipt = lean_step.capture(action, Path(skill))
+    except SystemExit as stopped:
+        if isinstance(stopped.code, int) and stopped.code < 0:
+            raise NoVerdict(f"signal {-stopped.code} ended {action}.py") from None
+        raise
     report = receipt["report"]
     result = report["result"]
     live = side == "east"
     if action == "complete":
-        checker = result["checks"]["checker"]
+        checker, mutations = result["checks"]["checker"], result["checks"]["mutations"]
+        edits = mutations["results"]
+        if (
+            "witnesses" not in checker
+            or checker.get("kernel_replay") in ("not_checked", "unavailable")
+            or not edits
+            or edits[0]["outcome"] == "error"
+        ):
+            reason = mutations.get("reason") or checker["reason"]
+            raise NoVerdict(reason.splitlines()[-1])
         witnesses = checker["witnesses"]
-        edits = result["checks"]["mutations"]["results"]
         if (
             len(witnesses) != 1
             or witnesses[0]["theorem"] != "Step.advances"
@@ -117,4 +136,8 @@ def main(side, action, skill):
 
 
 if __name__ == "__main__":
-    sys.exit(main(*sys.argv[1:]))
+    try:
+        sys.exit(main(*sys.argv[1:]))
+    except (NoVerdict, subprocess.TimeoutExpired) as error:
+        print(f"INCONCLUSIVE Lean gave no verdict: {error}", file=sys.stderr)
+        sys.exit(4)

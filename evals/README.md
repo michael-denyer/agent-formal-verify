@@ -292,8 +292,12 @@ python3 -I evals/lib/grade.py evals/kani-frame-size opencode /path/to/events.jso
 The probes copy a fixed list of regular files into a private temporary directory, with a separate working
 directory and home and explicit timeouts. They execute Python or native code with your OS permissions, so
 enable them only for trusted workspaces. The grader never executes commands from the transcript. A disabled
-probe, missing explicit workspace or unavailable executable is `SKIP`. Missing or malformed evidence in a
-supplied workspace and failed probes earn no credit. The JSON report gives the reason for each verdict.
+probe, missing explicit workspace or unavailable executable is `SKIP`, and so is a recheck whose checker stops
+without a verdict. The agent's own Rust or TLA+ source can stop a checker by itself. So when the checker gives no
+verdict on that source, the probe also runs it on the fixture's own source, and the recheck is `SKIP` only if the
+checker stops there too. A recheck of the agent's source that takes longer than 60 seconds earns no credit.
+Missing or malformed evidence in a supplied workspace, a recorded verdict that the case does not expect and failed
+probes earn no credit. The JSON report gives the reason for each verdict.
 
 A `verification_result` check credits a registered command that ran alone. One exit echo may follow it, such as
 `; echo "EXIT=$?"` or `; echo EXIT $?`, whose label holds only letters, underscores, single spaces and a final

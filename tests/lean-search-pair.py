@@ -85,9 +85,7 @@ def reject_other_domains(workspace, skill):
                 replay = work / f"check-{name}"
                 replay.mkdir()
                 try:
-                    reference.replay_finite(
-                        workspace, replay, refute, prepared, rows, {"rows": rows}
-                    )
+                    reference.replay_finite(workspace, replay, refute, prepared, rows)
                 except ValueError as error:
                     assert (
                         "does not bind the exact fixture, edit and finite domain"
@@ -166,7 +164,6 @@ def exercise(name, status, code):
             original = saved.read_bytes()
             altered = json.loads(original)
             altered["toolchain"]["pin"] = "leanprover/lean4:v4.20.0"
-            altered["replayed"] = 0
             altered["certificate_replay"] = "failed"
             saved.write_text(json.dumps(altered), encoding="utf8")
             try:

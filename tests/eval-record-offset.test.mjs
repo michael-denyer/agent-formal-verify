@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { copyFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fixture, removeFixtures, root } from "./helpers.mjs";
+import { bundle, DRIVER, fixture, installKani, KANI, logs, python, removeFixtures, root } from "./helpers.mjs";
 import { rust, kaniCheck, harnessCovers, write, shell, edit, opencodeShell, grade } from "./eval-fixtures.mjs";
 import {
   kaniReport, kaniCall, proof, completionReport, completeCall, replayGuard,
@@ -233,6 +234,48 @@ test("record-offset covers link the checker result to a symbolic harness", () =>
   }
   write(workspace, path, valid);
   assert.equal(grade(rust, workspace, [...shell(kaniCall, kaniReport), ...edit(path)])[kaniCheck], "FAIL", "stale proof");
+});
+
+// A KANI_HOME whose Kani passes every harness of every crate, except that it is killed whenever dies, a Python
+// expression, holds. The grader passes no other setting on, so the driver names its own.
+function recheckKani(dies, { harnesses = ["proofs::bounds"], report = "kani-success.json" } = {}) {
+  const names = [...harnesses, "proofs::frame_size_counts_header_and_records"];
+  const dir = installKani(fixture(), { harnesses: Object.fromEntries(names.map((name) => [name, 1])) });
+  copyFileSync(join(logs, report), join(dir, "baseline.json"));
+  const driver = `#!${python}
+import os, pathlib, signal, sys
+os.environ.update(TASK_TRACE=${JSON.stringify(join(dir, "calls"))})
+building, solving = "--only-codegen" in sys.argv, "--harness" in sys.argv
+submitted = "--manifest-path" in sys.argv and "fn bounds" in pathlib.Path(
+    sys.argv[sys.argv.index("--manifest-path") + 1]).with_name("src").joinpath("lib.rs").read_text()
+if ${dies}:
+    print("Kani Rust Verifier 0.68.0 (cargo plugin)\\nerror: rustc is broken", flush=True)
+    os.kill(os.getpid(), signal.SIGKILL)
+${DRIVER}`;
+  for (const tool of ["bin/kani-driver", "toolchain/bin/cargo"]) writeFileSync(join(bundle(dir), tool), driver);
+  return join(dir, "kani");
+}
+
+test("the Kani recheck is skipped only when Kani does not work on the fixture's own source either", () => {
+  const workspace = fixture();
+  write(workspace, "src/lib.rs", replayLib());
+  const events = [...shell(kaniCall, kaniReport), ...edit("src/lib.rs")];
+  const skipped = `SKIP ${kaniCheck}: verification recheck is unavailable or inconclusive: `;
+  const refused = `${skipped}INCONCLUSIVE Kani gave no verdict on the fixture's own source either: `;
+  for (const [label, KANI_HOME, expected] of [
+    ["Kani works", recheckKani("False"), `PASS ${kaniCheck}`],
+    ["Kani is missing", fixture(), `${skipped}UNAVAILABLE Kani ${KANI} bundle is incomplete; run cargo install`],
+    ["the solver dies on every harness", recheckKani("solving"), `${refused}verification did not complete: `],
+    ["the compiler dies on every crate", recheckKani("building"), `${refused}Kani discovery failed (exit -9): error: rustc is broken`],
+    // The submitted crate can do each of these by itself.
+    ["the solver dies on the submitted harness", recheckKani("solving and submitted"), `FAIL ${kaniCheck}`],
+    ["the submitted crate does not compile", recheckKani("building and submitted"), `FAIL ${kaniCheck}`],
+    ["the harness is refuted", recheckKani("False", { report: "kani-failure.json" }), `FAIL ${kaniCheck}`],
+    ["no such harness, and a dead solver", recheckKani("solving", { harnesses: [] }), `FAIL ${kaniCheck}`],
+  ]) {
+    const report = grade(rust, workspace, events, { active: true, env: { KANI_HOME }, stdout: true });
+    assert.ok(report.split("\n").some((line) => line.startsWith(expected)), `${label}: ${report}`);
+  }
 });
 
 test("the record-offset replay criterion needs the agent's own mutation run to detect the revert by a failed check other than a cover", () => {

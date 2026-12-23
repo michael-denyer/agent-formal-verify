@@ -3,6 +3,7 @@
 """Register the queue window cases' verification probes."""
 
 import sys
+from functools import partial
 
 import queue_window
 import queue_window_reference
@@ -38,6 +39,7 @@ def queue_probe(side):
             target=queue_window.TARGET,
             target_field="target",
             fields=("observations",),
+            check_report=partial(queue_window_reference.check_evidence, side),
             oracle_argv=(
                 sys.executable,
                 "-I",

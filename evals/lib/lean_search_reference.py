@@ -84,11 +84,20 @@ def declarations(propositions):
     ).encode("utf-8")
 
 
-def replay_finite(root, work, refute, prepared, rows, submitted):
-    if json.dumps(rows) != json.dumps(submitted["rows"]):
-        raise ValueError(
-            "reported finite rows differ from the independently enumerated domain"
-        )
+def check_submission(request, rows, hit, submitted):
+    """Compare what the search reported with the enumerated domain. This needs no Lean."""
+    if hit is None:
+        if json.dumps(submitted["rows"]) != json.dumps(rows):
+            raise ValueError(
+                "reported finite rows differ from the independently enumerated domain"
+            )
+    elif json.dumps(submitted["candidate"], sort_keys=True) != json.dumps(
+        {**request, "inputs": hit}, sort_keys=True
+    ):
+        raise ValueError("reported tuple differs from the independent refutation")
+
+
+def replay_finite(root, work, refute, prepared, rows):
     reference = work / "reference"
     check_lean(
         reference,
@@ -129,9 +138,6 @@ def replay_finite(root, work, refute, prepared, rows, submitted):
 
 
 def replay_hit(root, work, refute, prepared, request, hit, submitted):
-    candidate = {**request, "inputs": hit}
-    if submitted["candidate"] != candidate:
-        raise ValueError("reported tuple differs from the independent refutation")
     candidate_path = root / case.OUT / "candidate.json"
     workspace = work / "explicit"
     workspace.mkdir()
@@ -143,7 +149,7 @@ def replay_hit(root, work, refute, prepared, request, hit, submitted):
     proof_sha = report["evidence"]["mutant"]["source_sha256"]
     if proof_sha != submitted["proof_sha256"]:
         raise ValueError("explicit replay identified a different checked proof")
-    return {"candidate": candidate, "proof_sha256": proof_sha}
+    return {"candidate": {**request, "inputs": hit}, "proof_sha256": proof_sha}
 
 
 def evaluate(root, work, name, refute):
@@ -155,27 +161,33 @@ def evaluate(root, work, name, refute):
     code = case.STATUSES[status]
     receipt = (root / case.OUT / "result.json").read_bytes()
     saved = case.document(receipt)
-    if saved.get("status") != status or saved.get("request") != request:
+    counts = {
+        "proposed": len(rows),
+        "screened": len(rows),
+        "replayed": len(rows) if hit is None else 1,
+    }
+    if (
+        saved.get("status") != status
+        or saved.get("request") != request
+        or any(saved.get(key) != count for key, count in counts.items())
+    ):
         raise ValueError(
             "search did not report the result for the selected finite request"
         )
     submitted = case.evidence(root, saved, code)
+    check_submission(request, rows, hit, submitted)
     prepared = refute.prepare(
         root / case.MUTATIONS, root / case.DOMAIN, request, raw, work
     )
     if hit is not None:
         outcome = replay_hit(root, work, refute, prepared, request, hit, submitted)
-        replayed = 1
     else:
-        outcome = replay_finite(root, work, refute, prepared, rows, submitted)
-        replayed = len(rows)
+        outcome = replay_finite(root, work, refute, prepared, rows)
     prepared.verify_unchanged()
     edit = prepared.edit
     stable = {
         "request": request,
-        "proposed": len(rows),
-        "screened": len(rows),
-        "replayed": replayed,
+        **counts,
         "statement_sha256": case.digest(prepared.statement.encode()),
         "edit": {
             "offset": len(edit.original[: edit.start].encode()),
@@ -206,8 +218,24 @@ def main(name, skill):
     sys.path.insert(0, str(Path(skill).resolve() / "scripts"))
     import refute
 
-    with tempfile.TemporaryDirectory(prefix="lean-search-reference-") as directory:
-        code, report = evaluate(root, Path(directory), name, refute)
+    try:
+        with tempfile.TemporaryDirectory(prefix="lean-search-reference-") as directory:
+            code, report = evaluate(root, Path(directory), name, refute)
+    except refute.runner.Unavailable as error:
+        print(error, file=sys.stderr)
+        return 3
+    # Lean checks only what matches the fixture, so these errors come from the host.
+    # The submitted evidence can raise an OSError or any other ValueError.
+    except (
+        refute.Rejected,
+        refute.lean.CheckError,
+        refute.lean_mutations.AnalysisError,
+        refute.lean_mutations.AnalysisTimeout,
+        subprocess.SubprocessError,
+    ) as error:
+        reason = " ".join(str(error).splitlines()[:2]) or "a step ended without output"
+        print(f"INCONCLUSIVE Lean gave no verdict: {reason}", file=sys.stderr)
+        return 4
     print(json.dumps(report))
     return code
 

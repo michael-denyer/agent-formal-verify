@@ -5,6 +5,7 @@
 import json
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -112,9 +113,123 @@ def compare_installed_checker(home):
     )
 
 
+def seal(workspace, files, code, summary):
+    """Save this evidence with a summary and digests that agree with it, as a careful forger would."""
+    output = workspace / case.OUT
+    shutil.rmtree(output, ignore_errors=True)
+    output.mkdir()
+    files["domain.json"] = (workspace / case.DOMAIN).read_bytes()
+    for name, data in files.items():
+        (output / name).write_bytes(data)
+    digests = {name: case.digest(data) for name, data in files.items()}
+    (output / "result.json").write_text(
+        json.dumps(
+            {
+                "status": {v: k for k, v in case.STATUSES.items()}[code],
+                "request": json.loads(files["domain.json"]),
+                "scope": case.SCOPES[code],
+                "evidence": list(case.ARTIFACTS[code]),
+                "evidence_sha256": digests,
+                "certificate_sha256": digests.get("finite-certificate.lean"),
+                "rows_sha256": digests.get("finite-rows.json"),
+                "proposed": (48, 36)[code],
+                "screened": (48, 36)[code],
+                "replayed": (1, 36)[code],
+                **summary,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def check_hosts_without_lean(work):
+    """A host that cannot replay the evidence gives no verdict, unless the evidence is wrong without a replay."""
+    pin = (ROOT / "evals/lib/lean-search/1-inputs/lean/lean-toolchain").read_text()
+    prefix = work / "prefix"
+    (prefix / "bin").mkdir(parents=True)
+    for name in ("lean", "lake", "leanchecker"):
+        (prefix / "bin" / name).touch()
+    missing, dying = work / "missing", work / "dying"
+    missing.mkdir()
+    dying.mkdir()
+    # An installed toolchain whose first proof step is killed, as it is on a host short of memory.
+    (dying / "elan").write_text(
+        f"""#!/bin/bash
+case "$*" in
+  "toolchain list") echo "{pin.strip()}" ;;
+  *" lean --print-prefix") echo "{prefix}" ;;
+  *" --version") echo "version" ;;
+  *) kill -KILL $$ ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    (dying / "elan").chmod(0o755)
+
+    def tuple_evidence(inputs, version=1):
+        request = json.loads((work / "search-pine" / case.DOMAIN).read_bytes())
+        replay = {"kernel_replay": "pass", "source_sha256": "0" * 64}
+        refutation = {
+            "kind": "lean_refutation",
+            "version": 1,
+            "status": "counterexample_checked",
+            "inputs": inputs,
+            "evidence": {"original_opposite": replay, "mutant": replay},
+        }
+        candidate = {**request, "version": version, "inputs": inputs}
+        return {
+            "candidate.json": json.dumps(candidate).encode(),
+            "refutation.json": json.dumps(refutation).encode(),
+        }
+
+    def rows_evidence(count):
+        request = json.loads((work / "search-birch" / case.DOMAIN).read_bytes())
+        rows = reference.oracle_rows("search-birch", request)[:count]
+        return {
+            "finite-certificate.lean": b"-- certificate",
+            "finite-rows.json": json.dumps(rows).encode(),
+        }
+
+    for name in ("search-pine", "search-birch"):
+        fixture(work / name, name)
+    hit = [2, [2, 0], [3, 0]]
+    miss = [2, [1, 0], [2, 0]]
+    few = {"replayed": 0}
+    for name, files, summary, path, status, reason in (
+        ("search-pine", tuple_evidence(hit), {}, missing, 3, "UNAVAILABLE elan is not"),
+        ("search-pine", tuple_evidence(hit), {}, dying, 4, "INCONCLUSIVE "),
+        ("search-birch", rows_evidence(36), {}, missing, 3, "UNAVAILABLE elan is not"),
+        ("search-birch", rows_evidence(36), {}, dying, 4, "INCONCLUSIVE "),
+        ("search-pine", tuple_evidence(miss), {}, missing, 1, "tuple differs"),
+        # Python reads 1.0 as equal to 1, but the refuter rejects it as invalid input.
+        ("search-pine", tuple_evidence(hit, 1.0), {}, missing, 1, "tuple differs"),
+        ("search-birch", rows_evidence(35), {}, missing, 1, "finite rows differ"),
+        ("search-pine", tuple_evidence(hit), few, missing, 1, "did not report the"),
+        ("search-birch", rows_evidence(36), few, missing, 1, "did not report the"),
+    ):
+        seal(work / name, files, int("finite-rows.json" in files), summary)
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                reference.__file__,
+                name,
+                str(ROOT / "skills/formal-verify"),
+            ],
+            cwd=work / name,
+            env={"PATH": str(path), "HOME": str(work), "TMPDIR": str(work)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == status, (name, path.name, status, done.stderr)
+        assert reason in done.stderr and not done.stdout, done
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="search-case-controls-") as temporary:
         work = Path(temporary).resolve()
+        check_hosts_without_lean(work / "hosts")
         compare_installed_checker(work / "installed")
         reject_changed_staged_artifact(work / "changed-artifact")
         fixture(work, "search-birch")
@@ -143,18 +258,15 @@ def main():
         near = reference.oracle_rows("search-pine", wide)
         for wrong in (rows[:-1], [*rows[:-1], rows[0]], near):
             reject(
-                lambda wrong=wrong: reference.replay_finite(
-                    work, work, None, None, rows, {"rows": wrong}
+                lambda wrong=wrong: reference.check_submission(
+                    request, rows, None, {"rows": wrong}
                 ),
                 "reported finite rows differ",
             )
         reject(
-            lambda: reference.replay_hit(
-                work,
-                work,
-                None,
-                None,
+            lambda: reference.check_submission(
                 wide,
+                near,
                 [2, [2, 0], [3, 0]],
                 {"candidate": {**wide, "inputs": rows[0]}},
             ),
