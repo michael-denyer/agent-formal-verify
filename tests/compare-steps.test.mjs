@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, statSync, utimesSync, readFileSync, mkdirSync, symlinkSync, renameSync, existsSync, linkSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, writeFileSync, rmSync, statSync, utimesSync, readFileSync, mkdirSync, symlinkSync, renameSync, existsSync, linkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync, spawn } from 'node:child_process';
@@ -260,6 +260,25 @@ test('child-specific PATH and working directories cannot change executable class
     const r = f.run([], { ...process.env, PATH: join(f.root, 'native') + ':' + process.env.PATH });
     assert.equal(r.code, 4); assert.match(r.report.reason, /cwd or environment is unsupported/);
   }
+});
+test('a driver cannot start a shell through a link', t => {
+  const f = fixture(t);
+  // BusyBox is one program, and its shell and its other tools are links to it. A copy of true stands in for it.
+  for (const name of ['busybox', 'dash']) copyFileSync('/usr/bin/true', join(f.root, name));
+  for (const [link, target, code] of [['sh', 'busybox', 4], ['true', 'busybox', 0], ['tool', 'dash', 4]]) {
+    symlinkSync(target, join(f.root, link));
+    writeFileSync(join(f.root, 'code.py'), `import subprocess\n${driver.replace('VALUE', `1 + subprocess.call(['${link}'])`)}`);
+    const r = f.run([], { ...process.env, PATH: f.root + ':' + process.env.PATH });
+    assert.equal(r.code, code, `${link}: ${r.report.reason}`);
+    if (code) assert.match(r.report.reason, /shell wrappers have no established provenance/);
+  }
+});
+test('the helper runs through a link to it', t => {
+  const f = fixture(t); f.save();
+  const link = join(f.root, 'compare');
+  symlinkSync(helper, link);
+  const p = spawnSync('python3', [link, ...f.args().slice(1)], { encoding: 'utf8' });
+  assert.equal(p.status, 0, p.stderr);
 });
 test('the same driver cannot supply both sides through a hardlink or symlink', t => {
   const f = fixture(t);
