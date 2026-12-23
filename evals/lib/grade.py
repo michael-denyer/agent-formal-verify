@@ -276,7 +276,15 @@ def runs(check, call):
 
 
 def shell_calls(run):
-    return [(i, call) for i, call in enumerate(run.calls) if call.kind == "shell"]
+    """Return the shell calls that can earn credit.
+
+    A call without a command earns none, because its output can be the harness's refusal, which quotes the arguments.
+    """
+    return [
+        (i, call)
+        for i, call in enumerate(run.calls)
+        if call.kind == "shell" and call.command
+    ]
 
 
 def check_output(check, run):
@@ -1313,6 +1321,8 @@ def main(argv=None):
                 if args.matched
                 else handle
             )
+            if isinstance(lines, transcript.Stream) and lines.problem:
+                raise UsageError(f"{args.events}: {lines.problem}")
             results, run = grade(
                 args.case_dir,
                 args.harness,

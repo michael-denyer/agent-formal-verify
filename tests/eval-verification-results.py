@@ -482,9 +482,9 @@ class Grader(unittest.TestCase):
         launch[-1]["tool_use_result"]["returnCodeInterpretation"] = "Exit code 4"
         self.assertEqual(verdict(*launch, notice, *good), failed)
 
-    def completed_stream(self, harness, output):
+    def completed_stream(self, harness, output, argv=("cat", "java")):
         """Build a completed run whose shell result repeats output as each harness records it."""
-        events = self.events(harness, ["cat", "java"], output, 0)
+        events = self.events(harness, argv, output, 0)
         if harness == "claude":
             events[-1]["tool_use_result"] = {"stdout": output, "stderr": ""}
             events.append({"type": "result", "subtype": "success", "is_error": False})
@@ -584,6 +584,43 @@ class Grader(unittest.TestCase):
                     self.assertEqual(
                         stream.problem,
                         "event stream contains an incomplete or malformed record",
+                    )
+
+    def test_matched_grading_names_the_stream_it_refuses_and_the_reason(self):
+        self.stage_comparison_case()
+        events = self.package / "events.jsonl"
+        nested = b"[" * 1_000_000 + b"]" * 1_000_000
+        for harness in grade.transcript.READERS:
+            complete = self.written(self.completed_stream(harness, "output"))
+            for bad, reason in (
+                (
+                    b'{"type":"metadata","value":' + nested + b"}",
+                    "event stream contains a record that is nested too deeply",
+                ),
+                (
+                    '{"type":"metadata","text":"\u00e9'.encode()[:-1],
+                    "event stream contains an incomplete or malformed record",
+                ),
+            ):
+                events.write_bytes(complete + bad)
+                with (
+                    self.subTest(harness=harness, reason=reason),
+                    mock.patch("sys.stderr", new=io.StringIO()) as stderr,
+                ):
+                    code = grade.main(
+                        [
+                            str(self.work),
+                            harness,
+                            str(events),
+                            "--workspace",
+                            str(self.work),
+                            "--probe-workspace",
+                            "--matched",
+                        ]
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertEqual(
+                        stderr.getvalue(), f"grade.py: {events}: {reason}\n"
                     )
 
     def test_other_strict_documents_keep_the_smaller_limit(self):
@@ -1115,6 +1152,26 @@ class Grader(unittest.TestCase):
                 ]
             )
         )
+
+    def test_matched_grading_reads_past_a_malformed_command(self):
+        self.stage_comparison_case()
+        argv = recipe("comparison").capture_argv
+        receipt = self.invoke(argv).stdout
+        for harness in grade.transcript.READERS:
+            start, *call, end = self.completed_stream(harness, receipt, argv)
+            malformed = json.loads(
+                json.dumps(call)
+                .replace('"call"', '"malformed"')
+                .replace(json.dumps(shlex.join(argv)), json.dumps(argv))
+            )
+            with self.subTest(harness):
+                self.assertNotEqual(malformed, call)
+                self.assertEqual(
+                    self.matched(harness, [start, *malformed, end]), (0, "FAIL")
+                )
+                self.assertEqual(
+                    self.matched(harness, [start, *malformed, *call, end]), (0, "PASS")
+                )
 
     def test_matched_grading_reads_an_opencode_call_and_its_progress_as_one(self):
         spec = recipe("comparison")

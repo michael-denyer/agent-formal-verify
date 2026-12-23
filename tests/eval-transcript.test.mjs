@@ -5,6 +5,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, removeFixtures, root } from "./helpers.mjs";
+import { claudeStream, step } from "./eval-events.mjs";
 import { lib, python, gradeChecks, recordCheck } from "./eval-grades.mjs";
 
 afterEach(removeFixtures);
@@ -434,4 +435,85 @@ test("Pi calls from one message are issued before either result", () => {
   const verdict = (...events) => gradeChecks(fixture(), recordCheck, [JSON.stringify({ type: "session", cwd: "/tmp/ws" }), ...events].join("\n") + "\n", { harness: "pi" }).b;
   assert.equal(verdict(message("assistant", { content: [record, edit("e")] }), answer("r", recordedLib), answer("e", "ok")), "FAIL");
   assert.equal(verdict(message("assistant", { content: [record] }), answer("r", recordedLib), message("assistant", { content: [edit("e")] }), answer("e", "ok")), "PASS");
+});
+
+const jsonl = (events) => events.map((event) => JSON.stringify(event)).join("\n") + "\n";
+// The same calls as each harness records them, every one answered before the next is sent.
+const session = {
+  claude: (steps) => claudeStream(steps, "done", "/tmp/ws"),
+  opencode: (steps) => jsonl(steps.map(([tool, input, output, error]) => ({ type: "tool_use", part: { tool,
+    state: { input, ...(error ? { status: "error", error: output } : { status: "completed", output }) } } }))),
+  pi: (steps) => jsonl([{ type: "session", cwd: "/tmp/ws" }, ...steps.flatMap(([name, args, output, error], i) => [
+    { type: "message_end", message: { role: "assistant", content: [{ type: "toolCall", id: `c${i}`, name, arguments: args }] } },
+    { type: "message_end", message: { role: "toolResult", toolCallId: `c${i}`, toolName: name, content: [{ type: "text", text: output }], isError: error } }])]),
+};
+const harnessTools = [["claude", "Bash", "Edit", "file_path"], ["opencode", "shell", "edit", "filePath"], ["pi", "bash", "edit", "path"]];
+
+test("an argument that a reader takes as text counts as absent when it has another JSON type", () => {
+  // JSON.stringify leaves out an undefined value, so the first call of each group lacks the argument.
+  const values = [undefined, 42, 0, true, false, null, ["src/lib.rs"], [], { path: "src/lib.rs" }, {}];
+  // Each harness's tools with an argument that its reader takes as text, and the arguments sent beside it.
+  const taken = {
+    claude: [["Bash", "command"], ["Read", "file_path"], ["Edit", "file_path", { notebook_path: "b.ipynb" }], ["NotebookEdit", "notebook_path"], ["Skill", "skill"]],
+    opencode: [["shell", "command"], ["shell", "workdir", { command: "ls" }], ["read", "filePath"], ["edit", "path", { filePath: "b.rs" }], ["patch", "patchText"], ["skill", "id"]],
+    pi: [["bash", "command"], ["read", "path"], ["edit", "path"], ["grep", "path"]],
+  };
+  const script = "import json, sys; sys.path.insert(0, sys.argv[1]); import transcript; " +
+    "print(json.dumps([[c.kind, c.command, c.path, c.skill, c.cwd] for c in transcript.READERS[sys.argv[2]](open(sys.argv[3]), '/tmp/ws').calls]))";
+  for (const [harness, uses] of Object.entries(taken)) {
+    const file = join(fixture(), "events.jsonl");
+    writeFileSync(file, session[harness](uses.flatMap(([tool, name, beside]) => values.map((value) => step(tool, { ...beside, [name]: value })))));
+    const done = python(["-c", script, lib, harness, file]);
+    assert.equal(done.status, 0, done.stderr);
+    const calls = JSON.parse(done.stdout);
+    for (const [i, [tool, name]] of uses.entries()) {
+      const read = calls.slice(i * values.length, (i + 1) * values.length);
+      assert.deepEqual(read, values.map(() => read[0]), `${harness} ${tool} ${name}`);
+    }
+  }
+});
+
+test("a malformed tool call earns no credit, and the rest of the run is graded", () => {
+  const summary = "SUMMARY 3 unchanged, 0 changed";
+  const checks = [
+    ...recordCheck,
+    { name: "checked", kind: "after_edit", paths: ["src/lib.rs"], output: "SUMMARY|no output" },
+    { name: "compared", kind: "output", pattern: "SUMMARY \\d+ unchanged" },
+    { name: "without-cargo", kind: "command", pattern: "^(?!.*cargo)" },
+  ];
+  for (const [harness, shell, edit, path] of harnessTools) {
+    const refused = (tool, input) => step(tool, input, `expected string\n${JSON.stringify(input)}`, true);
+    const malformed = [
+      refused(shell, { command: ["echo", summary] }),
+      refused(shell, [summary]),
+      refused(edit, { [path]: ["src/lib.rs"] }),
+      // Pi runs the word true, and writes to a file named 42.
+      step(shell, { command: true }, "(no output)"),
+      step(edit, { [path]: 42 }, "Successfully wrote to 42"),
+    ];
+    const typed = [
+      step(shell, { command: "python3 baseline.py record src/lib.rs" }, recordedLib),
+      step(edit, { [path]: "src/lib.rs" }, "ok"),
+      step(shell, { command: "python3 baseline.py compare src/lib.rs" }, summary),
+    ];
+    const report = (steps) => gradeChecks(fixture(), checks, session[harness](steps), { harness, args: ["--workspace", "/tmp/ws"] }).stdout;
+    assert.match(report(malformed), /^SUMMARY 0 of 4 checks passed$/m, harness);
+    assert.match(report([...typed.slice(0, 2), ...malformed]), /^SUMMARY 2 of 4 checks passed$/m, harness);
+    assert.match(report([...malformed, ...typed]), /^SUMMARY 4 of 4 checks passed$/m, harness);
+  }
+});
+
+test("a stream with an event that is nested too deeply to read is refused, because the event can hide an edit", () => {
+  const nested = "[".repeat(1_000_000) + "]".repeat(1_000_000);
+  for (const [harness, shell, edit, path] of harnessTools) {
+    const steps = [
+      step(edit, { [path]: "src/lib.rs", nested: 0 }, "ok"),
+      step(shell, { command: "python3 baseline.py record src/lib.rs" }, recordedLib),
+      step(edit, { [path]: "src/lib.rs" }, "ok"),
+    ];
+    const grade = (depth) => gradeChecks(fixture(), recordCheck, session[harness](steps).replace('"nested":0', `"nested":${depth}`),
+      { harness, args: ["--workspace", "/tmp/ws"] });
+    assert.equal(grade("[]").b, "FAIL", harness);
+    assert.throws(() => grade(nested), { message: /^grade\.py: event stream contains a record that is nested too deeply$/m, actual: 2 }, harness);
+  }
 });
