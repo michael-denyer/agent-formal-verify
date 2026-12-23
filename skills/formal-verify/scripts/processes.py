@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import signal
 import subprocess
@@ -59,12 +60,21 @@ def replace_closed_output():
     """Open the null device in place of an output stream that the caller closed.
 
     Such a stream is None. Its methods fail, print sends text for stderr to stdout, and a traceback's exit status 1
-    reads as a verdict.
+    reads as a verdict. In a command that Bash 5 runs, a closed stderr is instead a stream that can only be read:
+    Bash opens its script at the free descriptor 2 and leaves it there.
     """
     for name in ("stdout", "stderr"):
-        if getattr(sys, name) is None:
-            stream = open(os.devnull, "w", errors="backslashreplace")  # noqa: SIM115 -- open until the process ends
-            setattr(sys, name, stream)
+        stream = getattr(sys, name)
+        if stream is None or _read_only(stream):
+            null = open(os.devnull, "w", errors="backslashreplace")  # noqa: SIM115 -- open until the process ends
+            setattr(sys, name, null)
+
+
+def _read_only(stream):
+    return (
+        isinstance(stream, TextIOWrapper)
+        and fcntl.fcntl(stream, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY
+    )
 
 
 def write_utf8(*streams, errors="surrogateescape"):

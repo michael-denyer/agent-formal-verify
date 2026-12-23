@@ -32,6 +32,9 @@ test("a script whose output streams are closed keeps its exit status", () => {
     [">&-", "lean.py"],
     [">&-", "tlc_trace.py", "no-such.log"],
     ["2>&-", "compare-steps.py"],
+    // Bash 5 opens its script at a closed descriptor 2 and leaves it there, where it can only be read.
+    ["2</dev/null", "complete.py"],
+    ["2</dev/null", "compare-steps.py"],
     // The message for this argument names a byte that is no UTF-8.
     ["$(printf '\\377') 2>&-", "complete.py", "--new", "--no-fixes", "--no-contract", "none", "--no-reach", "none", "no-such.tla"],
     [">&- 2>&-", "refute.py", "no-such.mutations", "no-such.json", "--timeout", "0"],
