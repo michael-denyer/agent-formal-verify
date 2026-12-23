@@ -22,7 +22,7 @@ SYNC none follows when none of the last 100 commits of the model files it reads 
 follow a rename into a branch merged after it when such a branch changed the old path, each parent read under another
 parent's old path that it does not hold, and each source that a merge holds under no path git finds renamed to it,
 which the walk stops following there. Each source path is followed through every rename since
-the sync commit in both directions. Each symlink in the repository on the way to a source is a PATH too, because a
+the sync commit in both directions. Each symlink in the repository on the way to a source is followed too, because a
 commit that points it at another file changes the covered code. Each name adds the files where git grep finds it as a whole
 word now, outside the model files that are not also a --source, such as a Kani harness kept
 apart from the production code, and outside documents, such as README, and TLA+ and Lean files,
@@ -693,8 +693,11 @@ def main():
     source_paths = renamed(root, sync, sources)
     paths = set(source_paths)
     # The links stay out of source_paths, since a folder link has no extension and would let a README define a name.
-    for source in arguments.source:
-        paths.update(links(root, Path.cwd() / source))
+    linked = set().union(
+        *(links(root, Path.cwd() / source) for source in arguments.source)
+    )
+    if linked:
+        paths |= renamed(root, sync, linked)
     excluded = [f":(exclude){path}" for path in relative if path not in sources]
     suffixes = {Path(path).suffix.lower() for path in source_paths}
     missing = []

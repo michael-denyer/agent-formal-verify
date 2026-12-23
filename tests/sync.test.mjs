@@ -257,9 +257,11 @@ test("sync lists each link that leads to a source, so that a commit which points
   rmSync(join(dir, "current"));
   symlinkSync("v2", join(dir, "current"));
   commit(dir, {}, "link the second version");
-  const result = sync(dir, ["Slots.tla", "--source", "include/limits.h", "--name", "drain"]);
+  git(dir, "mv", "include/limits.h", "include/bounds.h");
+  commit(dir, {}, "rename a link");
+  const result = sync(dir, ["Slots.tla", "--source", "include/bounds.h", "--name", "drain"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(lines(result.stdout, "PATH"), ["PATH current", "PATH include/limits.h", "PATH v2/limits.h"]);
+  assert.deepEqual(lines(result.stdout, "PATH"), ["PATH current", "PATH include/bounds.h", "PATH include/limits.h", "PATH v2/limits.h"]);
   // The link current has no extension, which must not make README a file that could define the name.
   assert.deepEqual(lines(result.stdout, "MISSING"), ["MISSING drain: no commit since the sync removed it"]);
 });
