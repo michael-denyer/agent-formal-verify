@@ -147,11 +147,20 @@ def run_driver(command, request, work, timeout):
 
         def collect(process):
             deadline = time.monotonic() + timeout
+            next_check = time.monotonic() + 1
             while not result.exists():
-                # Never poll or reap here: even a crashed leader must reserve its
-                # session ID until stop() has terminated its surviving children.
-                if time.monotonic() >= deadline:
-                    raise subprocess.TimeoutExpired(command, timeout)
+                if time.monotonic() >= min(deadline, next_check):
+                    # Never poll or reap here: even a crashed leader must reserve its
+                    # session ID until stop() has terminated its surviving children.
+                    running = processes._running([process.pid])
+                    if result.exists():
+                        break
+                    if not running:
+                        process.stop()
+                        raise RuntimeError(f"{request['side']} driver exited {process.returncode} without a result")
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    next_check = time.monotonic() + 1
                 time.sleep(0.01)
             record = read_object(result.read_bytes(), 'driver completion')
             process.stop()
