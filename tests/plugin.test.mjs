@@ -50,7 +50,7 @@ test("the pi package exposes the skills tree and is discoverable", () => {
   assert.ok(keywords.includes("pi-package"));
 });
 
-test("npm packs the tracked skills and entry points after a local example build", (t) => {
+test("npm packs only the tracked skills and entry points after local builds, fuzzing and Python runs", (t) => {
   const work = mkdtempSync(join(tmpdir(), "formal-npm-pack-"));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const dir = join(work, "package");
@@ -59,10 +59,12 @@ test("npm packs the tracked skills and entry points after a local example build"
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     copyFileSync(join(root, path), join(dir, path));
   }
-  for (const output of ["kani-caller/target/debug", "kani-template/target/debug", "kani-memchr/target/debug", "kani-fuzz/target/debug", "lean-template/.lake/build"]) {
-    const build = join(dir, "skills/formal-verify/examples", output);
-    mkdirSync(build, { recursive: true });
-    writeFileSync(join(build, "compiled-output"), "local build");
+  for (const output of ["kani-caller/target/debug/out", "kani-template/target/debug/out", "kani-memchr/target/debug/out", "kani-fuzz/target/debug/out",
+    "kani-fuzz/fuzz/target/debug/out", "kani-fuzz/fuzz/corpus/one/input", "kani-fuzz/fuzz/artifacts/one/crash", "kani-fuzz/fuzz/Cargo.lock",
+    "lean-template/.lake/build/out", "mailbox-history/__pycache__/check.pyc", "../scripts/__pycache__/lean.pyc"]) {
+    const path = join(dir, "skills/formal-verify/examples", output);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "local output");
   }
   const listing = execFileSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--offline", "--json", "--cache", join(work, "cache")], {
     cwd: dir, encoding: "utf8",

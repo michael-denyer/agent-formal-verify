@@ -16,7 +16,12 @@
     "opencode.mjs",
     "skills/",
     "!skills/**/.lake/",
+    "!skills/**/__pycache__/",
     "!skills/formal-verify/examples/*/target/",
+    "!skills/formal-verify/examples/*/fuzz/target/",
+    "!skills/formal-verify/examples/*/fuzz/Cargo.lock",
+    "!skills/formal-verify/examples/*/fuzz/corpus/",
+    "!skills/formal-verify/examples/*/fuzz/artifacts/",
     "LICENSE",
     "README.md",
     "CHANGES.md"
