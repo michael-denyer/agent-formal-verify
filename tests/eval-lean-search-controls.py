@@ -3,6 +3,7 @@
 """Reject incomplete or substituted evidence for the two Gauge cases."""
 
 import json
+import shlex
 import shutil
 import sys
 import tempfile
@@ -82,7 +83,24 @@ def compare_installed_checker(home):
     (home / "temporary").mkdir()
     (home / "link").symlink_to(home / "temporary", target_is_directory=True)
     check = {"probe": "search-birch", "status": "finite_domain_checked"}
-    run = transcript.read_opencode([], str(workspace))
+    # Only the capture command counts, not a direct search.
+    direct = {
+        "type": "tool_use",
+        "part": {
+            "tool": "shell",
+            "callID": "direct",
+            "state": {
+                "status": "completed",
+                "input": {
+                    "command": shlex.join(case.command(case.TOOLS)),
+                    "workdir": str(workspace),
+                },
+                "output": '{"kind": "lean_search"}',
+                "metadata": {"metadata": {"exit": 1}},
+            },
+        },
+    }
+    run = transcript.read_opencode([json.dumps(direct)], str(workspace))
     with patch.object(tempfile, "tempdir", str(home / "link")):
         _, reason = grade.check_verification_result(check, run, workspace, ROOT)
     assert reason.startswith("no fresh verification result"), reason
