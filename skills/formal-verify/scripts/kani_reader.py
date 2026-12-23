@@ -428,7 +428,7 @@ def compiled_problems(path, surface, recorded=None, copies=None):
     ]
     lines, named = [], []
     for harness in compiled_in(package):
-        if harness.source != path:
+        if harness.source != path.resolve():
             continue
         name = "::" + item_path(harness.name)
         found = [

@@ -148,6 +148,31 @@ test("the Kani completion check distinguishes unavailable baseline evidence from
   includes(changed.stdout, `CHANGED ${realpathSync(target)}`);
 });
 
+test("the Kani completion check finds the baseline of a linked target under the link, or under the file in another crate", () => {
+  const { dir, name } = kaniFixture("failure");
+  rustMutation(dir, name);
+  const other = realpathSync(fixture()), shared = join(other, "src/lib.rs"), target = join(realpathSync(dir), "src/lib.rs");
+  for (const path of ["Cargo.toml", "src"]) cpSync(join(dir, path), join(other, path), { recursive: true });
+  rmSync(target);
+  symlinkSync(shared, target);
+  for (const model of [target, shared]) {
+    const record = join(fixture(), "record.json");
+    const recorded = runKani(dir, "baseline.py", ["record", record, model]);
+    includes(recorded.stdout, `RECORDED ${model} `);
+    const digest = recorded.stdout.match(/ ([0-9a-f]{64})\n/)[1];
+    const result = runKani(dir, "complete.py", [target, "--baseline", record, digest, "--no-fixes", "--no-contract", "checker fixture"]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    includes(result.stdout, `UNCHANGED ${model}`);
+  }
+  // Without its own crate, the file's record holds its text alone, which does not show what Kani compiles under the link.
+  rmSync(join(other, "Cargo.toml"));
+  const record = join(fixture(), "record.json");
+  const digest = runKani(dir, "baseline.py", ["record", record, shared]).stdout.match(/ ([0-9a-f]{64})\n/)[1];
+  const refused = runKani(dir, "complete.py", [target, "--baseline", record, digest, "--no-fixes", "--no-contract", "checker fixture"]);
+  assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+  includes(refused.stdout + refused.stderr, `has no entry for ${target}; its entry for ${shared} was not checked against Kani, so record ${target} from the pre-edit inputs`);
+});
+
 test("Kani setup rejects a missing verifier without installing it", () => {
   const dir = kaniBundle();
   rmSync(join(bundle(dir), "bin/kani-driver"));
