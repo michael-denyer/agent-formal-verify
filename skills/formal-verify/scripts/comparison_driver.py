@@ -81,8 +81,8 @@ def main(request):
 
 def describe(error, source):
     """Name the exception and the last line of the staged source that led to it."""
-    # This does not import traceback, which loads token: main would refuse a source named token.py, or an import here
-    # would run it.
+    # This does not import traceback, which loads token on most versions: main would refuse a source named token.py, or
+    # an import here would run it.
     where, tb = '', error.__traceback__
     while tb:
         path = pathlib.Path(tb.tb_frame.f_code.co_filename)
