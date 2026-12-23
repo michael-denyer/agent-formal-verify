@@ -432,11 +432,14 @@ def check_candidate(mutation_path, candidate_path, work):
 
 
 def name_sources(text, mutation_path, work):
-    """Name the user's files in text in place of their copies in work, which is deleted after the check."""
+    """Name the user's files in text in place of their copies in work, which is deleted after the check.
+
+    A path in the copy's build folder stays, since the check writes nothing to the user's own.
+    """
     # On macOS a message can name work through /var or through /private/var.
     folder = rf"(?:{re.escape(str(work))}|{re.escape(str(work.resolve()))})"
     text = re.sub(rf"{folder}/selected\.mutations(?![\w.-])", lambda _: str(mutation_path), text)
-    return re.sub(rf"{folder}/original(?![\w.-])", lambda _: str(mutation_path.parent.parent), text)
+    return re.sub(rf"{folder}/original(?![\w.-]|/\.lake\b)", lambda _: str(mutation_path.parent.parent), text)
 
 
 def outcome(mutation_path, candidate_path, work):

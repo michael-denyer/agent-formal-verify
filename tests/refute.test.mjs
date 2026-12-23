@@ -83,9 +83,9 @@ with tempfile.TemporaryDirectory() as folder:
  work.mkdir(parents=True)
  link.symlink_to(work)
  for copies in (work, link):
-  reason = f'{copies}/selected.mutations:2: {copies}/original ({copies}/original/Model/Step.lean only): {copies}/original-environment.json'
+  reason = f'{copies}/selected.mutations:2: {copies}/original ({copies}/original/Model/Step.lean only): {copies}/original-environment.json {copies}/original/.lake/build'
   named = refute.name_sources(reason, Path('/project/Model/Step.mutations'), link)
-  assert named == f'/project/Model/Step.mutations:2: /project (/project/Model/Step.lean only): {copies}/original-environment.json', named
+  assert named == f'/project/Model/Step.mutations:2: /project (/project/Model/Step.lean only): {copies}/original-environment.json {copies}/original/.lake/build', named
 `);
 });
 
