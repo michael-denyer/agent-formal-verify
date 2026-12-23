@@ -38,9 +38,7 @@ def _checked_record(model, project, original):
     try:
         record = read_record(path)
     except (OSError, ValueError, KeyError, TypeError) as error:
-        raise AnalysisError(
-            f"FAIL invalid statements record {path}: {error}"
-        ) from error
+        raise AnalysisError(f"FAIL invalid statements record {error}") from error
     if original is not None:
         if original != lean.Original.capture(project, model):
             raise AnalysisError(f"FAIL {model}: Lean inputs changed since verification")

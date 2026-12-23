@@ -277,7 +277,7 @@ test("the Lean checker rejects malformed records and a changed toolchain", () =>
   assert.equal(check(["Model.lean"]).status, 1);
 });
 
-test("the Lean checker loads legacy and current records and refuses a non-integer format or a repeated field or declaration", () => {
+test("the Lean checker loads legacy and current records and refuses unreadable JSON, a non-integer format or a repeated field or declaration", () => {
   const { project, check } = leanFixture("lake-search.log", { audit: statementAudit(statement("property")) });
   assert.equal(check(["--freeze", "Model.lean"]).status, 0);
   const path = join(project, "Model.statements");

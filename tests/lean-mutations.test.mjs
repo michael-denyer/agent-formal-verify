@@ -541,7 +541,7 @@ test("the mutation runner rejects a Lean model without a statements record befor
   assert.equal(existsSync(join(dir, "calls")), false);
 });
 
-test("the mutation runner refuses a statements record with a non-integer format or a repeated field or declaration before running Lean", () => {
+test("the mutation runner refuses a statements record with unreadable JSON, a non-integer format or a repeated field or declaration before running Lean", () => {
   const { dir, project } = leanProject();
   const path = join(project, "Model/Step.statements");
   writeFileSync(join(project, "Model/Step.lean"), "def step (n : Nat) : Nat := n + 1\n");
@@ -552,10 +552,24 @@ test("the mutation runner refuses a statements record with a non-integer format 
     writeFileSync(path, text);
     const result = run(dir, "mutate.py", [join(project, "Model/Step.mutations")]);
     assert.equal(result.status, 1, label);
-    includes(result.stdout, `FAIL invalid statements record ${realpathSync(path)}: `);
-    includes(result.stdout, reason);
+    includes(result.stdout, `FAIL invalid statements record ${realpathSync(path)}: ${reason}`);
     assert.equal(existsSync(join(dir, "calls")), false, label);
   }
+});
+
+test("a statements record whose read fails after it opens is named", () => {
+  const program = `import errno, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import lean_records
+with patch.object(Path, "read_text", side_effect=OSError(errno.EIO, "Input/output error")):
+    try:
+        lean_records.read_record(Path("Model.statements"))
+    except OSError as error:
+        print(error)`;
+  const result = spawnSync("python3", ["-B", "-c", program, scripts], { encoding: "utf8" });
+  assert.equal(result.stdout, "[Errno 5] Input/output error: 'Model.statements'\n", result.stderr);
 });
 
 test("Lean preserves unavailable status without reporting a missed mutation", () => {
