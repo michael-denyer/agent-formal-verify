@@ -210,13 +210,13 @@ test('relative file loaders cannot read cached or undeclared project code', t =>
 });
 test('a killed driver retains its session until surviving children are stopped', async t => {
   const f = fixture(t);
-  for (const signal of ['SIGTERM', 'SIGKILL', 'exit']) {
+  for (const [signal, exit] of [['SIGTERM', -15], ['SIGKILL', -9], ['exit', 7]]) {
     const ids = join(f.root, 'ids');
     rmSync(ids, { force: true });
     writeFileSync(join(f.root, 'code.py'), `import os, subprocess, time\nfrom pathlib import Path\nchild = subprocess.Popen(['/bin/sleep', '30'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\nPath(${JSON.stringify(ids)}).write_text(f'{os.getpid()} {child.pid}')\n${signal === 'exit' ? 'os._exit(7)' : 'time.sleep(30)'}\n${driver.replace('VALUE', '1')}`);
     f.save();
     const result = new Promise((res, rej) => {
-      const p = spawn('python3', [...f.args(), '--timeout', '5']); let out = '';
+      const p = spawn('python3', [...f.args(), '--timeout', '30']); let out = '';
       p.stdout.on('data', b => { out += b; }); p.on('error', rej);
       p.on('close', code => res({ code, report: JSON.parse(out) }));
     });
@@ -225,7 +225,8 @@ test('a killed driver retains its session until surviving children are stopped',
     const killedAt = Date.now();
     if (signal !== 'exit') process.kill(leader, signal);
     const r = await result; assert.equal(r.code, 4); assert.equal(r.report.status, 'inconclusive');
-    assert.ok(Date.now() - killedAt < 15000, 'cleanup should finish within the bounded timeout');
+    assert.equal(r.report.reason, `code driver exited ${exit} without a result`);
+    assert.ok(Date.now() - killedAt < 15000, 'a dead driver should be reported before the timeout');
     const status = spawnSync('ps', ['-p', String(child), '-o', 'stat='], { encoding: 'utf8' });
     assert.ok(status.status === 1 || status.stdout.trim().startsWith('Z'), status.stdout);
   }
