@@ -512,15 +512,15 @@ def run_candidate(args):
                 print(done.stderr, end="", file=sys.stderr)
             try:
                 report = json.loads(done.stdout, object_pairs_hook=unique_object)
-            except json.JSONDecodeError as error:
-                raise Rejected(f"the refutation worker exited {done.returncode} without a report") from error
+            except ValueError as error:
+                raise Rejected(f"the refutation worker exited {done.returncode} without a readable report") from error
             code = done.returncode
             statuses = {"counterexample_checked": 0, "candidate_rejected": 1, "invalid_input": 2,
                         "unavailable": 3, "inconclusive": 4}
             if (not isinstance(report, dict) or report.get("kind") != "lean_refutation" or
                     type(report.get("version")) is not int or report["version"] != 1 or
                     statuses.get(report.get("status")) != code):
-                raise Rejected("worker did not return a versioned result")
+                raise Rejected(f"the refutation worker exited {code} with a report that does not match")
         except (subprocess.TimeoutExpired, ValueError, OSError) as error:
             code = 4
             reason = str(error)

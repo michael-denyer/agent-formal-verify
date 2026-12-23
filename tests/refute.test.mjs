@@ -137,7 +137,7 @@ test("a worker that dies before the deadline is reported by its exit status", ()
   assert.equal(result.status, 4, result.stdout + result.stderr);
   const report = JSON.parse(result.stdout);
   assert.equal(report.status, "inconclusive");
-  assert.equal(report.reason, "the refutation worker exited -9 without a report");
+  assert.equal(report.reason, "the refutation worker exited -9 without a readable report");
 });
 
 test("a report that disagrees with the worker's exit is not blamed on the deadline", () => {
@@ -146,7 +146,7 @@ report = '{"kind": "lean_refutation", "version": 1, "status": "candidate_rejecte
 refute.processes.run_captured = lambda command, **_kwargs: subprocess.CompletedProcess(command, 0, report, '')
 sys.argv = ['refute.py', 'Step.mutations', 'candidate.json', '--json']
 assert refute.main() == 4`);
-  assert.equal(JSON.parse(output).reason, "worker did not return a versioned result");
+  assert.equal(JSON.parse(output).reason, "the refutation worker exited 0 with a report that does not match");
 });
 
 test("text rejection exposes the checked unsatisfied component", () => {
