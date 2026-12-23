@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, statSync, utimesSync, readFileSync, mkdirSync, symlinkSync, renameSync, existsSync, linkSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, writeFileSync, rmSync, statSync, utimesSync, readFileSync, mkdirSync, symlinkSync, renameSync, existsSync, linkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync, spawn } from 'node:child_process';
@@ -263,13 +263,14 @@ test('child-specific PATH and working directories cannot change executable class
 });
 test('a driver cannot start a shell through a link', t => {
   const f = fixture(t);
-  // Only the link has a shell's name in the first case, and only its target in the second.
-  for (const [link, target] of [['sh', 'step'], ['tool', 'dash']]) {
-    writeFileSync(join(f.root, target), '', { mode: 0o755 });
+  // BusyBox is one program, and its shell and its other tools are links to it. A copy of true stands in for it.
+  for (const name of ['busybox', 'dash']) copyFileSync('/usr/bin/true', join(f.root, name));
+  for (const [link, target, code] of [['sh', 'busybox', 4], ['true', 'busybox', 0], ['tool', 'dash', 4]]) {
     symlinkSync(target, join(f.root, link));
-    writeFileSync(join(f.root, 'code.py'), `import subprocess\n${driver.replace('VALUE', `subprocess.call(['${link}'])`)}`);
+    writeFileSync(join(f.root, 'code.py'), `import subprocess\n${driver.replace('VALUE', `1 + subprocess.call(['${link}'])`)}`);
     const r = f.run([], { ...process.env, PATH: f.root + ':' + process.env.PATH });
-    assert.equal(r.code, 4, link); assert.match(r.report.reason, /shell wrappers have no established provenance/);
+    assert.equal(r.code, code, `${link}: ${r.report.reason}`);
+    if (code) assert.match(r.report.reason, /shell wrappers have no established provenance/);
   }
 });
 test('the helper runs through a link to it', t => {

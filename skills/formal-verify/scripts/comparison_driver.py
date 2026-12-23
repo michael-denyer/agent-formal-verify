@@ -50,8 +50,9 @@ def main(request):
             if args[2] is not None or args[3] is not None:
                 raise RuntimeError('custom subprocess cwd or environment is unsupported')
             executable_path = pathlib.Path(shutil.which(args[0]) or args[0]).resolve(strict=True)
-            # sh can be a link to a program with another name, such as busybox.
-            names = (pathlib.Path(args[0]).name.lower(), executable_path.name.lower())
+            launched, program = pathlib.Path(args[0]).name.lower(), executable_path.name.lower()
+            # sh can be a link to a program with another name. Under BusyBox cat is one as well, and both lead to busybox.
+            names = (launched,) if program == 'busybox' else (launched, program)
             with executable_path.open('rb') as stream:
                 scripted = stream.read(2) == b'#!'
             if scripted or any('python' in name or 'pypy' in name or name in (
