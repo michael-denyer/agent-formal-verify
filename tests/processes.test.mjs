@@ -31,16 +31,24 @@ test("a script whose output streams are closed keeps its exit status", () => {
     [">&-", "complete.py"],
     [">&-", "lean.py"],
     [">&-", "tlc_trace.py", "no-such.log"],
+    ["<&- >&-", "tlc_trace.py"],
     ["2>&-", "compare-steps.py"],
     // Bash 5 opens its script at a closed descriptor 2 and leaves it there, where it can only be read.
     ["2</dev/null", "complete.py"],
     ["2</dev/null", "compare-steps.py"],
+    ["2</dev/null", "storage.py"],
     // The message for this argument names a byte that is no UTF-8.
     ["$(printf '\\377') 2>&-", "complete.py", "--new", "--no-fixes", "--no-contract", "none", "--no-reach", "none", "no-such.tla"],
     [">&- 2>&-", "refute.py", "no-such.mutations", "no-such.json", "--timeout", "0"],
   ]) {
     const result = spawnSync("sh", ["-c", `exec python3 -B "$@" ${closed}`, "sh", ...args], { cwd: scripts, encoding: "utf8" });
-    assert.equal(result.status, 2, `${args[0]}: ${result.stderr}`);
+    assert.equal(result.status, 2, `${closed} ${args[0]}: ${result.stderr}`);
+  }
+  // A child that prints to the closed stream must not fail.
+  const program = "import subprocess, sys, processes; processes.replace_closed_output(); sys.exit(subprocess.call(['sh', '-c', 'echo lost >&2']))";
+  for (const closed of ["2>&-", "<&- 2>&-", "2</dev/null"]) {
+    const result = spawnSync("sh", ["-c", `exec python3 -B -c "$1" ${closed}`, "sh", program], { cwd: scripts, encoding: "utf8" });
+    assert.deepEqual([result.status, result.stdout], [0, ""], closed);
   }
 });
 

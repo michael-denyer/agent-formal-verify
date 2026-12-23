@@ -222,4 +222,6 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    import runner  # not at the top, since runner imports this module
+
+    runner.run(main)
