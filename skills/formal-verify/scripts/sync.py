@@ -22,7 +22,8 @@ SYNC none follows when none of the last 100 commits of the model files it reads 
 follow a rename into a branch merged after it when such a branch changed the old path, each parent read under another
 parent's old path that it does not hold, and each source that a merge holds under no path git finds renamed to it,
 which the walk stops following there. Each source path is followed through every rename since
-the sync commit in both directions. Each name adds the files where git grep finds it as a whole
+the sync commit in both directions. Each symlink in the repository on the way to a source is followed too, because a
+commit that points it at another file changes the covered code. Each name adds the files where git grep finds it as a whole
 word now, outside the model files that are not also a --source, such as a Kani harness kept
 apart from the production code, and outside documents, such as README, and TLA+ and Lean files,
 which cannot define it, unless a source path has the same extension. A name in none of the remaining files,
@@ -628,6 +629,18 @@ def batches(changed, limit=100_000):
         yield sorted(revisions), sorted(paths)
 
 
+def links(root, path):
+    """Return each symlink in the repository on the way to path's file."""
+    found, ways = set(), [path]
+    for way in ways:
+        for part in (way, *way.parents):
+            link = part.parent.resolve() / part.name
+            if part.is_symlink() and link not in found:
+                found.add(link)
+                ways.append(link.parent / os.readlink(link))
+    return {str(link.relative_to(root)) for link in found if root in link.parents}
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -679,6 +692,12 @@ def main():
         sources.append(str(path.relative_to(root)))
     source_paths = renamed(root, sync, sources)
     paths = set(source_paths)
+    # The links stay out of source_paths, since a folder link has no extension and would let a README define a name.
+    linked = set().union(
+        *(links(root, Path.cwd() / source) for source in arguments.source)
+    )
+    if linked:
+        paths |= renamed(root, sync, linked)
     excluded = [f":(exclude){path}" for path in relative if path not in sources]
     suffixes = {Path(path).suffix.lower() for path in source_paths}
     missing = []
