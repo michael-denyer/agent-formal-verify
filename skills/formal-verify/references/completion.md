@@ -24,8 +24,13 @@ Name each required reach operator. Each must have a run in the target spec's
 section of its adjacent matrix. The helper runs the entire matrix with all
 reach checks. A matrix symlink must resolve within the model's directory.
 The mutation checks use that same matrix, even if the mutation file is a
-symlink. When the target has no applicable reach requirement, give the
-reason from its target row with `--no-reach 'reason'`.
+symlink. When the target has no applicable reach requirement, give the reason
+from its target row with `--no-reach 'reason'`.
+
+If the model is a symlink, the helper checks the file that it leads to. Two
+kinds of symlink are checked in their own folder instead, with the mutations
+beside them: a TLA+ symlink with its own matrix, and a Rust symlink that leads
+out of its crate's folder.
 
 For an existing Lean model that must replay a fix, use its statements digest
 from the target row and the fix's short or full Git hash:

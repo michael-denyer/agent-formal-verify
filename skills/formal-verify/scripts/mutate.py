@@ -687,10 +687,9 @@ def check(path, *, expected_model=None, suite=None, original=None):
             f"no {', '.join(model.name for model in models[:-1])} or {models[-1].name} beside {path}"
         )
     if expected_model is not None:
-        if model.resolve() != expected_model:
+        if model.resolve() != expected_model.resolve():
             stop(f"{path} selects {model}, not the requested model {expected_model}")
-        if expected_model.suffix == ".tla":
-            model = expected_model
+        model = expected_model
     language, text = LANGUAGES[model.suffix], model.read_text(encoding="utf-8")
     mutations, errors = [], []
     for label, directives in parse(path):

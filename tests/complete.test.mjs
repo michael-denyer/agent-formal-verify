@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { excludes, fakeEverystate, fixture, gitEnv, includes, removeFixtures, run, scripts, tlcSuccess } from "./helpers.mjs";
@@ -222,6 +222,23 @@ test("completion checks the requested spec's reach, with a scoped opt-out", () =
   writeFileSync(matrix, section("One") + section("Other", "reach Full | n=4\n"));
   status(complete([...args, "--reach", "Full"]), 1, "CHECKER PASS", "required reach Full", `INCOMPLETE ${model}`);
   status(complete([...args, "--no-reach", "one stateless operation"]), 0, "REACH NOT REQUIRED", `COMPLETE ${model}`);
+});
+
+test("completion of a linked spec uses the matrix and mutations beside the link when it has its own", () => {
+  const { dir, model, matrix, mutations, complete } = queue();
+  const shared = join(dir, "shared"), args = ["--new", "--no-fixes", "--reach", "Full", ...noContract];
+  mkdirSync(shared);
+  renameSync(model, join(shared, "One.tla"));
+  symlinkSync("shared/One.tla", model);
+  status(complete(args), 0, "REACH Full CHECKED", "MUTATIONS PASS", `COMPLETE ${model}`);
+  cpSync(matrix, join(shared, "One.matrix"));
+  cpSync(mutations, join(shared, "One.mutations"));
+  writeFileSync(matrix, section("One"));
+  status(complete(args), 1, "required reach Full", `INCOMPLETE ${model}`);
+  rmSync(matrix);
+  status(complete(args), 0, `COMPLETE ${join(shared, "One.tla")}`);
+  symlinkSync("shared/One.matrix", matrix);
+  status(complete(args), 0, `COMPLETE ${join(shared, "One.tla")}`);
 });
 
 test("completion refuses a matrix link that would run a different spec", () => {
