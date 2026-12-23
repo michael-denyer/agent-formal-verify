@@ -30,7 +30,7 @@ from its target row with `--no-reach 'reason'`.
 If the model is a symlink, the helper checks the file that it leads to. Two
 kinds of symlink are checked in their own folder instead, with the mutations
 beside them: a TLA+ symlink with its own matrix, and a Rust symlink that leads
-out of its crate.
+out of its crate's folder.
 
 For an existing Lean model that must replay a fix, use its statements digest
 from the target row and the fix's short or full Git hash:

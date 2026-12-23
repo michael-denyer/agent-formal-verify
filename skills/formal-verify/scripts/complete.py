@@ -147,17 +147,14 @@ class Preparation:
 
 
 def locate(path):
-    """Follow a link to the model, unless the link has a matrix of its own or lies in another crate."""
+    """Follow a link to the model, unless the link has a matrix of its own or leads out of its crate's folder."""
     linked, target = path.parent.resolve() / path.name, path.resolve()
     if linked.suffix == ".tla":
         matrix = linked.with_suffix(".matrix")
         own = matrix.is_file() and matrix.resolve().parent == linked.parent
     else:
         crate = mutate.project_root(linked, "Cargo.toml")
-        own = linked.suffix == ".rs" and crate not in (
-            None,
-            mutate.project_root(target, "Cargo.toml"),
-        )
+        own = linked.suffix == ".rs" and crate not in (None, *target.parents)
     return linked if own else target
 
 

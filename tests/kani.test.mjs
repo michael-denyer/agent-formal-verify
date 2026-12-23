@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, test } from "node:test";
 import { bundle, command, disconnectProgress, DRIVER, excludes, fixture, includes, KANI, logs, python, removeFixtures, run, scripts, TOOLCHAIN, writeJson } from "./helpers.mjs";
@@ -45,12 +45,19 @@ test("the Kani completion check accepts a target and mutations that link to file
   const { dir, name } = kaniFixture("failure");
   rustMutation(dir, name);
   const source = join(realpathSync(dir), "src"), target = join(source, "lib.rs"), shared = fixture();
-  const complete = (model) => {
+  const complete = (model, checked = target) => {
     const result = runKani(dir, "complete.py", [model, "--new", "--no-fixes", "--no-contract", "checker fixture"]);
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    includes(result.stdout, `COMPLETE ${target}`);
+    includes(result.stdout, `COMPLETE ${checked}`);
   };
-  // A link inside the crate leads to the target.
+  // A link that stays below its own Cargo.toml leads to the target, even when a member of that workspace holds it.
+  const workspace = realpathSync(fixture());
+  writeFileSync(join(workspace, "Cargo.toml"), '[workspace]\nmembers = ["member"]\n');
+  cpSync(source, join(workspace, "member/src"), { recursive: true });
+  cpSync(join(dir, "Cargo.toml"), join(workspace, "member/Cargo.toml"));
+  mkdirSync(join(workspace, "models"));
+  symlinkSync("../member/src/lib.rs", join(workspace, "models/lib.rs"));
+  complete(join(workspace, "models/lib.rs"), join(workspace, "member/src/lib.rs"));
   symlinkSync("lib.rs", join(source, "alias.rs"));
   complete(join(source, "alias.rs"));
   for (const name of ["lib.rs", "lib.mutations"]) {
