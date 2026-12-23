@@ -311,7 +311,7 @@ test('a driver cannot start a shell through a link', t => {
 });
 test('a driver can start a program by its path and cannot call posix_spawn itself', t => {
   const f = fixture(t);
-  // Python starts such a program with posix_spawn: from 3.13 on Linux, and with close_fds=False on every system.
+  // Python starts such a program with posix_spawn on Linux from 3.13, and with close_fds=False on macOS too.
   const start = options => `subprocess.call(['/usr/bin/true']${options})`;
   for (const [value, code] of [
     [start(''), 0],
