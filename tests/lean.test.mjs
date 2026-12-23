@@ -151,15 +151,16 @@ test("the Lean checker builds every project source by path and audits only the m
   includes(result.stdout, "module Model\nmodule Model.Sub\nAUDITED 0");
 });
 
-test("the Lean checker skips the lock that Emacs keeps beside a file with unsaved edits, and no other dangling link", () => {
+test("the Lean checker skips the lock that Emacs keeps beside a file with unsaved edits, and no source or other dangling link", () => {
   const { dir, project, check } = leanFixture("lake-search.log");
   for (const name of [".#Sub.lean", ".#Sub.statements"]) symlinkSync("user@host.1234:1700000000", join(project, "Model", name));
   assert.equal(check().status, 0);
   const built = () => readFileSync(join(dir, "built"), "utf8");
   assert.equal(built(), `${project}/Model.lean:olean\n${project}/Model/Sub.lean:olean\n`);
+  writeFileSync(join(project, "Model/.#Kept.lean"), "");
   symlinkSync("../missing/Lost.lean", join(project, "Model/Lost.lean"));
   check();
-  includes(built(), `${project}/Model/Lost.lean:olean\n`);
+  for (const name of [".#Kept", "Lost"]) includes(built(), `${project}/Model/${name}.lean:olean\n`);
 });
 
 test("the Lean checker gives Lake the sources in a linked folder outside the project", () => {
