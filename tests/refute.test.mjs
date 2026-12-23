@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { command, fixture, locales, python, removeFixtures, root, scripts } from "./helpers.mjs";
+import { command, elanListsPin, fixture, leanPin, locales, python, removeFixtures, root, scripts } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 const valid = { version: 1, mutation: "one edit", theorem: "Outer.Inner.property", inputs: [1, [1, 0]] };
@@ -245,6 +245,44 @@ sys.argv = ["refute.py", "One.mutations", "candidate.json", "--json"]
 assert refute.main() == 4`);
   const { status, reason } = JSON.parse(output);
   assert.deepEqual([status, reason], ["inconclusive", "[Errno 28] No space left on device"]);
+});
+
+test("a Lean step that is killed is named with its exit status, and a refusal keeps Lean's own words", () => {
+  const work = fixture();
+  cpSync(join(root, "skills/formal-verify/examples/lean-template"), work, { recursive: true });
+  writeFileSync(join(work, "lean-toolchain"), leanPin + "\n");
+  const candidate = join(work, "candidate.json");
+  writeFileSync(candidate, JSON.stringify(valid));
+  for (const name of ["lean", "lake", "leanchecker"]) command(work, name, "exit 0");
+  command(work, "elan", [
+    elanListsPin,
+    '[ "$3 $4" = "lake --version" ] && exit 0',
+    '[ "$4" = "$TASK_KILL" ] && { echo "Step.lean:1:0: warning"; kill -KILL $$; }',
+    `[ "$4" = --print-prefix ] && { echo "${work}"; exit 0; }`,
+    '[ "$4" != --run ] || { echo "uncaught exception: expected a flat record of naturals" >&2; exit 1; }',
+  ].join("\n"));
+  for (const [step, code, status, reason] of [
+    ["--print-prefix", 3, "UNAVAILABLE", `UNAVAILABLE ${leanPin}: lean --print-prefix exited 137\nStep.lean:1:0: warning`],
+    ["--version", 3, "UNAVAILABLE", "the pinned Lean compiler cannot report its version: lean --version exited -9\nStep.lean:1:0: warning"],
+    ["--run", 4, "INCONCLUSIVE", "Lean analysis refute-retain exited -9\nStep.lean:1:0: warning"],
+    ["", 4, "INCONCLUSIVE", "uncaught exception: expected a flat record of naturals\n"],
+  ]) {
+    const result = spawnSync(python, ["-B", join(scripts, "refute.py"), join(work, "Model/BoundedQueue.mutations"), candidate],
+      { encoding: "utf8", env: { ...process.env, PATH: join(work, "bin") + ":" + process.env.PATH, TASK_KILL: step }, timeout: 10000 });
+    assert.deepEqual([result.status, result.stdout.split(" ")[0], result.stderr], [code, status, reason + "\n"]);
+  }
+});
+
+test("a Lean analysis that reaches refute.py's fixed limit names no setting for it", () => {
+  const output = pythonCheck(`from pathlib import Path
+import subprocess
+def slow(command, **options):
+  raise subprocess.TimeoutExpired(command, options["timeout"])
+refute.processes.run_captured = slow
+refute.lean.analysis = lambda _toolchain: ["lean"]
+try: refute.analyze(Path("Step.lean"), Path("."), "pin")
+except refute.lean_mutations.AnalysisTimeout as error: print(error)`);
+  assert.equal(output, "Lean declaration analysis timed out after 90s\n");
 });
 
 test("a report that disagrees with the worker's exit is not blamed on the deadline", () => {

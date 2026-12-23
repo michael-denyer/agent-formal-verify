@@ -14,6 +14,7 @@ import time
 from contextlib import redirect_stdout, suppress
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -160,6 +161,7 @@ def portable():
         run_cli(mutations, deep, work / "invalid-key-result", 2, "invalid_input")
         valid = write_request(work / "valid-domain.json", {**BASE, "inputs": inputs})
         test_stopped_worker(mutations, valid, work / "stopped-worker-result")
+        test_killed_steps(work)
         for output in (work / ("a" * 400), work / "missing-directory" / "result"):
             invalid = run_cli(mutations, valid, output, 2, "invalid_input")
             assert "evidence output" in invalid["reason"], invalid
@@ -518,6 +520,53 @@ def test_stopped_worker(mutations, request, output):
         report = json.loads(printed.getvalue())
         assert (report["status"], report["reason"]) == ("inconclusive", reason), report
         assert not output.exists(), output
+
+
+def test_killed_steps(work):
+    """A killed step is named with its exit status, not blamed on the screen's output or the toolchain."""
+    prepared = SimpleNamespace(
+        pin="pin",
+        module="Model.Step",
+        library=None,
+        mutant_source=b"",
+        mutation_path="Step.mutations",
+    )
+    terms = subprocess.CompletedProcess([], 0, '[[[0], "True"]]', "")
+    warning = "Screen.lean:1:0: warning: unused variable `w`\n"
+    killed = subprocess.CompletedProcess([], -signal.SIGKILL, warning, "")
+    with patch.object(API["processes"], "run_captured", side_effect=[terms, killed]):
+        rejected(
+            refute.Rejected,
+            lambda: API["screen"](work, prepared, "Step.property", [[0, 0]], [[0]]),
+            f"Lean screening did not complete (exit {-signal.SIGKILL}): {warning}",
+        )
+
+    reason = f"Lean analysis refute-retain exited {-signal.SIGKILL}"
+    stopped = subprocess.CompletedProcess([], 4, json.dumps({"reason": reason}), "")
+    with patch.object(API["processes"], "run_captured", return_value=stopped):
+        rejected(
+            refute.Rejected,
+            lambda: API["replay_hit"](work, prepared, BASE, [0], time.monotonic() + 60),
+            f"refute.py exited 4: {reason}",
+        )
+
+    checked = {"toolchain": {"pin": "pin", "version": "Lean", "executables": {}}}
+    for steps, reason in (
+        ([(137, "", ""), (0, "Lean", "")], "lean --print-prefix exited 137"),
+        ([(0, str(work), ""), (137, "", "")], "lean --version exited 137"),
+        ([(0, str(work), ""), (0, "Lean 5", "")], "toolchain changed"),
+    ):
+        with (
+            patch.object(API["lean"], "installed", return_value=True),
+            patch.object(API["lean"], "step", side_effect=steps),
+        ):
+            rejected(
+                refute.Rejected,
+                lambda: API["verify_publication_inputs"](
+                    checked, None, None, None, None
+                ),
+                reason,
+            )
 
 
 def test_screen_warning(work, mutations):

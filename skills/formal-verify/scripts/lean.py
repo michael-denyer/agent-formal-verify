@@ -7,7 +7,7 @@ Fails when the build fails, a source disables unfinished-proof warnings, the mod
 declaration uses sorry or rests on an axiom beyond propext, Classical.choice and Quot.sound, no Lake library
 owns a .lean file in the project, a theorem named <Property>.witness does not state that the hypotheses of
 <Property> hold together, a header's approximation ledger is malformed or names a declaration the model lacks,
-or the pin's leanchecker rejects a built module on kernel replay.
+or the kernel replay with the pin's leanchecker rejects a built module or does not finish.
 Otherwise prints the build output, a WITNESS line for each property, the LEDGER lines of each model and PASS. A
 property without a witness passes, so does a model without a ledger, and so does a pin that ships no leanchecker;
 the PASS line counts the first and reports the replay as unavailable for the third. Named files limit the check to
@@ -999,7 +999,8 @@ def check_proof(run, build):
             f"{run.toolchain} cannot build a module by its source path; pin Lean 4.20.0 or later"
         )
     if audit_status:
-        shown.append("the axiom audit did not run or found no declarations:")
+        ending = f" (exit {audit_exit})" if audit_exit else ""
+        shown.append(f"the axiom audit did not run or found no declarations{ending}:")
         shown += [
             line
             for line in audit
@@ -1202,15 +1203,16 @@ def replay_modules(run, build, counts, require_replay):
             env=os.environ | {"AFV_REPLAY_MODULES": str(replay_list)},
             label="replay",
         )
-        run.evidence["kernel_replay"] = "fail" if replay_status else "pass"
         if replay_status:
-            raise StageFailure(
-                "kernel replay rejected a built module",
-                [
-                    f"FAIL {scope}: kernel replay rejected a built module",
-                    *lines(output),
-                ],
-            )
+            # lean-replay.lean prints this line for a module that the kernel rejects. A replay that is killed does not.
+            if "leanchecker found a problem in " in output:
+                run.evidence["kernel_replay"] = "fail"
+                reason = "kernel replay rejected a built module"
+            else:
+                run.evidence["kernel_replay"] = "not_checked"
+                reason = f"kernel replay did not finish (exit {replay_status})"
+            raise StageFailure(reason, [f"FAIL {scope}: {reason}", *lines(output)])
+        run.evidence["kernel_replay"] = "pass"
         replay = "passed"
         run.out(
             f"REPLAYED {sum(line.startswith('replaying ') for line in lines(output))} modules through the Lean kernel"

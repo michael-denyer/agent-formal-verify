@@ -61,7 +61,11 @@ def analysis_tool(pin, *args, library=None, stdin=None):
     argv = ["elan", "run", pin, "lean", "--run", str(HERE / "lean-analysis.lean"), "refute-" + args[0], *map(str, args[1:])]
     result = processes.run_captured(argv, env=env, timeout=90, encoding="utf-8", input=stdin)
     if result.returncode:
-        raise Rejected(result.stdout + result.stderr)
+        output = result.stdout + result.stderr
+        # Lean refuses an input with exit 1 and its own words.
+        if result.returncode != 1 or not output.strip():
+            output = f"Lean analysis refute-{args[0]} exited {result.returncode}\n{output}".rstrip()
+        raise Rejected(output)
     return result.stdout.strip()
 
 
@@ -349,14 +353,15 @@ def prepare(mutation_path, request_path, request, raw_request, work):
     pin = lean.ready_pin(baseline)
     status, prefix, errors = lean.toolchain_prefix(pin)
     if status:
-        raise runner.Unavailable(errors)
+        raise runner.Unavailable(f"UNAVAILABLE {pin}: lean --print-prefix exited {status}\n{errors}{prefix}".rstrip())
     prefix = Path(prefix.strip())
     if not (prefix / "bin/leanchecker").is_file():
         raise runner.Unavailable(f"UNAVAILABLE kernel replay: {pin} ships no leanchecker")
     tool_inputs = {name: digest((prefix / "bin" / name).read_bytes()) for name in ("lean", "lake", "leanchecker")}
     version = processes.run_captured(["elan", "run", pin, "lean", "--version"], timeout=15, encoding="utf-8")
     if version.returncode:
-        raise runner.Unavailable("the pinned Lean compiler cannot report its version")
+        raise runner.Unavailable("the pinned Lean compiler cannot report its version: "
+                                 f"lean --version exited {version.returncode}\n{version.stdout}{version.stderr}".rstrip())
 
     # Parse before building: no imports or executable commands can affect selection.
     projection(pin, original)

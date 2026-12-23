@@ -231,8 +231,10 @@ def screen(work, prepared, theorem, plan, expected):
         encoding="utf-8",
     )
     if result.returncode:
+        output = result.stdout + result.stderr
         raise refute.Rejected(
-            f"Lean screening did not complete: {result.stdout}{result.stderr}"
+            f"Lean screening did not complete (exit {result.returncode})"
+            + (f": {output}" if output else "")
         )
     # Lean prints warnings and other messages on stdout too.
     batches = [
@@ -462,9 +464,13 @@ def replay_hit(work, prepared, document, first, deadline):
     # the remaining time from the search, never a fresh deadline.
     result = processes.run_captured(command, timeout=remaining, encoding="utf-8")
     if result.returncode != 0:
+        try:
+            reason = json.loads(result.stdout).get("reason", "")
+        except ValueError:
+            reason = result.stderr.strip()
         raise refute.Rejected(
             "the proposed tuple did not independently replay on the same inputs: "
-            f"refute.py exited {result.returncode}"
+            f"refute.py exited {result.returncode}" + (f": {reason}" if reason else "")
         )
     report = json.loads(result.stdout, object_pairs_hook=refute.unique_object)
     if (
@@ -715,21 +721,21 @@ def verify_publication_inputs(report, mutation_path, request_path, locations, en
     pin = toolchain["pin"]
     if not lean.installed(pin):
         raise refute.Rejected("checked Lean toolchain disappeared before publication")
-    status, prefix, _ = lean.step(
+    status, prefix, errors = lean.step(
         ["elan", "run", pin, "lean", "--print-prefix"], merge=False, env=env
     )
-    version_status, version, _ = lean.step(
+    version_status, version, version_errors = lean.step(
         ["elan", "run", pin, "lean", "--version"], merge=False, env=env
     )
-    if (
-        status
-        or version_status
-        or version.strip() != toolchain["version"]
-        or any(
-            refute.digest((Path(prefix.strip()) / "bin" / name).read_bytes())
-            != fingerprint
-            for name, fingerprint in toolchain["executables"].items()
+    if status or version_status:
+        raise refute.Rejected(
+            "cannot check the Lean toolchain before publication: "
+            f"lean --print-prefix exited {status}, lean --version exited {version_status}\n"
+            f"{errors}{version_errors}".rstrip()
         )
+    if version.strip() != toolchain["version"] or any(
+        refute.digest((Path(prefix.strip()) / "bin" / name).read_bytes()) != fingerprint
+        for name, fingerprint in toolchain["executables"].items()
     ):
         raise refute.Rejected("checked Lean toolchain changed before publication")
     verify_locations(locations)

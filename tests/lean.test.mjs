@@ -145,6 +145,12 @@ test("the Lean checker fails when the audit reports no declarations", () => {
   }
 });
 
+test("the Lean checker names the exit status of an audit that was killed", () => {
+  const { result } = leanFixture("lake-search.log", { audit: "", env: { TASK_AUDIT_EXIT: "137" } });
+  assert.equal(result.status, 1);
+  includes(result.stdout, "the axiom audit did not run or found no declarations (exit 137):\n");
+});
+
 test("the Lean checker builds every project source by path and audits only the modules Lake reports for them", () => {
   const { dir, project, result } = leanFixture("lake-search.log", { audit: "AUDITED 0 declarations" });
   assert.equal(readFileSync(join(dir, "built"), "utf8"), `${project}/Model.lean:olean\n${project}/Model/Sub.lean:olean\n`);
@@ -626,6 +632,25 @@ test("Lean completion JSON distinguishes a built proof from its witnesses, ledge
   assert.equal(absent.kernel_replay, undefined);
   assert.deepEqual(absent.witnesses, [{ theorem: "Model.«step: claim»", status: "absent", reason: "no hypothesis witness" }]);
   assert.equal(absent.ledgers, undefined);
+});
+
+test("a kernel replay that did not finish fails the check, and only a rejection is called one", () => {
+  for (const [env, reason, replayed] of [
+    [{ TASK_REPLAY: "leanchecker found a problem in Model.Sub" }, "kernel replay rejected a built module", "fail"],
+    [{ TASK_REPLAY: "INTERNAL PANIC: out of memory" }, "kernel replay did not finish (exit 1)", "not_checked"],
+    [{ TASK_REPLAY_EXIT: "137" }, "kernel replay did not finish (exit 137)", "not_checked"],
+  ]) {
+    const { dir, project, check, complete } = leanFixture("lake-search.log", { model: stepLedger, env });
+    command(dir, "leanchecker", "exit 0");
+    const result = check();
+    assert.equal(result.status, 1, result.stdout);
+    includes(result.stdout, `FAIL ${project}: ${reason}\nreplaying Model\nreplaying Model.Sub\n${env.TASK_REPLAY ?? ""}`);
+    excludes(result.stdout, "PASS ");
+    const completion = complete(`${witness("checked", "Model.step")}\n${step}\n${audited}`, "--json");
+    assert.equal(completion.status, 1, completion.stdout + completion.stderr);
+    const { checker } = JSON.parse(completion.stdout).checks;
+    assert.deepEqual([checker.status, checker.reason, checker.kernel_replay], ["fail", reason, replayed]);
+  }
 });
 
 test("the Lean checker prints each model's approximation ledger with its declarations qualified", () => {
