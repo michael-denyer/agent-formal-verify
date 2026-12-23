@@ -734,10 +734,9 @@ def links(root, path):
 
 def main():
     # Whatever the locale, print a path as the bytes that it came as, so that the READ command names the same file.
-    if sys.stdout:  # None when the caller closed it
-        sys.stdout.reconfigure(  # ty: ignore[missing-union-attribute]  # a script's stdout is a TextIOWrapper
-            encoding=sys.getfilesystemencoding(), errors="surrogateescape"
-        )
+    sys.stdout.reconfigure(  # ty: ignore[missing-union-attribute]  # a script's stdout is a TextIOWrapper
+        encoding=sys.getfilesystemencoding(), errors="surrogateescape"
+    )
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )

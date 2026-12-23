@@ -28,7 +28,12 @@ test("progress follows Python's redirected stderr", () => {
 test("a script whose output streams are closed keeps its exit status", () => {
   for (const [closed, ...args] of [
     [">&-", "compare-steps.py"],
+    [">&-", "complete.py"],
+    [">&-", "lean.py"],
     [">&-", "tlc_trace.py", "no-such.log"],
+    ["2>&-", "compare-steps.py"],
+    // The message for this argument names a byte that is no UTF-8.
+    ["$(printf '\\377') 2>&-", "complete.py", "--new", "--no-fixes", "--no-contract", "none", "--no-reach", "none", "no-such.tla"],
     [">&- 2>&-", "refute.py", "no-such.mutations", "no-such.json", "--timeout", "0"],
   ]) {
     const result = spawnSync("sh", ["-c", `exec python3 -B "$@" ${closed}`, "sh", ...args], { cwd: scripts, encoding: "utf8" });

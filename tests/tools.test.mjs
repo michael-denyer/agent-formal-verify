@@ -227,6 +227,12 @@ test("tlc-matrix warns on stderr once per run when FORMAL_MIN_FREE_GIB exceeds a
   includes(matrix.stdout, "PASS One n=1 4 distinct states found");
   includes(matrix.stderr, "WARN low free space on temp dir");
 
+  const silent = spawnSync("bash", ["-c", 'exec bash "$@" 2>&-', "bash", join(scripts, "tlc-matrix.sh"), join(dir, "One.matrix")], {
+    encoding: "utf8", env: { ...process.env, JAVA: java, TLC_JAR: join(dir, "tools.jar"), FORMAL_MIN_FREE_GIB: "999999" },
+  });
+  assert.equal(silent.status, 0, silent.stdout);
+  includes(silent.stdout, "PASS One n=1 4 distinct states found");
+
   const mutated = run(dir, "mutate.py", [join(dir, "One.mutations")], {
     JAVA: java, TLC_JAR: join(dir, "tools.jar"), FORMAL_MIN_FREE_GIB: "999999",
   });

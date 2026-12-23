@@ -55,6 +55,18 @@ class SignalTerminated(BaseException):
         sys.exit(self.status)
 
 
+def replace_closed_output():
+    """Open the null device in place of an output stream that the caller closed.
+
+    Such a stream is None. Its methods fail, print sends text for stderr to stdout, and a traceback's exit status 1
+    reads as a verdict.
+    """
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            stream = open(os.devnull, "w", errors="backslashreplace")  # noqa: SIM115 -- open until the process ends
+            setattr(sys, name, stream)
+
+
 def write_utf8(*streams, errors="surrogateescape"):
     """Make the streams write UTF-8 whatever the locale.
 
