@@ -46,6 +46,6 @@ for (const [name, status, code] of cases) {
 
 test("the Lean search evaluator rejects incomplete or substituted evidence", () => {
   const result = spawnSync(python, ["-I", join(root, "tests/eval-lean-search-controls.py")],
-    { encoding: "utf8", timeout: 10_000 });
+    { encoding: "utf8", timeout: 30_000 });
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });

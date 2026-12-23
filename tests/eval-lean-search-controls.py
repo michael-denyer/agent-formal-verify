@@ -7,12 +7,16 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "evals/lib"))
+import grade
 import lean_search_case as case
 import lean_search_reference as reference
+import transcript
+from eval_package import copy_package
 from probes import ResultProbe
 
 
@@ -70,9 +74,30 @@ print(json.dumps({
     assert (work / "artifact").read_bytes() == b"original"
 
 
+def compare_installed_checker(home):
+    workspace, plugin = home / "cwd", home / "plugin"
+    fixture(workspace, "search-birch")
+    copy_package(ROOT, plugin)
+    # The grader copies the package below TMPDIR, which macOS reaches through a link.
+    (home / "temporary").mkdir()
+    (home / "link").symlink_to(home / "temporary", target_is_directory=True)
+    check = {"probe": "search-birch", "status": "finite_domain_checked"}
+    run = transcript.read_opencode([], str(workspace))
+    with patch.object(tempfile, "tempdir", str(home / "link")):
+        _, reason = grade.check_verification_result(check, run, workspace, ROOT)
+    assert reason.startswith("no fresh verification result"), reason
+    plugin.rename(home / "elsewhere")
+    plugin.symlink_to(home / "elsewhere", target_is_directory=True)
+    reject(
+        lambda: grade.RESULT_PROBES["search-birch"](workspace, ROOT),
+        "must be a regular file",
+    )
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="search-case-controls-") as temporary:
         work = Path(temporary).resolve()
+        compare_installed_checker(work / "installed")
         reject_changed_staged_artifact(work / "changed-artifact")
         fixture(work, "search-birch")
         reference.check_fixture("search-birch", work)
