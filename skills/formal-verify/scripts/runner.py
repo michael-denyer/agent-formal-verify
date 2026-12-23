@@ -9,6 +9,13 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+# Scripts that users run directly import this before any module that an older Python cannot load.
+if sys.version_info < (3, 9):  # noqa: UP036 -- ruff assumes the floor this line enforces
+    print(
+        f"UNAVAILABLE python3 is Python {'.'.join(map(str, sys.version_info[:3]))}; install Python 3.9 or later"
+    )
+    sys.exit(3)
+
 sys.dont_write_bytecode = True
 import processes
 import storage

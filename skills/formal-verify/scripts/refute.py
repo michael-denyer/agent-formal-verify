@@ -21,11 +21,11 @@ from contextlib import nullcontext, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 
+import runner  # isort: skip -- first, since it stops a Python that cannot load the others
 import lean
 import lean_mutations
 import mutate
 import processes
-import runner
 from lean_records import FORMAT, LEGACY_FORMAT, read_record, validate_record
 
 HERE = Path(__file__).resolve().parent
@@ -494,14 +494,15 @@ def main():
 
 def run_candidate(args):
     launch = [path if path.is_absolute() else Path.cwd() / path for path in (args.mutations, args.candidate)]
-    mutation_path, candidate_path = (path.resolve() for path in launch)
+    # Before Python 3.13, Path.resolve raises a RuntimeError for a link that leads back to itself. realpath never does.
+    mutation_path, candidate_path = (Path(os.path.realpath(path)) for path in launch)
     lexical = [*launch, mutation_path, candidate_path]
     for selected in (launch[0], mutation_path):
         lexical.extend((selected.with_suffix(".lean"), selected.with_suffix(".statements")))
         project = mutate.project_root(selected, "lean-toolchain")
         if project is not None:
             lexical.extend(project / name for name in (*PROJECT_FILES, "lakefile.lean"))
-    resolved = {str(path): str(path.resolve()) for path in lexical}
+    resolved = {str(path): os.path.realpath(path) for path in lexical}
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         emit({"kind": "lean_refutation", "version": 1, "status": "invalid_input",
               "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),
@@ -541,7 +542,7 @@ def run_candidate(args):
                       "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),
                       "reason": reason}
     if (resolved[str(launch[0])] != str(mutation_path) or resolved[str(launch[1])] != str(candidate_path) or
-            {str(path): str(path.resolve()) for path in lexical} != resolved):
+            {str(path): os.path.realpath(path) for path in lexical} != resolved):
         code = 4
         report = {"kind": "lean_refutation", "version": 1, "status": "inconclusive",
                   "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),

@@ -70,17 +70,21 @@ test("helpers report a python3 older than 3.9 as unavailable before running it",
   }
 });
 
-test("the mutation runner reports a Python older than 3.9 as unavailable when run directly", () => {
+test("a helper that users run directly reports a Python older than 3.9 before it loads the other modules", () => {
+  // Most of the modules do not load on Python 3.8, so here none but runner can be imported.
   const script = [
-    "import runpy, sys",
-    `sys.path.insert(0, ${JSON.stringify(scripts)})`,
+    "import pathlib, runpy, sys",
+    "path = pathlib.Path(sys.argv[1])",
+    "sys.path.insert(0, str(path.parent))",
+    "sys.modules.update((module.stem, None) for module in path.parent.glob('*.py') if module.stem != 'runner')",
     "sys.version_info = (3, 8, 20, 'final', 0)",
-    `sys.argv = ['mutate.py', 'Name.mutations']`,
-    `runpy.run_path(${JSON.stringify(join(scripts, "mutate.py"))}, run_name='__main__')`,
+    "runpy.run_path(str(path), run_name='__main__')",
   ].join("\n");
-  const result = runPython(script);
-  assert.equal(result.status, 3, result.stdout + result.stderr);
-  assert.equal(result.stdout, "UNAVAILABLE python3 is Python 3.8.20; install Python 3.9 or later\n");
+  for (const name of ["baseline.py", "complete.py", "mutate.py", "refute.py", "search-lean.py", "sync.py", "trace-check.py"]) {
+    const result = runPython(script, join(scripts, name));
+    assert.equal(result.stdout, "UNAVAILABLE python3 is Python 3.8.20; install Python 3.9 or later\n", name + result.stderr);
+    assert.equal(result.status, 3, name);
+  }
 });
 
 test("helper usage errors exit 2", () => {

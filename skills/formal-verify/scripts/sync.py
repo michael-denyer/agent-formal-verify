@@ -48,6 +48,7 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+import runner  # noqa: F401 -- first, since it stops a Python that cannot load the others
 import rust_source
 
 HEADER = re.compile(r"Source read at ([0-9a-fA-F]{7,40})\b")

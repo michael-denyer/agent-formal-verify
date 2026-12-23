@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { command, fixture, python, removeFixtures, root, scripts } from "./helpers.mjs";
@@ -130,6 +130,16 @@ test("the public JSON command rejects malformed data without needing Lean", () =
   const result = spawnSync(python, ["-B", join(scripts, "refute.py"), join(work, "Step.mutations"), candidate, "--json"], { encoding: "utf8" });
   assert.equal(result.status, 2, result.stdout + result.stderr);
   assert.equal(JSON.parse(result.stdout).status, "invalid_input");
+});
+
+test("a mutations file that is a link to itself is invalid input", () => {
+  const dir = fixture();
+  const mutations = join(dir, "Step.mutations");
+  symlinkSync("Step.mutations", mutations);
+  writeFileSync(join(dir, "candidate.json"), JSON.stringify(valid));
+  const result = spawnSync("/usr/bin/python3", ["-B", join(scripts, "refute.py"), mutations, join(dir, "candidate.json"), "--json"], { encoding: "utf8" });
+  assert.equal(result.status, 2, result.stderr);
+  assert.equal(JSON.parse(result.stdout).reason, "expected an existing .mutations file");
 });
 
 test("a failed audit or replay cannot start the negative-certificate fallback", () => {
