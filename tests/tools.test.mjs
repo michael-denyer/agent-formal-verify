@@ -184,6 +184,29 @@ test("an explicitly configured TMPDIR that cannot be created fails cleanly witho
     includes(result.stdout, "TMPDIR");
     excludes(result.stderr, "Traceback");
   }
+  // Status 1 of these two is a verdict: a rejected candidate and a search that found nothing.
+  writeFileSync(join(dir, "request.json"), "{}");
+  for (const [script, options] of [["refute.py", ["--json"]], ["search-lean.py", ["--out", join(dir, "found")]]]) {
+    const args = [join(dir, "One.mutations"), join(dir, "request.json"), ...options];
+    const result = run(dir, script, args, { TMPDIR: badTmp });
+    assert.equal(result.status, 4, script + ": " + result.stdout + result.stderr);
+    const { status, reason } = JSON.parse(result.stdout);
+    assert.equal(status, "inconclusive");
+    includes(reason, `TMPDIR='${badTmp}' cannot be created`);
+
+    const newTmp = join(dir, `new-${script}`);
+    run(dir, script, args, { TMPDIR: newTmp });
+    assert.ok(existsSync(newTmp), `${script} left out a TMPDIR that does not exist yet`);
+  }
+});
+
+test("a TMPDIR in which no folder can be created is not writable", { skip: process.getuid?.() === 0 }, () => {
+  const dir = fixture();
+  const closed = join(dir, "closed");
+  mkdirSync(closed, { mode: 0o600 });
+  const result = run(dir, "setup.sh", ["storage"], { TMPDIR: closed });
+  assert.equal(result.stdout + result.stderr, `FAIL TMPDIR='${closed}' is not a writable directory\n`);
+  assert.equal(result.status, 1);
 });
 
 test("tlc-matrix warns on stderr once per run when FORMAL_MIN_FREE_GIB exceeds available temp space", () => {

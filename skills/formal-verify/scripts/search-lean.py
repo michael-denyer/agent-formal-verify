@@ -33,6 +33,7 @@ import lean_mutations
 import mutate
 import processes
 import refute
+import storage
 
 DEFAULT_LIMIT = 256
 MAX_LIMIT = 4096
@@ -920,7 +921,9 @@ def verify_locations(locations):
 
 def run_search(args, deadline):
     (mutation_path, request_path), locations, output = launch_paths(args)
-    with tempfile.TemporaryDirectory(prefix="afv-lean-search-") as temporary:
+    with tempfile.TemporaryDirectory(
+        prefix="afv-lean-search-", dir=storage.ensure_temp_root()
+    ) as temporary:
         env = {
             key: value
             for key, value in os.environ.items()
@@ -1041,6 +1044,7 @@ def main():
             RuntimeError,
             lean.CheckError,
             runner.Unavailable,
+            storage.TempDirError,
         ) as error:
             report = incomplete("inconclusive", error)
     print(json.dumps(report, sort_keys=True))

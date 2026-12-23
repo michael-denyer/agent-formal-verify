@@ -52,7 +52,7 @@ def ensure_temp_root():
             raise TempDirError(
                 f"FAIL TMPDIR={configured!r} cannot be created: {error}"
             ) from error
-        if not path.is_dir() or not os.access(path, os.W_OK):
+        if not path.is_dir() or not os.access(path, os.W_OK | os.X_OK):
             raise TempDirError(
                 f"FAIL TMPDIR={configured!r} is not a writable directory"
             )
