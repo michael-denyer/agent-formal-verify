@@ -27,12 +27,12 @@ from types import SimpleNamespace
 
 # Avoid caches in the installed copy before loading local modules.
 sys.dont_write_bytecode = True
+import runner  # isort: skip -- first, since it stops a Python that cannot load the others
 import lean
 import lean_mutations
 import mutate
 import processes
 import refute
-import runner
 
 DEFAULT_LIMIT = 256
 MAX_LIMIT = 4096

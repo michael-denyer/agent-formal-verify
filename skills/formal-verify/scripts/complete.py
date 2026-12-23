@@ -20,6 +20,7 @@ from pathlib import Path
 # An installed skill may be read-only.
 sys.dont_write_bytecode = True
 
+import runner  # isort: skip -- first, since it stops a Python that cannot load the others
 import baseline
 import contract
 import kani
@@ -27,7 +28,6 @@ import lean
 import lean_mutations
 import mutate
 import processes
-import runner
 import storage
 import tlc
 from tlc_matrix import MatrixError, MatrixPlan

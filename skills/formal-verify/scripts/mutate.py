@@ -79,10 +79,10 @@ from typing import NoReturn
 # Copied skills can be read-only. Keep imported helpers from writing __pycache__ there.
 sys.dont_write_bytecode = True
 
+import runner  # isort: skip -- first, since it stops a Python that cannot load the others
 import kani
 import lean_mutations
 import lean_source
-import runner
 import storage
 from kani_reader import function_sources, item_path
 from tla_source import detector_sources, imported_detector
@@ -667,12 +667,6 @@ LANGUAGES = {
 def main():
     # A FAIL line can carry Lean's UTF-8 messages, so write them as UTF-8 whatever the locale, as lean.py does.
     sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")  # ty: ignore[missing-union-attribute]  # a script's stdout is a TextIOWrapper
-    # Users run this file directly, so no shell helper has checked the version for the Rust runner.
-    if sys.version_info < (3, 9):  # noqa: UP036 -- ruff assumes the floor this line enforces
-        print(
-            f"UNAVAILABLE python3 is Python {'.'.join(map(str, sys.version_info[:3]))}; install Python 3.9 or later"
-        )
-        sys.exit(3)
     if len(sys.argv) != 2:
         stop("usage: mutate.py <Name.mutations>", 2)
     return check(Path(sys.argv[1]).resolve())
