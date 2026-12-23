@@ -469,6 +469,9 @@ def project_files(project):
     sources, records = set(), []
     for top, names in folders(project):
         for name in names:
+            # Emacs keeps such a dangling link as a lock beside a file with unsaved edits.
+            if name.startswith(".#") and not os.path.exists(os.path.join(top, name)):
+                continue
             # Old caches can remain in the project even after LEAN_ANALYSIS_CACHE moves. Ignore only the
             # exact helper those builds copied; a changed file or a neighboring model is still a Lake target.
             if (
