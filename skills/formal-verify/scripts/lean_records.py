@@ -26,6 +26,10 @@ def read_record(path):
     try:
         text = path.read_text(encoding="utf-8")
         record = json.loads(text, object_pairs_hook=unique_fields)
+    except OSError as error:
+        # An error from reading an open file does not name it.
+        error.filename = error.filename or str(path)
+        raise
     except ValueError as error:
         raise ValueError(f"{path}: {error}") from error
     except RecursionError as error:

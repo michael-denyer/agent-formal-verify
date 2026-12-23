@@ -557,6 +557,21 @@ test("the mutation runner refuses a statements record with unreadable JSON, a no
   }
 });
 
+test("a statements record whose read fails after it opens is named", () => {
+  const program = `import errno, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import lean_records
+with patch.object(Path, "read_text", side_effect=OSError(errno.EIO, "Input/output error")):
+    try:
+        lean_records.read_record(Path("Model.statements"))
+    except OSError as error:
+        print(error)`;
+  const result = spawnSync("python3", ["-B", "-c", program, scripts], { encoding: "utf8" });
+  assert.equal(result.stdout, "[Errno 5] Input/output error: 'Model.statements'\n", result.stderr);
+});
+
 test("Lean preserves unavailable status without reporting a missed mutation", () => {
   const dir = fixture();
   const path = join(dir, "One.mutations");

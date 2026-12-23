@@ -59,7 +59,7 @@ export function invalidRecords(text) {
     ["a repeated record field", repeated("module", "Wrong"), "duplicate field module"],
     ["a repeated declaration field", repeated("typeHash", "0".repeat(64)), "duplicate field typeHash"],
     ["a repeated declaration", JSON.stringify({ ...record, declarations: [...record.declarations, first] }), `duplicate declaration ${first.name}`],
-    ["a record nested too deeply", "[".repeat(200_000), "JSON is nested too deeply"],
+    ["a record nested too deeply", "[".repeat(1_000_000), "JSON is nested too deeply"],
     ["a truncated record", '{"format": 2', "Expecting ',' delimiter: line 1 column 13 (char 12)"],
     ["a record that is not UTF-8", Buffer.from([0xff]), "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"],
   ];
