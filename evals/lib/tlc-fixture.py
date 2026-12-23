@@ -15,7 +15,9 @@ import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-suite = Path(__file__).resolve().parents[1]
+# Two revisions can share evals/ through a link, so follow a link to the script but not one to a folder above it.
+script = Path(os.path.abspath(__file__))
+suite = (script.resolve() if script.is_symlink() else script).parents[1]
 root = suite.parent
 sys.path.insert(0, str(root / "skills/formal-verify/scripts"))
 Tlc = importlib.import_module("tlc_engines").Tlc

@@ -32,7 +32,6 @@ from case_definition import case_prompt, case_timeout
 from eval_package import copy_package
 from probes import kill_group
 
-DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 SCAFFOLD_TIMEOUT_SECONDS = 1800
 HARNESSES = ("opencode", "pi")
 # OpenCode's permission actions for its subagent and question tools, confirmed with `opencode debug agents`, and for
@@ -311,7 +310,10 @@ def case_names(root, wanted):
     return wanted or available
 
 
-def add_arguments(parser):
+def add_arguments(parser, script):
+    # Two revisions can share evals/ through a link, so follow a link to the script but not one to a folder above it.
+    script = Path(os.path.abspath(script))
+    root = (script.resolve() if script.is_symlink() else script).parents[2]
     parser.add_argument("--harness", required=True, choices=HARNESSES)
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--runs", type=int, default=1)
@@ -323,7 +325,7 @@ def add_arguments(parser):
     judging.add_arguments(parser)
     parser.add_argument(
         "--root",
-        default=str(DEFAULT_ROOT),
+        default=str(root),
         help="repository root holding evals/ and the package files",
     )
     parser.add_argument("--real-home", help="harness home")
@@ -344,7 +346,7 @@ def validate_options(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    add_arguments(parser)
+    add_arguments(parser, __file__)
     model = parser.add_mutually_exclusive_group(required=True)
     model.add_argument("--model")
     model.add_argument(
@@ -357,7 +359,7 @@ def main(argv=None):
         args = parser.parse_args(argv)
     except SystemExit as error:
         return error.code
-    root = Path(args.root)
+    root = Path(args.root).resolve()
     try:
         validate_options(args)
         names = case_names(root, args.case)
@@ -365,9 +367,7 @@ def main(argv=None):
     except (grade.UsageError, ValueError) as error:
         print(f"run.py: {error}", file=sys.stderr)
         return 2
-    out_dir = (
-        Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="afv-harness-"))
-    )
+    out_dir = Path(args.out or tempfile.mkdtemp(prefix="afv-harness-")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     selected_model = LOCAL_QWEN_MODEL if args.local_qwen else args.model
     status = 0
