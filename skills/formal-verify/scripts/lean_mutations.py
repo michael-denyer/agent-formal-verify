@@ -77,9 +77,9 @@ def _analyze(model, project, toolchain, label, limit, timeout):
         )
     except subprocess.TimeoutExpired as error:
         raise AnalysisTimeout(
-            f"Lean declaration analysis timed out after {limit}; set LEAN_MUTATION_TIMEOUT to change the limit"
+            f"Lean declaration analysis timed out after {limit}"
         ) from error
-    output = done.stdout + done.stderr
+    output = (done.stdout + done.stderr).strip()
     records = [
         line.removeprefix("AFV_LEAN ")
         for line in done.stdout.splitlines()
@@ -87,7 +87,8 @@ def _analyze(model, project, toolchain, label, limit, timeout):
     ]
     if done.returncode != 0 or len(records) != 1:
         raise AnalysisError(
-            f"FAIL Lean declaration analysis did not complete:\n{output.strip()}"
+            f"FAIL Lean declaration analysis did not complete (exit {done.returncode})"
+            + (f":\n{output}" if output else "")
         )
     try:
         analysis = json.loads(records[0])
@@ -288,6 +289,7 @@ def prepare(model, project, *, require_frozen_properties=False, original=None):
     limit, timeout = runner.parse_limit(
         "LEAN_MUTATION_TIMEOUT", timeout_raw, "mutation time limit", "sixty minutes"
     )
+    limit += "; set LEAN_MUTATION_TIMEOUT to change the limit"
     record = _checked_record(model, project, original)
     pin = record["toolchain"]
     frozen = {
@@ -307,9 +309,13 @@ def prepare(model, project, *, require_frozen_properties=False, original=None):
         copy = work / model.name
         source = mutation.apply()
         copy.write_text(source, encoding="utf-8")
-        analysis = _analyze(
-            copy, project, pin, f"mutation {mutation.label}", limit, timeout
-        )
+        try:
+            analysis = _analyze(
+                copy, project, pin, f"mutation {mutation.label}", limit, timeout
+            )
+        except AnalysisError as error:
+            # The mutation runner records a ValueError as this mutation's error, as it does for a time limit.
+            raise ValueError(str(error).removeprefix("FAIL ")) from error
         return checks.broken_checks(mutation, source, copy, analysis)
 
     return checks.targets, check

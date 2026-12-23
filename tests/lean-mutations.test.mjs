@@ -64,6 +64,7 @@ function leanMutations(model, frozen, baseline, mutations, outcomes, env = {}, l
     '[ -z "${TASK_LEAN_DELAY-}" ] || sleep "$TASK_LEAN_DELAY"',
     '[ -z "${TASK_LEAN_NOTE-}" ] || echo "$TASK_LEAN_NOTE"',
     '[ -z "${TASK_LEAN_FAIL-}" ] || exit 1',
+    '[ -z "${TASK_LEAN_KILL-}" ] || [[ "$(< "${11}")" != *"$TASK_LEAN_KILL"* ]] || kill -KILL $$',
     'python3 "$TASK_LEAN_DRIVER" "$TASK_LEAN_CONFIG" "${11}" || exit "$?"',
     'kind=mutant',
     '[ "${11}" -ef "$TASK_PROJECT/Model/Step.lean" ] && kind=original',
@@ -204,7 +205,7 @@ test("the Lean mutation runner reads Lean's output as UTF-8 whatever the locale'
   const ascii = { PYTHONUTF8: "0", PYTHONCOERCECLOCALE: "0", LC_ALL: "C" };
   for (const [env, expected] of [
     [{}, "DETECTED no step: proof/check fails: theorem Step.property\n" + leanNote + "SUMMARY 1 of 1 mutations detected\n"],
-    [{ TASK_LEAN_FAIL: "1" }, "FAIL Lean declaration analysis did not complete:\nℹ [info] ∀ n, n ≤ n\n"],
+    [{ TASK_LEAN_FAIL: "1" }, "FAIL Lean declaration analysis did not complete (exit 1):\nℹ [info] ∀ n, n ≤ n\n"],
   ]) {
     const utf8 = mutate(env);
     assert.equal(utf8.stdout, expected);
@@ -284,6 +285,27 @@ test("Lean completion records a mutant analysis timeout as an error without cove
   const mutations = JSON.parse(result.stdout).checks.mutations;
   assert.equal(mutations.status, "fail");
   assert.deepEqual(mutations.results, [{ label: "no step", outcome: "error", detail: leanTimeoutDetail }]);
+});
+
+test("a killed Lean analysis is its mutation's error, and stops the run for the unmutated model", () => {
+  const killed = "Lean declaration analysis did not complete (exit -9)";
+  const mutate = (source, launch) => leanMutations("def step (n : Nat) : Nat := n + 1\n" + ledger, ["Step.property"],
+    leanAnalysis([leanDecl("Step.property", 2)]), "mutation step twice\n- n + 1\n+ n + 2\n", [], { TASK_LEAN_KILL: source }, launch);
+  const mutant = mutate(":= n + 2");
+  assert.equal(mutant.status, 1, mutant.stdout + mutant.stderr);
+  assert.equal(mutant.stdout, `FAIL mutation 'step twice' did not reach a verdict:\n${killed}\n`);
+  const completion = mutate(":= n + 2", (dir, _script, [mutations], env) => {
+    command(dir, "leanchecker", "exit 0");
+    return completeLean(dir, mutations, env, ["Step.property"], "--json");
+  });
+  assert.equal(completion.status, 1, completion.stdout + completion.stderr);
+  const { mutations } = JSON.parse(completion.stdout).checks;
+  assert.equal(mutations.status, "fail");
+  assert.deepEqual(mutations.results, [{ label: "step twice", outcome: "error", detail: killed }]);
+  const original = mutate(":= n + 1");
+  assert.equal(original.status, 1, original.stdout + original.stderr);
+  assert.equal(original.stdout, `FAIL ${killed}\n`);
+  assert.deepEqual(original.calls, ["version", "analyse"]);
 });
 
 test("invalid LEAN_MUTATION_TIMEOUT settings are unavailable before Lean mutation checking starts", () => {

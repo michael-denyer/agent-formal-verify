@@ -6,7 +6,7 @@ import { command, elanListsPin, fixture, logs, run, writeLeanProject } from "./h
 
 export const audited = "AUDITED 37 declarations";
 
-export function leanFixture(log, { status = 0, audit = audited, files = [], model = "" } = {}) {
+export function leanFixture(log, { status = 0, audit = audited, files = [], model = "", env = {} } = {}) {
   const dir = fixture();
   const project = join(realpathSync(dir), "model");
   writeLeanProject(project);
@@ -23,17 +23,17 @@ export function leanFixture(log, { status = 0, audit = audited, files = [], mode
     `[ "$3" = "lean" ] && { echo "\${TASK_PREFIX-${dir}}"; echo "$TASK_PREFIX_ERROR" >&2; exit "\${TASK_PREFIX_STATUS:-0}"; }`,
     // Lake writes notices, such as one for a project with both lakefiles, to stderr.
     '[ "$7" = printenv ] && { echo "info: [root]: lakefile.lean and lakefile.toml are both present; using lakefile.lean" >&2; echo "$LEAN_PATH"; exit 0; }',
-    'if [[ "$8" == */lean-replay.lean ]]; then echo replay >> "$TASK_TRACE"; sed "s/^/replaying /" "$AFV_REPLAY_MODULES"; [ -z "$TASK_REPLAY" ] || { echo "$TASK_REPLAY"; exit 1; }; exit 0; fi',
+    'if [[ "$8" == */lean-replay.lean ]]; then echo replay >> "$TASK_TRACE"; sed "s/^/replaying /" "$AFV_REPLAY_MODULES"; [ -z "$TASK_REPLAY" ] || { echo "$TASK_REPLAY"; exit 1; }; exit "${TASK_REPLAY_EXIT:-0}"; fi',
     // A native build of the analysis runs in lake env as a program of its own.
     'if [[ "$6" == env && "$7" == */lean-analysis-* ]]; then exec "${@:7}"; fi',
-    'if [[ "$9" == */lean-analysis.lean && "${10}" == audit ]]; then echo audit >> "$TASK_TRACE"; sed "s/^/module /" "${@: -1}"; printf "%s\\n" "$TASK_AUDIT"; exit 0; fi',
+    'if [[ "$9" == */lean-analysis.lean && "${10}" == audit ]]; then echo audit >> "$TASK_TRACE"; sed "s/^/module /" "${@: -1}"; printf "%s\\n" "$TASK_AUDIT"; exit "${TASK_AUDIT_EXIT:-0}"; fi',
     'shift 6; printf "%s\\n" "$@" > "$TASK_BUILT"',
     `[ ${status} -ne 0 ] || for target; do target=\${target#"$TASK_PROJECT/"}; echo "$TASK_PROJECT/.lake/build/lib/lean/\${target%.lean:olean}.olean"; done`,
     // A slow build writes the objects first, so the checker must keep output it read before reporting progress.
     '[ -z "$TASK_DELAY" ] || sleep "$TASK_DELAY"',
     `cat "${resolve(logs, log)}" >&2; exit ${status}`,
   ].join("\n"));
-  const environment = (output) => ({ LEAN_PATH: join(project, lib), TASK_AUDIT: output, TASK_BUILT: join(dir, "built"), TASK_PROJECT: project });
+  const environment = (output) => ({ LEAN_PATH: join(project, lib), TASK_AUDIT: output, TASK_BUILT: join(dir, "built"), TASK_PROJECT: project, ...env });
   const check = (args = files, output = audit, extra = {}) => run(dir, "lean-check.sh", [project, ...args], { ...environment(output), ...extra });
   const complete = (output, ...args) => run(dir, "complete.py",
     [join(project, "Model.lean"), "--new", "--no-fixes", "--no-contract", "checker fixture", ...args], environment(output));
