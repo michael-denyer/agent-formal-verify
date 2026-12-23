@@ -6,6 +6,7 @@ import { copyFileSync, mkdtempSync, writeFileSync, rmSync, statSync, utimesSync,
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync, spawn } from 'node:child_process';
+import { fakeTlc } from './helpers.mjs';
 
 const helper = resolve('skills/formal-verify/scripts/compare-steps.py');
 const driver = `def run(data, side):
@@ -133,6 +134,28 @@ test('declared source drift is inconclusive', t => {
   writeFileSync(join(f.root, 'code.py'), `from pathlib import Path
 ${driver.replace('    return', "    (Path(data['sources']['code']['root']) / 'target.txt').write_text('after')\n    return").replace('VALUE', '1')}`);
   const r = f.run(); assert.equal(r.code, 4); assert.match(r.report.reason, /declared input changed/);
+});
+test('a TLA comparison names why TLC did not finish, whatever the locale can encode', t => {
+  const f = fixture(t);
+  const rows = JSON.parse(readFileSync(resolve('tests/fixtures/queue-comparison/rows.json'), 'utf8'));
+  f.data.cases = rows.map(row => row.input);
+  for (const side of ['code', 'model']) writeFileSync(join(f.root, `${side}.py`), `import json
+ROWS = json.loads(${JSON.stringify(JSON.stringify(rows))})
+def run(data, side):
+    return {'settings': data['settings'], 'tools': {}, 'results': ROWS}
+`);
+  mkdirSync(join(f.root, 'bin'));
+  writeFileSync(join(f.root, 'tools.jar'), 'user supplied');
+  const env = { ...process.env, JAVA: fakeTlc(f.root, 'echo "Error: café is not a set"; exit 75'), TLC_JAR: join(f.root, 'tools.jar') };
+  const tla = ['--tla', resolve('skills/formal-verify/examples/queue-comparison/QueueProjection.tla')];
+  const reason = 'window 1 has no exact last-row witness: TLC did not complete the reach check: Error: café is not a set';
+  const { code, report } = f.run(tla, env);
+  assert.deepEqual([code, report.two_way.status, report.reason], [4, 'agree', reason]);
+  // A traceback would exit 1, the status for a difference.
+  const text = spawnSync('python3', ['-I', '-S', '-B', '-X', 'utf8=0', ...f.args().filter(arg => arg !== '--json'), ...tla],
+    { encoding: 'utf8', env: { ...env, LC_ALL: 'C' } });
+  assert.equal(text.status, 4, text.stderr);
+  assert.equal(text.stdout, `INCONCLUSIVE ${reason}\n`);
 });
 test('duplicate JSON fields are rejected', t => {
   const f = fixture(t); f.save();

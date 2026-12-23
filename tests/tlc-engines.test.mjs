@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, root, run, runPython, scripts, tlcSuccess, untimed } from "./helpers.mjs";
+import { assertProcessStopped, command, excludes, fakeEverystate, fakeTlc, fixture, includes, locales, logs, removeFixtures, root, run, runPython, scripts, tlcSuccess, untimed } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -133,6 +133,34 @@ test("TLC setup reports a Java that does not run, and a JAR from which TLC does 
   assert.ok(timeout.stdout.startsWith("UNAVAILABLE TLC_TIMEOUT="), timeout.stdout);
 });
 
+test("TLC setup adds what an installed Java said when it cannot start, and nothing for an absent one", () => {
+  const dir = fixture();
+  writeFileSync(join(dir, "tools.jar"), "user supplied");
+  // What a JDK 21 prints under a JAVA_TOOL_OPTIONS written for an older release.
+  const refused = command(dir, "refused", [
+    `echo "Unrecognized VM option 'UseConcMarkSweepGC'" >&2`,
+    'echo "Error: Could not create the Java Virtual Machine." >&2',
+    "exit 1",
+  ].join("\n"));
+  const killed = command(dir, "killed", "kill -KILL $$");
+  const denied = command(dir, "denied", "exit 0");
+  chmodSync(denied, 0o644);
+  // macOS has a java that prints this when no JDK is installed. A locale without the apostrophe must not change the status.
+  const stub = command(dir, "stub", 'echo "The operation couldn’t be completed." >&2; exit 1');
+  for (const [java, said, locale] of [
+    [refused, `${refused} -version exited 1\nUnrecognized VM option 'UseConcMarkSweepGC'\nError: Could not create the Java Virtual Machine.\n`],
+    [killed, `${killed} -version exited -9\n`],
+    [denied, `[Errno 13] Permission denied: '${denied}'\n`],
+    [join(dir, "absent-java"), ""],
+    [stub, `${stub} -version exited 1\nThe operation couldn’t be completed.\n`, { PYTHONUTF8: "1" }],
+    [stub, `${stub} -version exited 1\nThe operation couldn\ufffd\ufffd\ufffdt be completed.\n`, locales[0]],
+  ]) {
+    const result = run(dir, "setup.sh", ["tla"], { JAVA: java, TLC_JAR: join(dir, "tools.jar"), ...locale });
+    assert.equal(result.status, 3, result.stdout + result.stderr);
+    assert.equal(result.stdout, `UNAVAILABLE ${java} has no runtime; install a JDK and set JAVA to its java binary\n${said}`);
+  }
+});
+
 test("TLC setup is unavailable when TLC prints its help but cannot check a model", () => {
   const dir = fixture();
   writeFileSync(join(dir, "tools.jar"), "user supplied");
@@ -146,6 +174,10 @@ test("TLC setup is unavailable when TLC prints its help but cannot check a model
     assert.equal(result.stdout, `UNAVAILABLE TLC did not complete a one-state model with ${java} and ${join(dir, "tools.jar")}\n`
       + "java.lang.InternalError: Error loading java.security file\n");
   }
+  const killed = fakeTlc(dir, "kill -KILL $$");
+  const silent = run(dir, "setup.sh", ["tla"], { JAVA: killed, TLC_JAR: join(dir, "tools.jar") });
+  assert.equal(silent.status, 3, silent.stdout + silent.stderr);
+  assert.equal(silent.stdout, `UNAVAILABLE TLC did not complete a one-state model with ${killed} and ${join(dir, "tools.jar")}\nTLC exited -9\n`);
   const slow = run(dir, "setup.sh", ["tla"], {
     JAVA: fakeTlc(dir, "sleep 30"), TLC_JAR: join(dir, "tools.jar"), TLC_TIMEOUT: "1s",
   });
@@ -224,6 +256,13 @@ test("everystate readiness checks version floor without requiring Java or tla2to
   includes(failing.stdout, "UNAVAILABLE ");
   includes(failing.stdout, "--version failed");
   includes(failing.stdout, "boom");
+  const killed = run(dir, "setup.sh", ["tla"], {
+    TLC_ENGINE: "everystate",
+    EVERYSTATE: command(dir, "killed-everystate", "kill -KILL $$"),
+    JAVA: join(dir, "no-such-java"),
+  });
+  assert.equal(killed.status, 3);
+  includes(killed.stdout, "--version failed (exit -9); ");
 
   const garbage = run(dir, "setup.sh", ["tla"], {
     TLC_ENGINE: "everystate",

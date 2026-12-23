@@ -1,6 +1,6 @@
 # Kani solver limits
 
-What to change when a Kani harness times out or ends with only Undetermined checks. The [Rust brief](rust-brief.md) gives the rules around it. The checker's `most unwound:` line ranks functions by how many loop iterations CBMC unrolled. Trace a listed function back to the call that reaches it before choosing what to stub.
+What to change when a Kani harness times out, runs out of memory or ends with only Undetermined checks. The [Rust brief](rust-brief.md) gives the rules around it. The checker's `most unwound:` line ranks functions by how many loop iterations CBMC unrolled. Trace a listed function back to the call that reaches it before choosing what to stub.
 
 ## Code that stops the solver
 

@@ -9,13 +9,14 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "skills/formal-verify/scripts")
 )
 import comparison_tla
 from tlc_matrix import Check, Reach, Run, Task
-from tlc_results import Outcome, RunResult, Violation
+from tlc_results import ActionResult, Outcome, RunResult, Violation
 from tlc_trace import Step, Trace
 
 root = Path(__file__).resolve().parents[1]
@@ -138,17 +139,69 @@ class ProjectionTests(unittest.TestCase):
                     [self.results[0], replace(reach, **changes), *self.results[2:]]
                 )
 
-    def test_failure_requires_named_invariant_and_valid_row(self):
-        trace = replace(self.results[1].trace, steps=self.results[1].trace.steps[:3])
-        failed = replace(
+    def test_an_engine_that_did_not_finish_gives_its_cause(self):
+        ended = "TLC did not complete the reach check: TLC exited -9"
+        for changes, reason in (
+            ({"outcome": Outcome.INCOMPLETE, "detail": ended}, f": {ended}"),
+            ({"outcome": Outcome.UNREACHED}, ""),
+            ({"transitions": 24, "detail": "25 states (24 transitions)"}, ""),
+        ):
+            reached = replace(self.results[1], **changes)
+            with self.subTest(changes=changes):
+                with self.assertRaises(ValueError) as raised:
+                    self.assess([self.results[0], reached, *self.results[2:]])
+                self.assertEqual(
+                    str(raised.exception),
+                    f"window 1 has no exact last-row witness{reason}",
+                )
+        listing = "not collected in run 'window=1': TLC exited 137"
+        with self.assertRaisesRegex(ValueError, f"action result: {listing}$"):
+            self.assess(
+                [*self.results, ActionResult(self.module, Outcome.FAIL, listing)]
+            )
+
+    def test_a_dead_check_of_the_isolated_row_gives_its_cause(self):
+        def check_matrix(matrix, *, observed, **_):
+            module = Path(matrix).with_name(self.module.name)
+            for result in (self.discrepancy(), *self.results[1:]):
+                observed(replace(result, task=replace(result.task, module=module)))
+            return 1
+
+        def run_task(_checker, task, _work, **_):
+            return RunResult(task, Outcome.FAIL, "TLC exited -9", exit_code=-9)
+
+        report = {}
+        with (
+            patch.object(comparison_tla.tlc, "check_matrix", check_matrix),
+            patch.object(comparison_tla, "selected_engine"),
+            patch.object(comparison_tla, "run_task", run_task),
+        ):
+            status = comparison_tla.compare(
+                Path(self.projection.__file__).with_name(self.module.name),
+                self.data,
+                self.rows,
+                report,
+            )
+        self.assertEqual((status, report["status"]), (4, "inconclusive"))
+        self.assertEqual(
+            report["reason"],
+            "the attributed row did not independently violate ProjectionOK: TLC exited -9",
+        )
+
+    def discrepancy(self):
+        return replace(
             self.results[0],
             outcome=Outcome.FAIL,
             search_finished=False,
             violation=Violation("Invariant", "ProjectionOK", False),
-            trace=trace,
+            trace=replace(self.results[1].trace, steps=self.results[1].trace.steps[:3]),
             exit_code=12,
             trace_finished=True,
         )
+
+    def test_failure_requires_named_invariant_and_valid_row(self):
+        failed = self.discrepancy()
+        trace = failed.trace
         differences, _ = self.assess([failed, *self.results[1:]])
         self.assertEqual(differences[0]["id"], "w1-1-0-claim")
         for changes in (

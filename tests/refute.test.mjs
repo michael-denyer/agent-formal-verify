@@ -223,6 +223,18 @@ test("the overall deadline bounds tool discovery and emits one inconclusive JSON
   assert.match(JSON.parse(result.stdout).reason, /did not complete within 0.2s/);
 });
 
+test("a toolchain that is not ready stays unavailable when the locale cannot encode what elan said", () => {
+  const work = fixture();
+  cpSync(join(root, "skills/formal-verify/examples/lean-template"), work, { recursive: true });
+  const candidate = join(work, "candidate.json");
+  writeFileSync(candidate, JSON.stringify(valid));
+  command(work, "elan", 'echo "error: cannot read /home/josé/.elan/settings.toml" >&2; exit 1');
+  const result = spawnSync(python, ["-B", join(scripts, "refute.py"), join(work, "Model/BoundedQueue.mutations"), candidate, "--json"],
+    { encoding: "utf8", env: { ...process.env, PATH: join(work, "bin") + ":" + process.env.PATH, ...locales[0] } });
+  assert.equal(result.status, 3, result.stdout + result.stderr);
+  assert.match(JSON.parse(result.stdout).reason, /\nelan toolchain list exited 1\nerror: cannot read \/home\/josé\/\.elan\/settings\.toml$/);
+});
+
 test("a worker that dies before the deadline is reported by its exit status", () => {
   const work = fixture();
   cpSync(join(root, "skills/formal-verify/examples/lean-template"), work, { recursive: true });

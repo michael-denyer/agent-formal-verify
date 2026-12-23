@@ -33,6 +33,36 @@ test("Lean verification and Lean mutations refuse a toolchain that elan does not
   assert.deepEqual(readFileSync(join(dir, "calls"), "utf8").trim().split("\n"), ["toolchain list", "toolchain list"]);
 });
 
+test("a Lean toolchain that is not ready is reported with what elan or Lake said", () => {
+  const dir = realpathSync(fixture());
+  const project = join(dir, "model");
+  writeLeanProject(project);
+  const notReady = `UNAVAILABLE ${leanPin} is not ready; run bash ${scripts}/setup.sh lean ${project}\n`;
+  const notWorking = `UNAVAILABLE ${leanPin} does not run after installation; check elan toolchain list and reinstall it\n`;
+
+  command(dir, "elan", 'printf "%s\\n" "$*" >> "$TASK_TRACE"\necho "error: error parsing settings" >&2\nexit 1');
+  const unlisted = run(dir, "lean-check.sh", [project]);
+  assert.equal(unlisted.status, 3, unlisted.stdout + unlisted.stderr);
+  assert.equal(unlisted.stdout, `${notReady}elan toolchain list exited 1\nerror: error parsing settings\n`);
+  assert.equal(readFileSync(join(dir, "calls"), "utf8"), "toolchain list\n");
+
+  // elan lists the toolchain and installs nothing, but Lake does not start.
+  command(dir, "elan", [
+    elanListsPin,
+    '[ "$1" = toolchain ] && { echo "info: toolchain already installed"; exit 0; }',
+    'echo "Could not start dynamically linked executable: lake" >&2; exit 127',
+  ].join("\n"));
+  const lake = `elan run ${leanPin} lake --version exited 127\nCould not start dynamically linked executable: lake\n`;
+  for (const [script, args, expected] of [
+    ["lean-check.sh", [project], notReady + lake],
+    ["setup.sh", ["lean", project], `${notWorking}${lake}info: toolchain already installed\n`],
+  ]) {
+    const result = run(dir, script, args);
+    assert.equal(result.status, 3, result.stdout + result.stderr);
+    assert.equal(result.stdout, expected);
+  }
+});
+
 test("the Lean checker finds a pin installed under the name elan gives it, and runs only that toolchain", () => {
   for (let [pinned, listed] of [["4.34.1", leanPin], ["v4.34.1", leanPin], ["leanprover/lean4:4.34.1", leanPin],
     ["nightly-2025-01-01", "leanprover/lean4-nightly:nightly-2025-01-01"], ["custom", "custom"], [null, "nothing"]]) {

@@ -527,14 +527,18 @@ class Tlc(_Engine):
         self.java = self._executable(os.environ.get("JAVA") or "java")
         try:
             # The JVM prints in the platform encoding, which need not be UTF-8.
-            runtime = processes.run_captured(
+            probe = processes.run_captured(
                 [self.java, "-version"], errors="replace", **self._process_options
-            ).returncode
-        except OSError:
-            runtime = 127
-        if runtime:
+            )
+            status = probe.returncode
+            said = f"{self.java} -version exited {status}\n{probe.stdout}{probe.stderr}"
+        except FileNotFoundError:
+            status, said = 127, ""
+        except OSError as error:
+            status, said = 127, str(error)
+        if status:
             raise runner.Unavailable(
-                f"UNAVAILABLE {self.java} has no runtime; install a JDK and set JAVA to its java binary"
+                f"UNAVAILABLE {self.java} has no runtime; install a JDK and set JAVA to its java binary\n{said}".rstrip()
             )
         # A JAR the user supplies is trusted; the cached one must match the pin.
         supplied = os.environ.get("TLC_JAR")
@@ -616,7 +620,8 @@ class Tlc(_Engine):
             )
         if status or completed_search(log) is None:
             raise runner.Unavailable(
-                f"UNAVAILABLE TLC did not complete a one-state model with {self.java} and {self.jar}\n{log.rstrip()}"
+                f"UNAVAILABLE TLC did not complete a one-state model with {self.java} and {self.jar}\n"
+                + (log.rstrip() or f"TLC exited {status}")
             )
 
     def list_actions(
@@ -750,7 +755,7 @@ class Everystate(_Engine):
         if status:
             detail = f"\n{output}" if output else ""
             raise runner.Unavailable(
-                f"UNAVAILABLE {self.binary} --version failed; {self.remedy}{detail}"
+                f"UNAVAILABLE {self.binary} --version failed (exit {status}); {self.remedy}{detail}"
             )
         first_line = next(
             (line.strip() for line in stdout.splitlines() if line.strip()), ""
