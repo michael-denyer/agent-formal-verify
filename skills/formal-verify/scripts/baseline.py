@@ -686,6 +686,9 @@ def move(record_path, old_file, new_file, module):
     kinds = model_kinds()
     old, new = str(model_path(old_file)), str(model_path(new_file))
     with locked_models(record_path, kinds) as models:
+        # The entry can name the file that a symlink leads to.
+        if old not in models and str(old_file.resolve()) in models:
+            old = str(old_file.resolve())
         if old not in models:
             print(f"usage: {old} has no record entry; record it before the move")
             return 2

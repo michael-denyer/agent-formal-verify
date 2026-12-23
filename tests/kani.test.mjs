@@ -170,7 +170,7 @@ test("the Kani completion check finds the baseline of a linked target under the 
   const digest = runKani(dir, "baseline.py", ["record", record, shared]).stdout.match(/ ([0-9a-f]{64})\n/)[1];
   const refused = runKani(dir, "complete.py", [target, "--baseline", record, digest, "--no-fixes", "--no-contract", "checker fixture"]);
   assert.equal(refused.status, 1, refused.stdout + refused.stderr);
-  includes(refused.stdout + refused.stderr, `has no entry for ${target}`);
+  includes(refused.stdout + refused.stderr, `has no entry for ${target}; its entry for ${shared} was not checked against Kani, so record ${target} from the pre-edit inputs`);
 });
 
 test("Kani setup rejects a missing verifier without installing it", () => {

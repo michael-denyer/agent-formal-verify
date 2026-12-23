@@ -327,8 +327,14 @@ def check_baseline(model, record_path, expected_digest, evidence):
         surface = real
     entry = models.get(surface)
     if entry is None:
+        advice = (
+            f"; its entry for {real} was not checked against Kani, so record {surface} from the pre-edit inputs"
+            if real in models
+            else ""
+        )
         return fail(
-            f"baseline record {record_path} has no entry for {surface}", evidence
+            f"baseline record {record_path} has no entry for {surface}{advice}",
+            evidence,
         )
     if kinds[entry["kind"]].suffix != file.suffix:
         return fail(f"baseline entry for {surface} has the wrong model kind", evidence)

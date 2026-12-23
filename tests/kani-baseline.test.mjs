@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Michael Denyer
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fixture, removeFixtures } from "./helpers.mjs";
@@ -98,6 +98,18 @@ test("a path that goes up from a symlinked folder is recorded as the file it ope
   const recorded = baseline(dir, "record", join(dir, "record.json"), `${dir}/src/checks/../proofs.rs`);
   assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dir, "record.json"), "utf8")).models), [join(outside, "proofs.rs")]);
+});
+
+test("a move by a path through a symlink finds the entry of the file that it leads to", () => {
+  const dir = crate({ "Cargo.toml": cargoToml, "src/lib.rs": "" });
+  const shared = realpathSync(fixture());
+  writeFileSync(join(shared, "proofs.rs"), harness);
+  symlinkSync(shared, join(dir, "src/checks"));
+  const record = join(dir, "record.json");
+  assert.equal(baseline(dir, "record", record, join(shared, "proofs.rs")).status, 0);
+  renameSync(join(shared, "proofs.rs"), join(shared, "moved.rs"));
+  const move = baseline(dir, "move", record, join(dir, "src/checks/proofs.rs"), join(dir, "src/checks/moved.rs"));
+  assert.deepEqual(lines(move), [`MOVED ${join(shared, "proofs.rs")} -> ${join(dir, "src/checks/moved.rs")}`]);
 });
 
 test("a file from which Kani compiles none of its harnesses is recorded as not checked against Kani", () => {
