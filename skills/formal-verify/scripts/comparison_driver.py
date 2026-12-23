@@ -13,8 +13,7 @@ import sysconfig
 import time
 
 
-def main():
-    request = json.load(sys.stdin)
+def main(request):
     root = pathlib.Path(request['source']).resolve()
     allowed = {root / name for name in request['files']}
     stdlib = pathlib.Path(sysconfig.get_path('stdlib')).resolve()
@@ -71,6 +70,8 @@ def main():
     sys.addaudithook(audit)
     with contextlib.redirect_stdout(io.StringIO()):
         namespace = runpy.run_path(str(root / request['driver']))
+        if 'run' not in namespace:
+            raise ValueError('driver must define run(data, side)')
         response = namespace['run'](request['data'], request['side'])
     if not isinstance(response, dict) or response.keys() != {'results', 'tools', 'settings'}:
         raise ValueError('driver must return results, tools and settings')
@@ -78,15 +79,30 @@ def main():
     return json.dumps(response)
 
 
+def describe(error, source):
+    """Name the exception and the last line of the staged source that led to it."""
+    # This does not import traceback, which loads token: main would refuse a source named token.py, or an import here
+    # would run it.
+    where, tb = '', error.__traceback__
+    while tb:
+        path = pathlib.Path(tb.tb_frame.f_code.co_filename)
+        if path.is_relative_to(source):
+            where = f' ({path.relative_to(source)}, line {tb.tb_lineno})'
+        tb = tb.tb_next
+    message = f': {error}' if str(error) else ''
+    return type(error).__name__ + message + where
+
+
 if __name__ == '__main__':
     destination = pathlib.Path(sys.argv[1])
+    request = json.load(sys.stdin)
     try:
-        completed = {'status': 0, 'stdout': main()}
+        completed = {'status': 0, 'stdout': main(request)}
     except FileNotFoundError as error:
         print(str(error), file=sys.stderr, flush=True)
         completed = {'status': 3, 'stdout': ''}
     except BaseException as error:  # noqa: BLE001 - reserve the session even after a driver failure
-        print(str(error), file=sys.stderr, flush=True)
+        print(describe(error, request['source']), file=sys.stderr, flush=True)
         completed = {'status': 4, 'stdout': ''}
     temporary = destination.with_suffix('.pending')
     temporary.write_text(json.dumps(completed))
