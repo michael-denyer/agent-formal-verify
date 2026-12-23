@@ -58,6 +58,8 @@ def main(request):
             if scripted or any('python' in name or 'pypy' in name or name in (
                     'sh', 'ash', 'bash', 'busybox', 'csh', 'dash', 'env', 'fish', 'ksh', 'tcsh', 'zsh') for name in names):
                 raise RuntimeError('Python children and shell wrappers have no established provenance')
+            # Otherwise subprocess may start the checked program with os.posix_spawn, which is refused below.
+            sys.modules['subprocess']._USE_POSIX_SPAWN = False
         if event == 'exec':
             filename = pathlib.Path(args[0].co_filename)
             if not (str(filename).startswith('<') and str(filename).endswith('>')):
