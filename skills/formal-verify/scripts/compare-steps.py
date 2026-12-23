@@ -307,6 +307,7 @@ def compare(args, report):
 
 
 def main():
+    processes.write_utf8(sys.stdout)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cases')
     parser.add_argument('--code', required=True)

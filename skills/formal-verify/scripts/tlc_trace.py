@@ -8,7 +8,7 @@ for an invariant violation, a deadlock or a temporal counter-example, and
 prints one block per state: its number and action, then only the variables
 whose value differs from the previous state. The first state prints every
 variable. A "Back to state" line (a liveness lasso) is printed as is.
-Exits 1 when the log holds no trace.
+Exits 1 when the log holds no trace, and 2 when it cannot be read.
 
 Usage: tlc_trace.py [tlc.log]
 """
@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import re
 import sys
-from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import cast
+
+sys.dont_write_bytecode = True
+import runner
 
 START = ("The behavior up to this point is", "constitutes a counter-example")
 INITIAL_MARKER = "is violated by the initial state:"
@@ -218,16 +220,17 @@ def reduce(lines):
 
 
 def main():
-    with (
-        open(sys.argv[1], encoding="utf-8")
-        if len(sys.argv) > 1
-        else nullcontext(sys.stdin)
-    ) as src:
-        reduced = reduce(src)
+    log, name = (sys.argv[1], sys.argv[1]) if len(sys.argv) > 1 else (0, "stdin")
+    try:
+        with open(log, encoding="utf-8", errors="replace") as src:
+            reduced = reduce(src)
+    except OSError as error:
+        print(f"FAIL cannot read {name}: {error.strerror}")
+        sys.exit(2)
     if reduced is None:
         sys.exit(1)
     print("\n".join(reduced))
 
 
 if __name__ == "__main__":
-    main()
+    runner.run(main)

@@ -141,6 +141,19 @@ test('duplicate JSON fields are rejected', t => {
   assert.equal(p.status, 2); assert.match(JSON.parse(p.stdout).reason, /duplicate/);
 });
 
+test('a reason that stdout cannot encode does not turn into the status for a difference', t => {
+  const f = fixture(t);
+  writeFileSync(join(f.root, 'cases.json'), '{"depth ≤ 4":1,"depth ≤ 4":2}');
+  // The locale decides this encoding, and Linux CI has no locale with one that lacks the character.
+  const program = `import io, runpy, sys
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='ascii')
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name='__main__')`;
+  const p = spawnSync('python3', ['-I', '-S', '-B', '-c', program, ...f.args().slice(0, -1)], { encoding: 'utf8' });
+  assert.equal(p.status, 2, p.stderr);
+  assert.match(p.stdout, /^INCONCLUSIVE .*duplicate .*'depth ≤ 4'\n$/);
+});
+
 test('a declared source cannot shadow a bootstrap module silently', t => {
   const f = fixture(t);
   writeFileSync(join(f.root, 'json.py'), 'VALUE = 2\n');

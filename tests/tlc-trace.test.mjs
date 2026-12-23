@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { includes, logs, removeFixtures, root, runPython, scripts } from "./helpers.mjs";
+import { fixture, includes, locales, logs, removeFixtures, root, runPython, scripts } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -63,6 +63,29 @@ test("the trace reducer fails on a log without an error trace", () => {
   const result = reduce("lake-sorry.log");
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
+});
+
+test("the trace reducer names a log it cannot read, with another status than a log without a trace", () => {
+  const result = reduce("no-such.log");
+  assert.equal(result.stdout, `FAIL cannot read ${join(logs, "no-such.log")}: No such file or directory\n`);
+  assert.equal(result.stderr, "");
+  assert.equal(result.status, 2);
+});
+
+test("the trace reducer replaces bytes that are not UTF-8 and prints UTF-8 whatever the locale", () => {
+  const log = Buffer.concat([
+    Buffer.from('Error: The behavior up to this point is:\nState 1: <Initial predicate>\nname = "n ≤ 4, caf'), Buffer.from([0xe9]), Buffer.from('"\n\n'),
+  ]);
+  const path = join(fixture(), "tlc.log");
+  writeFileSync(path, log);
+  // Python reads stdin strictly when PYTHONIOENCODING names an encoding, as it does in most UTF-8 locales before 3.15.
+  for (const env of [...locales, { PYTHONIOENCODING: "utf-8" }]) {
+    for (const [args, input] of [[[path], ""], [[], log]]) {
+      const result = spawnSync("python3", [join(scripts, "tlc_trace.py"), ...args], { input, env: { ...process.env, ...env } });
+      assert.equal(result.status, 0, result.stderr.toString());
+      assert.deepEqual(result.stdout, Buffer.from('--- state 1: Initial predicate\n    name = "n ≤ 4, caf\ufffd"\n'));
+    }
+  }
 });
 
 function parseTraceFile(path) {

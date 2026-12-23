@@ -489,6 +489,8 @@ def emit(report, structured):
 
 
 def main():
+    # search-lean.py reads both streams as UTF-8. backslashreplace writes a lone surrogate, which JSON can name, as its escape.
+    processes.write_utf8(sys.stdout, sys.stderr, errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mutations", type=Path)
     parser.add_argument("candidate", type=Path)
@@ -564,6 +566,7 @@ def run_candidate(args):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--worker"]:
+        processes.write_utf8(sys.stdout, sys.stderr, errors="backslashreplace")
         group = int(sys.argv[5]) if len(sys.argv) == 6 else None
         with processes.signal_cleanup(), (processes.keep_checker_group(group) if group is not None else nullcontext()):
             with redirect_stdout(sys.stderr):

@@ -183,7 +183,7 @@ TLC_TIMEOUT=1 inconclusive python3 "$checker" "$work/Spinning.tla" 1 | tee "$wor
 grep -q '^INCONCLUSIVE Spinning operations=1$' "$work/timeout.out"
 grep -q 'timed out after 1s' "$work/timeout.out"
 
-# An engine log that stdout cannot encode still ends inconclusive, not with exit 1.
+# An engine log with a character that the locale cannot encode still ends inconclusive, not with exit 1.
 cat > "$work/Accented.tla" <<TLA
 ---- MODULE Accented ----
 EXTENDS Naturals, TLC
@@ -195,7 +195,7 @@ TraceConsumed == cursor = TraceLength
 TLA
 PYTHONIOENCODING=ascii inconclusive python3 "$checker" "$work/Accented.tla" 1 | tee "$work/accented.out"
 grep -q '^INCONCLUSIVE Accented operations=1$' "$work/accented.out"
-grep -qF 'caf\xe9' "$work/accented.out"
+grep -qF "$accent" "$work/accented.out"
 
 # Past PREFIX_CHECK_LIMIT bisection steps, the report gives a range that holds the rejected operation.
 cat > "$work/Counter.tla" <<'TLA'

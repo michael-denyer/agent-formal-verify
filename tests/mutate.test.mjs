@@ -328,6 +328,39 @@ test("the mutation runner checks the unmutated TLA+ spec on every selected run b
   }
 });
 
+test("a TLA+ module that is not UTF-8 gets the verdict of a clean one, and the mutated copy keeps its bytes", () => {
+  const dir = fixture();
+  const spec = '---- MODULE One ----\nEXTENDS Base\nName == "caf\xe9"\nStep == x + 1\n====\n';
+  writeFileSync(join(dir, "One.tla"), spec, "latin1");
+  // The property is in an imported module, which the runner reads to find it.
+  writeFileSync(join(dir, "Base.tla"), "---- MODULE Base ----\n\\* caf\xe9\nSmall == TRUE\n====\n", "latin1");
+  writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small\nrun n=4 | N=4\n");
+  writeFileSync(join(dir, "One.mutations"), "mutation skip\ndetects Small\n- x + 1\n+ x \\* BUG\n");
+  writeFileSync(join(dir, "tools.jar"), "user supplied");
+  // TLC keeps the mutated module it was given.
+  const java = fakeTlc(dir, [
+    'for last; do :; done',
+    'if grep -q BUG "$last"; then cp "$last" "$TASK_TRACE"; cat "$TLC_LOG"; exit 12; fi',
+    tlcSuccess(),
+  ].join("\n"));
+  const result = run(dir, "mutate.py", [join(dir, "One.mutations")], { JAVA: java, TLC_JAR: join(dir, "tools.jar"), TLC_LOG: join(logs, "tlc-invariant.log") });
+  assert.equal(result.stdout, "ENGINE TLC 2.19 (custom JAR)\nDETECTED skip: Small fails in run 'n=4' (Invariant Small is violated)\nSUMMARY 1 of 1 mutations detected\n", result.stderr);
+  assert.equal(result.status, 0);
+  assert.equal(readFileSync(join(dir, "calls"), "latin1"), spec.replace("x + 1", "x \\* BUG"));
+});
+
+test("the mutation runner names a mutations file, a Lean model or a Rust model that is not UTF-8", () => {
+  const dir = realpathSync(fixture());
+  for (const [model, damaged] of [["One.tla", "One.mutations"], ["Two.lean", "Two.lean"], ["three.rs", "three.rs"]]) {
+    const mutations = model.replace(/\w+$/, "mutations");
+    for (const name of [model, mutations]) writeFileSync(join(dir, name), name === damaged ? "# caf\xe9\n" : "", "latin1");
+    const result = run(dir, "mutate.py", [join(dir, mutations)]);
+    assert.ok(result.stdout.startsWith(`FAIL ${join(dir, damaged)} is not UTF-8: `), result.stdout + result.stderr);
+    assert.equal(result.stderr, "");
+    assert.equal(result.status, 1);
+  }
+});
+
 test("the mutation runner rejects text that is absent or repeated, and a property the matrix does not check", () => {
   const cases = [
     [["mutation gone", "detects Small", "- y + 1", "+ y"], "its - text occurs 0 times"],

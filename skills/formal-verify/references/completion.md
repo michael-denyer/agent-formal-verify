@@ -128,9 +128,9 @@ or `not_checked`. Fields for work the checker did not reach are omitted.
   the engine's reason for leaving action coverage undecided.
   For Lean, `proof` covers the build and declaration audit, `statements`
   records the frozen comparison, and `witnesses` lists theorem verdicts.
-  `kernel_replay` reports replay separately: `pass`, `fail` when Lean's kernel
-  rejected a module, `not_checked` when the replay did not finish, which also
-  fails the check, or `unavailable`.
+  `kernel_replay` reports replay separately: `pass`, `fail` when `leanchecker`
+  found a problem in a module, `not_checked` when the replay did not finish,
+  which also fails the check, or `unavailable`.
   `ledgers` lists the target's Approximations section with its `source` and
   `status` (`recorded`, `absent` or `invalid`). A `recorded` section adds its
   `entries`, each with `class`, the fully qualified `declaration`, `location`

@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { command, elanListsPin, fixture, leanPin, python, removeFixtures, root, scripts } from "./helpers.mjs";
+import { command, elanListsPin, fixture, leanPin, locales, python, removeFixtures, root, scripts } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 const valid = { version: 1, mutation: "one edit", theorem: "Outer.Inner.property", inputs: [1, [1, 0]] };
@@ -159,6 +159,43 @@ with tempfile.TemporaryDirectory() as work:
   except refute.Rejected: pass
   else: raise AssertionError('failed check accepted')
 `);
+});
+
+test("text that the output cannot encode does not change the report or its exit status", () => {
+  const work = fixture();
+  const candidate = join(work, "candidate.json");
+  // UTF-8 has no form for a lone surrogate, which a JSON escape can name.
+  writeFileSync(candidate, '{"é\\ud800":1,"é\\ud800":2}');
+  for (const locale of locales) {
+    const [text, json] = [[], ["--json"]].map((options) =>
+      spawnSync(python, ["-B", join(scripts, "refute.py"), join(work, "Step.mutations"), candidate, ...options],
+        { encoding: "utf8", env: { ...process.env, ...locale } }));
+    assert.deepEqual([text.status, json.status], [2, 2], text.stderr + json.stderr);
+    assert.equal(text.stderr, "invalid candidate JSON: duplicate JSON field: é\\ud800\n");
+    assert.equal(JSON.parse(json.stdout).reason, "invalid candidate JSON: duplicate JSON field: é\ud800");
+  }
+});
+
+test("each worker writes its report and its diagnostics in the UTF-8 that its parent reads", () => {
+  const work = fixture();
+  const [mutations, request] = ["Step.mutations", "request.json"].map((name) => join(work, name));
+  writeFileSync(join(work, "Step.lean"), "");
+  writeFileSync(mutations, "");
+  writeFileSync(request, JSON.stringify({ ...valid, inputs: [[0, 1]] }));
+  for (const [script, ...limits] of [["refute.py"], ["search-lean.py", "10", "1e12"]]) {
+    // A check that prints and then fails, without Lean.
+    const program = `import mutate, runpy
+def project_root(*_args):
+    print('caf\\xe9')
+    raise ValueError('caf\\xe9')
+mutate.project_root = project_root
+runpy.run_path('${script}', run_name='__main__')`;
+    const result = spawnSync(python, ["-B", "-c", program, "--worker", mutations, request, work, ...limits],
+      { cwd: scripts, encoding: "utf8", env: { ...process.env, PYTHONIOENCODING: "latin-1" } });
+    assert.equal(result.status, 4, result.stdout + result.stderr);
+    assert.equal(JSON.parse(result.stdout).reason, "café");
+    assert.equal(result.stderr, "café\n");
+  }
 });
 
 test("invalid time limits are bad input in the public JSON protocol", () => {

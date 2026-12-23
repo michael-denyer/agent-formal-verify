@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, test } from "node:test";
-import { bundle, command, disconnectProgress, DRIVER, excludes, fixture, includes, KANI, logs, python, removeFixtures, run, scripts, TOOLCHAIN, writeJson } from "./helpers.mjs";
+import { bundle, command, disconnectProgress, DRIVER, excludes, fixture, includes, KANI, locales, logs, python, removeFixtures, run, scripts, TOOLCHAIN, writeJson } from "./helpers.mjs";
 import { calls, runKani, kaniBundle, kaniFixture, rustSource, rustMutation } from "./kani-fixture.mjs";
 
 afterEach(removeFixtures);
@@ -286,6 +286,21 @@ for (const outcome of ["success", "failure", "unwind", "recursion", "unsat", "un
     } else excludes(result.stdout, "Concrete playback unit test");
   });
 }
+
+test("Kani's and Cargo's output is read and printed as UTF-8 whatever the locale, with other bytes replaced", () => {
+  const { dir, name } = kaniFixture("failure");
+  for (const executable of ["bin/kani-driver", "toolchain/bin/cargo"]) {
+    writeFileSync(join(bundle(dir), executable), `#!${python}\nimport sys\nsys.stderr.buffer.write(b"note: n \\xe2\\x89\\xa4 4, caf\\xe9\\n")\n${DRIVER}`);
+  }
+  for (const locale of locales) {
+    const result = runKani(dir, "kani-check.sh", [dir], locale);
+    assert.equal(result.stderr, "");
+    assert.equal(result.status, 1, result.stdout);
+    includes(result.stdout, `FAIL ${name} unwind=3 checks=`);
+    includes(result.stdout, "note: n ≤ 4, caf\ufffd\n");
+    includes(result.stdout, "SUMMARY 0 of 1 harnesses passed");
+  }
+});
 
 // A harness that stops early leaves hundreds of Undetermined checks, which would bury the one that explains it (#468).
 // A category's only Undetermined check keeps its location. Kani lists Undetermined checks before the failed one.
