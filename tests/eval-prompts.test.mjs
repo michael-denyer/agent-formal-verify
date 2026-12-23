@@ -25,9 +25,10 @@ print(json.dumps([{
 } for file in sorted(Path(sys.argv[2]).glob("*/case.yaml"))]))
 `, lib, join(root, "evals")]);
 assert.equal(survey.status, 0, survey.stderr);
-const cases = JSON.parse(survey.stdout);
+const gradedCases = JSON.parse(survey.stdout).filter(({ gradesCommand }) => gradesCommand);
+assert.notEqual(gradedCases.length, 0, "the survey found no case that grades a command");
 
-for (const { name, prompt } of cases.filter(({ gradesCommand }) => gradesCommand)) {
+for (const { name, prompt } of gradedCases) {
   test(`${name}: the prompt asks for each graded command on its own`, () => {
     assert.ok(unwrapped(prompt).includes(paragraph),
       `copy the paragraph under "Write a case prompt" in evals/README.md into evals/${name}/case.yaml`);
