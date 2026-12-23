@@ -149,14 +149,16 @@ def run_driver(command, request, work, timeout):
             deadline = time.monotonic() + timeout
             next_check = time.monotonic() + 1
             while not result.exists():
-                now = time.monotonic()
-                if now >= min(deadline, next_check):
+                if time.monotonic() >= min(deadline, next_check):
                     # Never poll or reap here: even a crashed leader must reserve its
                     # session ID until stop() has terminated its surviving children.
-                    if not processes._running([process.pid]) and not result.exists():
+                    running = processes._running([process.pid])
+                    if result.exists():
+                        break
+                    if not running:
                         process.stop()
                         raise RuntimeError(f"{request['side']} driver exited {process.returncode} without a result")
-                    if now >= deadline:
+                    if time.monotonic() >= deadline:
                         raise subprocess.TimeoutExpired(command, timeout)
                     next_check = time.monotonic() + 1
                 time.sleep(0.01)
