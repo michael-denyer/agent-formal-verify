@@ -674,6 +674,23 @@ for (const outcome of ["unwind", "recursion"]) {
   });
 }
 
+// The checks that Kani 0.68.0 fails for a call to a foreign function, without and with its unstable c-ffi feature.
+for (const [label, category, description] of [
+  ["a construct Kani does not support", "unsupported_construct", 'call to foreign "C" function `clock` is not currently supported by Kani'],
+  ["a function without a definition", "assertion", "Function `clock` with missing definition is unreachable"],
+]) {
+  test(`a Rust mutation that reaches ${label} never counts as detected`, () => {
+    const { dir, name, report } = kaniFixture("failure");
+    Object.assign(report.verification_results.results[0].checks[0], { category, description });
+    writeJson(join(dir, "report.json"), report);
+    const result = runKani(dir, "mutate.py", [rustMutation(dir, name)]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    includes(result.stdout, "did not reach a verdict");
+    includes(result.stdout, description);
+    excludes(result.stdout, "DETECTED");
+  });
+}
+
 for (const incomplete of [
   { category: "unwind", status: "Failure" },
   { category: "assertion", status: "Undetermined" },
