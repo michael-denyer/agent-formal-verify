@@ -188,6 +188,18 @@ test("an explicitly configured TMPDIR that cannot be created fails cleanly witho
   }
 });
 
+test("a TMPDIR in which no folder can be created is not writable", { skip: process.getuid?.() === 0 }, () => {
+  const dir = fixture();
+  const closed = join(dir, "closed");
+  mkdirSync(closed, { mode: 0o600 });
+  writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\nSmall == TRUE\n====\n");
+  writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small\nrun n=1 | N=1\n");
+  writeFileSync(join(dir, "One.mutations"), "mutation m\ndetects Small\n- x + 1\n+ x\n");
+  const result = run(dir, "mutate.py", [join(dir, "One.mutations")], { TMPDIR: closed });
+  assert.equal(result.stdout + result.stderr, `FAIL TMPDIR='${closed}' is not a writable directory\n`);
+  assert.equal(result.status, 1);
+});
+
 test("tlc-matrix warns on stderr once per run when FORMAL_MIN_FREE_GIB exceeds available temp space", () => {
   const dir = fixture();
   writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\nSmall == TRUE\n====\n");

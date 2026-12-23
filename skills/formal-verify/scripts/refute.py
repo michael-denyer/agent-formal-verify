@@ -510,23 +510,16 @@ def run_candidate(args):
               "reason": "--timeout must be a finite positive number"}, args.json)
         return 2
     try:
-        temp_root = storage.ensure_temp_root()
-    except storage.TempDirError as error:
-        emit({"kind": "lean_refutation", "version": 1, "status": "inconclusive",
-              "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),
-              "reason": str(error)}, args.json)
-        return 4
-    with tempfile.TemporaryDirectory(prefix="afv-refute-", dir=temp_root) as temporary:
-        # Bound the entire worker, including tool discovery, Lake, audit and kernel replay.
-        # The owning process removes every fresh build directory even after a timeout.
-        env = {key: value for key, value in os.environ.items() if not key.startswith(("LEAN_", "LAKE_"))}
-        env["TMPDIR"] = temporary
-        env["LEAN_ANALYSIS_CACHE"] = str(Path(temporary) / "analysis")
-        command = [sys.executable, "-E", "-S", "-B", str(Path(__file__).resolve()),
-                   "--worker", str(mutation_path), str(candidate_path), temporary]
-        if (group := processes.checker_group()) is not None:
-            command.append(str(group))
-        try:
+        with tempfile.TemporaryDirectory(prefix="afv-refute-", dir=storage.ensure_temp_root()) as temporary:
+            # Bound the entire worker, including tool discovery, Lake, audit and kernel replay.
+            # The owning process removes every fresh build directory even after a timeout.
+            env = {key: value for key, value in os.environ.items() if not key.startswith(("LEAN_", "LAKE_"))}
+            env["TMPDIR"] = temporary
+            env["LEAN_ANALYSIS_CACHE"] = str(Path(temporary) / "analysis")
+            command = [sys.executable, "-E", "-S", "-B", str(Path(__file__).resolve()),
+                       "--worker", str(mutation_path), str(candidate_path), temporary]
+            if (group := processes.checker_group()) is not None:
+                command.append(str(group))
             done = processes.run_captured(command, timeout=args.timeout, env=env, encoding="utf-8")
             if done.stderr:
                 print(name_sources(done.stderr, mutation_path, Path(temporary)), end="", file=sys.stderr)
@@ -541,14 +534,14 @@ def run_candidate(args):
                     type(report.get("version")) is not int or report["version"] != 1 or
                     statuses.get(report.get("status")) != code):
                 raise Rejected(f"the refutation worker exited {code} with a report that does not match")
-        except (subprocess.TimeoutExpired, ValueError, OSError) as error:
-            code = 4
-            reason = str(error)
-            if isinstance(error, subprocess.TimeoutExpired):
-                reason = f"check did not complete within {args.timeout:g}s: {reason}"
-            report = {"kind": "lean_refutation", "version": 1, "status": "inconclusive",
-                      "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),
-                      "reason": reason}
+    except (storage.TempDirError, subprocess.TimeoutExpired, ValueError, OSError) as error:
+        code = 4
+        reason = str(error)
+        if isinstance(error, subprocess.TimeoutExpired):
+            reason = f"check did not complete within {args.timeout:g}s: {reason}"
+        report = {"kind": "lean_refutation", "version": 1, "status": "inconclusive",
+                  "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),
+                  "reason": reason}
     if (resolved[str(launch[0])] != str(mutation_path) or resolved[str(launch[1])] != str(candidate_path) or
             {str(path): os.path.realpath(path) for path in lexical} != resolved):
         code = 4

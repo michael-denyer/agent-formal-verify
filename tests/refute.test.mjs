@@ -200,6 +200,16 @@ test("a worker that dies before the deadline is reported by its exit status", ()
   assert.equal(report.reason, "the refutation worker exited -9 without a readable report");
 });
 
+test("a temporary folder that cannot be created gives no verdict", () => {
+  const output = pythonCheck(`def full(**_options):
+    raise OSError(28, "No space left on device")
+refute.tempfile.TemporaryDirectory = full
+sys.argv = ["refute.py", "One.mutations", "candidate.json", "--json"]
+assert refute.main() == 4`);
+  const { status, reason } = JSON.parse(output);
+  assert.deepEqual([status, reason], ["inconclusive", "[Errno 28] No space left on device"]);
+});
+
 test("a report that disagrees with the worker's exit is not blamed on the deadline", () => {
   const output = pythonCheck(`import subprocess
 report = '{"kind": "lean_refutation", "version": 1, "status": "candidate_rejected"}'
