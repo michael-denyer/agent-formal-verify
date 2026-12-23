@@ -85,6 +85,9 @@ case "$*" in
     echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error"}}'
     echo '{"type":"auto_retry_start"}'
     ;;
+  *stub/pi-malformed*) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"m","name":"read","arguments":{"path":42}}]}}';;
+  *stub/opencode-malformed*) echo '{"type":"tool_use","part":{"type":"tool","id":"m","tool":"read","state":{"status":"error","input":{"filePath":42},"error":"Invalid arguments"}}}';;
+  *stub/nested*) python3 -I -c 'print("[" * 1000000)';;
 esac
 cat "${join(harnessFixtures, canned)}"
 case "$*" in
@@ -440,6 +443,17 @@ test("compare.py uses Pi's final assistant stop reason after possible retries", 
   assert.match(runs[1].problem, /final stop reason of error/);
   assert.match(runs[2].problem, /final stop reason of aborted/);
   assert.match(runs[3].problem, /Pi truncated the final model response/);
+});
+
+test("compare.py scores a run with a malformed or deeply nested tool call, and the runs after it, on both harnesses", () => {
+  const scored = ["completed", { passed: 2, failed: 0, skipped: 1 }];
+  for (const harness of ["opencode", "pi"]) {
+    const dir = fakeRoot();
+    const done = compare(dir, ["--harness", harness, "--case", "fake",
+      "--model", `stub/${harness}-malformed`, "--model", "stub/nested", "--model", "stub/steady"]);
+    assert.equal(done.status, 0, done.stderr);
+    assert.deepEqual(comparison(dir).runs.map((r) => [r.status, r.score]), [scored, scored, scored]);
+  }
 });
 
 test("compare.py leaves pending tool continuations unscored on both harnesses", () => {

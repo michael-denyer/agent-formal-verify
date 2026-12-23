@@ -82,14 +82,14 @@ class Run:
 
 
 def events(lines):
-    """Parse JSON lines, skipping blank and malformed ones."""
+    """Parse JSON lines, skipping blank, malformed and too deeply nested ones."""
     for line in lines:
         line = line.strip()
         if not line:
             continue
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(event, dict):
             yield event
@@ -423,6 +423,13 @@ def tool_id(value):
     return value if isinstance(value, str) and value else None
 
 
+def _text_arguments(arguments):
+    """Return a tool call's text arguments. The model can send any JSON value, so another type counts as absent."""
+    if not isinstance(arguments, dict):
+        return {}
+    return {name: value for name, value in arguments.items() if isinstance(value, str)}
+
+
 def _reply(pending, replies, value):
     # Count replies even when the request has not appeared. A later well-formed pair with the same ID is ambiguous.
     ident = tool_id(value)
@@ -503,7 +510,10 @@ def _claude(records, workspace=None):
                     )
                     pending[ident] = entries[-1]
                     if entries[-1]["kind"] == "shell":
-                        if (block.get("input") or {}).get("run_in_background"):
+                        arguments = block.get("input")
+                        if isinstance(arguments, dict) and arguments.get(
+                            "run_in_background"
+                        ):
                             background.add(ident)
                         elif event.get("parent_tool_use_id") is None:
                             exited[position] = False
@@ -665,19 +675,16 @@ def _shell_directories(run, exited, working):
 
 
 def _claude_call(block):
-    name, args = block.get("name", ""), block.get("input") or {}
+    name, args = block.get("name", ""), _text_arguments(block.get("input"))
     path = args.get("file_path") or args.get("notebook_path") or ""
     if name == "Bash":
-        command = args.get("command")
-        return _entry(
-            "shell", name, command=command if isinstance(command, str) else ""
-        )
+        return _entry("shell", name, command=args.get("command", ""))
     if name in CLAUDE_EDITS:
         return _entry("edit", name, path=path)
     if name == "Read":
         return _entry("read", name, path=path)
     if name == "Skill":
-        return _entry("skill", name, skill=str(args.get("skill", "")).split(":", 1)[-1])
+        return _entry("skill", name, skill=args.get("skill", "").split(":", 1)[-1])
     return _entry("other", name)
 
 
@@ -756,7 +763,7 @@ PATCH_FILE = re.compile(
 def _opencode_calls(part):
     """Return the calls of one tool part: one edit for each file that a patch names, else one call."""
     state = part.get("state") or {}
-    args, time = state.get("input") or {}, state.get("time") or {}
+    args, time = _text_arguments(state.get("input")), state.get("time") or {}
     call = {
         **_opencode_call(part),
         "issued": time.get("start"),
@@ -774,7 +781,7 @@ def _opencode_calls(part):
 
 def _opencode_call(part):
     name, state = part.get("tool", ""), part.get("state") or {}
-    args = state.get("input") or {}
+    args = _text_arguments(state.get("input"))
     failed = state.get("status") != "completed"
     output = state.get("error") if failed else state.get("output")
     output = output if isinstance(output, str) else ""
@@ -785,7 +792,6 @@ def _opencode_call(part):
         malformed = not isinstance(metadata, dict)
         metadata = {} if malformed else metadata
         exit_code = metadata.get("exit")
-        workdir = args.get("workdir")
         call = _entry(
             "shell",
             name,
@@ -795,7 +801,7 @@ def _opencode_call(part):
         )
         return {
             **call,
-            "cwd": workdir if isinstance(workdir, str) else None,
+            "cwd": args.get("workdir"),
             "exit_code": exit_code if not failed and type(exit_code) is int else None,
             "invalid_reply": failed
             or malformed
@@ -808,7 +814,7 @@ def _opencode_call(part):
         return _entry("read", name, path=path, output=output, ok=not failed)
     if name == "skill":
         return _entry(
-            "skill", name, skill=str(args.get("id", "")), output=output, ok=not failed
+            "skill", name, skill=args.get("id", ""), output=output, ok=not failed
         )
     return _entry("other", name, output=output, ok=not failed)
 
@@ -871,7 +877,7 @@ def _pi(records, workspace=None):
 
 
 def _pi_call(part):
-    name, args = part.get("name", ""), part.get("arguments") or {}
+    name, args = part.get("name", ""), _text_arguments(part.get("arguments"))
     path = (args.get("path") or "").removeprefix(
         "@"
     )  # Pi's file tools drop one leading @
@@ -972,7 +978,9 @@ def read_stream(harness, lines, workspace=None, *, strict):
             records.extend(strict_events(lines))
         except OversizedEvent as error:
             refusal = str(error)
-        except (TypeError, ValueError, RecursionError):
+        except RecursionError:
+            refusal = "event stream contains a record that is nested too deeply"
+        except (TypeError, ValueError):
             refusal = MALFORMED_RECORD
     else:
         records.extend(events(lines))

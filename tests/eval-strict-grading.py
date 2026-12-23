@@ -535,6 +535,13 @@ class TypedRecords(unittest.TestCase):
                 attempt.edit()
                 self.assertEqual(attempt.verdict(), "FAIL")
 
+    def test_a_malformed_path_leaves_the_rest_of_the_run_to_be_graded(self):
+        attempt = self.tla()
+        attempt.record(TLA_RECORD)
+        attempt.tool("Read", {"file_path": ["tla/Mailbox.tla"]}, "")
+        attempt.edit()
+        self.assertEqual(attempt.verdict(), "PASS")
+
     def test_other_shell_forms_are_refused(self):
         for command in (
             f"cd {{work}}; {TLA_RECORD}",
