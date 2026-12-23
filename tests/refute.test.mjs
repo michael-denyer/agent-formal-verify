@@ -61,6 +61,18 @@ for error, code, status in [(refute.BadInput('bad'), 2, 'invalid_input'),
 `);
 });
 
+test("a mistyped mutations file is invalid input that names the line", () => {
+  pythonCheck(String.raw`from pathlib import Path
+import tempfile
+with tempfile.TemporaryDirectory() as work:
+ mutations = Path(work) / 'Step.mutations'
+ mutations.write_text('mutation edit\nreplace n\n')
+ refute.check_candidate = lambda path, _candidate, _work: refute.select_edit(path.with_suffix('.lean'), path, 'edit')
+ code, report = refute.outcome(mutations, Path('candidate.json'), Path(work))
+ assert (code, report['status'], report['reason']) == (2, 'invalid_input', f'{mutations}:2: unknown directive: replace n'), report
+`);
+});
+
 test("the public JSON command rejects malformed data without needing Lean", () => {
   const work = fixture();
   const candidate = join(work, "candidate.json");
@@ -112,6 +124,29 @@ test("the overall deadline bounds tool discovery and emits one inconclusive JSON
   assert.equal(result.status, 4, result.stdout + result.stderr);
   assert.equal(JSON.parse(result.stdout).status, "inconclusive");
   assert.match(JSON.parse(result.stdout).reason, /did not complete within 0.2s/);
+});
+
+test("a worker that dies before the deadline is reported by its exit status", () => {
+  const work = fixture();
+  cpSync(join(root, "skills/formal-verify/examples/lean-template"), work, { recursive: true });
+  const candidate = join(work, "candidate.json");
+  writeFileSync(candidate, JSON.stringify(valid));
+  command(work, "elan", 'kill -9 "$PPID"');
+  const result = spawnSync(python, ["-B", join(scripts, "refute.py"), join(work, "Model/BoundedQueue.mutations"), candidate, "--json"],
+    { encoding: "utf8", env: { ...process.env, PATH: join(work, "bin") + ":" + process.env.PATH }, timeout: 10000 });
+  assert.equal(result.status, 4, result.stdout + result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.status, "inconclusive");
+  assert.equal(report.reason, "the refutation worker exited -9 without a readable report");
+});
+
+test("a report that disagrees with the worker's exit is not blamed on the deadline", () => {
+  const output = pythonCheck(`import subprocess
+report = '{"kind": "lean_refutation", "version": 1, "status": "candidate_rejected"}'
+refute.processes.run_captured = lambda command, **_kwargs: subprocess.CompletedProcess(command, 0, report, '')
+sys.argv = ['refute.py', 'Step.mutations', 'candidate.json', '--json']
+assert refute.main() == 4`);
+  assert.equal(JSON.parse(output).reason, "the refutation worker exited 0 with a report that does not match");
 });
 
 test("text rejection exposes the checked unsatisfied component", () => {
