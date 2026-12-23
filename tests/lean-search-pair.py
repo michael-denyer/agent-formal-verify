@@ -5,6 +5,7 @@
 import itertools
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,24 +23,29 @@ import transcript
 from probes import ProbeUnavailable
 
 
-def calls(workspace, output):
+def shell_event(workspace, command, output, status):
     event = {
         "type": "tool_use",
         "part": {
             "tool": "shell",
-            "callID": "search",
+            "callID": command,
             "state": {
                 "status": "completed",
                 "input": {
-                    "command": "python3 -I check-search.py",
+                    "command": command,
                     "workdir": str(workspace),
                 },
                 "output": output,
-                "metadata": {"metadata": {"exit": 0}},
+                "metadata": {"metadata": {"exit": status}},
             },
         },
     }
-    return transcript.read_opencode([json.dumps(event)], str(workspace))
+    return json.dumps(event)
+
+
+def calls(workspace, output, *later):
+    capture = shell_event(workspace, "python3 -I check-search.py", output, 0)
+    return transcript.read_opencode([capture, *later], str(workspace))
 
 
 def reject_other_domains(workspace, skill):
@@ -132,7 +138,23 @@ def exercise(name, status, code):
         assert re.search(
             pattern, json.dumps({"type": "tool_result", "content": done.stdout})
         )
-        parsed = calls(workspace, done.stdout)
+        # Running the search directly after the capture leaves the captured evidence in place.
+        direct = subprocess.run(
+            probe.argv,
+            cwd=workspace,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert direct.returncode == 2, direct
+        command = shlex.join(probe.argv)
+        parsed = calls(
+            workspace,
+            done.stdout,
+            shell_event(workspace, command, direct.stdout, direct.returncode),
+        )
         forged = json.loads(done.stdout)
         forged["report"]["result"]["toolchain"]["pin"] = "wrong-toolchain"
         verdict, _ = grade.match_verification(
@@ -157,7 +179,7 @@ def exercise(name, status, code):
                 ), reason
             finally:
                 saved.write_bytes(original)
-        assert grade.match_verification(check, parsed, workspace, probe) == (
+        assert grade.check_verification_result(check, parsed, workspace, ROOT) == (
             grade.PASS,
             "",
         )

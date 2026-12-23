@@ -12,8 +12,8 @@ from probes import ProbeUnavailable, ResultProbe, packaged_helpers
 def search_probe(name, code):
     def build(root, package_root):
         lean_search_reference.check_fixture(name, root)
-        skill = (root / lean_search_case.TOOLS).resolve()
-        reference = package_root / "skills/formal-verify"
+        skill = root.parent / lean_search_case.TOOLS.relative_to("..")
+        reference = package_root.resolve() / "skills/formal-verify"
         if not (reference / "scripts/search-lean.py").is_file():
             raise ProbeUnavailable("the selected package lacks search-lean.py")
         installed = packaged_helpers(
@@ -26,6 +26,7 @@ def search_probe(name, code):
         )
         return ResultProbe(
             argv=lean_search_case.command(lean_search_case.TOOLS),
+            capture_only=True,
             capture_argv=("python3", "-I", "check-search.py"),
             files=lean_search_case.FILES,
             checker_files=installed,
