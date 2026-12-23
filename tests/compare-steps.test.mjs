@@ -98,6 +98,25 @@ test('missing tool, crash, timeout and Python child are unresolved', t => {
     if (timeout) assert.match(r.report.reason, /driver timed out/);
   }
 });
+test('a driver that raises is reported with the exception and its line of the source', t => {
+  const f = fixture(t);
+  f.data.sources.code.files.push('token.py');
+  writeFileSync(join(f.root, 'token.py'), 'import json\ndef load(data):\n    return json.loads("")\n');
+  for (const [body, reason] of [
+    ["widths = data['width']", "KeyError: 'width' (code.py, line 2)"],
+    ['assert not data', 'AssertionError (code.py, line 2)'],
+    ['raise SystemExit(1)', 'SystemExit: 1 (code.py, line 2)'],
+    ['from token import load; load(data)', 'JSONDecodeError: Expecting value: line 1 column 1 (char 0) (token.py, line 3)'],
+    [')', "SyntaxError: unmatched ')' (code.py, line 2)"],
+  ]) {
+    writeFileSync(join(f.root, 'code.py'), `def run(data, side):\n    ${body}\n`);
+    const r = f.run();
+    assert.equal(r.code, 4);
+    assert.equal(r.report.reason, `code driver failed: ${reason}`);
+  }
+  writeFileSync(join(f.root, 'code.py'), 'def runs(data, side):\n    pass\n');
+  assert.equal(f.run().report.reason, 'code driver failed: ValueError: driver must define run(data, side)');
+});
 test('simultaneous runs use separate staging', async t => {
   const f = fixture(t); f.save();
   const run = () => new Promise((res, rej) => {
