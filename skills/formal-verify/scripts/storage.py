@@ -21,6 +21,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+import processes
+
 GIB = 1024**3
 DEFAULT_PREFLIGHT_MIN_GIB = 64
 DEFAULT_RUNTIME_MIN_GIB = 10
@@ -194,15 +196,14 @@ def warn_runtime():
     threshold = report.min_gib * GIB
     if report.temp_free >= threshold:
         return
-    sys.stderr.write(
+    processes.report_progress(
         f"WARN low free space on temp dir {report.temp_root}: {report.temp_free / GIB:.1f} GiB free "
-        f"(< {report.min_gib} GiB); set TMPDIR=<dir> to use another volume.\n"
+        f"(< {report.min_gib} GiB); set TMPDIR=<dir> to use another volume."
     )
     for mount, free in report.candidates:
-        sys.stderr.write(
-            f"WARN candidate volume {mount} ({free / GIB:.1f} GiB free; suggested TMPDIR={_suggested_tmpdir(mount)})\n"
+        processes.report_progress(
+            f"WARN candidate volume {mount} ({free / GIB:.1f} GiB free; suggested TMPDIR={_suggested_tmpdir(mount)})"
         )
-    sys.stderr.flush()
 
 
 def main():
