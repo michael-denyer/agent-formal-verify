@@ -117,6 +117,19 @@ test("Rust mutations copy a crate that holds a dangling symlink, such as an edit
   includes(result.stdout, "DETECTED guard");
 });
 
+test("Rust mutations copy a crate whose folder links lead back to a folder that holds them", () => {
+  const { dir, name } = kaniFixture("failure");
+  const mutations = rustMutation(dir, name);
+  for (const folder of ["examples/app/node_modules", "one", "two"]) mkdirSync(join(dir, folder), { recursive: true });
+  // npm makes this link in an example app that depends on the crate around it.
+  symlinkSync("../../..", join(dir, "examples/app/node_modules/fixture"));
+  symlinkSync("../two", join(dir, "one/two"));
+  symlinkSync("../one", join(dir, "two/one"));
+  const result = runKani(dir, "mutate.py", [mutations]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  includes(result.stdout, "DETECTED guard");
+});
+
 test("Rust mutations build each staged copy in one target directory, which the run removes", () => {
   const { dir, name } = kaniFixture("failure");
   const mutations = rustMutation(dir, name);

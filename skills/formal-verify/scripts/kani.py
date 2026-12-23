@@ -172,6 +172,10 @@ class CrateSources:
             # Cargo tags each build directory, including one left behind after the target directory moved.
             # A dangling symlink, such as an editor's lock file, is skipped here because copytree's
             # ignore_dangling_symlinks reaches only the top directory before Python 3.10.
+            # A symlink to a folder that copytree is already in, such as npm's link from an example app to the crate
+            # around it, is skipped because copytree would follow it until the copy fails. The resolved path leaves
+            # out the folder that holds a followed link, so on its own it would miss a loop through two links.
+            entered = (Path(directory), *Path(directory).parents)
             directory = Path(directory).resolve()
             skipped = []
             for name in names:
@@ -182,7 +186,11 @@ class CrateSources:
                     or path in self.outputs
                     or (path / "CACHEDIR.TAG").is_file()
                     or path.is_symlink()
-                    and (not path.exists() or path.resolve().is_relative_to(work))
+                    and (
+                        not path.exists()
+                        or path.resolve().is_relative_to(work)
+                        or any(path.samefile(folder) for folder in entered)
+                    )
                 ):
                     skipped.append(name)
             return skipped
