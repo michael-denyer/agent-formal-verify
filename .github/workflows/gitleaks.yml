@@ -55,6 +55,10 @@ jobs:
       # skip a file, without an error, when its name ends in a backslash, so fail
       # on that too. A commit that only deletes such a file, or renames it to an
       # ordinary name, passes.
+      # gitleaks obeys no settings from the commits it scans: not a .gitleaks.toml,
+      # a .gitleaksignore or a gitleaks:allow comment. Its default config still
+      # skips some files by name, such as images and any gitleaks.toml.
+      # To allow a false positive, extend the config that the step writes.
       # git and gitleaks print text from the commits, so workflow commands stay
       # paused until the step ends. The runner can read stderr before stdout, so
       # both go to stdout to keep that text after the pause.
@@ -96,4 +100,8 @@ jobs:
           if LC_ALL=C tr '\n\0' ' \n' < "$names" | LC_ALL=C grep '\\$' > /dev/null; then
             fail "gitleaks cannot scan a file whose name ends in a backslash"
           fi
-          gitleaks git --redact --no-banner --verbose --log-opts="$log_opts"
+          config="$RUNNER_TEMP/gitleaks.toml"
+          printf '[extend]\nuseDefault = true\n' > "$config"
+          # No option stops gitleaks reading this file.
+          rm -f .gitleaksignore
+          gitleaks git --config="$config" --ignore-gitleaks-allow --redact --no-banner --verbose --log-opts="$log_opts"

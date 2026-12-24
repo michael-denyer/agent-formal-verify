@@ -157,7 +157,10 @@ def run_driver(command, request, work, timeout):
                         break
                     if not running:
                         process.stop()
-                        raise RuntimeError(f"{request['side']} driver exited {process.returncode} without a result")
+                        errors.seek(0)
+                        printed = errors.read().decode(errors='replace').strip()
+                        raise RuntimeError(f"{request['side']} driver exited {process.returncode} without a result"
+                                           + (f': {printed}' if printed else ''))
                     if time.monotonic() >= deadline:
                         raise subprocess.TimeoutExpired(command, timeout)
                     next_check = time.monotonic() + 1

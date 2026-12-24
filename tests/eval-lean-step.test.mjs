@@ -101,6 +101,8 @@ test("the step recheck tells a completion check without a verdict from one with 
       4, none("FAIL lake exit 137")],
     ["a replay that died", { checker: { ...model, kernel_replay: "not_checked", reason: "replay did not finish" }, mutations },
       4, none("replay did not finish")],
+    ["a replay without its toolchain", { checker: { ...model, kernel_replay: "unavailable", reason: "cannot locate the pin" }, mutations },
+      4, none("cannot locate the pin")],
     ["an analysis of the edit that died", { checker: model, mutations: { results: [{ ...edit, outcome: "error" }], reason: "no verdict:\nexit -9" } },
       4, none("exit -9")],
     ["a rejected proof", { checker: { ...model, kernel_replay: "fail", witnesses: [] }, mutations }, 1, wrong],
@@ -117,6 +119,9 @@ print(json.dumps({**json.loads(${JSON.stringify(report)}), "target": os.path.abs
   const killed = recheck("complete", skillWith("complete", "import os\nos.kill(os.getpid(), 9)"), "exit 99");
   assert.equal(killed.status, 4, killed.stdout + killed.stderr);
   assert.match(killed.stderr, none("signal 9 ended complete.py"));
+  const crashed = recheck("complete", skillWith("complete", "raise OSError('disk full')"), "exit 99");
+  assert.equal(crashed.status, 4, crashed.stdout + crashed.stderr);
+  assert.match(crashed.stderr, /^INCONCLUSIVE complete\.py exited 1 without a report: OSError: disk full$/m);
 });
 
 test("the step recheck tells a killed Lean from one that rejects the reference proof", () => {

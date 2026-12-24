@@ -75,8 +75,9 @@ const started = ["baseline.py", "complete.py", "mutate.py", "refute.py", "search
 test("a helper that users run directly writes no bytecode into the installed skill", () => {
   const copy = join(fixture(), "scripts");
   cpSync(scripts, copy, { recursive: true, filter: (source) => basename(source) !== "__pycache__" });
-  for (const name of started) {
-    const result = spawnSync(python, [join(copy, name), "--help"], { encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "" } });
+  const env = { ...process.env, PYTHONDONTWRITEBYTECODE: "", PYTHONPYCACHEPREFIX: "" };
+  for (const [name, argument] of [...started.map((script) => [script, "--help"]), ["storage.py", "report"]]) {
+    const result = spawnSync(python, [join(copy, name), argument], { encoding: "utf8", env });
     assert.equal(result.stderr, "");
     assert.ok(!existsSync(join(copy, "__pycache__")), name);
   }
