@@ -5,9 +5,10 @@
 
 Fails when the build fails, a source disables unfinished-proof warnings, the model declares an axiom, a
 declaration uses sorry or rests on an axiom beyond propext, Classical.choice and Quot.sound, no Lake library
-owns a .lean file in the project, a theorem named <Property>.witness does not state that the hypotheses of
-<Property> hold together, a header's approximation ledger is malformed or names a declaration the model lacks,
-or the kernel replay with the pin's leanchecker rejects a built module or does not finish.
+owns a .lean file in the project, a check of the whole project leaves out a module that an audited one imports
+from its libraries, a theorem named <Property>.witness does not state that the hypotheses of <Property> hold
+together, a header's approximation ledger is malformed or names a declaration the model lacks, or the kernel
+replay with the pin's leanchecker rejects a built module or does not finish.
 Otherwise prints the build output, a WITNESS line for each property, the LEDGER lines of each model and PASS. A
 property without a witness passes, so does a model without a ledger, and so does a pin that ships no leanchecker;
 the PASS line counts the first and reports the replay as unavailable for the third. Named files limit the check to

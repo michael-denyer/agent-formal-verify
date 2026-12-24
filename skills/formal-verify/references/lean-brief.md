@@ -6,7 +6,7 @@ Follow this brief to prove one sequential or arithmetic property with Lean 4. Yo
 
 Write `Model/<Name>.lean`, `Model/<Name>.mutations` and `Model/<Name>.statements` in the Lake project. Start a new model from the `BoundedQueue` files in `<skill-dir>/examples/lean-template/Model/`, and edit an existing model's files in place. Write no other file apart from the generated vectors' runner and output files below, so parallel agents share none. Put every declaration in `namespace <Name>`: the checker audits the project's modules together, and equal names clash. The header comment names the source files and line ranges the model follows, the functions it covers, the commit they were read at as `Source read at <commit>`, and each assumption it makes. It ends with the Approximations section described below.
 
-Every `.lean` file in the project must belong to a library in the lakefile. With the template's lakefile, that is every file under `Model/`. Add Mathlib only when the arithmetic needs it, since its dependencies can increase setup and build time.
+Every `.lean` file in the project must belong to a library in the lakefile. With the template's lakefile, that is every file under `Model/`, but none behind a link to an outside folder. Copy that folder in. Add Mathlib only when the arithmetic needs it, since its dependencies can increase setup and build time.
 
 ## Existing model
 
@@ -94,7 +94,7 @@ The checker derives the statement a witness must prove from its property: `∃ (
 | `no-hypotheses` | The theorem has no hypotheses written as binders. The checker does not look inside definitions or at the variable types, so a property whose statement unfolds to an implication, or whose variable has an empty type such as `Fin 0`, also reads `no-hypotheses`. |
 | `unavailable` | A variable's type uses a hypothesis's proof, or deriving the statement failed. The check passes with the reason; report non-vacuity as not checked. |
 
-After these checks the checker replays every built module, and every project module it imports, through the Lean kernel with the pinned toolchain's `leanchecker`. The replay rejects a declaration that a command added to the environment without a kernel check, and the checker then exits 1 with `leanchecker`'s output. A pin without `leanchecker`, such as Lean 4.20.0, prints `UNAVAILABLE kernel replay` and still exits 0; report the kernel replay as not checked. This differs from a missing tool, which exits 3.
+After these checks the checker replays every built module, and every project module it imports, through the Lean kernel with the pinned toolchain's `leanchecker`. The replay rejects a declaration that a command added to the environment without a kernel check, and the checker then exits 1 with `leanchecker`'s output. It also exits 1 if the replay did not finish. A pin without `leanchecker`, such as Lean 4.20.0, prints `UNAVAILABLE kernel replay` and still exits 0. Report either as not checked. This differs from a missing tool, which exits 3.
 
 Check the reach guard as well as the absence of bad pairs. A search that cannot reach a boundary state does not establish the intended coverage.
 
@@ -110,5 +110,5 @@ Report only after reading the output of both commands. If either exits 3 with `U
 - for a closed proof, its assumptions, including integer widths, bounds and each theorem hypothesis;
 - the checker's `LEDGER` lines, and for each entry that is not `exact`, what it leaves a proof or a counter-example short of;
 - each theorem's WITNESS status, with `absent` and `unavailable` reported as non-vacuity not checked;
-- whether the kernel replay passed or was unavailable;
+- whether the kernel replay passed, failed, did not finish or was unavailable;
 - the number of hand-picked and of generated differential vectors on which the model and production code agree, their integer widths, or an explicit statement that the comparison was not run.
