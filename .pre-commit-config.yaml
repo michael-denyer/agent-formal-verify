@@ -66,13 +66,17 @@ repos:
     hooks:
       # gitleaks reads `git diff --staged`, which shows nothing of a file that has a NUL byte or that .gitattributes
       # marks -diff. These settings show its text, as --text does in gitleaks.yml. The attributes file marks every file
-      # as text, and with git's empty tree as the source of attributes no .gitattributes can undo that. text=auto makes
-      # git read the staged text, and not the working file, whose filters and encoding only .gitattributes names.
+      # as text, and with git's empty tree as the source of attributes no .gitattributes can undo that. Git before 2.41
+      # ignores that source, so there a file marked -diff stays hidden. text=auto makes git read the staged text, and not
+      # the working file, whose filters and encoding only .gitattributes names. Without diff.renames, git shows the whole
+      # of a renamed file, as --no-renames does in gitleaks.yml.
       - id: gitleaks
         env:
-          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_COUNT: "2"
           GIT_CONFIG_KEY_0: core.attributesFile
           GIT_CONFIG_VALUE_0: .github/gitleaks.gitattributes
+          GIT_CONFIG_KEY_1: diff.renames
+          GIT_CONFIG_VALUE_1: "false"
           GIT_ATTR_SOURCE: 4b825dc642cb6eb9a060e54bf8d69288fbee4904
   - repo: local
     hooks:

@@ -347,6 +347,11 @@ test("the commit hook shows gitleaks the text of staged files that git diff hide
   const dir = fixture();
   const git = (args, extra) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env: { ...gitEnv, ...extra }, stdio: "pipe" });
   git(["init"]);
+  // gitleaks skips some names, such as *.svg, so it may never have read the text under the old name.
+  writeFileSync(join(dir, "image.svg"), "text of renamed.env\n");
+  git(["add", "."]);
+  git(["commit", "-m", "image"]);
+  git(["mv", "image.svg", "renamed.env"]);
   cpSync(join(root, ".github/gitleaks.gitattributes"), join(dir, ".github/gitleaks.gitattributes"));
   writeFileSync(join(dir, "binary.env"), "\0\ntext of binary.env\n");
   writeFileSync(join(dir, "marked.env"), "text of marked.env\n");
@@ -357,7 +362,7 @@ test("the commit hook shows gitleaks the text of staged files that git diff hide
   git(["add", "."]);
   // gitleaks git --pre-commit --staged runs this command.
   const shown = git(["diff", "-U0", "--no-ext-diff", "--staged", "."], env);
-  const hidden = ["binary.env", "marked.env", "wide.env"].filter((name) => !shown.includes(`\n+text of ${name}\n`));
+  const hidden = ["binary.env", "marked.env", "renamed.env", "wide.env"].filter((name) => !shown.includes(`\n+text of ${name}\n`));
   // Git before 2.41 has no GIT_ATTR_SOURCE, so there .gitattributes can still hide a file.
   const sourced = spawnSync("git", ["--attr-source=HEAD", "version"], { env: gitEnv }).status === 0;
   assert.deepEqual(hidden, sourced ? [] : ["marked.env"]);
