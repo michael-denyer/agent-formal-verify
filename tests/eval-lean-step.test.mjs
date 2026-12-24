@@ -121,7 +121,7 @@ print(json.dumps({**json.loads(${JSON.stringify(report)}), "target": os.path.abs
   assert.match(killed.stderr, none("signal 9 ended complete.py"));
   const crashed = recheck("complete", skillWith("complete", "raise OSError('disk full')"), "exit 99");
   assert.equal(crashed.status, 4, crashed.stdout + crashed.stderr);
-  assert.match(crashed.stderr, /^OSError: disk full$[^]*^INCONCLUSIVE complete\.py exited 1 without a report$/m);
+  assert.match(crashed.stderr, /^INCONCLUSIVE complete\.py exited 1 without a report: OSError: disk full$/m);
 });
 
 test("the step recheck tells a killed Lean from one that rejects the reference proof", () => {

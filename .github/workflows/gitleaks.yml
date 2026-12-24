@@ -55,8 +55,9 @@ jobs:
       # skip a file, without an error, when its name ends in a backslash, so fail
       # on that too. A commit that only deletes such a file, or renames it to an
       # ordinary name, passes.
-      # A commit cannot turn the scan off for itself: gitleaks reads neither its
-      # .gitleaks.toml, nor its .gitleaksignore, nor its gitleaks:allow comments.
+      # gitleaks obeys no settings from the commits it scans: not a .gitleaks.toml,
+      # a .gitleaksignore or a gitleaks:allow comment. Its default config still
+      # skips some files by name, such as images and any gitleaks.toml.
       # To allow a false positive, extend the config that the step writes.
       # git and gitleaks print text from the commits, so workflow commands stay
       # paused until the step ends. The runner can read stderr before stdout, so

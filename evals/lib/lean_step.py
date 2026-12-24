@@ -78,10 +78,10 @@ def capture(action, skill):
         result = json.loads(run.stdout)
     except ValueError:
         print(run.stderr, run.stdout, file=sys.stderr)
-        print(
-            f"INCONCLUSIVE {action}.py exited {run.returncode} without a report",
-            file=sys.stderr,
-        )
+        # The grade shows only this line, so it carries the error too.
+        printed = (run.stderr.strip() or run.stdout.strip()).splitlines()[-1:]
+        reason = f"{action}.py exited {run.returncode} without a report"
+        print("INCONCLUSIVE", ": ".join([reason, *printed]), file=sys.stderr)
         raise SystemExit(4) from None
     if inputs != digests(FILES) or checkers != digests(helpers(skill.resolve())):
         raise ValueError("the fixture or checker changed during verification")

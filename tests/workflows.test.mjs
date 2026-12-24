@@ -276,7 +276,7 @@ See "git help gc" for manual housekeeping.
   assert.equal(unnamed.args, undefined, "gitleaks ran without a check of the file names");
   assert.deepEqual(unnamed.commands, [["error", "git log could not list the names of the changed files"]]);
 
-  // A commit cannot hide a secret from its own scan. The options leave out its .gitleaks.toml and gitleaks:allow comments.
+  // The options leave out a commit's own .gitleaks.toml and gitleaks:allow comments, and the step removes its ignore file.
   assert.equal(readFileSync(join(dir, "gitleaks.toml"), "utf8"), "[extend]\nuseDefault = true\n");
   writeFileSync(join(repo, ".gitleaksignore"), "fingerprint\n");
   assert.equal(runScan(base).args, range.args);

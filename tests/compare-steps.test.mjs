@@ -286,7 +286,7 @@ test('a killed driver retains its session until surviving children are stopped',
     assert.ok(status.status === 1 || status.stdout.trim().startsWith('Z'), status.stdout);
   }
 });
-test('a driver that dies without a result reports what it printed', t => {
+test('a driver that dies without a result reports what it wrote to stderr', t => {
   const f = fixture(t);
   writeFileSync(join(f.root, 'code.py'), `import os, sys\nprint('disk full', file=sys.stderr, flush=True)\nos._exit(7)\n${driver}`);
   const r = f.run(['--timeout', '30']);
