@@ -207,6 +207,7 @@ test("gitleaks workflow scans only new commits when BASE_SHA is present, falls b
   const logFile = join(dir, "gitleaks.log");
   // Like gitleaks, the stub prints text from the commits.
   command(dir, "gitleaks", `printf '%s\\n' "$*" > "${logFile}"
+[ ! -e .gitleaksignore ] || echo "and reads .gitleaksignore" >> "${logFile}"
 printf '##[error]text\\r::error::text\\n' >&2
 exit "\${STUB_EXIT:-0}"`);
   command(dir, "git", `PATH="\${PATH#*:}"
@@ -234,17 +235,18 @@ exec git "$@"`);
     return { status: result.status, args, output: result.stdout, commands: workflowCommands(result.stdout) };
   };
 
+  const options = `git --config=${join(dir, "gitleaks.toml")} --ignore-gitleaks-allow --redact --no-banner --verbose`;
   const range = runScan(base);
   assert.equal(range.status, 0);
-  assert.equal(range.args, `git --redact --no-banner --verbose --log-opts=--text --no-renames --diff-merges=first-parent ${base}..HEAD`);
+  assert.equal(range.args, `${options} --log-opts=--text --no-renames --diff-merges=first-parent ${base}..HEAD`);
 
   const zero = runScan("0".repeat(40));
   assert.equal(zero.status, 0);
-  assert.equal(zero.args, "git --redact --no-banner --verbose --log-opts=--text --no-renames --diff-merges=first-parent --full-history --all");
+  assert.equal(zero.args, `${options} --log-opts=--text --no-renames --diff-merges=first-parent --full-history --all`);
 
   const empty = runScan("");
   assert.equal(empty.status, 0);
-  assert.equal(empty.args, "git --redact --no-banner --verbose --log-opts=--text --no-renames --diff-merges=first-parent --full-history --all");
+  assert.equal(empty.args, `${options} --log-opts=--text --no-renames --diff-merges=first-parent --full-history --all`);
 
   const leak = runScan(base, 1);
   assert.equal(leak.status, 1);
@@ -273,6 +275,11 @@ See "git help gc" for manual housekeeping.
   assert.equal(unnamed.status, 1);
   assert.equal(unnamed.args, undefined, "gitleaks ran without a check of the file names");
   assert.deepEqual(unnamed.commands, [["error", "git log could not list the names of the changed files"]]);
+
+  // A commit cannot hide a secret from its own scan. The options leave out its .gitleaks.toml and gitleaks:allow comments.
+  assert.equal(readFileSync(join(dir, "gitleaks.toml"), "utf8"), "[extend]\nuseDefault = true\n");
+  writeFileSync(join(repo, ".gitleaksignore"), "fingerprint\n");
+  assert.equal(runScan(base).args, range.args);
 
   // gitleaks reports no leaks in a file whose name ends in a backslash.
   const scanChange = (change) => {
