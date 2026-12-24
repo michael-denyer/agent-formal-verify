@@ -21,6 +21,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+# An installed skill may be read-only.
+sys.dont_write_bytecode = True
 import processes
 
 GIB = 1024**3
