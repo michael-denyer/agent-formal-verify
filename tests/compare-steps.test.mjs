@@ -286,6 +286,13 @@ test('a killed driver retains its session until surviving children are stopped',
     assert.ok(status.status === 1 || status.stdout.trim().startsWith('Z'), status.stdout);
   }
 });
+test('a driver that dies without a result reports what it printed', t => {
+  const f = fixture(t);
+  writeFileSync(join(f.root, 'code.py'), `import os, sys\nprint('disk full', file=sys.stderr, flush=True)\nos._exit(7)\n${driver}`);
+  const r = f.run(['--timeout', '30']);
+  assert.equal(r.code, 4);
+  assert.equal(r.report.reason, 'code driver exited 7 without a result: disk full');
+});
 test('child-specific PATH and working directories cannot change executable classification', t => {
   const f = fixture(t);
   mkdirSync(join(f.root, 'native'));
