@@ -250,14 +250,18 @@ private def witnessLine (property : ConstantInfo) (witness? : Option ConstantInf
 -- `_impl`. When `T` has computed fields, Lean also makes a type `T._impl`, and those for the constructors, the `casesOn`
 -- and the computed fields end in `_override`. A model's own code passes too when a command imitates all of that.
 open Lean in
-private def otherCode? (env : Environment) (name : Name) : Option String :=
+private def otherCode? (env : Environment) (info : ConstantInfo) : Option String :=
+  let name := info.name
   if let some other := Compiler.getImplementedBy? env name then
-    let type := name.getPrefix
     let isType (name : Name) := env.find? name matches some (.inductInfo _)
-    let ofIndex := name == type ++ `ctorIdx && other == name ++ `_impl
-    let ofFields := isType (type ++ `_impl) && other == name ++ `_override &&
-      (env.isConstructor name || isCasesOnRecursor env name || Elab.ComputedFields.computedFieldAttr.hasTag env name)
-    if (directRanges? env other).isNone && isType type && (ofIndex || ofFields) then none
+    let hasFields (type : Name) := isType type && isType (type ++ `_impl)
+    let ofIndex := isType name.getPrefix && name == name.getPrefix ++ `ctorIdx && other == name ++ `_impl
+    -- The name of a constructor or a computed field can have dots of its own, so its parent need not be the type.
+    let ofFields := other == name ++ `_override && match info with
+      | .ctorInfo ctor => hasFields ctor.induct
+      | _ => (isCasesOnRecursor env name && hasFields name.getPrefix) ||
+        (Elab.ComputedFields.computedFieldAttr.hasTag env name && info.type.getUsedConstants.any hasFields)
+    if (directRanges? env other).isNone && (ofIndex || ofFields) then none
     else some s!"{privateToUserName other} (implemented_by)"
   else if isExtern env name then some s!"{(getExternNameFor env `c name).getD "C code"} (extern)"
   else (getInitFnNameFor? env name).map fun other => s!"{privateToUserName other} (init)"
@@ -304,7 +308,7 @@ private def audit (freezing : Bool) (project : Array String) : CommandElabM Unit
     -- Every project module, because a checked one's #guard can run imported code and leave no declaration of it.
     -- An opaque constant passes: a proof about it holds for any value, so also for the one that runs.
     unless info matches .opaqueInfo _ do
-      if let some other := otherCode? env name then IO.println s!"REPLACED '{userName}' runs {other}"
+      if let some other := otherCode? env info then IO.println s!"REPLACED '{userName}' runs {other}"
     unless modules.contains moduleName do continue
     audited := audited + 1
     if isAxiom then
