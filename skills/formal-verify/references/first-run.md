@@ -50,7 +50,7 @@ project's absolute path.
 
 ```text
 DETECTED claim one item past the window: InWindow fails in run 'window=1 items=3 workers=1' (Invariant InWindow is violated)
-SUMMARY 14 of 14 mutations detected (everystate 0.4.12)
+SUMMARY 17 of 17 mutations detected (everystate 0.4.12)
 COMPLETE <project>/tla/BoundedQueue.tla
 ```
 
