@@ -160,14 +160,27 @@ class Trial:
         for label, directives in self.mutations:
             make_mutation(label, directives, self.spec, self.text, LANGUAGES[".tla"])
         with self.copied(self.text) as model:
-            return self._all(model, self.measure)
+            # The check of the actions reads the results of the runs.
+            return self.measure(
+                {
+                    **model.runs(),
+                    "actions": model.actions,
+                    **model.detections(self.mutations),
+                }
+            )
 
     def judge(self, change):
         """Return the verdict on a change."""
         name, model = change.definition, self.model
         with self.copied(change.apply(self.text)) as changed:
             if name in model.behaviour:
-                verdict = self._all(changed, self.verdict)
+                verdict = self.verdict(changed.runs())
+                if verdict != Verdict(CAUGHT):
+                    checks = changed.detections(self.mutations)
+                    # A run without an answer may be the only one in which an action fires.
+                    if not verdict:
+                        checks["actions"] = changed.actions
+                    verdict = self.verdict(checks, verdict)
             else:
                 using = [
                     mutation
@@ -180,12 +193,6 @@ class Trial:
             # A change to what a property says is one for the reviewer, whether or not any run differs.
             return Verdict(UNCAUGHT) if name in model.promises else changed.compare()
 
-    def _all(self, model, look):
-        # The check of the actions reads the results of the runs.
-        return look(model.runs()) or look(
-            {"actions": model.actions, **model.detections(self.mutations)}
-        )
-
     def measure(self, checks):
         """Note what each check takes on the original, until one fails, and return its lines."""
         for name, check in checks.items():
@@ -195,17 +202,19 @@ class Trial:
             self.took[name] = time.monotonic() - start
         return None
 
-    def verdict(self, checks):
+    def verdict(self, checks, unjudged=None):
         """Return the verdict of the checks on a changed copy, or None when it passes them all.
 
         The quick ones that have caught many go first. A change can keep some runs from ever ending while another
         catches it at once, so each check first has about twice as long as on the original. Then those that need longer
-        have their full limit, until one of them still gives no answer.
+        have their full limit, until one of them still gives no answer. unjudged is the verdict of earlier checks when
+        one of those gave no answer, and these then have their first turn only.
         """
         names = sorted(
             checks, key=lambda name: self.took[name] / (1 + self.caught[name])
         )
-        broken = ""
+        broken = unjudged.broken if unjudged else ""
+        stuck = unjudged is not None
         for short in (True, False):
             late = []
             for name in names:
@@ -216,13 +225,17 @@ class Trial:
                     continue
                 if self.broken:
                     broken = broken or failure
-                elif self.late:
+                elif self.late and seconds < limit:
                     late.append(name)
+                elif self.late:
+                    stuck = True
                 else:
                     self.caught[name] += 1
                     return Verdict(CAUGHT)
                 if not short:
                     return Verdict(UNJUDGED, broken)
+            if stuck:
+                return Verdict(UNJUDGED, broken)
             names = late
         return Verdict(UNJUDGED, broken) if broken else None
 

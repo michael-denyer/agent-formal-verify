@@ -165,6 +165,28 @@ for (const [title, noAnswer, starts] of [["never ends", '{ sleep 8; touch "$WAIT
   });
 }
 
+test("a run that had its full limit on its first turn does not start again", () => {
+  const { at, tryChanges } = project({ run: 'echo >> "$STARTED"; exec sleep 20' }, runs(2));
+  const result = tryChanges(["Step"], { STARTED: at("started"), TLC_TIMEOUT: "1" });
+  includes(result.stdout, "\nSUMMARY 0 of 1 changes uncaught, 1 not judged (everystate 0.4.6)\n");
+  assert.equal(readFileSync(at("started"), "utf8").length, 2);
+});
+
+for (const [title, noAnswer, report] of [
+  ["never ends", "exec sleep 20", late],
+  ["ends the engine", "kill -9 $$", broken("FAIL One only: everystate exited -9", summary("1 not judged"))],
+]) {
+  test(`a change whose run ${title} is caught by a mutation, and not by the check of the actions`, () => {
+    const caught = project({ run: noAnswer, mutation: succeeds });
+    const result = caught.tryChanges(["Step"], { TLC_TIMEOUT: "3" });
+    assert.equal(result.stdout, summary("1 caught")(caught.at));
+    assert.equal(result.status, 0, result.stderr);
+    // The run without an answer may be the one in which the action fires.
+    const { at, tryChanges } = project({ run: `[ -n "$(grep "N = 0" "$cfg")" ] || { ${noAnswer}; }`, actions: step([]) }, runs(2));
+    assert.equal(tryChanges(["Step"], { TLC_TIMEOUT: "3" }).stdout, report(at).replace(":4 Step", ":5 Step"));
+  });
+}
+
 test("runs that need longer on a changed copy get it, and the check of the actions still counts", () => {
   const { at, tryChanges } = project({ run: "sleep 1.5", actions: step([]) }, runs(3));
   assert.equal(tryChanges(["Step"], { TLC_TIMEOUT: "3" }).stdout, summary("1 caught")(at));
