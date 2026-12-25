@@ -31,7 +31,8 @@ The changes, in the definitions that Spec or a check line uses:
   a bound moves by one, such as < to =<
 A condition that only gives a variable's type or start value, or that uses
 constants alone, is left alone. So is a checked property when the model has no
-mutations.
+mutations. When a change leaves only a state predicate of a temporal property,
+the mutations judge it, although tlc-matrix.sh would refuse to check it.
 
 Usage: try-changes.py <Name>.tla [definition ...]
   With definitions, tries only the changes in those.
