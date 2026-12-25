@@ -232,8 +232,10 @@ grep -q '^DETECTED skip the addition: assertion Failure:' "$work/switch-control"
 
 # A proof about a function that Kani compiles in place of the shipped one says nothing about the shipped one.
 p=$work/versions
-mkdir -p "$p/src" "$work/shared/src"
+mkdir -p "$p/src" "$p/.cargo" "$work/shared/src"
 printf '[package]\nname="versions"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nshared={path="../shared"}\n' > "$p/Cargo.toml"
+# A project can make Cargo leave the project's folder out of the paths in its records, which the checker reads.
+printf '[build]\ndep-info-basedir="."\n' > "$p/.cargo/config.toml"
 printf '[package]\nname="shared"\nversion="0.1.0"\nedition="2021"\n' > "$work/shared/Cargo.toml"
 cat > "$work/shared/src/lib.rs" <<'EOF'
 #[cfg(kani)]

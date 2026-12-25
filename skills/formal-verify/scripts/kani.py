@@ -115,6 +115,9 @@ class Harness:
     program: str | None
     workspace: Path
 
+    def relative(self, path):
+        return os.path.relpath(path, self.workspace.resolve())
+
 
 @dataclass(frozen=True)
 class Compiled:
@@ -262,6 +265,9 @@ class Kani:
             # The mutation runner builds crate copies in one target directory. A copy keeps the original's
             # modification times, older than the previous mutant's build, so Cargo must compare contents instead.
             "CARGO_UNSTABLE_CHECKSUM_FRESHNESS": "true",
+            # A project can make Cargo drop a folder from the paths in its record of the compiled sources. The checker
+            # needs whole paths, and no source lies in here.
+            "CARGO_BUILD_DEP_INFO_BASEDIR": os.devnull,
         }
         # A parent cargo (cargo run, cargo test, a build script) exports its rustup toolchain's
         # lib directory here; the bundled compiler must load only the bundled toolchain.
@@ -536,30 +542,21 @@ def reached_lines(name, harness, kani):
     return {(files[file], int(line)) for file, line in lines}
 
 
-def swapped_code(harnesses, names, work, kani):
-    """Return the file, line and code of each place where Kani compiles other code than the crate ships.
-
-    Raises:
-        CheckError: A named harness reaches a function or module that Kani compiles in place of the shipped one.
-    """
+def swapped_code(work):
+    """Return the places where Kani compiles other code than the crate ships."""
     try:
-        swaps = kani_swaps.find(compiled_sources(work))
+        return kani_swaps.find(compiled_sources(work))
     except (OSError, ValueError) as error:
         raise CheckError(
             f"cannot tell whether Kani compiles the code that ships: {error}"
         ) from error
-    workspace = harnesses[names[0]].workspace.resolve()
 
-    def relative(path):
-        return os.path.relpath(path, workspace)
 
-    places = [
-        {"file": relative(swap.path), "line": swap.line, "code": swap.shown}
-        for swap in swaps
-    ]
+def reject_swapped_code(swaps, harnesses, names, kani):
+    """Fail a harness that reaches a function or module which Kani compiles in place of the shipped one."""
     versions = [(swap, version) for swap in swaps for version in swap.versions]
     if not versions:
-        return places
+        return
     for name in names:
         harness = harnesses[name]
         reached = reached_lines(name, harness, kani)
@@ -568,12 +565,13 @@ def swapped_code(harnesses, names, work, kani):
             if version.includes(harness.source, harness.line):
                 continue
             if any(version.includes(path, line) for path, line in reached):
+                checked = f"{harness.relative(version.path)}:{version.lines.start}"
+                shipped = f"{harness.relative(swap.path)}:{swap.line}"
                 raise CheckError(
-                    f"{name} checks {version.name} at {relative(version.path)}:{version.lines.start}, which Kani "
-                    f"compiles in place of the code that ships at {relative(swap.path)}:{swap.line}: {swap.shown}\n"
+                    f"{name} checks {version.name} at {checked}, which Kani compiles in place of the code that ships "
+                    f"at {shipped}: {swap.shown}\n"
                     "Keep one version. If Kani needs a replacement, name it in the harness with #[kani::stub]."
                 )
-    return places
 
 
 @dataclass(frozen=True)
@@ -878,15 +876,18 @@ def check_crate(crate, selected=(), *, source=None, evidence=None):
             if unknown:
                 raise CheckError("unknown harnesses: " + ", ".join(sorted(unknown)))
             reject_should_panic(bounds, names)
-            swapped = swapped_code(bounds, names, work, kani)
+            swaps = swapped_code(work)
+            for swap in swaps:
+                file = bounds[names[0]].relative(swap.path)
+                evidence.setdefault("differs_under_kani", []).append(
+                    {"file": file, "line": swap.line, "code": swap.shown}
+                )
+                print(f"DIFFERS {file}:{swap.line} under Kani: {swap.shown}")
+            reject_swapped_code(swaps, bounds, names, kani)
         except CheckError as error:
             evidence["reason"] = str(error)
             print(f"FAIL {error}")
             return 1
-        if swapped:
-            evidence["differs_under_kani"] = swapped
-        for swap in swapped:
-            print(f"DIFFERS {swap['file']}:{swap['line']} under Kani: {swap['code']}")
         passed = 0
         for name in names:
             outcome = verify(

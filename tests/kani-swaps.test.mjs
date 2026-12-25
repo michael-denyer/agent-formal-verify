@@ -80,6 +80,17 @@ mod tests {
     fn f() -> u8 { if cfg!(kani) { 2 } else { 3 } }
 }
 `, []],
+    ["modules of Kani's own, with a file name", {
+      "lib.rs": `#[cfg(kani)]
+#[cfg_attr(kani, path = "model.rs")]
+mod a;
+#[cfg_attr(not(kani), cfg(any()), path = "real.rs")]
+mod b;
+`,
+      "model.rs": "fn f() {}\n",
+      "real.rs": "fn f() {}\n",
+      "b.rs": "fn f() {}\n",
+    }, []],
     ["two versions in a file that only Kani loads", {
       "lib.rs": "#[cfg(kani)]\nmod support;\n#[cfg(kani)]\nmod proofs { mod deep; }\n",
       "support.rs": "#[cfg(kani)]\nfn f() -> u8 { 1 }\n#[cfg(not(kani))]\nfn f() -> u8 { 2 }\n",
@@ -159,6 +170,76 @@ fn g(x: u8) -> u8 {
     x
 }
 `, ["lib.rs:4", "lib.rs:10"]],
+    ["cfg! for release builds", `fn f(x: u8) -> u8 {
+    if cfg!(not(debug_assertions)) { return 1; }
+    if !cfg!(debug_assertions) { return 2; }
+    if cfg!(debug_assertions) { check(x); } else { return 3; }
+    if cfg!(debug_assertions) && x > 3 { check(x); }
+    if cfg!(debug_assertions) && x > 3 { check(x); } else { return 4; }
+    let limit = if cfg!(debug_assertions) { 4 } else { 1024 };
+    x.min(limit)
+}
+`, ["lib.rs:2", "lib.rs:3", "lib.rs:4", "lib.rs:6", "lib.rs:7"]],
+    ["checks in debug builds that leave the function or loop", `fn f(x: u8) -> Result<u8, E> {
+    if cfg!(debug_assertions) { return Ok(x / 2); }
+    if cfg!(debug_assertions) && x > 3 { return Err(E); }
+    #[cfg(debug_assertions)]
+    check(x)?;
+    #[cfg(debug_assertions)]
+    if x > 3 { return Err(E); }
+    while next() {
+        if cfg!(debug_assertions) { break; }
+        #[cfg(debug_assertions)]
+        { assert!(x < 4); }
+    }
+    Ok(x + 1)
+}
+#[cfg(debug_assertions)]
+fn g() -> u8 { return 1; }
+`, ["lib.rs:2", "lib.rs:3", "lib.rs:5", "lib.rs:7", "lib.rs:9"]],
+    ["branches and conditions for release builds", `cfg_if::cfg_if! {
+    if #[cfg(debug_assertions)] { fn f() -> u8 { 1 } } else { fn f() -> u8 { 2 } }
+}
+cfg_if::cfg_if! {
+    if #[cfg(debug_assertions)] { fn check() {} }
+}
+cfg_select! {
+    debug_assertions => { fn g() -> u8 { 1 } }
+    _ => { fn g() -> u8 { 2 } }
+}
+#[cfg(any(not(debug_assertions), feature = "fast"))]
+fn h() {}
+#[cfg(any(not(debug_assertions), all(kani, feature = "fast")))]
+fn i() {}
+`, ["lib.rs:2", "lib.rs:7", "lib.rs:12", "lib.rs:14"]],
+    ["module files for release builds", {
+      "lib.rs": `#[cfg_attr(not(debug_assertions), path = "release.rs")]
+mod a;
+#[cfg_attr(debug_assertions, path = "debug.rs")]
+mod b;
+`,
+      "a.rs": "fn f() {}\n",
+      "release.rs": "fn f() {}\n",
+      "b.rs": "fn f() {}\n",
+      "debug.rs": "fn f() {}\n",
+    }, ["lib.rs:2", "lib.rs:4"]],
+    ["code for another panic strategy", `#[cfg(panic = "abort")]
+fn f() -> u8 { 1 }
+#[cfg(not(panic = "abort"))]
+fn f() -> u8 { 2 }
+fn g() -> bool { cfg!(panic = "unwind") }
+`, ["lib.rs:4", "lib.rs:5"]],
+    ["two attributes that leave the code to release builds, in both orders", `#[cfg(any(debug_assertions, kani))]
+fn f() -> u8 { 1 }
+#[cfg(not(debug_assertions))]
+#[cfg(not(kani))]
+fn f() -> u8 { 2 }
+#[cfg(any(debug_assertions, kani))]
+fn g() -> u8 { 1 }
+#[cfg(not(kani))]
+#[cfg(not(debug_assertions))]
+fn g() -> u8 { 2 }
+`, ["lib.rs:5", "lib.rs:10"]],
     ["a file without its code", { "lib.rs": "mod a;\n", "a.rs": "#![cfg(not(kani))]\npub fn f() {}\n" }, ["a.rs:1"]],
     ["versions with the same code", `#[cfg(kani)]
 #[kani::requires(x < 9)]
@@ -194,6 +275,32 @@ fn f() -> u8 { 1 }
 #[target_feature(enable = "avx2")]
 fn f() -> u8 { 2 }
 `, ["lib.rs:5 f@lib.rs:2"]],
+    ["a version for Kani beside one for some targets and one for the rest", `#[cfg(not(kani))]
+#[cfg(target_arch = "x86_64")]
+fn f() -> u8 { 1 }
+#[cfg(not(target_arch = "x86_64"))]
+fn f() -> u8 { 2 }
+#[cfg(kani)]
+#[cfg(target_arch = "x86_64")]
+fn f() -> u8 { 3 }
+`, ["lib.rs:3 f@lib.rs:8"]],
+    ["versions for Kani beside ones that only release builds or one panic strategy hold", `#[cfg(kani)]
+fn f() -> u8 { 1 }
+#[cfg(all(not(kani), not(debug_assertions)))]
+fn f() -> u8 { 2 }
+#[cfg(kani)]
+fn g() -> u8 { 1 }
+#[cfg(all(not(kani), panic = "unwind"))]
+fn g() -> u8 { 2 }
+`, ["lib.rs:4 f@lib.rs:2", "lib.rs:8 g@lib.rs:6"]],
+    ["a version under an alias that a build script sets for Kani", `#[cfg(feature = "std")]
+mod disk {
+    #[cfg(model)]
+    pub fn read() -> u8 { 1 }
+    #[cfg(not(kani))]
+    pub fn read() -> u8 { 2 }
+}
+`, ["lib.rs:6 disk::read@lib.rs:4"]],
     ["methods", `impl Step for Counter {
     #[cfg(kani)]
     fn next(&self) -> u8 { 1 }

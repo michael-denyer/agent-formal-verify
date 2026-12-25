@@ -630,21 +630,28 @@ ${shippedClamp}
 #[cfg(not(kani))]
 ${shippedLimit}
 `;
+// The places where twoVersions ships other code than Kani compiles, as evidence and as printed lines.
+function shippedPlaces(line) {
+  const places = [shippedClamp, shippedLimit].map((code) => ({ file: "src/lib.rs", line: line(code), code: `#[cfg(not(kani))] ${code}` }));
+  return { places, printed: places.map((place) => `DIFFERS ${place.file}:${place.line} under Kani: ${place.code}\n`).join("") };
+}
 const completeRust = (dir) =>
   runKani(dir, "complete.py", [join(dir, "src/lib.rs"), "--new", "--no-fixes", "--no-contract", "checker fixture", "--json"]);
 
 test("a harness that reaches a function Kani compiles in place of the shipped one fails before verification", () => {
   const { dir, name, mutations, line } = withSource(kaniFixture("failure"), twoVersions, [kaniClamp]);
+  const { places, printed } = shippedPlaces(line);
   const reason = `${name} checks clamp at src/lib.rs:${line(kaniClamp)}, which Kani compiles in place of the code that ships at ` +
     `src/lib.rs:${line(shippedClamp)}: #[cfg(not(kani))] ${shippedClamp}\n` +
     "Keep one version. If Kani needs a replacement, name it in the harness with #[kani::stub].";
-  for (const [script, target] of [["kani-check.sh", dir], ["mutate.py", mutations]]) {
+  for (const [script, target, before] of [["kani-check.sh", dir, printed], ["mutate.py", mutations, ""]]) {
     const result = runKani(dir, script, [target]);
-    assert.deepEqual([result.status, result.stdout], [1, `FAIL ${reason}\n`], result.stderr);
+    assert.deepEqual([result.status, result.stdout], [1, `${before}FAIL ${reason}\n`], result.stderr);
   }
   const completion = completeRust(dir);
   assert.equal(completion.status, 1, completion.stdout + completion.stderr);
-  assert.equal(JSON.parse(completion.stdout).checks.checker.reason, reason);
+  const { checker } = JSON.parse(completion.stdout).checks;
+  assert.deepEqual([checker.reason, checker.differs_under_kani], [reason, places]);
   excludes(calls(dir), "--export-json");
 });
 
@@ -652,8 +659,7 @@ test("the Kani checker prints each other place where Kani compiles other code th
   const { dir, name, line } = withSource(kaniFixture("failure"), twoVersions);
   const result = runKani(dir, "kani-check.sh", [dir]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const places = [shippedClamp, shippedLimit].map((code) => ({ file: "src/lib.rs", line: line(code), code: `#[cfg(not(kani))] ${code}` }));
-  const printed = places.map((place) => `DIFFERS ${place.file}:${place.line} under Kani: ${place.code}\n`).join("");
+  const { places, printed } = shippedPlaces(line);
   assert.ok(result.stdout.startsWith(`${printed}PASS ${name} `), result.stdout);
   const completion = completeRust(dir);
   assert.equal(completion.status, 0, completion.stdout + completion.stderr);
