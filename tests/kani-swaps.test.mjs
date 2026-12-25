@@ -434,6 +434,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(kani)");
     cfg_aliases! {
         wide: { target_pointer_width = "64" },
+        shipped: { all(wide, not(model)) },
         model: { any(kani, loom) },
         bare: {
             all(not(test), not(kani), target_os = "none")
@@ -441,7 +442,7 @@ fn main() {
     }
 }
 `,
-    }, ["build.rs:6", "build.rs:7"]],
+    }, ["build.rs:6", "build.rs:7", "build.rs:8"]],
     ["a file without its code", { "lib.rs": "mod a;\n", "a.rs": "#![cfg(not(kani))]\npub fn f() {}\n" }, ["a.rs:1"]],
     ["versions with the same code", `#[cfg(kani)]
 #[kani::requires(x < 9)]
@@ -560,7 +561,18 @@ mod disk { pub fn read() -> u8 { 2 } }
     }, ["lib.rs:2 disk@portable.rs:1", "lib.rs:4 net@net.rs:1"]],
     ["paths in nested attributes", {
       "lib.rs": '#[cfg_attr(unix, cfg_attr(kani, path = "model.rs"))]\npub mod disk;\n' +
-        '#[cfg_attr(unix, cfg_attr(not(kani), path = "real.rs"), cfg_attr(kani, path = "fake.rs"))]\nmod net;\n',
+        '#[cfg_attr(unix, cfg_attr(not(kani), path = "real.rs"), cfg_attr(kani, path = "fake.rs"))]\nmod net;\n' +
+        '#[cfg_attr(unix, tool(path = "real.rs"), cfg_attr(kani, path = "model.rs"))]\nmod log;\n',
+      "model.rs": "pub fn read() {}\n",
+      "fake.rs": "pub fn send() {}\n",
+    }, ["lib.rs:2 disk@model.rs:1", "lib.rs:4 net@fake.rs:1", "lib.rs:6 log@model.rs:1"]],
+    ["a path for Kani after the one that counts", {
+      "lib.rs": '#[path = "real.rs"]\n#[cfg_attr(kani, path = "model.rs")]\nmod disk;\n' +
+        '#[cfg_attr(unix, path = "real.rs", cfg_attr(kani, path = "model.rs"))]\nmod net;\n',
+      "real.rs": "pub fn read() {}\n",
+    }, []],
+    ["a path in a raw string", {
+      "lib.rs": '#[cfg_attr(kani, path = r"model.rs")]\nmod disk;\n#[cfg_attr(kani, path = r#"fake.rs"#)]\nmod net;\n',
       "model.rs": "pub fn read() {}\n",
       "fake.rs": "pub fn send() {}\n",
     }, ["lib.rs:2 disk@model.rs:1", "lib.rs:4 net@fake.rs:1"]],

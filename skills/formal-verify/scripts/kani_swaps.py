@@ -80,6 +80,8 @@ CONDITION = re.compile(r"\bcfg(_select|_match|_aliases)?\s*!\s*[(\[{]")
 # With this variable Cargo tells a build script that the crate is built with `--cfg kani`.
 KANI_VARIABLE = re.compile(r"(?<!rerun-if-env-changed=)\bCARGO_CFG_KANI\b")
 PANIC = r'\bpanic\s*=\s*"(?:abort|unwind)"'
+PATH = re.compile(r'\bpath\s*=\s*(?:r#*)?"([^"]*)"')
+CFG_ATTR = re.compile(r"\bcfg_attr\s*$")
 # A `?` at the start of an operand, as in `trace!(?x)`, belongs to a macro.
 LEAVES = re.compile(
     r"\b(return|break|continue)\b(?:\s*'(\w+))?|(?<![(,=\s])\s*\?(?!\s*Sized\b)"
@@ -101,11 +103,14 @@ def parsed(compact):
 
 
 def given(predicate, values):
-    """Put the values of settings into a predicate, and return True, False or what is left of it."""
+    """Put the values of settings into a predicate, and return True, False or what is left of it.
+
+    The value of a setting can be a predicate itself.
+    """
     if isinstance(predicate, bool):
         return predicate
     if isinstance(predicate, str):
-        return values.get(predicate, predicate)
+        return given(values[predicate], values) if predicate in values else predicate
     name, *parts = predicate
     parts = [given(part, values) for part in parts]
     if name == "not":
@@ -144,18 +149,6 @@ def requires(attribute):
         applied = ("all", *map(requires, applied))
         return ("any", ("not", parsed(condition)), applied)
     return True
-
-
-def path_conditions(attribute):
-    """Yield the predicate under which a build uses each path that a compact attribute names."""
-    name, _, rest = attribute.partition("(")
-    if name == "cfg_attr":
-        condition, *applied = arguments(rest[:-1])
-        for inner in applied:
-            for needed in path_conditions(inner):
-                yield ("all", parsed(condition), needed)
-    elif name.startswith("path="):
-        yield True
 
 
 def replaces(new, old):
@@ -489,15 +482,11 @@ class SourceFile:
         needs, paths, shown = [], [], []
         for start, close, compact in attributes:
             needs.append(given(requires(compact), {}))
-            files = re.findall(
-                r'\bpath\s*=\s*"([^"]*)"', self.source.uncommented[start:close]
-            )
-            if files and DECLARATION.match(self.mask, code):
-                for condition, file in zip(path_conditions(compact), files):
-                    paths.append((condition, [file]))
-            elif needs[-1] is True:
-                continue
-            shown.append(self.text[start:close])
+            declares = DECLARATION.match(self.mask, code)
+            found = self._paths(start, close) if declares else []
+            paths += found
+            if found or needs[-1] is not True:
+                shown.append(self.text[start:close])
         if not shown:
             return
         self.paths[code] = paths
@@ -516,8 +505,27 @@ class SourceFile:
             added = DEBUG if only_checks else SHIPPED
         place = self._line(code), " ".join([*shown, self._rest_of_line(code)])
         self.guards.append(Guard(code, end, needs, needs, added, *place))
+        earlier = []
         for condition, _ in paths:
-            self.guards.append(Guard(code, end, True, condition, SHIPPED, *place))
+            # Rust uses the first path that a build has.
+            decides = ("all", condition, *earlier)
+            self.guards.append(Guard(code, end, True, decides, SHIPPED, *place))
+            earlier.append(("not", condition))
+
+    def _paths(self, start, close):
+        """Return the paths that an attribute gives a module, each after what a build needs to use it."""
+        paths, outermost = [], self.mask.index("[", start)
+        for path in PATH.finditer(self.source.uncommented, start, close):
+            needs, inner = [], path.start()
+            while (opener := opener_of(self.mask, inner)) > outermost:
+                if not CFG_ATTR.search(self.mask, start, opener):
+                    # The path belongs to the attribute of a tool.
+                    break
+                needs.append(parsed(arguments(self._compact(opener + 1, inner))[0]))
+                inner = opener
+            else:
+                paths.append((("all", *needs), [path[1]]))
+        return paths
 
     def _read_condition(self, condition):
         """Keep a `cfg!`, the arms of a `cfg_select!`, or the names that a `cfg_aliases!` sets."""
@@ -531,11 +539,16 @@ class SourceFile:
             self.guards.append(Guard(start, close, True, predicate, added, *place))
             return
         if condition[1] == "_aliases":
+            names, blocks = {}, []
             while (brace := self.mask.find("{", i, close)) >= 0:
+                name = self._compact(i, brace).strip(",:")
                 i = after_closing(self.mask, brace)
-                predicate = parsed(self._compact(brace + 1, i - 1).rstrip(","))
-                place = self._place(brace, i)
-                self.guards.append(Guard(brace, i, True, predicate, SHIPPED, *place))
+                names[name] = parsed(self._compact(brace + 1, i - 1))
+                blocks.append((brace, i, names[name]))
+            for start, end, predicate in blocks:
+                # A name can stand for the other names of its macro.
+                decides, place = given(predicate, names), self._place(start, end)
+                self.guards.append(Guard(start, end, True, decides, SHIPPED, *place))
             return
         earlier = []
         while (arrow := self.mask.find("=>", i, close)) >= 0:
