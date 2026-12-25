@@ -788,6 +788,51 @@ test("stopping a checker bounds each check for survivors by its own time, apart 
   }
 });
 
+for (const [what, listings] of [
+  ["waits until ps no longer lists an orphan that it killed", 2],
+  ["sends nothing more to the pid of an orphan that it killed, which another process may have by then", 1000],
+]) {
+  test(`a stop ${what}`, () => {
+    const dir = fixture();
+    const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
+    const looks = join(dir, "looks");
+    writeFileSync(looks, "");
+    // ps lists a killed process until it has given back its memory.
+    command(dir, "ps", [
+      `case "$*" in *pid=,stat=*) echo >> "${looks}"; [ $(wc -l < "${looks}") -gt ${listings} ] || echo "$ORPHAN R" ;; esac`,
+      `exec "${realPs}" "$@"`,
+    ].join("\n"));
+    const program = `
+import os, signal, subprocess
+import processes
+orphan = """
+import os, sys, time
+while os.getppid() == int(sys.argv[1]):
+    time.sleep(0.01)
+print(os.getpid(), flush=True)
+time.sleep(30)
+"""
+real_kill = os.kill
+def stop(process):
+    pid = int(process.stdout.readline())
+    os.environ.update(ORPHAN=str(pid))
+    def kill(target, signum):
+        if target == pid:
+            print(signal.Signals(signum).name)
+        real_kill(target, signum)
+    os.kill = kill
+    process.stop()
+processes.guarded(["sh", "-c", 'python3 -c "$0" $$ &', orphan], stop, own_session=True, stdout=subprocess.PIPE)
+`;
+    const result = spawnSync("python3", ["-B", "-c", program], {
+      cwd: scripts, encoding: "utf8", env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(readFileSync(looks, "utf8").length > 2, "the stop did not wait for the orphan");
+    assert.equal(result.stdout, "SIGSTOP\nSIGKILL\n");
+  });
+}
+
 test("Ctrl-C stops a shell loop that runs the matrix runner", async () => {
   const dir = fixture();
   writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\n====\n");

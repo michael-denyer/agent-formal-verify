@@ -342,7 +342,7 @@ def _stop(process, *, own_session=False):
             # have already exited can return EPERM instead of ESRCH.
             with suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, signal.SIGKILL)
-    survivors = [pid for pid in frozen if pid != process.pid]
+    survivors = [pid for pid in (*frozen, *frozen_reparented) if pid != process.pid]
     deadline = time.monotonic() + 2
     with suppress(subprocess.TimeoutExpired):
         process.wait(timeout=2)
@@ -355,6 +355,8 @@ def _stop(process, *, own_session=False):
             process.kill()
         process.wait()
     # A descendant that ignores SIGTERM, as one that inherits an ignored SIGTERM does, gets SIGKILL as the checker does.
+    # An orphan has had it, and another process may have its pid by now.
+    survivors = [pid for pid in survivors if pid not in frozen_reparented]
     if survivors:
         for pid in _running(survivors):
             with suppress(OSError):
