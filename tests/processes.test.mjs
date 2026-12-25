@@ -82,11 +82,11 @@ test("a signal in the middle of a write prints no line twice", () => {
     "text = os.read(child.stdout.fileno(), 3000)",
     "time.sleep(0.3)  # The child fills the pipe again and waits in the middle of a write.",
     "child.terminate()",
-    "lines = (text + child.stdout.read()).splitlines()",
-    "print(child.wait(), len(lines) - len(set(lines)))",
+    "*lines, _ = (text + child.stdout.read()).split(b'\\n')  # The signal can cut the last line.",
+    "print(child.wait(), lines == [str(number).encode() for number in range(len(lines))])",
   ].join("\n");
   const result = spawnSync("python3", ["-B", "-c", program], { cwd: scripts, encoding: "utf8" });
-  assert.equal(result.stdout, "-15 0\n", result.stderr);
+  assert.equal(result.stdout, "-15 True\n", result.stderr);
 });
 
 test("an unexpected error in a helper is inconclusive, never a failed check", () => {
