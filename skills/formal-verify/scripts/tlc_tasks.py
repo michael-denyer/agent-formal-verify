@@ -207,8 +207,8 @@ def witness(
         return _searched(task, search, incomplete, engine_name, Outcome.UNREACHED)
     cause = stop_reason(engine_name, status, log)
     found = violation(cause)
-    if found and found.name == invariant:
-        # The check looks for this violation, so when its trace is cut off, only the exit status says why.
+    if status != 12 and found and found.name == invariant:
+        # The check looks for this violation, so in a run that did not end with it, only the exit status says why.
         cause = f"{engine_name} exited {status}"
     return RunResult(
         task,

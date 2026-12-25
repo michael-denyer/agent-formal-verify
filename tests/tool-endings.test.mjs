@@ -75,16 +75,16 @@ const optional = (name, call) => name === "lean-check.sh --freeze" && call.inclu
 for (const [title, ending, shown, answered] of [
   ["is killed after it printed its result, as when memory runs out", "killed", /\bexit(ed)? (-9|137)\b|\bsignal 9\b/,
     // The exit status of TLC's version banner depends on its release. A mutation that broke Good stays detected.
-    (_call, said) => existsSync(said) && /Good is violated|provides model checking/.test(readFileSync(said, "utf8"))],
-  // Status 128 is how git fails. It is no answer, except to a question for a commit that may not be there.
-  ["fails with a message", "fails", /cannot go on: caf(é|\\u00e9)/, (call) => call.includes("rev-parse --verify")],
+    (said) => existsSync(said) && /Good is violated|provides model checking/.test(readFileSync(said, "utf8"))],
+  // Status 128 is how git fails.
+  ["fails with a message", "fails", /cannot go on: caf(é|\\u00e9)/],
 ]) {
   test(`every command says so when a tool ${title}`, () => expectFailures((name) => called[name].map((call, index) => {
     let env;
     return {
       title: `call ${index + 1}, ${call}`,
       change: (dir) => (env = number(dir, index + 1, ending)),
-      settled: () => optional(name, call) || answered(call, join(env.AFV_CALLS, String(index + 1), "said")),
+      settled: () => optional(name, call) || answered?.(join(env.AFV_CALLS, String(index + 1), "said")),
     };
   }), shown));
 }

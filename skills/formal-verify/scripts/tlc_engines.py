@@ -947,8 +947,12 @@ def stop_reason(engine_name, status, log):
 
 
 def log_end(log):
-    """Return the last ten lines of a log that are not blank."""
-    return tuple(line for line in log.split("\n") if line.strip())[-10:]
+    """Return the last ten lines of a log that are neither blank nor the marks that TLC's -tool option puts around text."""
+    return tuple(
+        line
+        for line in log.split("\n")
+        if line.strip() and not line.startswith("@!@!@")
+    )[-10:]
 
 
 def completed_search(log):
