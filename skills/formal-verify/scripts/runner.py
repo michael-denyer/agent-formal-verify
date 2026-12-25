@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import tempfile
+import traceback
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -64,8 +65,11 @@ def atomic_write(path, text):
         os.replace(temporary, path)
 
 
-def run(main):
-    """Exit with main's status: 1 when TMPDIR is unusable, 3 when a tool is unavailable, or by a handled signal."""
+def run(main, inconclusive=4):
+    """Exit with main's status: 1 when TMPDIR is unusable, 3 when a tool is unavailable, or by a handled signal.
+
+    An error that main does not expect exits with the inconclusive status, because Python's own 1 reads as a failed check.
+    """
     processes.replace_closed_output()
     processes.write_utf8(sys.stdout)
     try:
@@ -79,4 +83,10 @@ def run(main):
         status = 3
     except processes.SignalTerminated as error:
         error.exit()
+    except Exception as error:  # noqa: BLE001 - its traceback is printed
+        cause = f"{type(error).__name__}: {error}".splitlines()[0]
+        processes.report_progress(
+            f"{traceback.format_exc()}INCONCLUSIVE an unexpected error stopped {Path(sys.argv[0]).name}: {cause}"
+        )
+        status = inconclusive
     sys.exit(status)

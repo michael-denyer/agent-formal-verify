@@ -757,9 +757,13 @@ def check(path, *, expected_model=None, suite=None, original=None):
     return 0 if detected == len(mutations) and not uncovered else 1
 
 
-if __name__ == "__main__":
+def guarded_main():
     try:
-        runner.run(main)
+        return main()
     except lean_mutations.AnalysisError as error:
         print(error)
-        sys.exit(error.status)
+        return error.status
+
+
+if __name__ == "__main__":
+    runner.run(guarded_main)
