@@ -609,15 +609,20 @@ attribute [implemented_by later.fast] later
 @[extern c inline "#1 + 1"] def inlined (n : Nat) : Nat := n
 def start : IO Nat := pure 9
 @[init start] def limit : Nat := 1
--- A command makes these, so like Lean's own replacements they have no source range. Two also end like those.
-run_cmd for name in [`Replaced.made.fast, `Replaced.index._impl, `Replaced.size._override] do
-  liftCoreM <| addAndCompile <| .defnDecl {
-    name, levelParams := [], hints := .opaque, safety := .safe
-    type := .forallE `n (.const ``Nat []) (.const ``Nat []) .default
-    value := .lam `n (.const ``Nat []) (.app (.const ``Nat.succ []) (.bvar 0)) .default }
+structure Box where n : Nat
+-- A command makes these, so like Lean's own replacements they have no source range. Three also end like those.
+run_cmd
+  let more : Expr := .app (.const ``Nat.succ []) (.bvar 0)
+  for (name, type, value) in [(`Replaced.made.fast, ``Nat, more), (`Replaced.made.ctorIdx._impl, ``Nat, more),
+      (`Replaced.size._override, ``Nat, more), (`Replaced.Box.mk._override, ``Box, .app (.const ``Box.mk []) more)] do
+    liftCoreM <| addAndCompile <| .defnDecl {
+      name, levelParams := [], hints := .opaque, safety := .safe
+      type := .forallE `n (.const ``Nat []) (.const type []) .default
+      value := .lam `n (.const ``Nat []) value .default }
 @[implemented_by made.fast] def made (n : Nat) : Nat := n
-@[implemented_by index._impl] def index (n : Nat) : Nat := n
+@[implemented_by made.ctorIdx._impl] def made.ctorIdx (n : Nat) : Nat := n
 @[implemented_by size._override] def size (n : Nat) : Nat := n
+attribute [implemented_by Box.mk._override] Box.mk
 end Replaced
 EOF
 # So does a file that imports it: its #guard runs that code, and leaves no declaration to show it.
@@ -626,12 +631,12 @@ for arguments in Model/Replaced.lean '--freeze Model/Replaced.lean' Model/Import
   # shellcheck disable=SC2086 # Two of the entries are an option and a file.
   rejected bash "$scripts/lean-check.sh" "$work" $arguments > "$work/result"
   cat "$work/result"
-  grep -q '^FAIL .*, 0 declarations on an added axiom, 10 definitions that run other code, lake exit 0$' "$work/result"
+  grep -q '^FAIL .*, 0 declarations on an added axiom, 11 definitions that run other code, lake exit 0$' "$work/result"
   for line in "'Replaced.take' runs Replaced.shipped (implemented_by)" "'Replaced.later' runs Replaced.later.fast (implemented_by)" \
     "'Replaced.same' runs List.reverse (implemented_by)" "'Replaced._countdown' runs Replaced.shipped (implemented_by)" \
     "'Replaced.next' runs model_next (extern)" "'Replaced.inlined' runs C code (extern)" "'Replaced.limit' runs Replaced.start (init)" \
-    "'Replaced.made' runs Replaced.made.fast (implemented_by)" "'Replaced.index' runs Replaced.index._impl (implemented_by)" \
-    "'Replaced.size' runs Replaced.size._override (implemented_by)"; do
+    "'Replaced.made' runs Replaced.made.fast (implemented_by)" "'Replaced.made.ctorIdx' runs Replaced.made.ctorIdx._impl (implemented_by)" \
+    "'Replaced.size' runs Replaced.size._override (implemented_by)" "'Replaced.Box.mk' runs Replaced.Box.mk._override (implemented_by)"; do
     grep -Fqx "REPLACED $line" "$work/result"
   done
 done
@@ -639,6 +644,7 @@ done
 # The code that Lean itself makes for a definition passes, as do an opaque constant, whose value no proof can use,
 # and a replacement that a @[csimp] theorem proves equal.
 cat > "$work/Model/Compiled.lean" <<'EOF'
+import Lean
 namespace Compiled
 def factorial : Nat → Nat
   | 0 => 1
@@ -679,6 +685,17 @@ initialize counter : IO.Ref Nat ← IO.mkRef 0
 @[export model_step] def step (n : Nat) : Nat := n + 1
 #guard factorial 4 = 24 && halvings 8 = 3 && isEven 4 && collatz 6 = 8 && search 3 = some 0
 #guard (Term.app (.var 0) (.var 1)).size = 3 && compare Color.red Color.green = .lt && twice 4 = 8
+-- A computed field can take the name ctorIdx when Lean makes no function of that name. Lean 4.20 never makes one, and
+-- has no such option for set_option to find.
+run_cmd Lean.Elab.Command.modifyScope fun scope => { scope with opts := scope.opts.set `genCtorIdx false }
+inductive Numbered
+  | none
+  | some (n : Nat)
+with
+  @[computed_field] ctorIdx : Numbered → Nat
+    | .none => 1
+    | .some n => n + 2
+#guard Numbered.none.ctorIdx = 1 && (Numbered.some 1).ctorIdx = 3
 end Compiled
 EOF
 bash "$scripts/lean-check.sh" "$work" Model/Compiled.lean
