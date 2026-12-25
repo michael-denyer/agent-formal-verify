@@ -42,11 +42,11 @@ Usage: try-changes.py <Name>.tla [definition ...]
   With definitions, tries only the changes in those.
   The environment settings of tlc-matrix.sh apply. A run on a changed copy also
   stops after ten times what it took on the original, or ten seconds if that is
-  longer. It first has about twice what it took, and starts again if it needs
-  longer and no other check has caught the change. TRY_CHANGES_TIMEOUT limits
-  the time for all changes, 5m by default, and the SUMMARY line counts those
-  that were not tried. It starts after the checks of the original, and the
-  report comes at the end.
+  longer. It first has about twice what it took, and can start again if it needs
+  longer and no check has caught the change. TRY_CHANGES_TIMEOUT limits the time
+  for all changes, 5m by default, and the SUMMARY line counts those that were
+  not tried. It starts after the checks of the original, and the report comes at
+  the end.
 
 Exits 0 when it has tried the changes, whatever it lists, 1 when the original
 does not pass its own checks or has no change to try, or when a FAIL line names
@@ -213,8 +213,7 @@ class Trial:
         names = sorted(
             checks, key=lambda name: self.took[name] / (1 + self.caught[name])
         )
-        broken = unjudged.broken if unjudged else ""
-        stuck = unjudged is not None
+        broken, stuck = unjudged.broken if unjudged else "", False
         for short in (True, False):
             late = []
             for name in names:
@@ -234,10 +233,10 @@ class Trial:
                     return Verdict(CAUGHT)
                 if not short:
                     return Verdict(UNJUDGED, broken)
-            if stuck:
+            if unjudged:
                 return Verdict(UNJUDGED, broken)
             names = late
-        return Verdict(UNJUDGED, broken) if broken else None
+        return Verdict(UNJUDGED, broken) if stuck or broken else None
 
     def limit(self, name):
         """Return how many seconds the named check may take on a changed copy, from what it took on the original."""
@@ -325,10 +324,12 @@ class Copy:
 
     def _detected(self, mutation, checker):
         plan = self.plan.mutations_for(self.spec)
+        stopping = copy.copy(checker)
+        stopping.run = partial(self._unless_late, checker.run)
         try:
             found, _ = check_mutation(
                 plan,
-                checker,
+                stopping,
                 mutation.detects,
                 mutation.only,
                 mutation.apply(),
@@ -337,6 +338,12 @@ class Copy:
         except ValueError as error:
             return f"mutation '{mutation.label}' did not reach a verdict:\n{error}"
         return None if found else f"MISSED {mutation.label}"
+
+    def _unless_late(self, run, *args, **options):
+        """Start a run of a mutation, unless one before it was late, since the mutation then has no verdict anyway."""
+        if self.trial.late:
+            raise ValueError("a run reached its time limit")
+        return run(*args, **options)
 
     def compare(self):
         """Return the verdict SAME, UNCAUGHT when some run differs, or UNCOMPARED when the engine stops too early to tell.

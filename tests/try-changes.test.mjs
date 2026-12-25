@@ -24,9 +24,9 @@ const notStarted = fails(1, "Error: Could not find or load main class tlc2.TLC")
 const step = (fired) => explored([["Step", 4]], fired);
 
 // A model with an engine that gives every check of the original the result that passes, and the same on a changed copy
-// unless changed says what it gives there for run, reach, actions or mutation. compare is what it gives when it looks in
-// */Added* for behaviours that only the changed copy has, and in */Lost* for those that only the original has. By default
-// it finds one.
+// unless changed says what it gives there for run, reach, actions or mutation. original is what it does first in a run of
+// the original. compare is what it gives when it looks in */Added* for behaviours that only the changed copy has, and in
+// */Lost* for those that only the original has. By default it finds one.
 function project(changed = {}, files = {}) {
   const dir = fixture();
   const at = (name) => join(dir, name);
@@ -41,6 +41,7 @@ function project(changed = {}, files = {}) {
     'reach=$(sed -n "s/^INVARIANT \\(Reach.*\\)/\\1/p" "$cfg")',
     `if [ -n "$reach" ]; then ${there("reach")}; sed "s/ReachNegated/$reach/g" "${join(logs, "tlc-reach.log")}"; exit 12; fi`,
     `if grep -q "x' = 2" "$folder/One.tla"; then ${there("mutation")}; ${violates("Invariant Good")}; fi`,
+    `[ "$changed" != 0 ] || { ${changed.original ?? ":"}; }`,
     there("run"),
     succeeds,
   ].join("\n");
@@ -165,11 +166,21 @@ for (const [title, noAnswer, starts] of [["never ends", '{ sleep 8; touch "$WAIT
   });
 }
 
-test("a run that had its full limit on its first turn does not start again", () => {
-  const { at, tryChanges } = project({ run: 'echo >> "$STARTED"; exec sleep 20' }, runs(2));
+test("a run that had its full limit on its first turn does not start again, and a mutation stops at such a run", () => {
+  const noAnswer = 'echo >> "$STARTED"; exec sleep 20';
+  const { at, tryChanges } = project({ run: noAnswer, mutation: noAnswer }, runs(2));
   const result = tryChanges(["Step"], { STARTED: at("started"), TLC_TIMEOUT: "1" });
   includes(result.stdout, "\nSUMMARY 0 of 1 changes uncaught, 1 not judged (everystate 0.4.6)\n");
-  assert.equal(readFileSync(at("started"), "utf8").length, 2);
+  // Both runs of the changed model, and the first of the two that the mutation has.
+  assert.equal(readFileSync(at("started"), "utf8").length, 3);
+});
+
+test("a run that had its full limit on its first turn leaves another its second", () => {
+  const { at, tryChanges } = project({
+    original: '[ -n "$(grep "N = 0" "$cfg")" ] || sleep 1',
+    run: `[ -n "$(grep "N = 0" "$cfg")" ] || exec sleep 20; sleep 1.5; ${violates("Invariant Good")}`,
+  }, runs(2));
+  assert.equal(tryChanges(["Step"], { TLC_TIMEOUT: "3" }).stdout, summary("1 caught")(at));
 });
 
 for (const [title, noAnswer, report] of [
