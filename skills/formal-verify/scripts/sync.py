@@ -674,27 +674,23 @@ def held(root, sync, name, pathspec):
             )
     files = set()
     for revisions, paths in batches(changed):
-        found = git(
-            root,
-            "grep",
-            "-l",
-            "-z",
-            "-w",
-            "-F",
-            "-e",
-            name,
-            *revisions,
-            "--",
-            *(f":(literal){path}" for path in paths),
-            check=False,
-        )
-        if found.returncode > 1:
-            raise RuntimeError(
-                f"git grep for {name} exited {found.returncode}: {found.stderr.strip()}"
-            )
-        hits = (hit.partition(":") for hit in found.stdout.split("\0") if hit)
+        literal = (f":(literal){path}" for path in paths)
+        found = grep(root, name, *revisions, "--", *literal)
+        hits = (hit.partition(":") for hit in found)
         files.update(file for revision, _, file in hits if file in changed[revision])
     return files
+
+
+def grep(root, name, *arguments):
+    """Return the files that hold name as a whole word, each as revision:file when arguments name revisions."""
+    # With color.ui or color.grep set to always, git would put color codes into the paths.
+    options = ("--no-color", "-l", "-z", "-w", "-F", "-e", name)
+    found = git(root, "grep", *options, *arguments, check=False)
+    if found.returncode > 1:
+        raise RuntimeError(
+            f"git grep for {name} exited {found.returncode}: {found.stderr.strip()}"
+        )
+    return [hit for hit in found.stdout.split("\0") if hit]
 
 
 def batches(changed, limit=100_000):
@@ -810,28 +806,9 @@ def main():
     suffixes = {Path(path).suffix.lower() for path in source_paths}
     missing = []
     for name in arguments.name:
-        found = git(
-            root,
-            "grep",
-            "-l",
-            "-z",
-            "-w",
-            "-F",
-            "-e",
-            name,
-            "--",
-            ".",
-            *excluded,
-            check=False,
-        )
-        if found.returncode > 1:
-            raise RuntimeError(
-                f"git grep for {name} exited {found.returncode}: {found.stderr.strip()}"
-            )
         roles = {
             file: role(file, source_paths, suffixes)
-            for file in found.stdout.split("\0")
-            if file
+            for file in grep(root, name, "--", ".", *excluded)
         }
         if not any(
             kind == "defines" and in_code(root, file, name)

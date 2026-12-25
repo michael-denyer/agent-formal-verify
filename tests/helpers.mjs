@@ -95,7 +95,8 @@ export function installKani(dir, config = {}) {
   }
   for (const executable of ["bin/kani-driver", "toolchain/bin/cargo"]) {
     const path = join(bundle(dir), executable);
-    writeFileSync(path, `#!${python}\n${DRIVER}`);
+    // The real driver reads and prints UTF-8 whatever the locale.
+    writeFileSync(path, `#!${python} -Xutf8\n${DRIVER}`);
     chmodSync(path, 0o755);
   }
   writeFileSync(join(bundle(dir), "rust-toolchain-version"), `${TOOLCHAIN}\n`);
@@ -166,18 +167,33 @@ export function writeLeanProject(project) {
 // Run Python code from the repository root, with any further arguments in sys.argv.
 export const runPython = (code, ...args) => spawnSync("python3", ["-B", "-c", code, ...args], { cwd: root, encoding: "utf8" });
 
+let held;
+// Return the last call that build makes through run, for a test that starts it in its own way. run starts none of them.
+export function heldCall(build) {
+  held = [];
+  try {
+    build();
+    return held.at(-1);
+  } finally {
+    held = undefined;
+  }
+}
+
 export function run(dir, script, args = [], extra = {}) {
-  return spawnSync(script.endsWith(".py") ? "python3" : "bash", [join(scripts, script), ...args], {
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      PATH: join(dir, "bin") + ":" + process.env.PATH,
-      JAVA: command(dir, "java", "exit 0"),
-      TLC_JAR: "",
-      TASK_TRACE: join(dir, "calls"),
-      ...extra,
-    },
-  });
+  const argv = [script.endsWith(".py") ? "python3" : "bash", join(scripts, script), ...args];
+  const env = {
+    ...process.env,
+    PATH: join(dir, "bin") + ":" + process.env.PATH,
+    JAVA: command(dir, "java", "exit 0"),
+    TLC_JAR: "",
+    TASK_TRACE: join(dir, "calls"),
+    ...extra,
+  };
+  if (held) {
+    held.push({ dir, argv, env });
+    return { status: 0, stdout: "", stderr: "" };
+  }
+  return spawnSync(argv[0], argv.slice(1), { encoding: "utf8", env });
 }
 
 function isGone(pid) {

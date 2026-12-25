@@ -7,7 +7,7 @@
 #   A file is absolute or relative to the project.
 set -euo pipefail
 [ "$#" -gt 0 ] || { echo "usage: lean-check.sh <lake-project-dir> [--freeze] [<file.lean> ...]"; exit 2; }
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(dirname "$0")
 # shellcheck source=skills/formal-verify/scripts/python-tools.sh
 source "$HERE/python-tools.sh"
 require_python || exit 3
