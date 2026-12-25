@@ -250,3 +250,38 @@ for symmetry in "" "symmetry Perms"; do
   python3 "$scripts/mutate.py" "$work/Tokens.mutations" | tee "$work/tokens.out"
   grep -q "^DETECTED count a finish twice: Counted fails in run 'three'$under (Invariant Counted is violated)$" "$work/tokens.out"
 done
+
+# No check says that a step needs the gate open, and x # 3 holds in every state. The run catches a step past the bound,
+# and the reach check catches a step that does not count.
+cat > "$work/Gate.tla" <<'MODEL'
+---- MODULE Gate ----
+EXTENDS Naturals
+VARIABLES x, open
+vars == <<x, open>>
+Step == /\ open
+        /\ x < 2
+        /\ x # 3
+        /\ x' = x + 1
+        /\ UNCHANGED open
+Shut == open /\ open' = FALSE /\ UNCHANGED x
+Next == Step \/ Shut \/ UNCHANGED vars
+Spec == x = 0 /\ open = TRUE /\ [][Next]_vars
+Small == x <= 2
+Full == x = 2
+====
+MODEL
+printf 'spec Gate.tla\ncheck INVARIANT Small\nreach Full | only\nrun only |\n' > "$work/Gate.matrix"
+cat > "$work/Gate.mutations" <<'MUTATIONS'
+mutation take three steps at once
+detects Small
+- x' = x + 1
++ x' = x + 3
+MUTATIONS
+python3 "$scripts/try-changes.py" "$work/Gate.tla" Step | tee "$work/gate.out"
+sed -n '/^UNCAUGHT /,/^SUMMARY /p' "$work/gate.out" | sed 's/ (everystate .*)$//' > "$work/gate.report"
+diff - "$work/gate.report" <<REPORT
+UNCAUGHT $work/Gate.tla:5 Step: leave out the condition open
+- Step == /\\ open
++ Step == /\\ TRUE
+SUMMARY 1 of 5 changes uncaught, 1 without a difference, 3 caught
+REPORT

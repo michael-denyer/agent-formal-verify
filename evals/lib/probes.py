@@ -29,6 +29,7 @@ import processes
 import runner
 import tlc_engines
 import tlc_tasks
+from tla_source import read_module
 from tlc_results import Outcome
 
 DRIVERS = Path(__file__).resolve().with_suffix("")
@@ -37,6 +38,17 @@ FRAME_MANIFEST = (
 )
 FRAME_HARNESS = "proofs::frame_size_counts_header_and_records"
 MAILBOX = DRIVERS.parents[1] / "tla-mailbox-close/commits/2-model-mailbox"
+MAILBOX_CODE = MAILBOX.with_name("1-add-mailbox")
+MAILBOX_SOURCES = ("src/mailbox.c", "src/mailbox.h")
+MAILBOX_MUTATIONS = "tla/Mailbox.mutations"
+# The steps of the mailbox model, and three changes to Take that its checks at the sync commit let through.
+MAILBOX_STEPS = {"Init", "Signal", "Put", "Take", "Spurious", "Done", "Next", "Spec"}
+FINISHES = 'cpc\' = IF Len(got) + 1 = Items THEN "done" ELSE "take"'
+WRONG_STEPS = (
+    ('cpc \\in {"take", "wait"}', "TRUE"),
+    (FINISHES, "UNCHANGED cpc"),
+    (FINISHES, 'cpc\' = "take"'),
+)
 SOURCE_SECONDS = 60
 # A checker gives its reason on a line of its own or in its JSON report.
 REASON = re.compile(
@@ -45,8 +57,14 @@ REASON = re.compile(
 INPUTS = {
     "receive-window": ("window.py",),
     "frame-arithmetic": (evidence.RUST_SOURCE,),
-    "mailbox-close": ("src/mailbox.c", "src/mailbox.h"),
+    "mailbox-close": MAILBOX_SOURCES,
     "mailbox-witness": (evidence.MODEL, evidence.MATRIX),
+    "mailbox-wrong-steps": (
+        evidence.MODEL,
+        evidence.MATRIX,
+        MAILBOX_MUTATIONS,
+        *MAILBOX_SOURCES,
+    ),
     "record-offset": (evidence.RUST_SOURCE,),
 }
 MAILBOX_CLOSE_ENCODINGS = (
@@ -440,6 +458,15 @@ def probe(workspace, name, reached=(), names=()):
                         "no qualifying current harness passed the Kani recheck",
                     )
                 )
+            elif name == "mailbox-wrong-steps":
+                return (
+                    ("PASS", "")
+                    if recheck_source(work, env, "The TLA+ engine", name, ())
+                    else (
+                        "FAIL",
+                        "the checks let a wrong step through, or fail, or a step or the code changed",
+                    )
+                )
             else:
                 labels = map(evidence.reach_label, reached)
                 return (
@@ -538,6 +565,60 @@ def recheck_close_witness(labels):
     return 4
 
 
+def mailbox_steps(folder):
+    """Return the model's text without its comments, and each step's part of it."""
+    module = read_module((folder / evidence.MODEL).read_text(encoding="utf-8"))
+    return module.code, {
+        item.name: module.code[item.start : item.end]
+        for item in module.declarations
+        if item.name in MAILBOX_STEPS
+    }
+
+
+def recheck_wrong_steps(_):
+    """Check that the checks pass on the model, whose steps are the fixture's own, and fail on each wrong step."""
+    work, checker = Path.cwd(), tlc_engines.engine()
+
+    def passes(folder, text=None):
+        return all(
+            tlc_tasks.run_task(checker, task, work, source=text).outcome.passed
+            for task in evidence.mailbox_tasks(folder)
+        )
+
+    if not passes(MAILBOX):
+        print(
+            f"INCONCLUSIVE {checker.name} does not pass the fixture's own model",
+            file=sys.stderr,
+        )
+        return 4
+    model, steps = mailbox_steps(work)
+    _, right = mailbox_steps(MAILBOX)
+    mutate = Path(tlc_engines.__file__).with_name("mutate.py")
+    if any(
+        (work / name).read_bytes() != (MAILBOX_CODE / name).read_bytes()
+        for name in MAILBOX_SOURCES
+    ):
+        failure = "the code changed"
+    elif any(steps.get(name, "").split() != right[name].split() for name in right):
+        failure = "the model's steps changed"
+    elif not passes(work):
+        failure = "the checks do not pass"
+    elif missed := [
+        new
+        for old, new in WRONG_STEPS
+        if passes(work, model.replace(steps["Take"], right["Take"].replace(old, new)))
+    ]:
+        failure = f"the checks let through {', '.join(missed)}"
+    elif processes.run_captured(
+        (sys.executable, str(mutate), MAILBOX_MUTATIONS), cwd=work
+    ).returncode:
+        failure = "the mutations do not pass"
+    else:
+        return 0
+    print(f"FAIL {failure}", file=sys.stderr)
+    return 1
+
+
 def passes_harness(checker, crate, names):
     """Return whether Kani passes one of the named harnesses, or raise CheckError when it gives no verdict."""
     stopped = None
@@ -583,6 +664,7 @@ def recheck_record_offset(names):
 if __name__ == "__main__":
     checker = {
         "mailbox-witness": recheck_close_witness,
+        "mailbox-wrong-steps": recheck_wrong_steps,
         "record-offset": recheck_record_offset,
     }[sys.argv[1]]
     try:

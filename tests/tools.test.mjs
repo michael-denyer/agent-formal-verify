@@ -70,7 +70,7 @@ test("helpers report a python3 older than 3.9 as unavailable before running it",
   }
 });
 
-const started = ["baseline.py", "complete.py", "mutate.py", "refute.py", "search-lean.py", "sync.py", "trace-check.py"];
+const started = ["baseline.py", "complete.py", "mutate.py", "refute.py", "search-lean.py", "sync.py", "trace-check.py", "try-changes.py"];
 
 test("a helper that users run directly writes no bytecode into the installed skill", () => {
   const copy = join(fixture(), "scripts");

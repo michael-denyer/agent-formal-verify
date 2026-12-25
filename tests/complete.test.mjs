@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterEach, test } from "node:test";
-import { excludes, fakeEverystate, fixture, gitEnv, includes, locales, removeFixtures, run, scripts, tlcSuccess } from "./helpers.mjs";
+import { excludes, fakeEverystate, fixture, gitEnv, includes, locales, removeFixtures, run, scripts, statePredicate, tlcSuccess } from "./helpers.mjs";
 
 import { freshProbe, observedWindow, variants } from "./window-fixture.mjs";
 
@@ -173,6 +173,21 @@ test("an empty matrix instance blocks completion even when another instance pass
   }
   assert.deepEqual(reach.required, [{ operator: "Full", status: "failed" }]);
   assert.equal(payload.checks.mutations.status, "pass");
+});
+
+test("a target that checks a state predicate as a property stays incomplete when a mutation of Init is detected", () => {
+  const { dir, matrix, complete } = queue();
+  writeFileSync(matrix, section("One").replace("INVARIANT", "PROPERTY"));
+  const engine = fakeEverystate(dir, [
+    'for last; do :; done',
+    'if grep -q BUG "$last"; then echo "Error: Property Good is violated by the initial state:"; exit 12; fi',
+    tlcSuccess(),
+  ].join("\n"));
+  const args = ["--new", "--no-fixes", "--no-reach", "no blocking state", ...noContract];
+  const refused = "everystate checks a state predicate under PROPERTIES in the initial states only; check Good under INVARIANTS";
+  status(complete(args, { EVERYSTATE: engine, FAKE_LEVEL: statePredicate["everystate 0.4.6"] }), 1,
+    `${refused}\n`, "CHECKER INCOMPLETE", `FAIL unmutated model did not pass Good: FAIL One n=4: ${refused}\n`);
+  status(complete(args, { EVERYSTATE: engine }), 0, "CHECKER PASS", "DETECTED change value: Good fails in run 'n=4'", "COMPLETE ");
 });
 
 test("TLA+ completion distinguishes lost reach, action notes and rejected mutation input", () => {

@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, disconnectProgress, excludes, fakeEverystate, fakeTlc, fixture, includes, locales, logs, removeFixtures, root, run, scripts, tlcSuccess, tlcSuccessBanner, untimed } from "./helpers.mjs";
+import { assertProcessStopped, command, disconnectProgress, excludes, fakeEverystate, fakeTlc, fixture, includes, locales, logs, removeFixtures, root, run, scripts, statePredicate, tlcSuccess, tlcSuccessBanner, untimed } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -90,6 +90,44 @@ test("matrix checks affect only subsequent runs and reset at the next spec", () 
   ].join("\n"));
   assert.equal(matrix().status, 0);
   assert.equal(readFileSync(join(dir, "calls"), "utf8"), "INVARIANTS Early\nEND\nINVARIANTS Early\nPROPERTIES Later\nEND\nEND\n");
+});
+
+// TLC checks a state predicate under PROPERTIES in the initial states alone, so a run that passes proves nothing about the rest.
+test("the matrix runner fails each run that checks a state predicate as a property, without exploring the model", () => {
+  for (const line of ["PROPERTY Small", "PROPERTIES Ends Small"]) {
+    const { dir, matrix } = matrixFixture(["spec a/One.tla", `check ${line}`, "run n=4 | N=4", "run n=5 |"],
+      `echo run >> "$TASK_TRACE"; ${tlcSuccess()}`);
+    const result = matrix([], { FAKE_LEVEL: `[ "$name" = Ends ] || { ${statePredicate.tlc}; }` });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const refused = "in <t>s: TLC checks a state predicate under PROPERTIES in the initial states only; check Small under INVARIANTS";
+    assert.equal(untimed(result.stdout), "ENGINE TLC 2.19 (custom JAR)\n"
+      + `FAIL One n=4 ${refused}\nFAIL One n=5 ${refused}\nSUMMARY 0 of 2 runs passed, 0 distinct states in total\n`);
+    assert.equal(existsSync(join(dir, "calls")), false);
+  }
+});
+
+test("a property whose level TLC does not give fails a run that passes, and leaves a failing run's own error in place", () => {
+  const unknown = { FAKE_LEVEL: 'echo "Error: The invariant $name specified in the configuration file"; exit 151' };
+  const checks = ["spec a/One.tla", "check PROPERTIES Ends", "run n=4 | N=4"];
+  const passing = matrixFixture(checks).matrix([], unknown);
+  assert.equal(passing.status, 1, passing.stdout);
+  includes(untimed(passing.stdout), "FAIL One n=4 in <t>s: TLC did not say whether Ends is a state predicate, which it checks under PROPERTIES "
+    + "in the initial states only: Error: The invariant Ends specified in the configuration file\n");
+  const failing = matrixFixture(checks, 'echo "Error: The property Ends is not defined."; exit 151').matrix([], unknown);
+  assert.equal(failing.status, 1, failing.stdout);
+  includes(untimed(failing.stdout), "FAIL One n=4 in <t>s: Error: The property Ends is not defined.\n");
+});
+
+test("a run that replaces a definition gets a level of its own for each property, whichever run comes first", () => {
+  const runs = ["run four | N=4", "run five | N=5", "run replaced | N=4 Gate=FALSE"];
+  for (const order of [runs, [...runs].reverse()]) {
+    const { dir, matrix } = matrixFixture(["spec a/One.tla", "check PROPERTY Ends", ...order]);
+    const { stdout } = matrix([], { FAKE_LEVEL: `echo asked >> "$TASK_TRACE"; if grep -q "Gate = FALSE" "$cfg"; then ${statePredicate.tlc}; fi` });
+    includes(stdout, "PASS One four ");
+    includes(stdout, "PASS One five ");
+    includes(untimed(stdout), "FAIL One replaced in <t>s: TLC checks a state predicate under PROPERTIES in the initial states only; check Ends under INVARIANTS\n");
+    assert.equal(readFileSync(join(dir, "calls"), "utf8"), "asked\nasked\n");
+  }
 });
 
 test("the matrix runner reports a missing spec in one line without starting TLC", () => {
