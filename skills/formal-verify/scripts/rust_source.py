@@ -299,20 +299,24 @@ ATTRIBUTE = re.compile(r"#\s*(!\s*)?\[")
 INNER_ATTRIBUTE = re.compile(r"[\s\ufeff]*#\s*!\s*\[")
 
 
+def arguments(compact):
+    """Split a compact attribute's argument list at the commas outside brackets."""
+    found, depth, start = [], 0, 0
+    for i, character in enumerate(compact):
+        depth += (character in "([{") - (character in ")]}")
+        if character == "," and not depth:
+            found.append(compact[start:i])
+            start = i + 1
+    return [argument for argument in (*found, compact[start:]) if argument]
+
+
 def applies_cfg(attribute):
     """Return whether a compact `cfg_attr(predicate, attribute, ...)` applies a cfg in its own attribute list."""
-    arguments, depth, start = [], 0, len("cfg_attr(")
-    for i in range(start, len(attribute) - 1):
-        depth += (attribute[i] in "([{") - (attribute[i] in ")]}")
-        if attribute[i] == "," and not depth:
-            arguments.append(attribute[start:i])
-            start = i + 1
-    arguments.append(attribute[start:-1])
     return any(
         argument.startswith("cfg(")
         or argument.startswith("cfg_attr(")
         and applies_cfg(argument)
-        for argument in arguments[1:]
+        for argument in arguments(attribute[len("cfg_attr(") : -1])[1:]
     )
 
 

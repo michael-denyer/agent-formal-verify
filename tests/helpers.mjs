@@ -99,6 +99,7 @@ export function installKani(dir, config = {}) {
     writeFileSync(path, `#!${python} -EXutf8\n${DRIVER}`);
     chmodSync(path, 0o755);
   }
+  writeFileSync(join(bundle(dir), "bin/goto-instrument"), '#!/bin/sh\n[ "$1" = --show-symbol-table ] && cat "$2"\n', { mode: 0o755 });
   writeFileSync(join(bundle(dir), "rust-toolchain-version"), `${TOOLCHAIN}\n`);
   writeJson(join(dir, "driver.json"), { version: KANI, harnesses: {}, ...config });
   return dir;

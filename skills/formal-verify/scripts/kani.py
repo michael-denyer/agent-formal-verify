@@ -26,6 +26,7 @@ from enum import IntEnum
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+import kani_swaps
 import processes
 import runner
 import storage
@@ -66,6 +67,8 @@ UNWINDING = re.compile(
 )
 # CBMC names a standard-library file by its path in the Rust toolchain's source tree.
 STANDARD_LIBRARY = "/rustlib/src/rust/library/"
+# Where a compiled program says that a function's or a variable's source is.
+SOURCE_LINE = re.compile(r"^Location\.+: file (.+?) line (\d+)", re.MULTILINE)
 
 
 def origin(file):
@@ -108,6 +111,9 @@ class Harness:
     source: Path
     should_panic: bool
     line: int
+    # The program that Kani compiled for it, which names the workspace's files by relative paths.
+    program: str | None
+    workspace: Path
 
 
 @dataclass(frozen=True)
@@ -117,6 +123,8 @@ class Compiled:
     # The line where the harness's item starts after its attributes, at `fn` or its visibility.
     line: int
     attributes: dict
+    program: str | None
+    workspace: Path
 
 
 @dataclass(frozen=True)
@@ -446,7 +454,14 @@ def compiled(crate, work, kani, *, cwd=None):
                         "malformed Kani harness name, source, line or attributes"
                     )
                 found.append(
-                    Compiled(name, (workspace / source).resolve(), line, attributes)
+                    Compiled(
+                        name,
+                        (workspace / source).resolve(),
+                        line,
+                        attributes,
+                        harness.get("goto_file"),
+                        workspace,
+                    )
                 )
     except (KeyError, TypeError, AttributeError) as error:
         raise CheckError(f"malformed Kani discovery record: {error!r}") from error
@@ -471,6 +486,8 @@ def discover(crate, work, kani, *, cwd=None):
             harness.source,
             harness.attributes.get("should_panic") is True,
             harness.line,
+            harness.program,
+            harness.workspace,
         )
     if not harnesses:
         raise CheckError("no proof harnesses found")
@@ -486,6 +503,77 @@ def reject_should_panic(harnesses, names):
                 f"{name} is marked #[kani::should_panic], which the Rust checker does not "
                 "support; remove the attribute and assert the condition that leads to the panic"
             )
+
+
+def compiled_sources(work):
+    """Return the Rust files of the crate and its path dependencies, from Cargo's record of what Kani compiled."""
+    sources = set()
+    for record in (work / "target/kani").glob("*/*/*.d"):
+        listed = record.read_text(encoding="utf-8").partition(": ")[2].rstrip("\n")
+        for path in re.split(r"(?<!\\) ", listed):
+            if path.endswith(".rs"):
+                sources.add(Path(path.replace("\\ ", " ")))
+    if not sources:
+        raise CheckError("Cargo left no record of the source files that Kani compiled")
+    return sources
+
+
+def reached_lines(name, harness, kani):
+    """Return the file and line of each function and variable in the program that Kani compiled for a harness."""
+    tool = str(kani.bundle / "bin/goto-instrument")
+    try:
+        done = processes.run_captured(
+            [tool, "--show-symbol-table", str(harness.program)], env=kani.env
+        )
+    except OSError as error:
+        raise CheckError(f"cannot execute goto-instrument: {error}") from error
+    if done.returncode:
+        raise CheckError(
+            f"goto-instrument cannot read the program of {name} (exit {done.returncode}):\n{done.stderr}"
+        )
+    lines = set(SOURCE_LINE.findall(done.stdout))
+    files = {file: (harness.workspace / file).resolve() for file, _ in lines}
+    return {(files[file], int(line)) for file, line in lines}
+
+
+def swapped_code(harnesses, names, work, kani):
+    """Return the file, line and code of each place where Kani compiles other code than the crate ships.
+
+    Raises:
+        CheckError: A named harness reaches a function or module that Kani compiles in place of the shipped one.
+    """
+    try:
+        swaps = kani_swaps.find(compiled_sources(work))
+    except (OSError, ValueError) as error:
+        raise CheckError(
+            f"cannot tell whether Kani compiles the code that ships: {error}"
+        ) from error
+    workspace = harnesses[names[0]].workspace.resolve()
+
+    def relative(path):
+        return os.path.relpath(path, workspace)
+
+    places = [
+        {"file": relative(swap.path), "line": swap.line, "code": swap.shown}
+        for swap in swaps
+    ]
+    versions = [(swap, version) for swap in swaps for version in swap.versions]
+    if not versions:
+        return places
+    for name in names:
+        harness = harnesses[name]
+        reached = reached_lines(name, harness, kani)
+        for swap, version in versions:
+            # The code around a harness exists for Kani only, so a harness there replaces nothing itself.
+            if version.includes(harness.source, harness.line):
+                continue
+            if any(version.includes(path, line) for path, line in reached):
+                raise CheckError(
+                    f"{name} checks {version.name} at {relative(version.path)}:{version.lines.start}, which Kani "
+                    f"compiles in place of the code that ships at {relative(swap.path)}:{swap.line}: {swap.shown}\n"
+                    "Keep one version. If Kani needs a replacement, name it in the harness with #[kani::stub]."
+                )
+    return places
 
 
 @dataclass(frozen=True)
@@ -790,10 +878,15 @@ def check_crate(crate, selected=(), *, source=None, evidence=None):
             if unknown:
                 raise CheckError("unknown harnesses: " + ", ".join(sorted(unknown)))
             reject_should_panic(bounds, names)
+            swapped = swapped_code(bounds, names, work, kani)
         except CheckError as error:
             evidence["reason"] = str(error)
             print(f"FAIL {error}")
             return 1
+        if swapped:
+            evidence["differs_under_kani"] = swapped
+        for swap in swapped:
+            print(f"DIFFERS {swap['file']}:{swap['line']} under Kani: {swap['code']}")
         passed = 0
         for name in names:
             outcome = verify(

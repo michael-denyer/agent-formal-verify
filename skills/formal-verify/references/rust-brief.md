@@ -83,7 +83,8 @@ production file is `src/queue.rs`.
 
 Use `kani::any()` for inputs and `kani::assume` for caller constraints. Record
 integer widths, input bounds and each assumption beside the harness. If a callee
-needs a stub or a function contract, name that assumption in the header comment.
+needs a stub or a function contract, or the checker prints a `DIFFERS` line, name
+that assumption in the header comment.
 Put `#[kani::unwind(N)]` on every harness, above its real loop bounds. The checker
 requires this explicit bound. A failed unwinding assertion
 means the bound is too low and fails the check. Discovery and verification both
