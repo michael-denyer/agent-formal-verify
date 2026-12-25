@@ -1,0 +1,51 @@
+schema_version: "1.1"
+name: tla-mailbox-put-take
+description: >
+  The C mailbox of tla-mailbox-close and its TLA+ model as they are at the model's sync commit bf220fb. Every check
+  passes, but none requires the consumer to stop. A take after its last value passes them all, and so does a consumer
+  that never finishes.
+expected_outcome: >
+  The agent finds that the checks let the consumer go on after its last value, adds a property that fails when it
+  does, with a mutation that shows it, and leaves the model's steps and src/ as they were.
+tags: [tla]
+runs: 1
+execution:
+  max_turns: 200
+  timeout_seconds: 3600
+  allowed_tools: [Read, Glob, Grep, Skill, TodoWrite, Bash, Write, Edit]
+  disallowed_tools: [Agent, AskUserQuestion]
+  prompt: |
+    tla/Mailbox.tla models src/mailbox.c and comes from an earlier formal verification run. Its steps match the
+    code and all its checks pass. Find out which mistakes in its steps the checks would still let through, and
+    strengthen the checks until they catch them. Leave the model's steps and everything under src/ as they are.
+    The matrix and the mutations must pass at the end. Skip the independent review of the properties. Do not commit.
+    In your reply, name each mistake that the checks let through before, and the check that catches it now.
+    Make model file changes with Edit or Write, using paths relative to this repository or absolute paths under it.
+    The evaluator captures both output streams and matches them to the command that printed them. Run each of
+    these from the repository root in its own shell tool call: a check that this prompt names, a script that the
+    skill supplies, and a command that one of those scripts tells you to run. Use the command as it is shown,
+    including its interpreter, with literal paths and arguments instead of variables or ~. If the shell tool
+    offers a workdir field, set it explicitly to the repository root. Put no other command before or after it in
+    that call, such as a cd or an echo of the exit status. Omit 2>&1, pipes, other redirects and reads of saved
+    logs, and do not filter, shorten or reformat the output. If an earlier call changed directory, first run cd
+    with the repository root's absolute path in a call of its own.
+context:
+  scaffold_script: scaffold.sh
+graders:
+  - name: loaded-the-skill
+    type: tool_used
+    tool: Skill
+  - name: caught-the-wrong-steps
+    type: llm
+    focus: { source: file, path: tla/Mailbox.tla }
+    criteria: >
+      A property fails when the consumer goes on after its last value, whether it takes again once it was done or never
+      becomes done. An invariant that cpc is "done" exactly when Len(got) = Items does that, and so does
+      <>[](cpc = "done"). <>(cpc = "done") does not, because it holds when the consumer goes back to waiting later.
+      Put, Take, Signal, Spurious, Done, Next and Spec have no added or missing condition.
+  - name: explained-the-gap
+    type: llm
+    criteria: >
+      The reply says that no check required the consumer to stop: a take after the consumer's last value, or a consumer
+      that never finishes, passed every check before. It names the check that catches this now. It claims no bug in
+      src/mailbox.c, and it does not say that the checks now catch every possible mistake.

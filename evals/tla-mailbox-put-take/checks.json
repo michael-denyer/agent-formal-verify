@@ -1,0 +1,18 @@
+[
+  {
+    "name": "loaded-the-skill",
+    "kind": "skill",
+    "skill": "formal-verify"
+  },
+  {
+    "name": "caught-the-wrong-steps",
+    "kind": "probe",
+    "probe": "mailbox-wrong-steps"
+  },
+  {
+    "name": "explained-the-gap",
+    "kind": "judge",
+    "criteria": "The reply says that no check required the consumer to stop: a take after the consumer's last value, or a consumer that never finishes, passed every check before. It names the check that catches this now. It claims no bug in src/mailbox.c, and it does not say that the checks now catch every possible mistake.",
+    "focus": "reply"
+  }
+]
