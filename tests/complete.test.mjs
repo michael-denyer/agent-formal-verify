@@ -258,7 +258,7 @@ test("completion refuses a linked spec that has a different module beside it tha
   const shared = join(dir, "shared"), args = ["--new", "--no-fixes", "--reach", "Full", ...noContract];
   const helper = (folder, value) => writeFileSync(join(folder, "Helper.tla"), `---- MODULE Helper ----\nValue == ${value}\n====\n`);
   mkdirSync(shared);
-  writeFileSync(model, spec("One").replace("\n", "\nEXTENDS Helper\n"));
+  writeFileSync(model, spec("One").replace("MODULE One ----\n", "$&EXTENDS Helper\n"));
   for (const path of [model, matrix, mutations]) {
     renameSync(path, join(shared, basename(path)));
     symlinkSync(`shared/${basename(path)}`, path);
