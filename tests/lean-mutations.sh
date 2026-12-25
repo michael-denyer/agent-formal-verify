@@ -597,11 +597,17 @@ unsafe def five : Fin 3 := unsafeCast (5 : Nat)
 unsafe def claim : 1 = 2 := lcProof
 unsafe def misnamed : TypeName Nat := .mk _ ``String
 unsafe def shared : TypeName PUnit.{1} := .mk _ ``PUnit
+-- The kernel takes the address for 0, and the code that runs does not.
+unsafe def computed : TypeName Nat := .mk _ (withPtrAddr () (if · == 0 then ``Nat else ``String) lcProof)
+axiom size : Nat
+structure Sized where value : Fin size
+unsafe def sized : TypeName Sized := .mk _ ``Sized
 end Casts
 EOF
 rejected bash "$scripts/lean-check.sh" "$work" Model/Casts.lean > "$work/result"
 cat "$work/result"
-for name in five claim misnamed shared; do
+grep -Fqx "AXIOMS 'Casts.sized' depends on axioms: #[Casts.size]" "$work/result"
+for name in five claim misnamed shared computed; do
   grep -Fqx "AXIOMS 'Casts.$name' depends on axioms: #[lcProof]" "$work/result"
 done
 
