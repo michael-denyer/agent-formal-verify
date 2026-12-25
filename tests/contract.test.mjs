@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Michael Denyer
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,6 +122,29 @@ test("missing, malformed and inconclusive checks have distinct results", (t) => 
   outcome(check(cwd, digest, binaryOutput), 2, /^INVALID probe output/);
   outcome(check(cwd, digest, `${binaryOutput}; raise SystemExit(1)`), 3, /^INCONCLUSIVE probe exited 1/);
   outcome(check(cwd, digest, "print('{\"sample\": 1}')"), 1, /^CONTRADICTION 1\/1 cases differed/);
+});
+
+test("the check shows the probe's diagnostics while it runs, and its answer stays the same when their reader leaves", async (t) => {
+  const cwd = fixture(t);
+  const left = join(cwd, "left");
+  writeFileSync(join(cwd, "cases.json"), '{"sample": {"input": 1, "expected": 1}}');
+  const probe = [
+    "import os, sys, time",
+    "print('reading', file=sys.stderr, flush=True)",
+    `while not os.path.exists(${JSON.stringify(left)}): time.sleep(0.05)`,
+    "print('read', file=sys.stderr, flush=True)",
+    "print(sys.stdin.read())",
+  ].join("\n");
+  const child = spawn("python3", [script, "check", "cases.json", record(cwd), "--", "python3", "-c", probe], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  child.stdout.setEncoding("utf8").on("data", (text) => { stdout += text; });
+  const closed = once(child, "close");
+  const [diagnostics] = await once(child.stderr, "data");
+  assert.equal(String(diagnostics), "reading\n");
+  child.stderr.destroy();
+  await once(child.stderr, "close");
+  writeFileSync(left, "");
+  assert.deepEqual([...await closed, stdout], [0, null, "PASS 1/1 recorded cases matched\n"]);
 });
 
 test("combined caller observations distinguish independent fixes and refuse-all", (t) => {
