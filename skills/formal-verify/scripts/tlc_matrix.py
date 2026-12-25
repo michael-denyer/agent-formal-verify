@@ -527,14 +527,15 @@ class MatrixPlan:
             raise MatrixError(rejected)
         sections.append((spec, body))
 
-        def modules(path):
+        def pairs():
             for spec, _ in sections:
                 if spec:
-                    entry = self.module_path(spec)
-                    for module in reached(entry.parent, entry.stem):
-                        yield (path.parent / spec).parent / f"{module}.tla"
+                    own, read = self.path.parent / spec, self.module_path(spec)
+                    for module in reached(read.parent, read.stem):
+                        name = f"{module}.tla"
+                        yield own.parent / name, read.parent / name
 
-        if problem := misleading_link(self.path, self.path.resolve(), modules):
+        if problem := misleading_link(self.path, self.path.resolve(), pairs()):
             raise MatrixError([problem])
         self._sections = [
             _Section(spec, self.module_path(spec) if spec else None, body)

@@ -58,6 +58,28 @@ test("a linked mutation file goes with the model beside the file that it leads t
   }
 });
 
+test("a Lean model is not checked in another Lake project than the one that holds the link to it", () => {
+  const [dir, other] = [fixture(), fixture()].map((path) => realpathSync(path));
+  for (const folder of [dir, other]) mkdirSync(join(folder, "Model"));
+  const model = "Model/One.lean", mutations = "Model/One.mutations";
+  writeFileSync(join(other, "lakefile.toml"), "");
+  writeFileSync(join(other, model), "import Model.Limit\n");
+  writeFileSync(join(other, mutations), "mutation skip\n- Limit\n+ Other\n");
+  for (const name of [model, mutations]) symlinkSync(join(other, name), join(dir, name));
+  const complete = () => spawnSync("/usr/bin/python3", ["-B", join(scripts, "complete.py"), join(dir, model),
+    "--new", "--no-fixes", "--no-contract", "fixture"], { encoding: "utf8" });
+  // The folder of the links is no project, so only one can be meant. Its model is not frozen.
+  const alone = mutate(join(dir, mutations));
+  assert.equal(alone.status, 1, alone.stderr);
+  includes(alone.stdout, `${other}/Model/One.statements is missing`);
+  excludes(complete().stdout, "is a link to");
+  writeFileSync(join(dir, "lakefile.toml"), "");
+  for (const [result, status, name] of [[mutate(join(dir, mutations)), 2, mutations], [complete(), 1, model]]) {
+    assert.equal(result.status, status, result.stdout + result.stderr);
+    includes(result.stdout, `${dir}/${name} is a link to ${other}/${name}, which goes with ${other} and not with ${dir}; `);
+  }
+});
+
 test("a mutation file linked from another crate does not go with a model that differs, even as a copy", () => {
   const crates = [fixture(), fixture()].map((path) => realpathSync(path));
   for (const crate of crates) {

@@ -489,6 +489,10 @@ def project_root(model, *markers):
     )
 
 
+def lake_project(model):
+    return project_root(model, "lakefile.toml", "lakefile.lean")
+
+
 def tla_runner(spec, mutations, run, *, original=None):
     """Preserve the execution plan of every matching spec section, check TLC once, and pass the unmutated
     spec on every run the mutations select."""
@@ -566,7 +570,7 @@ def lean_runner(
     model, mutations, run, *, require_frozen_properties=False, original=None
 ):
     """Target the frozen theorems that Lean finds public in the source, including their namespaces."""
-    project = project_root(model, "lakefile.toml", "lakefile.lean")
+    project = lake_project(model)
     if project is None:
         stop(f"{model} is in no Lake project")
     targets, broken_checks = lean_mutations.prepare(
@@ -697,15 +701,21 @@ def model_beside(path):
 
 
 def misleading_link(given, used, suffix):
-    """Apply runner.misleading_link to the model with this suffix that goes with a path, and to a spec's modules."""
+    """Apply runner.misleading_link to the model with this suffix that goes with each path, and to what it imports."""
+    own, read = given.with_suffix(suffix), used.with_suffix(suffix)
 
-    def models(path):
-        yield path.with_suffix(suffix)
+    def pairs():
+        yield own, read
         if suffix == ".tla":
-            for module in reached(used.parent, used.stem)[1:]:
-                yield path.with_name(f"{module}.tla")
+            for module in reached(read.parent, read.stem)[1:]:
+                yield own.with_name(f"{module}.tla"), read.with_name(f"{module}.tla")
+        elif suffix == ".lean" and own.is_file():
+            # Lean imports from the Lake project around a model, and Lake builds no model that a link takes out of it.
+            yield tuple(
+                lake_project(path.parent.resolve() / path.name) for path in (own, read)
+            )
 
-    return runner.misleading_link(given, used, models)
+    return runner.misleading_link(given, used, pairs())
 
 
 def check(path, *, expected_model=None, suite=None, original=None):

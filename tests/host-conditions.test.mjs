@@ -111,7 +111,7 @@ for (const [condition, setting, expected = same] of [
   ["the project holds an editor's lock links, a link to itself and one to its own folder", { change: clutter }],
   ["the project's folders are links", { change: linkFolders }, sameOrOutside],
   ["the project's matrix and mutations are links to those of another version", { change: share(/\.(matrix|mutations)$/) }, sameOrRefused],
-  ["only the module that a spec imports is not a link to another version's", { change: share(/One\./) },
+  ["the project's models are links to those of another version, whose imported module is broken", { change: share(/One\.|\.(lean|rs|mutations)$/) },
     (was, is, command) => sameOrRefused(was, is) || sameOrOutside(was, is, command)],
 ]) {
   test(`every command gives the same result when ${condition}`, async () => {
