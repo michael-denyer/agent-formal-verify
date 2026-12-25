@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, run, scripts, tlcSuccess } from "./helpers.mjs";
+import { excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, run, scripts, statePredicate, tlcSuccess } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -77,7 +77,7 @@ except ValueError as error:
 });
 
 function tlaMutations(checks, mutations, log = "tlc-invariant.log", specPath = "One.tla", matrix,
-  spec = "---- MODULE One ----\nStep == x' = x + 1\nSmall == TRUE\nOther == TRUE\nEnds == TRUE\nSafe == TRUE\n====\n") {
+  spec = "---- MODULE One ----\nStep == x' = x + 1\nSmall == TRUE\nOther == TRUE\nEnds == TRUE\nSafe == TRUE\n====\n", extra = {}) {
   const dir = fixture();
   writeFileSync(join(dir, "One.tla"), spec);
   writeFileSync(join(dir, "One.matrix"), (matrix ?? [`spec ${specPath}`, ...checks, "run n=4 | N=4", "run n=5 | N=5"]).join("\n") + "\n");
@@ -90,7 +90,7 @@ function tlaMutations(checks, mutations, log = "tlc-invariant.log", specPath = "
     'if grep -q BUG "$last"; then cat "$TLC_LOG"; exit 12; fi',
     tlcSuccess(),
   ].join("\n"));
-  const result = run(dir, "mutate.py", [join(dir, "One.mutations")], { JAVA: java, TLC_JAR: join(dir, "tools.jar"), TLC_LOG: join(logs, log) });
+  const result = run(dir, "mutate.py", [join(dir, "One.mutations")], { JAVA: java, TLC_JAR: join(dir, "tools.jar"), TLC_LOG: join(logs, log), ...extra });
   assert.equal(readFileSync(join(dir, "One.tla"), "utf8"), spec);
   return { dir, result };
 }
@@ -228,6 +228,16 @@ for (const [log, reason] of [["tlc-invariant.log", "Invariant Small is violated"
     includes(result.stdout, `DETECTED skip: Safe fails in run 'n=4' (${reason})`);
   });
 }
+
+test("a state predicate checked as a property stops the mutation runner, whose changed Init it would detect", () => {
+  const { dir, result } = tlaMutations(["check PROPERTY Small"], [
+    "mutation start higher", "detects Small", "- x + 1", "+ x \\* BUG",
+  ], undefined, undefined, undefined, undefined, { FAKE_LEVEL: statePredicate.tlc });
+  assert.equal(result.status, 1, result.stdout);
+  assert.equal(result.stdout, "ENGINE TLC 2.19 (custom JAR)\nFAIL unmutated model did not pass Small: FAIL One n=4: "
+    + "TLC checks a state predicate under PROPERTIES in the initial states only; check Small under INVARIANTS\n");
+  assert.equal(existsSync(join(dir, "calls")), false);
+});
 
 test("an unrelated invariant failure cannot detect a named mutation", () => {
   const { result } = tlaMutations(["check INVARIANT Other"], [

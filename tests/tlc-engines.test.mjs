@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, excludes, fakeEverystate, fakeTlc, fixture, includes, locales, logs, removeFixtures, root, run, runPython, scripts, tlcSuccess, untimed } from "./helpers.mjs";
+import { assertProcessStopped, command, excludes, fakeEverystate, fakeTlc, fixture, includes, locales, logs, removeFixtures, root, run, runPython, scripts, statePredicate, tlcSuccess, untimed } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -299,6 +299,19 @@ test("everystate readiness checks version floor without requiring Java or tla2to
   });
   assert.equal(newer.status, 0, newer.stdout + newer.stderr);
   includes(newer.stdout, `READY everystate 0.5.0 ${join(dir, "bin", "es-newer")}`);
+});
+
+test("everystate's answers about a state predicate checked as a property fail the run in each release", () => {
+  for (const [version, answer] of [["0.4.6", statePredicate["everystate 0.4.6"]], ["0.4.12", statePredicate.tlc]]) {
+    const dir = fixture();
+    writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\n====\n");
+    writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck PROPERTIES Small\nrun n=4 | N=4\n");
+    const result = run(dir, "tlc-matrix.sh", [join(dir, "One.matrix")],
+      { TLC_ENGINE: "everystate", EVERYSTATE: fakeEverystate(dir, tlcSuccess(), version), FAKE_LEVEL: answer });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    includes(untimed(result.stdout), "FAIL One n=4 in <t>s: everystate checks a state predicate under PROPERTIES in the initial states only; "
+      + "check Small under INVARIANTS\n");
+  }
 });
 
 test("TLC_ENGINE=everystate runs native CLI with -lncheck final, no Java/JAR, and engine provenance in SUMMARY", () => {

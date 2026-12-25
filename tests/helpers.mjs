@@ -111,6 +111,22 @@ const completed = tlcSuccess();
 // the initial predicate (2773): a name, its place, and the distinct states and the states it generated.
 export const entry = (name, place, generated, code = 2772) => `@!@!@STARTMSG ${code}:0 @!@!@\n<${name} ${place}>: ${generated}:${generated}`;
 export const covered = (name, generated, line = 1) => entry(name, `line ${line}, col 1 to line ${line}, col 4 of module One`, generated);
+// The matrix runner asks what level a property has with a cfg that names it as an invariant and gives no specification.
+// Each entry is what an engine answers about a state predicate: everystate 0.4.6 searches nothing and reports success.
+export const statePredicate = {
+  tlc: 'echo "Error: The configuration file did not specify the initial state predicate."; exit 151',
+  "everystate 0.4.6": `${tlcSuccess(0)}; exit 0`,
+};
+// The fakes call every property temporal, unless a test sets FAKE_LEVEL to a script that answers for the property in $name.
+const answersLevel = [
+  'cfg=$(printf "%s\\n" "$@" | grep "MC.cfg$")',
+  'if [ -n "$cfg" ] && ! grep -Eq "^(SPECIFICATION|INIT) " "$cfg"; then',
+  '  name=$(sed -n "s/^INVARIANT //p" "$cfg")',
+  '  eval "$FAKE_LEVEL"',
+  '  echo "Error: The invariant $name is not a state predicate (one with no primes or temporal operators)."',
+  '  exit 76',
+  'fi',
+].join("\n");
 // The matrix runner lists a passing spec's actions and explores it again to see which fire. The fakes answer both
 // with `explore`, apart from the body, which then sees only the matrix's own runs and reach checks.
 // Action is TLC's own name for a step no operator surrounds, so the default needs no module that defines it.
@@ -121,8 +137,8 @@ export function fakeTlc(dir, body, explore = `echo "${covered("Action", 1)}"; ${
     '  exit 0',
     'fi',
     '[ "$1" = "-version" ] && exit 0',
+    answersLevel,
     'if [[ "$*" == *" -coverage "* ]]; then',
-    'cfg=$(printf "%s\\n" "$@" | grep "MC.cfg$")',
     explore,
     'exit 0',
     'fi',
@@ -147,7 +163,7 @@ export const explored = (listed, labels, { wrapped = false } = {}) => {
 export function fakeEverystate(dir, body, version = "0.4.6", explore = explored([["Step", 1]], ["Step"])) {
   return command(dir, "everystate", [
     `[ "$1" = "--version" ] && { echo "everystate ${version}"; exit 0; }`,
-    'cfg=$(printf "%s\\n" "$@" | grep "MC.cfg$")',
+    answersLevel,
     'if [[ "$*" == *" -dump "* ]] || grep -q "^POSTCONDITION Listed" "$cfg" 2>/dev/null; then',
     explore,
     'exit 0',

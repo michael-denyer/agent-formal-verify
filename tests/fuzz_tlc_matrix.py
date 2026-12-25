@@ -143,6 +143,9 @@ class _CapturingChecker:
     def __init__(self):
         self.captured = []
 
+    def state_predicate(self, *_args, **_options):
+        return False, ""
+
     def run(
         self,
         directory,
