@@ -1,0 +1,175 @@
+The lines and places that only one check lists in the 770 published packages, by the class that I gave each of them by hand.
+
+Only the reader, 33: Kani's build can only stop there
+    libm-0.2.16 src/math/lgamma_r.rs:276
+    libm-0.2.16 src/math/lgamma_r.rs:278
+    libm-0.2.16 src/math/lgammaf_r.rs:211
+    libm-0.2.16 src/math/lgammaf_r.rs:213
+    libm-0.2.16 src/math/rem_pio2_large.rs:471
+    libm-0.2.16 src/math/rem_pio2_large.rs:473
+    libm-0.2.16 src/math/sincos.rs:59
+    libm-0.2.16 src/math/sincos.rs:61
+    libm-0.2.16 src/math/sincosf.rs:119
+    libm-0.2.16 src/math/sincosf.rs:121
+    ndarray-0.17.2 src/macro_utils.rs:45
+    ndarray-0.17.2 src/macro_utils.rs:75
+    ndarray-0.17.2 src/macro_utils.rs:93
+    objc2-0.6.5 src/rc/allocated_partial_init.rs:213
+    parking_lot-0.12.5 src/util.rs:28
+    parking_lot_core-0.9.12 src/util.rs:26
+    pyo3-0.30.1 src/err/mod.rs:665
+    smallvec-1.15.2 src/lib.rs:256
+    smallvec-1.16.1 src/lib.rs:262
+    smallvec-1.16.3 src/lib.rs:261
+    smallvec-1.16.5 src/lib.rs:261
+    tracing-core-0.1.36 src/metadata.rs:713
+    tracing-core-0.1.36 src/metadata.rs:721
+    wasip2-1.0.4+wasi-0.2.12 src/imports.rs:9851
+    wasip2-1.0.4+wasi-0.2.12 src/proxy.rs:7000
+    wasm-bindgen-0.2.129 src/rt/mod.rs:743
+    winnow-0.5.40 src/error.rs:283
+    winnow-0.7.15 src/error.rs:357
+    winnow-1.0.4 src/error.rs:318
+    winnow-1.0.5 src/error.rs:318
+    wit-bindgen-0.57.1 src/rt/mod.rs:181
+    zerocopy-0.8.54 src/util/macros.rs:624
+    zerocopy-0.8.66 src/util/macros.rs:629
+
+Only the reader, 31: code for another target or a feature that is off
+    faster-hex-0.10.1 src/encode.rs:49
+    icu_provider-2.1.1 src/lib.rs:215
+    icu_provider-2.2.0 src/lib.rs:211
+    icu_provider-2.3.1 src/lib.rs:210
+    libm-0.2.16 src/math/mod.rs:73
+    log-0.4.34 src/lib.rs:1646
+    log-0.4.35 src/lib.rs:1645
+    matrixmultiply-0.3.11 src/loopmacros.rs:146
+    portable-atomic-1.15.0 src/utils.rs:385
+    smallvec-1.16.6 src/lib.rs:302
+    tracing-subscriber-0.3.23 src/fmt/fmt_layer.rs:339
+    url-2.5.8 src/lib.rs:2688
+    url-2.5.9 src/lib.rs:2687
+    wasm-bindgen-0.2.129 src/convert/closures.rs:286
+    wasm-bindgen-0.2.129 src/convert/closures.rs:488
+    wasm-bindgen-0.2.129 src/convert/closures.rs:491
+    wasm-bindgen-0.2.129 src/lib.rs:1601
+    wasm-bindgen-0.2.129 src/lib.rs:1639
+    wasm-bindgen-0.2.129 src/lib.rs:1656
+    wasm-bindgen-0.2.129 src/lib.rs:1682
+    wasm-bindgen-0.2.129 src/lib.rs:1707
+    wasm-bindgen-0.2.129 src/rt/marker.rs:45
+    wasm-bindgen-0.2.129 src/rt/marker.rs:59
+    wasm-bindgen-0.2.129 src/rt/mod.rs:1046
+    wasm-bindgen-0.2.129 src/rt/mod.rs:1055
+    wasm-bindgen-0.2.129 src/rt/mod.rs:1080
+    wasm-bindgen-0.2.129 src/rt/mod.rs:1124
+    wasm-bindgen-0.2.129 src/rt/mod.rs:1148
+    wasm-bindgen-0.2.129 src/rt/mod.rs:9
+    zerocopy-0.8.54 src/layout.rs:138
+    zerocopy-0.8.66 src/layout.rs:910
+
+Only the reader, 6: a type, a field, an import or an unused macro
+    new_debug_unreachable-1.0.6 src/lib.rs:33
+    objc2-0.6.5 src/rc/autorelease.rs:166
+    objc2-0.6.5 src/rc/autorelease.rs:3
+    pyo3-0.30.1 src/sync/mutex.rs:15
+    pyo3-0.30.1 src/sync/mutex.rs:5
+    pyo3-0.30.1 src/sync/mutex.rs:8
+
+Only the reader, 2: part of a listed difference
+    matrixmultiply-0.3.11 src/loopmacros.rs:12
+    pyo3-0.30.1 src/sync/mutex.rs:231
+
+Only the full comparison, 24: noise: state that only debug builds keep
+    clap_builder-4.6.7 src/parser/arg_matcher.rs:40
+    clap_builder-4.6.7 src/parser/matches/arg_matches.rs:66
+    mio-1.2.1 src/poll.rs:721
+    mio-1.2.3 src/poll.rs:719
+    mio-1.2.4 src/poll.rs:719
+    objc2-0.6.5 src/__macro_helpers/define_class.rs:426
+    objc2-0.6.5 src/__macro_helpers/define_class.rs:455
+    objc2-0.6.5 src/rc/autorelease.rs:190
+    objc2-0.6.5 src/rc/autorelease.rs:39
+    objc2-0.6.5 src/rc/autorelease.rs:74
+    objc2-foundation-0.3.2 src/iter.rs:292
+    objc2-foundation-0.3.2 src/iter.rs:460
+    ruzstd-0.9.1 src/encoding/match_generator.rs:200
+    ruzstd-0.9.1 src/encoding/match_generator.rs:369
+    ruzstd-0.9.1 src/encoding/match_generator.rs:396
+    tracing-subscriber-0.3.23 src/filter/layer_filters/mod.rs:1115
+    tracing-subscriber-0.3.23 src/filter/layer_filters/mod.rs:1135
+    tracing-subscriber-0.3.23 src/filter/layer_filters/mod.rs:1164
+    tracing-subscriber-0.3.23 src/filter/layer_filters/mod.rs:1197
+    tracing-subscriber-0.3.23 src/filter/layer_filters/mod.rs:1228
+    wasmparser-0.255.0 src/validator/operators.rs:50
+    wasmparser-0.255.0 src/validator/operators.rs:564
+    wasmparser-0.255.0 src/validator/operators.rs:576
+    wasmparser-0.255.0 src/validator/operators.rs:584
+
+Only the full comparison, 22: real: debug-only code that does more than check
+    brotli-9.0.0 src/enc/encode.rs:1252
+    brotli-9.1.1 src/enc/encode.rs:1252
+    der-0.7.10 src/asn1/oid.rs:20
+    der-0.7.10 src/reader/pem.rs:201
+    futures-channel-0.3.32 src/mpsc/mod.rs:543
+    futures-channel-0.3.34 src/mpsc/mod.rs:543
+    object-0.40.0 src/read/xcoff/symbol.rs:141
+    object-0.40.0 src/read/xcoff/symbol.rs:153
+    selectors-0.38.0 matching.rs:1511
+    sharded-slab-0.1.7 src/shard.rs:261
+    tap-1.0.1 src/tap.rs:229
+    tap-1.0.1 src/tap.rs:239
+    tap-1.0.1 src/tap.rs:253
+    tap-1.0.1 src/tap.rs:267
+    tap-1.0.1 src/tap.rs:281
+    tap-1.0.1 src/tap.rs:295
+    tap-1.0.1 src/tap.rs:309
+    tap-1.0.1 src/tap.rs:323
+    wasmparser-0.255.0 src/validator/operators.rs:3741
+    wasmparser-0.255.0 src/validator/operators.rs:3767
+    wasmparser-0.255.0 src/validator/operators.rs:4012
+    wasmparser-0.255.0 src/validator/operators.rs:4034
+
+Only the full comparison, 17: real, but one swapped macro at each of its uses
+    libm-0.2.16 src/math/atanf.rs:59
+    libm-0.2.16 src/math/rem_pio2_large.rs:295
+    libm-0.2.16 src/math/rem_pio2_large.rs:307
+    libm-0.2.16 src/math/rem_pio2_large.rs:310
+    libm-0.2.16 src/math/rem_pio2_large.rs:312
+    libm-0.2.16 src/math/rem_pio2_large.rs:438
+    libm-0.2.16 src/math/rem_pio2_large.rs:448
+    libm-0.2.16 src/math/rem_pio2_large.rs:453
+    matrixmultiply-0.3.11 src/dgemm_kernel.rs:1012
+    matrixmultiply-0.3.11 src/dgemm_kernel.rs:1015
+    matrixmultiply-0.3.11 src/dgemm_kernel.rs:1027
+    matrixmultiply-0.3.11 src/dgemm_kernel.rs:991
+    matrixmultiply-0.3.11 src/dgemm_kernel.rs:996
+    matrixmultiply-0.3.11 src/sgemm_kernel.rs:645
+    matrixmultiply-0.3.11 src/sgemm_kernel.rs:650
+    matrixmultiply-0.3.11 src/sgemm_kernel.rs:669
+    matrixmultiply-0.3.11 src/sgemm_kernel.rs:689
+
+Only the full comparison, 15: noise: a check that calls a function which could change what it gets, but does not
+    crossbeam-queue-0.3.14 src/seg_queue.rs:706
+    ndarray-0.17.2 src/impl_owned_array.rs:747
+    ndarray-0.17.2 src/iterators/chunks.rs:157
+    petgraph-0.8.3 src/algo/feedback_arc_set.rs:423
+    pyo3-0.30.1 src/impl_/pyclass.rs:1026
+    pyo3-0.30.1 src/impl_/pyclass.rs:1188
+    pyo3-0.30.1 src/impl_/pymethods.rs:495
+    pyo3-0.30.1 src/pycell/impl_.rs:295
+    pyo3-ffi-0.30.1 src/cpython/bytearrayobject.rs:26
+    pyo3-ffi-0.30.1 src/cpython/floatobject.rs:19
+    pyo3-ffi-0.30.1 src/cpython/methodobject.rs:29
+    pyo3-ffi-0.30.1 src/cpython/methodobject.rs:38
+    pyo3-ffi-0.30.1 src/cpython/methodobject.rs:51
+    pyo3-ffi-0.30.1 src/cpython/methodobject.rs:60
+    pyo3-ffi-0.30.1 src/cpython/setobject.rs:34
+
+Only the full comparison, 2: follows from a difference that is listed already
+    pyo3-0.30.1 src/impl_/pymethods.rs:392
+    pyo3-0.30.1 src/sync/mutex.rs:235
+
+Only the full comparison, 2: noise: two uses of one macro taken for each other
+    selectors-0.38.0 parser.rs:2412
+    selectors-0.38.0 parser.rs:2461

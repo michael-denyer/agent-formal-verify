@@ -117,8 +117,10 @@ The local registry has 1,064 packages. 770 of the 774 that Cargo could resolve o
 | Listed by | Count | What they are |
 | --- | --- | --- |
 | Both | 175 lines of the reader, 233 places of the comparison | The same differences |
-| Only the reader | 72 lines | 33 where Kani's build can only stop, 32 for another target or a feature that is off, 5 types, fields or imports, 2 parts of a listed difference |
+| Only the reader | 72 lines | 33 where Kani's build can only stop, 31 for another target or a feature that is off, 6 types, fields, imports or unused macros, 2 parts of a listed difference |
 | Only the full comparison | 82 places | 41 noise, 22 real effects of debug code, 17 uses of a swapped macro, 2 that follow from a listed line |
+
+`only-one.txt` names the lines and places of the last two rows, each with the class that I gave it by hand.
 
 ### Real code that uses Kani has none of the 14 gaps
 
@@ -172,5 +174,11 @@ python3 prototypes/kani-mir/compare.py CRATE            # the full comparison
 python3 prototypes/kani-mir/kani_only.py CRATE          # the small comparison
 python3 prototypes/kani-mir/own_items.py FOLDER         # the trial rule
 ```
+
+No script here repeats three things:
+
+- The run over 770 packages, which used a driver of its own. `pool.py` prints the same columns for any package of the registry that you name.
+- The judgment which differences are noise and which are real. I made it by hand.
+- The 13 lines about `?`. They come from the reader's own function `leaves`, which I ran on the arguments of `debug_assert!`.
 
 The numbers are from 25 December 2026, with the reader of `main` at `c63c7171`. The computer is an Apple M5 Pro with 18 cores and 64 GB.
