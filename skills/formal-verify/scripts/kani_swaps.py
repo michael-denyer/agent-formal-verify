@@ -4,6 +4,7 @@
 
 import re
 import sys
+from functools import cache
 from pathlib import Path
 from typing import NamedTuple
 
@@ -17,90 +18,361 @@ from rust_source import (
     unsuffixed,
 )
 
-# How far a build holds a piece of code: not at all, depending on a setting that is not in SETTINGS, or always.
-NEVER, MAYBE, ALWAYS = range(3)
-# What is on in Kani's build, in a debug build with the same panic strategy, and in a release build as Cargo makes it.
-KANI = frozenset({"true", "kani", "debug_assertions", "panic=abort"})
-DEBUG = KANI - {"kani"}
-RELEASE = frozenset({"true", "panic=unwind"})
-SETTINGS = KANI | RELEASE | {"false", "test"}
-# The first word of an item. A block that starts with the same word is a statement.
+
+def settings(*, kani, debug, abort):
+    """Return the values of the settings that tell Kani's build and the ones that ship apart.
+
+    Any other setting, such as a feature or a target, can have any value, but it has the same one in each build.
+    """
+    return {
+        "_": True,
+        "true": True,
+        "false": False,
+        "test": False,
+        "kani": kani,
+        "debug_assertions": debug,
+        "panic=abort": abort,
+        "panic=unwind": not abort,
+    }
+
+
+KANI = settings(kani=True, debug=True, abort=True)
+# The debug builds that Cargo can make, then all its builds. The first of each is Kani's build without `kani`.
+DEBUG = [settings(kani=False, debug=True, abort=abort) for abort in (True, False)]
+SHIPPED = [
+    *DEBUG,
+    *(settings(kani=False, debug=False, abort=abort) for abort in (True, False)),
+]
+
+PUBLIC = r"(?:pub\b\s*(?:\([^)]*\)\s*)?)?"
+# The first words of an item. `const`, `unsafe` and `async` can also open a block, which is a statement.
 ITEM = re.compile(
-    r"(?:pub|fn|mod|impl|trait|struct|enum|union\s+\w|use|static|type|extern|macro_rules"
+    PUBLIC
+    + r"(?:fn|mod|impl|trait|struct|enum|union(?=\s+\w)|use|static|type|extern|macro_rules"
     r"|const(?!\s*\{)|unsafe(?!\s*\{)|async(?!\s*(?:move\b|\{)))(?!\w)"
 )
+# Code that ends at its `;`, whatever braced groups it holds.
+TO_SEMICOLON = re.compile(
+    PUBLIC
+    + r"(?:let|use|static|type|const(?!\s*\{|\s+(?:unsafe|async|extern|fn)\b))(?!\w)"
+)
+# Code that ends with a braced group: a header and its body, a block or a macro call.
+BLOCK = re.compile(
+    r"(?:'\w+\s*:\s*)?(?:(if|while|for|match)\b"
+    r"|(?:(?:unsafe|const|loop|async(?:\s+move)?)\s*|(?:\w+\s*::\s*)*\w+\s*!\s*)?\{)"
+)
+IN_HEADER = re.compile(r"[()\[\]{};]|=>|\b(?:if|while|for(?!\s*<)|match)\b")
+# A braced group in a header is an operand after one of these, and part of a pattern before one of the others.
+BEFORE_OPERAND = re.compile(
+    r"(?:\b(?:unsafe|const|async|move|loop|else|in|if|while|match)|[=&|!<+*/%^(,-])\s*$"
+)
+AFTER_PATTERN = re.compile(r"\s*(?:=(?!=)|\|(?!\|)|in\b)")
+ELSE = re.compile(r"\s*else\b\s*")
+AT_AN_END = re.compile(r"[()\[\]{};,]|=>")
 DECLARATION = re.compile(r"\b(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+((?:r#)?\w+)\s*;")
 CONDITION = re.compile(r"\bcfg(_select|_match)?\s*!\s*[(\[{]")
-PANIC = re.compile(r'\bpanic\s*=\s*"(?:abort|unwind)"')
-LEAVES = re.compile(r"\b(?:return|break|continue)\b|\?")
+PANIC = r'\bpanic\s*=\s*"(?:abort|unwind)"'
+# A `?` at the start of an operand, as in `trace!(?x)`, belongs to a macro.
+LEAVES = re.compile(
+    r"\b(return|break|continue)\b(?:\s*'(\w+))?|(?<![(,=\s])\s*\?(?!\s*Sized\b)"
+)
+ASSIGNMENT = re.compile(r"(?<![=!<>.])(?:[-+*/%&|^]|<<|>>)?=(?![=>])")
+LOOP = re.compile(r"\b(?:loop|while|for(?!\s*<))\b")
+# A function, or the arguments of a closure where an operand can start.
+FUNCTION = re.compile(
+    r"\bfn\s+\w|(?:[(\[{,;=&:]|=>|\b(?:move|mut|return|else|in)\b)\s*\|[^|;{}]*\|\s*"
+)
 
 
-def holds(predicate, build):
-    """Say how far a compact cfg predicate holds in a build."""
-    name, _, rest = predicate.partition("(")
+def parsed(compact):
+    """Return a compact cfg predicate as the name of a setting, or as a tuple of `all`, `any` or `not` and its parts."""
+    name, _, rest = compact.partition("(")
     if rest and name in ("all", "any", "not"):
-        values = [holds(part, build) for part in arguments(rest[:-1])]
-        if name == "not":
-            return ALWAYS - values[0]
-        if name == "all":
-            return min(values, default=ALWAYS)
-        return max(values, default=NEVER)
-    if predicate not in SETTINGS:
-        return MAYBE
-    return ALWAYS if predicate in build else NEVER
+        return (name, *map(parsed, arguments(rest[:-1])))
+    return compact
 
 
-def differs(predicate, shipped):
-    return holds(predicate, KANI) != holds(predicate, shipped)
+def given(predicate, values):
+    """Put the values of settings into a predicate, and return True, False or what is left of it."""
+    if isinstance(predicate, bool):
+        return predicate
+    if isinstance(predicate, str):
+        return values.get(predicate, predicate)
+    name, *parts = predicate
+    parts = [given(part, values) for part in parts]
+    if name == "not":
+        return not parts[0] if isinstance(parts[0], bool) else ("not", parts[0])
+    decisive = name == "any"
+    if decisive in parts:
+        return decisive
+    parts = [part for part in parts if not isinstance(part, bool)]
+    return (name, *parts) if parts else not decisive
 
 
-def admits(attribute, build):
-    """Say how far a compact attribute lets the code that carries it into a build."""
+@cache
+def possible(*predicates):
+    """Say whether some values of the settings make all of the predicates true."""
+    left = given(("all", *predicates), {})
+    if isinstance(left, bool):
+        return left
+    name = left
+    while isinstance(name, tuple):
+        name = name[1]
+    return any(possible(given(left, {name: value})) for value in (True, False))
+
+
+def varies(predicate):
+    """Say whether a predicate can have another value in a build that ships than in Kani's."""
+    return any(given(predicate, build) != given(predicate, KANI) for build in SHIPPED)
+
+
+def requires(attribute):
+    """Return the predicate under which a compact attribute lets the code that carries it into a build."""
     name, _, rest = attribute.partition("(")
     if name == "cfg":
-        return holds(rest[:-1].rstrip(","), build)
+        return parsed(rest[:-1].rstrip(","))
     if name == "cfg_attr":
         condition, *applied = arguments(rest[:-1])
-        return max(
-            ALWAYS - holds(condition, build),
-            min((admits(each, build) for each in applied), default=ALWAYS),
+        applied = ("all", *map(requires, applied))
+        return ("any", ("not", parsed(condition)), applied)
+    return True
+
+
+def replaces(new, old):
+    """Say whether Kani compiles one definition of a name in place of another that ships, from what each one needs.
+
+    A definition that ships in debug builds replaces none. It is mostly the release version with a check added.
+    """
+    in_debug, old_in_debug = given(new, DEBUG[0]), given(old, DEBUG[0])
+    # No build can have two definitions of a name. Where a debug build could have the new one only together with the old
+    # one, a build script sets a name for Kani that the new one needs.
+    alias = not possible(in_debug, ("not", old_in_debug))
+    of_kani = alias or ("not", in_debug)
+    return any(
+        possible(
+            given(new, KANI), ("not", given(old, KANI)), given(old, build), of_kani
         )
-    return ALWAYS
+        for build in SHIPPED
+    )
 
 
-def end_of(mask, i, stops):
-    """Return where the code at i ends: after a stop character or a braced group, or at the end of its own block."""
-    while i < len(mask) and mask[i] not in ")]}":
-        if mask[i] in "([{":
-            braced, i = mask[i] == "{", after_closing(mask, i)
-            if braced and stops:
-                return i
-        elif mask[i] in stops:
-            return i + 1
+def body_of(mask, header, i):
+    """Return where the body opens whose header holds i, or None when there is none."""
+    inner = 0
+    while token := IN_HEADER.search(mask, i):
+        i = token.end()
+        if token[0].isalpha():
+            inner += 1
+        elif token[0] not in "([{":
+            return None
         else:
-            i += 1
+            i = after_closing(mask, token.start())
+            if (
+                token[0] == "{"
+                and not BEFORE_OPERAND.search(mask, header, token.start())
+                and not AFTER_PATTERN.match(mask, i)
+            ):
+                if not inner:
+                    return token.start()
+                inner -= 1
+    return None
+
+
+def end_of_block(mask, i):
+    """Return where the code at i ends if it ends with a braced group, or None."""
+    end = None
+    while block := BLOCK.match(mask, i):
+        if block[1]:
+            opener = body_of(mask, block.start(1), block.end())
+        else:
+            opener = block.end() - 1
+        if opener is None:
+            break
+        end = after_closing(mask, opener)
+        other = ELSE.match(mask, end)
+        if block[1] != "if" or not other:
+            break
+        i = other.end()
+    return end
+
+
+def end_of(mask, start):
+    """Return where the code at start ends: an item, a statement, an arm of a `match`, a field or an argument."""
+    item, to_semicolon = ITEM.match(mask, start), TO_SEMICOLON.match(mask, start)
+    i = start
+    if not item and not to_semicolon and (end := end_of_block(mask, start)):
+        if not re.compile(r"\s*[.?]").match(mask, end):
+            return end
+        i = end
+    while token := AT_AN_END.search(mask, i):
+        i = token.end()
+        if token[0] in ")]}":
+            return token.start()
+        if token[0] == ";":
+            return i
+        if token[0] == "=>":
+            return end_of(mask, after_spaces(mask, i))
+        if token[0] == ",":
+            if not item and not to_semicolon and not in_generics(mask, start, i):
+                return i
+        else:
+            i = after_closing(mask, token.start())
+            # A braced argument in the generics of an item stands before another argument or the closing angle.
+            generic = re.compile(r"\s*[,>]").match(mask, i)
+            if token[0] == "{" and item and not to_semicolon and not generic:
+                return i
+    return len(mask)
+
+
+def after_spaces(mask, i):
+    while mask[i : i + 1].isspace():
+        i += 1
     return i
 
 
-class Guard(NamedTuple):
-    """A condition on a piece of code, and how far each build holds that code."""
+def in_generics(mask, start, i):
+    """Say whether i stands between the angles of a call's generics, such as `f::<A, B>()`, in the code from start."""
+    angles = mask[mask.find("::<", start, i) : i].replace("->", "")
+    return "::<" in angles and angles.count("<") > angles.count(">")
 
-    start: int
+
+def start_of(mask, i):
+    """Return where the statement, or the header of a group, that holds i starts."""
+    depth = 0
+    while i and (depth or mask[i - 1] not in ";{}(["):
+        i -= 1
+        depth += (mask[i] in ")]") - (mask[i] in "([")
+    return i
+
+
+def opener_of(mask, i):
+    """Return where the brackets around i open, or -1 when there are none."""
+    i, depth = i - 1, 0
+    while i >= 0 and (depth or mask[i] not in "([{"):
+        depth += (mask[i] in ")]}") - (mask[i] in "([{")
+        i -= 1
+    return i
+
+
+def runs(mask, code):
+    """Say whether some code is part of what a function runs or a macro makes, and not of a type or a module."""
+    if ITEM.match(mask, code):
+        return False
+    opener = opener_of(mask, code)
+    if opener < 0:
+        return False
+    header = mask[start_of(mask, opener) : opener]
+    return re.search(r"\bfn\b", header) or not re.search(
+        r"\b(?:struct|enum|union|mod|impl|trait|extern)\b", header
+    )
+
+
+def chooses(mask, code, end):
+    """Say whether some code is an arm of a `match`, or a branch of `cfg_if!` before an `else`."""
+    i = code
+    while token := AT_AN_END.search(mask, i, end):
+        if token[0] == "=>":
+            return True
+        i = token.end()
+        if token[0] in "([{":
+            i = after_closing(mask, token.start())
+    return ELSE.match(mask, end)
+
+
+def end_of_if(mask, start, close):
+    """Return where the `if` ends whose body runs more often when the `cfg!` between start and close holds.
+
+    Return None when the `cfg!` can do anything else, such as choose between the body and an `else`.
+    """
+    last, i = None, start_of(mask, start)
+    while token := re.compile(r"[(\[]|\bif\b").search(mask, i, start):
+        i = token.end()
+        if token[0] == "if":
+            last = i
+        else:
+            i = after_closing(mask, token.start())
+    if last is None or not re.search(r"^\s*$|(?:&&|\|\|)\s*$", mask[last:start]):
+        return None
+    if not re.compile(r"\s*(?:&&|\|\||\{)").match(mask, close):
+        return None
+    opener = body_of(mask, close, close)
+    if opener is None:
+        return None
+    end = after_closing(mask, opener)
+    return None if ELSE.match(mask, end) else end
+
+
+def leaves(mask, start, end):
+    """Say whether the code between two positions leaves a function or a loop that it does not hold."""
+    loops = [
+        range(loop.start(), end_of_block(mask, loop.start()) or loop.end())
+        for loop in LOOP.finditer(mask, start, end)
+    ]
+    functions = [
+        range(f.end(), end_of(mask, f.start() if f[0].startswith("fn") else f.end()))
+        for f in FUNCTION.finditer(mask, start, end)
+    ]
+    for leave in LEAVES.finditer(mask, start, end):
+        if leave[1] not in ("break", "continue"):
+            held = any(leave.start() in function for function in functions)
+        elif leave[2]:
+            held = re.search(rf"'{leave[2]}\s*:", mask[start : leave.start()])
+        else:
+            held = any(leave.start() in loop for loop in loops)
+        if not held:
+            return True
+    return False
+
+
+def assigns(mask, start, end):
+    """Say whether the code between two positions assigns to a variable that it does not declare."""
+    for sign in ASSIGNMENT.finditer(mask, start, end):
+        statement = start_of(mask, sign.start())
+        *before, target = re.split(r"\||=>", mask[statement : sign.start()])
+        # In brackets, as in `trace!(size = 3)`, a name belongs to a macro or an attribute.
+        if not before and mask[statement - 1] in "([":
+            continue
+        if re.search(r"\b(?:let|const|static|type)\b|^\s*_\s*$", target):
+            continue
+        name = re.match(r"\s*(\w+)", target)
+        if not name or not re.search(
+            rf"\blet\s+{name[1]}\b|(?<!&)\bmut\s+{name[1]}\b", mask[start:end]
+        ):
+            return True
+    return False
+
+
+class Guard(NamedTuple):
+    """Code with a predicate that decides what a build compiles there."""
+
     code: int
     end: int
-    held: dict
-    # Whether the crate ships other code here than Kani compiles. An item of Kani's own is no difference.
-    differs: bool
+    # What a build needs to have the code at all.
+    needs: object
+    decides: object
+    # The builds that ship other code than Kani compiles when the predicate holds for Kani alone.
+    added: list
+    line: int
     shown: str
 
 
 class Declaration(NamedTuple):
-    """A `mod <name>;` and the files that it can load in Kani's build and in the shipped ones."""
+    """A `mod <name>;` in a source file."""
 
+    start: int
     name: str
     line: int
-    kani: set
-    shipped: set
+    # For the default file and each one that an attribute names: what a build needs to load it, and the paths where Kani
+    # and the builds that ship find it.
+    files: list
+
+    @property
+    def kani(self):
+        return set().union(*(kani for _, kani, _ in self.files))
+
+    @property
+    def shipped(self):
+        return set().union(*(shipped for *_, shipped in self.files))
 
 
 class Version(NamedTuple):
@@ -127,107 +399,133 @@ class SourceFile:
         self.path, self.loaded, self.text = path, loaded, text
         self.source = rust_masks(text)
         self.mask = self.source.without_comments_or_strings
-        for name in PANIC.finditer(self.source.uncommented):
-            bare = name[0].replace('"', " ")
-            self.mask = self.mask[: name.start()] + bare + self.mask[name.end() :]
+        # The code with nothing but the characters of names in its strings, so that no string looks like code.
+        self.names, i = "", 0
+        for start, end in self.source.literals:
+            string = re.sub(r"[^\w.+-]", " ", self.source.uncommented[start:end])
+            self.names += self.source.uncommented[i:start] + string
+            i = end
+        self.names += self.source.uncommented[i:]
         self.functions, self.modules, _ = rust_functions(self.source)
-        self.guards, paths = [], {}
+        self.guards, self.paths, marked = [], {}, {}
         for attribute in ATTRIBUTE.finditer(self.mask):
-            self._read_attribute(attribute, paths)
+            close = after_closing(self.mask, attribute.end() - 1)
+            compact = self._compact(attribute.end(), close - 1)
+            if compact.startswith(("cfg(", "cfg_attr(", "path=")):
+                inner = bool(attribute[1])
+                code = close if inner else self._after_attributes(close)
+                attributes = marked.setdefault((code, inner), [])
+                attributes.append((attribute.start(), close, compact))
+        for (code, inner), attributes in marked.items():
+            self._read_attributes(code, inner, attributes)
         for condition in CONDITION.finditer(self.mask):
             self._read_condition(condition)
         self.declared = [
-            Declaration(
-                self._qualified(declaration),
-                self._line(declaration.start()),
-                kani=self._files(declaration, paths, KANI),
-                shipped=self._files(declaration, paths, DEBUG)
-                | self._files(declaration, paths, RELEASE),
-            )
-            for declaration in DECLARATION.finditer(self.mask)
+            self._read_declaration(each) for each in DECLARATION.finditer(self.mask)
         ]
 
-    def _read_attribute(self, attribute, paths):
-        """Keep the guard that an attribute puts on its code, and the file that it names for a declared module."""
-        mask, start, opener = self.mask, attribute.start(), attribute.end() - 1
-        close = after_closing(mask, opener)
-        compact = re.sub(r"\s+", "", mask[opener + 1 : close - 1])
-        if not compact.startswith(("cfg(", "cfg_attr(", "path=")):
-            return
-        inner = attribute[1]
-        code = close if inner else self._after_attributes(close)
-        item = ITEM.match(mask, code)
-        held = {build: admits(compact, build) for build in (KANI, DEBUG, RELEASE)}
-        different = held[KANI] < max(held[DEBUG], held[RELEASE])
-        file = re.search(
-            r'\bpath\s*=\s*"([^"]*)"', self.source.uncommented[opener:close]
-        )
-        if file and (module := DECLARATION.match(mask, code)):
-            condition = arguments(compact.partition("(")[2][:-1] or "true")[0]
-            paths.setdefault(module.start(), []).append((condition, file[1]))
-            different |= any(held[b] and differs(condition, b) for b in held)
-        if (
-            held[KANI] > min(held[DEBUG], held[RELEASE])
-            and not item
-            and (
-                self._follows_if(start)
-                or any(f.body < code < f.end for f in self.functions)
+    def _compact(self, start, end):
+        return re.sub(r"\s+", "", self.names[start:end])
+
+    def _read_attributes(self, code, inner, attributes):
+        """Keep the guard that attributes put on their code, and the files that they name for a declared module."""
+        needs, paths, shown = [], [], []
+        for start, close, compact in attributes:
+            needs.append(given(requires(compact), {}))
+            file = re.search(
+                r'\bpath\s*=\s*"([^"]*)"', self.source.uncommented[start:close]
             )
-        ):
-            # A statement or a branch of cfg_if! that is Kani's own changes what ships.
-            different |= held[KANI] > held[DEBUG] or not self._only_adds(start, code)
-        if not different and min(held.values()) == ALWAYS:
+            if file and DECLARATION.match(self.mask, code):
+                condition = arguments(compact.partition("(")[2][:-1] or "true")[0]
+                paths.append((parsed(condition), [file[1]]))
+            elif needs[-1] is True:
+                continue
+            shown.append(self.text[start:close])
+        if not shown:
             return
-        if inner:
-            stops = ""
-        elif item:
-            # The generics of an item can hold commas. Other code, such as a field, can end at one.
-            stops = ";"
+        self.paths[code] = paths
+        needs = given(("all", *needs), {})
+        if not inner:
+            end = end_of(self.mask, code)
+        elif (opener := opener_of(self.mask, code)) >= 0:
+            end = after_closing(self.mask, opener)
         else:
-            stops = ";,"
-        end = end_of(mask, code, stops)
-        shown = f"{self.text[start:close]} {self._rest_of_line(code)}"
-        self.guards.append(Guard(start, code, end, held, different, shown))
+            end = len(self.mask)
+        added = []
+        # An item or a field of Kani's own changes nothing that ships.
+        if not inner and varies(needs) and runs(self.mask, code):
+            only_checks = not chooses(self.mask, code, end) and self._checks(code, end)
+            added = DEBUG if only_checks else SHIPPED
+        place = self._line(code), " ".join([*shown, self._rest_of_line(code)])
+        self.guards.append(Guard(code, end, needs, needs, added, *place))
+        for condition, _ in paths:
+            self.guards.append(Guard(code, end, True, condition, SHIPPED, *place))
 
     def _read_condition(self, condition):
-        """Keep a `cfg!` that differs under Kani, or a `cfg_select!` with an arm for one of the builds."""
+        """Keep a `cfg!`, or the arms of a `cfg_select!`."""
         start, close = condition.start(), after_closing(self.mask, condition.end() - 1)
-        compact = re.sub(r"\s+", "", self.mask[condition.end() : close - 1])
-        if condition[1]:
-            different = re.search(
-                r"\b(?:kani|debug_assertions|panic=(?:abort|unwind))\b(?!::)", compact
-            )
-        else:
-            predicate = compact.rstrip(",")
-            added = (
-                holds(predicate, KANI) > holds(predicate, RELEASE)
-                and self._follows_if(start)
-                and self._only_adds(start, close)
-            )
-            different = differs(predicate, DEBUG) or (
-                differs(predicate, RELEASE) and not added
-            )
-        if different:
-            shown = self._rest_of_line(self.text.rfind("\n", 0, start) + 1)
-            held = dict.fromkeys((KANI, DEBUG, RELEASE), MAYBE)
-            self.guards.append(Guard(start, start, close, held, True, shown))
+        i = condition.end()
+        line_start = self.text.rfind("\n", 0, start) + 1
+        place = self._line(start), self._rest_of_line(line_start)
+        if not condition[1]:
+            predicate = parsed(self._compact(i, close - 1).rstrip(","))
+            end = end_of_if(self.mask, start, close)
+            added = DEBUG if end and self._checks(close, end) else SHIPPED
+            self.guards.append(Guard(start, close, True, predicate, added, *place))
+            return
+        earlier = []
+        while (arrow := self.mask.find("=>", i, close)) >= 0:
+            arm = self._compact(i, arrow).lstrip(",")
+            arm = requires(arm if arm.startswith("cfg(") else f"cfg({arm})")
+            needs, i = ("all", arm, *earlier), end_of(self.mask, arrow)
+            self.guards.append(Guard(arrow, i, needs, needs, SHIPPED, *place))
+            earlier.append(("not", arm))
 
-    def _follows_if(self, start):
-        return self.mask[:start].rstrip().endswith("if")
+    def _read_declaration(self, declaration):
+        """Find the files that a declared module can load."""
+        start = declaration.start()
+        around = [m for m in self.modules if m.body < start < m.end]
+        outer = max(around, key=lambda module: module.start, default=None)
+        name = f"{outer.name}::{declaration[1]}" if outer else declaration[1]
+        *folder, last = name.replace("r#", "").split("::")
+        named = self.paths.get(start, [])
+        needs, files = self._around(start), []
+        for condition, names in (*named, (True, [f"{last}.rs", f"{last}/mod.rs"])):
+            loads = ("all", needs, condition)
+            kani, shipped = set(), set()
+            if possible(given(loads, KANI)):
+                # Kani does not load the file of a module that it replaces.
+                kani = self._found(folder, names, self.loaded.__contains__)
+            if any(possible(given(loads, build)) for build in SHIPPED):
+                shipped = self._found(folder, names, Path.is_file)
+            files.append((loads, kani, shipped))
+            needs = ("all", needs, ("not", condition))
+        return Declaration(start, name, self._line(start), files)
 
-    def _only_adds(self, start, code):
-        """Say whether code for debug builds is an extra check: it has no `else` and does not leave what it is in."""
-        end = end_of(self.mask, code, ";,")
-        if self._follows_if(start) and re.compile(r"\s*else\b").match(self.mask, end):
-            return False
-        return not LEAVES.search(self.mask, code, end)
+    def _found(self, folder, names, is_there):
+        """Return the files with these names that are there, in the first folder of a module that has one."""
+        here = self.loaded.get(self.path, self.path)
+        folders = [
+            here.with_suffix("").joinpath(*folder),
+            here.parent.joinpath(*folder),
+        ]
+        if here.name in ("lib.rs", "main.rs", "mod.rs"):
+            folders.reverse()
+        for each in folders:
+            if found := set(
+                filter(is_there, ((each / name).resolve() for name in names))
+            ):
+                return found
+        return set()
+
+    def _checks(self, start, end):
+        """Say whether some code can only stop the program or do nothing, as far as its text shows."""
+        return not leaves(self.mask, start, end) and not assigns(self.mask, start, end)
 
     def _after_attributes(self, i):
         while attribute := re.compile(r"\s*#\s*\[").match(self.mask, i):
             i = after_closing(self.mask, attribute.end() - 1)
-        while self.mask[i : i + 1].isspace():
-            i += 1
-        return i
+        return after_spaces(self.mask, i)
 
     def _rest_of_line(self, position):
         return self.text[position:].partition("\n")[0]
@@ -235,116 +533,75 @@ class SourceFile:
     def _line(self, position):
         return self.mask.count("\n", 0, position) + 1
 
-    def _qualified(self, declaration):
-        """Return the path of a declared module, as rust_functions gives it for an inline one."""
-        around = [m for m in self.modules if m.body < declaration.start() < m.end]
-        outer = max(around, key=lambda module: module.start, default=None)
-        return f"{outer.name}::{declaration[1]}" if outer else declaration[1]
+    def _around(self, position, but=None):
+        """Return what a build needs to have the code at a position, but for what one guard asks."""
+        around = (g for g in self.guards if g.code <= position < g.end and g is not but)
+        return ("all", *(guard.needs for guard in around))
 
-    def _held(self, position, build):
-        """Say how far a build holds the code at a position."""
-        around = (g.held[build] for g in self.guards if g.start <= position < g.end)
-        return min(around, default=ALWAYS)
-
-    def _files(self, declaration, paths, build):
-        """Return the files that a declaration can load in a build."""
-        if self._held(declaration.start(), build) == NEVER:
-            return set()
-        *outer, name = self._qualified(declaration).replace("r#", "").split("::")
-        files = []
-        for condition, path in paths.get(declaration.start(), ()):
-            applies = holds(condition, build)
-            if applies != NEVER:
-                files.append(path)
-            if applies == ALWAYS:
-                break
-        else:
-            files += [f"{name}.rs", f"{name}/mod.rs"]
-        here = self.loaded.get(self.path, self.path)
-        folders = [here.with_suffix("").joinpath(*outer), here.parent.joinpath(*outer)]
-        if here.name in ("lib.rs", "main.rs", "mod.rs"):
-            folders.reverse()
-        for folder in folders:
-            found = {(folder / file).resolve() for file in files}
-            # Kani does not load the file of a module that it replaces.
-            found = {
-                p for p in found if p in self.loaded or build != KANI and p.is_file()
-            }
-            if found:
-                return found
-        return set()
+    def _differs(self, guard):
+        """Say whether a build that ships can have other code here than Kani's build with the same features and target."""
+        if not varies(guard.decides):
+            return False
+        around = self._around(guard.code, guard)
+        kani = given(guard.decides, KANI)
+        for build in SHIPPED:
+            ships = given(guard.decides, build)
+            both = given(around, KANI), given(around, build)
+            if possible(*both, ships, ("not", kani)):
+                return True
+            if build in guard.added and possible(*both, kani, ("not", ships)):
+                return True
+        return False
 
     def _versions(self, guard):
-        """Return what Kani compiles in place of the guarded functions, methods and modules, matched by name.
-
-        A version that ships in a debug build is none. It is mostly the release version with a check added.
-        """
-        # Where the guarded code is in every debug build that has its module, no other version ships in one.
-        always = all(
-            each.held[DEBUG] == ALWAYS
-            for each in self.guards
-            if each.code == guard.code
-        )
+        """Return what Kani compiles in place of the guarded functions, methods and modules, matched by name."""
         items = [
-            (unsuffixed(item.name), item) for item in (*self.functions, *self.modules)
+            (unsuffixed(item.name), item, guard.code <= item.keyword < guard.end)
+            for item in (*self.functions, *self.modules)
         ]
-        guarded = [
-            (name, item)
-            for name, item in items
-            if guard.code <= item.keyword < guard.end
+        shipped = {name: [] for name, _, guarded in items if guarded}
+        for module in self.declared:
+            if module.start == guard.code:
+                shipped[module.name] = [
+                    (needs, path)
+                    for needs, _, files in module.files
+                    for path in files or [None]
+                ]
+        versions = []
+        for name, item, guarded in items:
+            if name in shipped:
+                needs = self._around(item.keyword)
+                code = normalized(self.source.uncommented[item.keyword : item.end])
+                if guarded:
+                    shipped[name].append((needs, code))
+                else:
+                    lines = range(self._line(item.keyword), self._line(item.end) + 1)
+                    versions.append((Version(name, self.path, lines), needs, code))
+        versions += [
+            (Version(module.name, path, range(1, sys.maxsize)), needs, path)
+            for module in self.declared
+            for needs, files, _ in module.files
+            for path in sorted(files)
         ]
-        names = {name for name, _ in guarded}
-        if module := DECLARATION.match(self.mask, guard.code):
-            names.add(self._qualified(module))
-
-        def code(item):
-            return normalized(self.source.uncommented[item.keyword : item.end])
-
         # Versions with the same code differ in their attributes or visibility only.
-        shipped = {(name, code(item)) for name, item in guarded}
-        versions = [
-            Version(
-                name,
-                self.path,
-                range(self._line(item.keyword), self._line(item.end) + 1),
+        return [
+            version
+            for version, needs, code in versions
+            if any(
+                code != other and replaces(needs, others)
+                for others, other in shipped.get(version.name, ())
             )
-            for name, item in items
-            if name in names
-            and (
-                always
-                or self._held(item.keyword, KANI) > self._held(item.keyword, DEBUG)
-            )
-            and (name, code(item)) not in shipped
         ]
-        for name in sorted(names):
-            same = [module for module in self.declared if module.name == name]
-            only_kani = set().union(*(module.kani for module in same))
-            only_kani.difference_update(*(module.shipped for module in same))
-            versions += [
-                Version(name, path, range(1, sys.maxsize)) for path in sorted(only_kani)
-            ]
-        return versions
 
     def swaps(self):
+        """Return the places in this file where Kani compiles other code than the crate ships."""
+        found = {}
         for guard in self.guards:
-            if not guard.differs:
-                continue
-            around = [
-                other
-                for other in self.guards
-                if other is not guard and other.start <= guard.code < other.end
-            ]
-            ships = any(
-                all(other.held[build] for other in around) for build in (DEBUG, RELEASE)
-            )
-            outer = any(other.differs and other.start < guard.start for other in around)
-            if ships and not outer:
-                yield Swap(
-                    self.path,
-                    self._line(guard.code),
-                    " ".join(guard.shown.split()),
-                    self._versions(guard),
-                )
+            shown = " ".join(guard.shown.split())
+            place = guard.line, shown
+            if place not in found and self._differs(guard):
+                found[place] = Swap(self.path, *place, self._versions(guard))
+        return found.values()
 
 
 def find(paths):
@@ -364,7 +621,7 @@ def find(paths):
             except ValueError as error:
                 raise ValueError(f"{path}: {error}") from error
 
-    read(loaded.keys(), re.compile(rf"\b(?:kani|debug_assertions)\b|{PANIC.pattern}"))
+    read(loaded.keys(), re.compile(rf"\b(?:kani|debug_assertions)\b|{PANIC}"))
     swaps = [swap for file in files.values() for swap in file.swaps()]
     if not swaps:
         return []

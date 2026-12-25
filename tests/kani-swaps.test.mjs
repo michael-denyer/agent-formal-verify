@@ -80,6 +80,48 @@ mod tests {
     fn f() -> u8 { if cfg!(kani) { 2 } else { 3 } }
 }
 `, []],
+    ["checks in debug builds that leave only a loop, closure or function of their own", `fn f(v: &[u8], strict: bool) -> usize {
+    #[cfg(debug_assertions)]
+    for pair in v.windows(2) {
+        if pair[0] == 0 { continue; }
+        assert!(pair[0] < pair[1]);
+    }
+    if cfg!(debug_assertions) {
+        assert!(v.iter().all(|x| { return *x < 9; }));
+        fn small(x: u8) -> Option<u8> { Some(x.checked_add(1)?) }
+        'rows: for x in v { while next() { break 'rows; } }
+    }
+    if strict && cfg!(debug_assertions) { assert!(v.len() < 100); }
+    if strict || cfg!(debug_assertions) { assert!(v.len() < 100); }
+    v.len()
+}
+`, []],
+    ["checks in debug builds that log and that assign to their own variables, beside a macro call for Kani", `#[cfg(kani)]
+proofs! { f }
+fn f(v: &[u8]) {
+    #[cfg(debug_assertions)]
+    trace!(?v, size = ?v.len());
+    #[cfg(debug_assertions)]
+    {
+        let mut sum = 0;
+        let last;
+        for x in v { sum += x; }
+        last = sum;
+        assert!(last <= 100 && matches!(sum, 0..=100));
+    }
+}
+`, []],
+    ["a check in debug builds in an arm of a macro", `cfg_select! {
+    unix => {
+        fn f(x: u8) -> u8 {
+            #[cfg(debug_assertions)]
+            assert!(x > 3);
+            x
+        }
+    }
+    _ => { fn f(x: u8) -> u8 { x } }
+}
+`, []],
     ["modules of Kani's own, with a file name", {
       "lib.rs": `#[cfg(kani)]
 #[cfg_attr(kani, path = "model.rs")]
@@ -123,6 +165,18 @@ fn f(x: u8) -> u8 {
     }
 }
 `, ["lib.rs:4", "lib.rs:9", "lib.rs:11", "lib.rs:16", "lib.rs:18"]],
+    ["public fields", `pub struct S {
+    #[cfg(kani)]
+    pub ghost: u8,
+    #[cfg(not(kani))]
+    pub a: u32,
+}
+`, ["lib.rs:5"]],
+    ["code for one of several targets, or for one feature without another", `#[cfg(any(windows, all(unix, not(kani))))]
+fn f() {}
+#[cfg(all(feature = "a", not(feature = "b"), not(kani)))]
+fn g() {}
+`, ["lib.rs:2", "lib.rs:4"]],
     ["imports, foreign functions and macros", `#[cfg(kani)]
 use model::clock;
 #[cfg(not(kani))]
@@ -197,6 +251,73 @@ fn g(x: u8) -> u8 {
 #[cfg(debug_assertions)]
 fn g() -> u8 { return 1; }
 `, ["lib.rs:2", "lib.rs:3", "lib.rs:5", "lib.rs:7", "lib.rs:9"]],
+    ["checks in debug builds that leave after a pattern or in a later branch", `fn f(x: u8, size: Size) -> Option<u8> {
+    #[cfg(debug_assertions)]
+    if x == 0 {
+    } else if x > 9 {
+        return None;
+    }
+    #[cfg(debug_assertions)]
+    if let Size { bytes: 9.. } = size {
+        return None;
+    }
+    #[cfg(debug_assertions)]
+    let Size { bytes: ..=8 } = size else {
+        return None;
+    };
+    #[cfg(debug_assertions)]
+    if unsafe { odd(x) } { return None; }
+    #[cfg(debug_assertions)]
+    all::<A, B>(x)?;
+    'rows: while next() {
+        #[cfg(debug_assertions)]
+        for y in 0..x { if y > 3 { break 'rows; } }
+    }
+    Some(x)
+}
+`, ["lib.rs:3", "lib.rs:8", "lib.rs:12", "lib.rs:16", "lib.rs:18", "lib.rs:21"]],
+    ["statements in debug builds that assign", `fn f(&mut self, mut x: u8, v: &mut [u8]) -> u8 {
+    #[cfg(debug_assertions)]
+    { x = x.min(100); }
+    if cfg!(debug_assertions) && x > 3 { x -= 1; }
+    #[cfg(debug_assertions)]
+    for y in v.iter_mut() { *y = 0; }
+    #[cfg(debug_assertions)]
+    match x { 0 => self.count <<= 1, _ => {} }
+    #[cfg(debug_assertions)]
+    v.iter_mut().for_each(|y| *y |= 1);
+    x
+}
+`, ["lib.rs:3", "lib.rs:4", "lib.rs:6", "lib.rs:8", "lib.rs:10"]],
+    ["statements in functions that a macro makes", `macro_rules! check {
+    ($ty:ty) => {
+        fn check(low: $ty) -> Result<(), Error> {
+            #[cfg(debug_assertions)]
+            if !low.is_finite() { return Err(Error); }
+            #[cfg(kani)]
+            kani::assume(low > 0.0);
+            Ok(())
+        }
+    };
+}
+`, ["lib.rs:5", "lib.rs:7"]],
+    ["arms and conditions in debug builds that choose a value", `fn f(x: u8) -> u8 {
+    match x {
+        #[cfg(debug_assertions)]
+        0 => 1,
+        1 if cfg!(debug_assertions) => 2,
+        2 if x > 0 && cfg!(debug_assertions) => { 3 }
+        _ => if same(x > 0 && cfg!(debug_assertions)) { 4 } else { 5 },
+    }
+}
+`, ["lib.rs:4", "lib.rs:5", "lib.rs:6", "lib.rs:7"]],
+    ["statements for the panic strategy of Kani", `fn f(mut x: u8) -> u8 {
+    if cfg!(panic = "abort") { x = 1; }
+    #[cfg(panic = "abort")]
+    { x += 1; }
+    x
+}
+`, ["lib.rs:2", "lib.rs:4"]],
     ["branches and conditions for release builds", `cfg_if::cfg_if! {
     if #[cfg(debug_assertions)] { fn f() -> u8 { 1 } } else { fn f() -> u8 { 2 } }
 }
@@ -284,6 +405,34 @@ fn f() -> u8 { 2 }
 #[cfg(target_arch = "x86_64")]
 fn f() -> u8 { 3 }
 `, ["lib.rs:3 f@lib.rs:8"]],
+    ["a version for Kani on one of several targets", `#[cfg(any(windows, all(unix, not(kani))))]
+fn f() -> u8 { 1 }
+#[cfg(all(unix, kani))]
+fn f() -> u8 { 2 }
+`, ["lib.rs:2 f@lib.rs:4"]],
+    ["a version for Kani and for builds without a feature", `#[cfg(all(feature = "simd", not(kani)))]
+fn f() -> u8 { 1 }
+#[cfg(any(not(feature = "simd"), all(kani, feature = "simd")))]
+fn f() -> u8 { 2 }
+`, ["lib.rs:2 f@lib.rs:4"]],
+    ["versions in a module that a feature or a release build has", `#[cfg(any(feature = "fast", not(debug_assertions)))]
+mod m {
+    #[cfg(not(kani))]
+    fn f() -> u8 { 1 }
+    #[cfg(kani)]
+    fn f() -> u8 { 2 }
+}
+`, ["lib.rs:2", "lib.rs:4 m::f@lib.rs:6"]],
+    ["a version for Kani in one of two modules of a name", `#[cfg(unix)]
+mod sys { pub fn page() -> u8 { 1 } }
+#[cfg(not(unix))]
+mod sys {
+    #[cfg(not(kani))]
+    pub fn page() -> u8 { 2 }
+    #[cfg(kani)]
+    pub fn page() -> u8 { 3 }
+}
+`, ["lib.rs:6 sys::page@lib.rs:8"]],
     ["versions for Kani beside ones that only release builds or one panic strategy hold", `#[cfg(kani)]
 fn f() -> u8 { 1 }
 #[cfg(all(not(kani), not(debug_assertions)))]
@@ -322,6 +471,12 @@ mod disk { pub fn read() -> u8 { 2 } }
       "model.rs": "pub fn read() {}\n",
       "net.rs": "pub fn send() {}\n",
     }, ["lib.rs:2 disk@model.rs:1", "lib.rs:4 net@net.rs:1"]],
+    ["a file for Kani that ships for some targets", {
+      "lib.rs": '#[cfg_attr(any(kani, windows), path = "portable.rs")]\nmod disk;\n' +
+        '#[cfg_attr(any(windows, all(unix, not(kani))), path = "real.rs")]\nmod net;\n',
+      "portable.rs": "pub fn read() {}\n",
+      "net.rs": "pub fn send() {}\n",
+    }, ["lib.rs:2 disk@portable.rs:1", "lib.rs:4 net@net.rs:1"]],
     ["a file for Kani and a file or an inline module for the rest", {
       "lib.rs": 'mod sub;\n#[cfg(kani)]\n#[path = "model.rs"]\nmod disk;\n#[cfg(not(kani))]\nmod disk { pub fn read() {} }\n',
       "model.rs": "pub fn read() {}\n",

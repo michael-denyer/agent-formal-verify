@@ -270,13 +270,18 @@ fn bounded_stub(_: usize) -> usize { 3 }
 pub fn step(x: u8) -> u8 { x.saturating_add(1) }
 #[cfg(not(debug_assertions))]
 pub fn step(x: u8) -> u8 { x.wrapping_add(1) }
+#[cfg(any(windows, all(unix, not(kani))))]
+pub fn page() -> u8 { 2 }
+#[cfg(all(unix, kani))]
+pub fn page() -> u8 { 1 }
 #[cfg(kani)]
 mod proofs {
     use super::*;
 EOF
 for proof in 'function|clamp(kani::any(), 3) < 3|' 'caller|last(3) < 3|' 'method|Counter(kani::any()).next() > 0|' \
   'module|disk::read() == 1|' 'dependency|shared::size() == 1|' 'constant|bounded(kani::any()) <= 4|' \
-  'stubbed|bounded(kani::any()) == 3|#[kani::stub(bounded, bounded_stub)]' 'debug|step(kani::any()) > 0|'; do
+  'stubbed|bounded(kani::any()) == 3|#[kani::stub(bounded, bounded_stub)]' 'debug|step(kani::any()) > 0|' \
+  'target|page() == 1|'; do
   IFS='|' read -r name claim stub <<< "$proof"
   printf '    #[kani::proof]\n    #[kani::unwind(2)]\n    %s\n    fn %s() { assert!(%s); kani::cover!(true); }\n' "$stub" "$name" "$claim"
 done >> "$p/src/lib.rs"
@@ -289,11 +294,12 @@ DIFFERS src/lib.rs:9 under Kani: #[cfg(not(kani))] pub fn clamp(i: usize, _len: 
 DIFFERS src/lib.rs:15 under Kani: #[cfg(not(kani))] impl Counter { pub fn next(&self) -> u8 { self.0 } }
 DIFFERS src/lib.rs:17 under Kani: #[cfg_attr(kani, path = "disk_model.rs")] pub mod disk;
 DIFFERS src/lib.rs:24 under Kani: #[cfg(not(debug_assertions))] pub fn step(x: u8) -> u8 { x.wrapping_add(1) }
+DIFFERS src/lib.rs:26 under Kani: #[cfg(any(windows, all(unix, not(kani))))] pub fn page() -> u8 { 2 }
 SUMMARY 3 of 3 harnesses passed
 EOF
 for refused in 'function|clamp at src/lib.rs:7|src/lib.rs:9' 'caller|clamp at src/lib.rs:7|src/lib.rs:9' \
   'method|<impl Counter>::next at src/lib.rs:13|src/lib.rs:15' 'module|disk at src/disk_model.rs:1|src/lib.rs:17' \
-  'dependency|size at ../shared/src/lib.rs:2|../shared/src/lib.rs:4'; do
+  'dependency|size at ../shared/src/lib.rs:2|../shared/src/lib.rs:4' 'target|page at src/lib.rs:28|src/lib.rs:26'; do
   IFS='|' read -r name checked shipped <<< "$refused"
   rejected bash "$scripts/kani-check.sh" "$p" "proofs::$name" | tee "$work/versions-result"
   grep -Fq "FAIL proofs::$name checks $checked, which Kani compiles in place of the code that ships at $shipped: " "$work/versions-result"
