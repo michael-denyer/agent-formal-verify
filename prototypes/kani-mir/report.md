@@ -8,7 +8,7 @@ I tested two versions. The full comparison sets Kani's build against all four bu
 - **The full comparison is noisy.** In the same packages it lists 82 places that the reader does not. 41 of them are noise.
 - **The small comparison is quiet, but it found nothing new in real code.** Four of the tested packages use `cfg(kani)`, and the reader already lists the cause of each line there. The comparison costs about 540 lines of Python and two more compiler runs for each package.
 
-The tests did show a gap in the reader. A small text rule can close a part of it.
+The tests did show two gaps in the reader. In both, a harness passes although its claim about the shipped code is false. Both are rare, and I recommend a small text rule for each.
 
 ## Items of Kani's own can make a check pass wrongly
 
@@ -32,16 +32,36 @@ The shipped code gets `Vec` from the prelude, so nothing in the crate says `cfg(
 | Rule for names | 5 | 148 | 0 | 2 | 16 |
 | Small comparison, `kani_only.py` | 9 | not measured | | | |
 
-- **The first part of the rule is worth adding.** It is precise and runs no compiler. A wrong `PASS` is the worst result that a checker can give.
+- **The first part of the rule is worth adding.** It is precise and runs no compiler. It takes about 90 of the trial's 316 lines.
 - **Names need the compiler.** The rule for names finds the stand-in above, but most of its lines are wrong. The small comparison finds the stand-in too. It printed 4 lines in 770 unchanged packages, and all 4 are right. Together with the first part of the rule it finds 12 of the 14 gaps.
 
 The gap counts favour the rule, because I wrote and corrected it with these 14 forms at hand. The small comparison has faults of its own. While this prototype was tested, it left out whole programs and constants without a message.
 
-**Four decisions are open:**
+## A debug assertion can return from the function
 
-1. Teach the reader the first part of the rule. I recommend this. The three parts together take 316 lines in the trial.
-2. Add the small comparison as an extra check after all. That is worth its cost only if you expect stand-ins like the one above.
-3. Teach the reader that a `?` inside `debug_assert!` can leave the function in debug builds only. That adds 13 lines in the 1,064 packages of the local registry. 11 of them are real, 8 by their MIR and 3 by reading the code, and 2 are false.
+The reader does not read the argument of a `debug_assert!`. Nearly every debug assertion can only stop the program. One with a `?` can also return from the function, and only debug builds have that return. This line is from `object` 0.40.0:
+
+```rust
+debug_assert!(self.symbol(index)?.has_aux_file());
+```
+
+For a null symbol, Kani's build returns an error there and a release build goes on. `gaps.py` has a small crate of this form. The checker prints `PASS` for a harness that claims the error.
+
+The reader's own function `leaves` already recognizes such code, so a rule needs little more than a search for `debug_assert!`. The local registry has 7,970 debug assertions in 1,064 packages, and the rule adds 12 lines:
+
+| Lines | What the `?` does | Packages |
+| --- | --- | --- |
+| 4 | It can return | `object` (2), `tokio`, `zip` |
+| 6 | It never returns, because earlier code has ruled out the error | `wasmparser` (4), `der` (2) |
+| 2 | It is part of a macro pattern and no operator, which a rule can tell apart | two versions of `zerocopy` |
+
+In the packages here that use Kani, the rule adds only the two wrong lines of `zerocopy`.
+
+## Four decisions are open
+
+1. Teach the reader the rule for debug assertions. I recommend this, because published code has the form and the rule is short.
+2. Teach the reader the first part of the rule for items of Kani's own. I recommend this too, although no package that I tested needs it. A wrong `PASS` is the worst result that a checker can give.
+3. Add the small comparison as an extra check after all. That is worth its cost only if you expect stand-ins like `Vec` above.
 4. Keep this folder as a test of the reader, or drop the branch. The checker does not use it.
 
 ## How the comparison works
@@ -118,9 +138,9 @@ The local registry has 1,064 packages. 770 of the 774 that Cargo could resolve o
 | --- | --- | --- |
 | Both | 175 lines of the reader, 233 places of the comparison | The same differences |
 | Only the reader | 72 lines | 33 where Kani's build can only stop, 31 for another target or a feature that is off, 6 types, fields, imports or unused macros, 2 parts of a listed difference |
-| Only the full comparison | 82 places | 41 noise, 22 real effects of debug code, 17 uses of a swapped macro, 2 that follow from a listed line |
+| Only the full comparison | 82 places | 41 noise, 22 where debug code does more than check, 17 uses of a swapped macro, 2 that follow from a listed line |
 
-`only-one.txt` names the lines and places of the last two rows, each with the class that I gave it by hand.
+`only-one.txt` names the lines and places of the last two rows, each with the class that I gave it by hand. In 6 of the 22, debug code has a `?` that never returns.
 
 ### Real code that uses Kani has none of the 14 gaps
 
@@ -165,7 +185,7 @@ Contracts, loop invariants, `Arbitrary` and `Invariant` change nothing that ship
 ## Repeat the numbers
 
 ```shell
-python3 prototypes/kani-mir/gaps.py                     # the 14 gaps and the other constructed crates, with every check
+python3 prototypes/kani-mir/gaps.py                     # the gaps and the other constructed crates, with every check
 python3 prototypes/kani-mir/forms.py                    # the 53 cases
 python3 prototypes/kani-mir/pool.py                     # the 21 packages, or NAME-VERSION for others
 python3 prototypes/kani-mir/planted.py --draw 40        # the trial rule on packages with planted conditions
@@ -179,6 +199,6 @@ No script here repeats three things:
 
 - The run over 770 packages, which used a driver of its own. `pool.py` prints the same columns for any package of the registry that you name.
 - The judgment which differences are noise and which are real. I made it by hand.
-- The 13 lines about `?`. They come from the reader's own function `leaves`, which I ran on the arguments of `debug_assert!`.
+- The 12 lines about `?`. They come from the reader's own function `leaves`, which I ran on the arguments of `debug_assert!`. I read the code around each.
 
 The numbers are from 25 December 2026, with the reader of `main` at `c63c7171`. The computer is an Apple M5 Pro with 18 cores and 64 GB.

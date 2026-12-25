@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Run the text reader, the trial of a rule for it, and both comparisons of MIR on constructed crates.
 
-In most of them Kani compiles other code than the crate ships. Three of them hold harnesses that claim something false
-about the shipped code, and a test that shows it. For those the output has the lines of the checker and of the test.
+In most of them Kani compiles other code than the crate ships. Four of them hold harnesses that claim something false
+about the shipped code, and a test that shows it in a release build. For those the output has the lines of the checker
+and of the test.
 """
 
 import re
@@ -47,6 +48,10 @@ CRATES = {
     "stand-ins for Kani that shipped code does not mention": {
         "Cargo.toml": PACKAGE.format(name="standins"),
         "src/lib.rs": (HERE / "standins.rs").read_text(encoding="utf-8"),
+    },
+    "a debug assertion that can return from the function": {
+        "Cargo.toml": PACKAGE.format(name="early-return"),
+        "src/lib.rs": (HERE / "early_return.rs").read_text(encoding="utf-8"),
     },
     "contracts and other annotations, which change nothing": {
         "Cargo.toml": PACKAGE.format(name="annotated") + UNSTABLE,
@@ -157,6 +162,7 @@ def run(files):
             tests = printed(
                 "cargo",
                 "test",
+                "--release",
                 "--offline",
                 "--lib",
                 "--manifest-path",
