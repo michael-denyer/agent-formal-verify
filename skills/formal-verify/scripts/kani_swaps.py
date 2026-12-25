@@ -63,7 +63,7 @@ TO_SEMICOLON = re.compile(
 # Code that ends with a braced group: a header and its body, a block or a macro call.
 BLOCK = re.compile(
     r"(?:'\w+\s*:\s*)?(?:(if|while|for|match)\b"
-    r"|(?:(?:unsafe|const|loop|async(?:\s+move)?)\s*|(?:\$?\w*\s*::\s*)*\$?\w+\s*!\s*)?\{)"
+    r"|(?:(?:unsafe|const|loop|async(?:\s+move)?)\s*|(?:::\s*)?(?:\$?\w+\s*::\s*)*\$?\w+\s*!\s*)?\{)"
 )
 IN_HEADER = re.compile(r"[()\[\]{};]|=>|\b(?:if|while|for(?!\s*<)|match)\b")
 # A braced group in a header is an operand after one of these, and part of a pattern before one of the others.
