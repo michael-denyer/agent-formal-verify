@@ -76,8 +76,12 @@ SAME_STATEMENT = re.compile(r"\s*(?:[=|>]|:(?!:))")
 ELSE = re.compile(r"\s*else\b\s*")
 AT_AN_END = re.compile(r"[()\[\]{};,]|=>")
 DECLARATION = re.compile(r"\b(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+((?:r#)?\w+)\s*;")
-CONDITION = re.compile(r"\bcfg(_select|_match)?\s*!\s*[(\[{]")
+CONDITION = re.compile(r"\bcfg(_select|_match|_aliases)?\s*!\s*[(\[{]")
+# With this variable Cargo tells a build script that the crate is built with `--cfg kani`.
+KANI_VARIABLE = re.compile(r"(?<!rerun-if-env-changed=)\bCARGO_CFG_KANI\b")
 PANIC = r'\bpanic\s*=\s*"(?:abort|unwind)"'
+PATH = re.compile(r'\bpath\s*=\s*(?:r#*)?"([^"]*)"')
+CFG_ATTR = re.compile(r"\bcfg_attr\s*$")
 # A `?` at the start of an operand, as in `trace!(?x)`, belongs to a macro.
 LEAVES = re.compile(
     r"\b(return|break|continue)\b(?:\s*'(\w+))?|(?<![(,=\s])\s*\?(?!\s*Sized\b)"
@@ -99,11 +103,14 @@ def parsed(compact):
 
 
 def given(predicate, values):
-    """Put the values of settings into a predicate, and return True, False or what is left of it."""
+    """Put the values of settings into a predicate, and return True, False or what is left of it.
+
+    The value of a setting can be a predicate itself.
+    """
     if isinstance(predicate, bool):
         return predicate
     if isinstance(predicate, str):
-        return values.get(predicate, predicate)
+        return given(values[predicate], values) if predicate in values else predicate
     name, *parts = predicate
     parts = [given(part, values) for part in parts]
     if name == "not":
@@ -459,6 +466,10 @@ class SourceFile:
             self._read_attributes(code, inner, attributes)
         for condition in CONDITION.finditer(self.mask):
             self._read_condition(condition)
+        for variable in KANI_VARIABLE.finditer(self.source.uncommented):
+            start, end = variable.span()
+            place = self._place(start, end)
+            self.guards.append(Guard(start, end, True, "kani", SHIPPED, *place))
         self.declared = [
             self._read_declaration(each) for each in DECLARATION.finditer(self.mask)
         ]
@@ -471,15 +482,11 @@ class SourceFile:
         needs, paths, shown = [], [], []
         for start, close, compact in attributes:
             needs.append(given(requires(compact), {}))
-            file = re.search(
-                r'\bpath\s*=\s*"([^"]*)"', self.source.uncommented[start:close]
-            )
-            if file and DECLARATION.match(self.mask, code):
-                condition = arguments(compact.partition("(")[2][:-1] or "true")[0]
-                paths.append((parsed(condition), [file[1]]))
-            elif needs[-1] is True:
-                continue
-            shown.append(self.text[start:close])
+            declares = DECLARATION.match(self.mask, code)
+            found = self._paths(start, close) if declares else []
+            paths += found
+            if found or needs[-1] is not True:
+                shown.append(self.text[start:close])
         if not shown:
             return
         self.paths[code] = paths
@@ -498,20 +505,50 @@ class SourceFile:
             added = DEBUG if only_checks else SHIPPED
         place = self._line(code), " ".join([*shown, self._rest_of_line(code)])
         self.guards.append(Guard(code, end, needs, needs, added, *place))
+        earlier = []
         for condition, _ in paths:
-            self.guards.append(Guard(code, end, True, condition, SHIPPED, *place))
+            # Rust uses the first path that a build has.
+            decides = ("all", condition, *earlier)
+            self.guards.append(Guard(code, end, True, decides, SHIPPED, *place))
+            earlier.append(("not", condition))
+
+    def _paths(self, start, close):
+        """Return the paths that an attribute gives a module, each after what a build needs to use it."""
+        paths, outermost = [], self.mask.index("[", start)
+        for path in PATH.finditer(self.source.uncommented, start, close):
+            needs, inner = [], path.start()
+            while (opener := opener_of(self.mask, inner)) > outermost:
+                if not CFG_ATTR.search(self.mask, start, opener):
+                    # The path belongs to the attribute of a tool.
+                    break
+                needs.append(parsed(arguments(self._compact(opener + 1, inner))[0]))
+                inner = opener
+            else:
+                paths.append((("all", *needs), [path[1]]))
+        return paths
 
     def _read_condition(self, condition):
-        """Keep a `cfg!`, or the arms of a `cfg_select!`."""
+        """Keep a `cfg!`, the arms of a `cfg_select!`, or the names that a `cfg_aliases!` sets."""
         start, close = condition.start(), after_closing(self.mask, condition.end() - 1)
         i = condition.end()
-        line_start = self.text.rfind("\n", 0, start) + 1
-        place = self._line(start), self._rest_of_line(line_start)
+        place = self._place(start, start)
         if not condition[1]:
             predicate = parsed(self._compact(i, close - 1).rstrip(","))
             end = end_of_if(self.mask, start, close)
             added = DEBUG if end and self._checks(close, end) else SHIPPED
             self.guards.append(Guard(start, close, True, predicate, added, *place))
+            return
+        if condition[1] == "_aliases":
+            names, blocks = {}, []
+            while (brace := self.mask.find("{", i, close)) >= 0:
+                name = self._compact(i, brace).strip(",:")
+                i = after_closing(self.mask, brace)
+                names[name] = parsed(self._compact(brace + 1, i - 1))
+                blocks.append((brace, i, names[name]))
+            for start, end, predicate in blocks:
+                # A name can stand for the other names of its macro.
+                decides, place = given(predicate, names), self._place(start, end)
+                self.guards.append(Guard(start, end, True, decides, SHIPPED, *place))
             return
         earlier = []
         while (arrow := self.mask.find("=>", i, close)) >= 0:
@@ -561,6 +598,11 @@ class SourceFile:
     def _checks(self, start, end):
         """Say whether some code can only stop the program or do nothing, as far as its text shows."""
         return not leaves(self.mask, start, end) and not assigns(self.mask, start, end)
+
+    def _place(self, start, end):
+        """Return the line number of start, and the text of the whole lines from start to end."""
+        line_start = self.text.rfind("\n", 0, start) + 1
+        return self._line(start), self.text[line_start:end] + self._rest_of_line(end)
 
     def _rest_of_line(self, position):
         return self.text[position:].partition("\n")[0]
@@ -656,7 +698,10 @@ def find(paths):
             except ValueError as error:
                 raise ValueError(f"{path}: {error}") from error
 
-    read(loaded.keys(), re.compile(rf"\b(?:kani|debug_assertions)\b|{PANIC}"))
+    read(
+        loaded.keys(),
+        re.compile(rf"\b(?:kani|debug_assertions|CARGO_CFG_KANI)\b|{PANIC}"),
+    )
     swaps = [swap for file in files.values() for swap in file.swaps()]
     if not swaps:
         return []
