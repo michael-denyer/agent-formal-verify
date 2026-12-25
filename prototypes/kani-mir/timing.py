@@ -5,8 +5,8 @@
 
 It prints CPU time and executed instructions, because the time on the clock depends on what else the computer does. The
 CPU time is the best of three runs, and a busy computer still makes it longer. The number of instructions stays the
-same. macOS counts it, so this script runs on macOS only. The discovery run happens once and starts with an empty target
-folder, as in a new checkout.
+same. macOS counts it, so this script runs on macOS only. The discovery run and the extra `cargo check`, which names from
+a build script need, happen once each. Both start with an empty target folder, as in a new checkout.
 """
 
 import ctypes
@@ -101,6 +101,15 @@ def main():
         seconds, _, units = cost(log, compare.recorded, *arguments, runs=1)
         print(f"Kani's discovery run: {seconds:.1f} CPU seconds")
         compare.RUSTC = counted
+        seconds, _, (_, done) = cost(
+            log,
+            compare.cargo_check,
+            *(crate, work / "shipped", compare.SHIPPED[0]),
+            runs=1,
+        )
+        if done.returncode:
+            sys.exit(done.stderr)
+        print(f"cargo check without cfg(kani): {seconds:.1f} CPU seconds")
         for (_, name, _), call in units[compare.KANI].items():
             report(name, call, work, log)
 

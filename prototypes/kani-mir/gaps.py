@@ -34,6 +34,15 @@ loop-contracts = true
 mem-predicates = true
 """
 
+ALIASED = """\
+#[cfg(not(model))]
+pub fn limit() -> u8 { 200 }
+#[cfg(model)]
+pub fn limit() -> u8 { 100 }
+
+pub fn top() -> u8 { limit() }
+"""
+
 # The files of each crate, first the manifest of the package to compare. Where the package has a function `top`, that is
 # 200 in the crate that ships and 100 in Kani's build.
 CRATES = {
@@ -88,14 +97,20 @@ fn main() {
     }
 }
 """,
-        "src/lib.rs": """\
-#[cfg(not(model))]
-pub fn limit() -> u8 { 200 }
-#[cfg(model)]
-pub fn limit() -> u8 { 100 }
-
-pub fn top() -> u8 { limit() }
+        "src/lib.rs": ALIASED,
+    },
+    "a build script sets an alias for Kani with cfg_aliases!, a package of the local registry": {
+        "Cargo.toml": PACKAGE.format(name="app")
+        + """
+[build-dependencies]
+cfg_aliases = "0.2"
 """,
+        "build.rs": """\
+fn main() {
+    cfg_aliases::cfg_aliases! { model: { any(kani, loom) } }
+}
+""",
+        "src/lib.rs": ALIASED,
     },
     "Cargo.toml chooses another dependency for Kani": {
         "Cargo.toml": PACKAGE.format(name="app")

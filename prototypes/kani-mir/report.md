@@ -6,7 +6,7 @@ I tested two versions. The full comparison sets Kani's build against all four bu
 
 - **Neither can replace the reader.** They see one target, one set of features and no types. Of the reader's 247 lines in 770 published packages, 37 are about code that they do not see.
 - **The full comparison is noisy.** In the same packages it lists 82 places that the reader does not. 41 of them are noise.
-- **The small comparison is quiet, but it found nothing new in real code.** Four of the tested packages use `cfg(kani)`, and the reader already lists the cause of each line there. The comparison costs about 540 lines of Python and two more compiler runs for each package.
+- **The small comparison is quiet, but it found nothing new in real code.** Four of the tested packages use `cfg(kani)`, and the reader already lists the cause of each line there. The comparison costs about 540 lines of Python and two more compiler runs for each package. To see names from build scripts, it also needs one more `cargo check`, which takes longer than the comparison itself.
 
 The tests did show two gaps in the reader. In both, a harness passes although its claim about the shipped code is false. Both are rare, and I recommend a small text rule for each.
 
@@ -83,7 +83,8 @@ The logged call holds all that the repetition needs: the options, the features, 
 
 - `--emit=mir` prints the same bytes for 29% more instructions (`regex-automata`). After a plain `cargo check` it fails with `missing optimized MIR`.
 - `kani-compiler` prints the same bytes as `rustc`, so it is not needed.
-- A name that a build script sets for Kani shows up only when Cargo runs once more without `cfg(kani)`. None of the 171 build scripts in the local registry reads `CARGO_CFG_KANI`.
+- A name that a build script sets for Kani shows up only when Cargo runs once more without `cfg(kani)`. `--from builds` makes that run. Without it, both sides get the names of Kani's run, and the comparison misses the difference without a message. `gaps.py` has two such build scripts, one of them with `cfg_aliases!`.
+- None of the 171 build scripts in the local registry reads `CARGO_CFG_KANI`, but three public ones do. [cralloc](https://github.com/bpowers/cralloc) sets a name for Linux only, and [osiris](https://github.com/OsirisRTOS/osiris) sets one for targets without an operating system. [alkahest](https://github.com/alkahest-cas/alkahest) needs a variable of its own and then adds loop invariants. As I read these scripts, a comparison on this Mac would show none of the three, even with the extra run. The reader lists the line about Kani in each.
 
 ### 2. Modules that need the `kani` crate compile, and only shipped functions count
 
@@ -100,12 +101,14 @@ The repeated call keeps Kani's library and the `kani` crate, so a harness module
 | Billions of instructions | Two small packages, 39 lines | A project, 40,998 lines | `regex-automata`, 65,228 lines |
 | --- | --- | --- | --- |
 | The reader | 0.02 | 5.9 | 2.3 |
-| The small comparison and its 2 compiler runs | 1.6 | 63.6 | 29.2 |
-| The full comparison and its 5 compiler runs | 4.0 | 265.0 | 118.8 |
+| The small comparison and its 2 compiler runs | 1.6 | 63.6 | 29.3 |
+| The full comparison and its 5 compiler runs | 4.0 | 264.9 | 119.0 |
 
-The table counts instructions because the computer was busy. The load average was 18 to 28 on 18 cores when the last run ended. In three runs the counts of the compiler moved by less than 2%, while its CPU time for the small comparison of `regex-automata` ranged from 2.0 to 5.3 seconds.
+The table counts instructions because the computer was busy. The load average was 9 to 13 on 18 cores during this run, and higher in earlier ones. Between runs the counts of the compiler moved by less than 2%, while its CPU time for the small comparison of `regex-automata` ranged from 2.0 to 5.3 seconds.
 
-CPU time is therefore an upper limit. In the last run the reader took 0.00, 0.23 and 0.09 seconds, and the small comparison took 0.2, 5.2 and 2.1 seconds. Kani's own discovery run, which the checker makes anyway, took 8.7, 37.3 and 3.2 seconds. The wrapper adds about 0.5 billion instructions for each crate that Cargo compiles, because it starts Python.
+CPU time is therefore an upper limit. In this run the reader took 0.00, 0.23 and 0.09 seconds, and the small comparison took 0.1, 4.8 and 2.1 seconds. Kani's own discovery run, which the checker makes anyway, took 5.9, 28.4 and 2.9 seconds. The wrapper adds about 0.5 billion instructions for each crate that Cargo compiles, because it starts Python.
+
+The table leaves out the extra `cargo check` that names from build scripts need. From an empty target folder it took 5.7, 15.3 and 2.3 CPU seconds, each time more than the small comparison. I did not count its instructions, because build scripts start other programs too.
 
 ### 4. Two of three functions differ in text, and five rules remove almost all of the noise
 
@@ -173,7 +176,7 @@ The full comparison finds the same nine as the small one. It also finds the seve
 
 Contracts, loop invariants, `Arbitrary` and `Invariant` change nothing that ships. The trial rule and the small comparison print nothing for them.
 
-`forms.txt` has 53 cases, 52 of them from the reader's own tests. The full comparison agrees there with the reader wherever the compiler has code to compare, and it lists one line too many. The small comparison lists all 31 functions there that `cfg(kani)` changes.
+`forms.txt` has 57 cases, 56 of them from the reader's own tests. The full comparison agrees there with the reader wherever the compiler has code to compare, and it lists one line too many. The small comparison lists all 36 functions there that `cfg(kani)` changes.
 
 ## Limits
 
@@ -188,7 +191,7 @@ Contracts, loop invariants, `Arbitrary` and `Invariant` change nothing that ship
 
 ```shell
 python3 prototypes/kani-mir/gaps.py                     # the gaps and the other constructed crates, with every check
-python3 prototypes/kani-mir/forms.py                    # the 53 cases
+python3 prototypes/kani-mir/forms.py                    # the 57 cases
 python3 prototypes/kani-mir/pool.py                     # the 21 packages, or NAME-VERSION for others
 python3 prototypes/kani-mir/planted.py --draw 40        # the trial rule on packages with planted conditions
 python3 prototypes/kani-mir/timing.py CRATE             # what each step costs, on macOS

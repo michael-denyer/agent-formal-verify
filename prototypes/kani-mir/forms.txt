@@ -1,4 +1,5 @@
 The cases of tests/kani-swaps.test.mjs as code that compiles. What a case needs besides stands after it, so that each line keeps its number.
+The two cases about build scripts need Cargo, so they are in gaps.py.
 
 A title ends with the lines that the table of the reader expects. A letter says why the comparison does not list a line itself:
     m  It lists the same difference at another line: at the function in the file of a module, or where an import is used.
@@ -625,6 +626,59 @@ pub fn read() {}
 ---- net.rs
 pub fn send() {}
 ---- real.rs
+pub fn send() {}
+
+==== paths in nested attributes: 2m 4m 6m
+#[cfg_attr(unix, cfg_attr(kani, path = "model.rs"))]
+pub mod disk;
+#[cfg_attr(unix, cfg_attr(not(kani), path = "real.rs"), cfg_attr(kani, path = "fake.rs"))]
+mod net;
+#[cfg_attr(unix, rustfmt::tool(path = "real.rs"), cfg_attr(kani, path = "model.rs"))]
+mod log;
+---- model.rs
+pub fn read() {}
+---- fake.rs
+pub fn send() {}
+---- disk.rs
+pub fn read() {}
+---- real.rs
+pub fn send() {}
+---- log.rs
+pub fn read() {}
+
+==== a path for Kani after the one that counts
+#[path = "real.rs"]
+#[cfg_attr(kani, path = "model.rs")]
+mod disk;
+#[cfg_attr(unix, path = "real.rs", cfg_attr(kani, path = "model.rs"))]
+mod net;
+---- real.rs
+pub fn read() {}
+
+==== a setting named path: 4f
+#[cfg_attr(path = "x", allow(dead_code))]
+mod disk;
+#[cfg_attr(unix, cfg_attr(path = "x", cfg_attr(kani, path = "model.rs")))]
+mod net;
+---- disk.rs
+pub fn read() {}
+---- model.rs
+pub fn send() {}
+---- net.rs
+pub fn send() {}
+
+==== a path in a raw string: 2m 4m
+#[cfg_attr(kani, path = r"model.rs")]
+mod disk;
+#[cfg_attr(kani, path = r#"fake.rs"#)]
+mod net;
+---- model.rs
+pub fn read() {}
+---- fake.rs
+pub fn send() {}
+---- disk.rs
+pub fn read() {}
+---- net.rs
 pub fn send() {}
 
 ==== a file for Kani and a file or an inline module for the rest: 6 sub.rs:5m
