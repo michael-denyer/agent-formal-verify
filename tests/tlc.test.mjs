@@ -594,6 +594,22 @@ test("the matrix runner exits 2 before any run on a name or constant that could 
   }
 });
 
+test("a linked matrix runs the specs beside the file that it leads to, unless there are others beside the link", () => {
+  const { dir } = matrixFixture(["spec a/One.tla", "run n=1 | N=1"]);
+  const link = join(fixture(), "shared.matrix");
+  symlinkSync(join(dir, "checks.matrix"), link);
+  const matrix = () => run(dir, "tlc-matrix.sh", [link], engineEnv(dir, "tlc"));
+  const alone = matrix();
+  assert.equal(alone.status, 0, alone.stdout + alone.stderr);
+  mkdirSync(join(link, "../a"));
+  writeFileSync(join(link, "../a/One.tla"), "---- MODULE One ----\nOther == TRUE\n====\n");
+  const beside = matrix();
+  assert.equal(beside.status, 2, beside.stdout + beside.stderr);
+  const real = realpathSync(join(dir, "checks.matrix"));
+  assert.equal(beside.stdout, `FAIL ${link} is a link to ${real}, which goes with ${join(real, "../a/One.tla")} and not with ${join(link, "../a/One.tla")}; `
+    + `name ${real} to use the first, or replace the link with a copy to use the second\n`);
+});
+
 test("a dangling .tla link beside the spec, such as an Emacs lock file, does not stop the run", () => {
   const { dir } = matrixFixture(["spec a/One.tla", "run n=1 | N=1"]);
   symlinkSync("user@host.123:1700000000", join(dir, "a/.#One.tla"));

@@ -73,6 +73,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from enum import Enum
 from functools import lru_cache, partial
+from os.path import realpath
 from pathlib import Path
 from typing import NoReturn
 
@@ -84,6 +85,7 @@ import kani
 import lean_mutations
 import lean_source
 import storage
+from baseline import model_path
 from kani_reader import function_sources, item_path
 from tla_source import detector_sources, imported_detector
 from tlc_engines import engine
@@ -675,7 +677,17 @@ LANGUAGES = {
 def main():
     if len(sys.argv) != 2:
         stop("usage: mutate.py <Name.mutations>", 2)
-    return check(Path(sys.argv[1]).resolve())
+    given = Path(sys.argv[1])
+    path = Path(realpath(given))
+    if given.with_suffix(".rs").is_file():
+        path = model_path(given)
+    if problem := runner.misleading_link(given, path, models_beside):
+        stop(problem, 2)
+    return check(path)
+
+
+def models_beside(path):
+    return [path.with_suffix(suffix) for suffix in LANGUAGES]
 
 
 def check(path, *, expected_model=None, suite=None, original=None):
@@ -686,7 +698,7 @@ def check(path, *, expected_model=None, suite=None, original=None):
     """
     if not path.is_file():
         stop(f"{path} does not exist")
-    models = [path.with_suffix(suffix) for suffix in LANGUAGES]
+    models = models_beside(path)
     model = next((model for model in models if model.is_file()), None)
     if model is None:
         stop(

@@ -514,10 +514,13 @@ def run_candidate(args):
         if project is not None:
             lexical.extend(project / name for name in (*PROJECT_FILES, "lakefile.lean"))
     resolved = {str(path): os.path.realpath(path) for path in lexical}
+    problem = runner.misleading_link(launch[0], mutation_path, lambda path: [path.with_suffix(".lean")])
     if not math.isfinite(args.timeout) or args.timeout <= 0:
+        problem = "--timeout must be a finite positive number"
+    if problem:
         emit({"kind": "lean_refutation", "version": 1, "status": "invalid_input",
               "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),
-              "reason": "--timeout must be a finite positive number"}, args.json)
+              "reason": problem}, args.json)
         return 2
     try:
         with tempfile.TemporaryDirectory(prefix="afv-refute-", dir=storage.ensure_temp_root()) as temporary:

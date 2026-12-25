@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""What the checker runners share: the unavailable-tool error, time limits, raw reads, atomic writes and the entry point."""
+"""What the checker runners share: the unavailable-tool error, time limits, links, raw reads, atomic writes and the entry
+point."""
 
 import os
 import re
@@ -38,6 +39,21 @@ def parse_limit(setting, raw, kind, default):
             f"with an optional unit s, m or h, such as 90s or 20m, or unset it for {default}"
         )
     return limit[1] + (limit[2] or "s"), int(limit[1]) * SECONDS[limit[2]]
+
+
+def misleading_link(given, used, companions):
+    """Return why given may not stand for the models that its caller means, or None.
+
+    used is the path that a command reads for given, which differs when given is a link. companions(path) lists the
+    models that go with a path. When another model goes with the link itself, the caller probably means that one.
+    """
+    for own, read in zip(companions(Path(given)), companions(Path(used))):
+        if own.is_file() and not (read.is_file() and own.samefile(read)):
+            return (
+                f"{given} is a link to {used}, which goes with {read} and not with {own}; "
+                f"name {used} to use the first, or replace the link with a copy to use the second"
+            )
+    return None
 
 
 def read_raw(path):

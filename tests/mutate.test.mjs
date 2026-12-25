@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, run, scripts, tlcSuccess } from "./helpers.mjs";
@@ -25,6 +25,32 @@ for i, edit in enumerate(edits):
 `;
   const result = spawnSync("python3", ["-B", "-c", program, scripts], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
+});
+
+test("a linked mutation file goes with the model beside the file that it leads to, unless there is another beside the link", () => {
+  // A link out of a Rust crate is no different, unless the model is Rust.
+  const [dir, shared] = [fixture(), fixture()].map((path) => realpathSync(path));
+  writeFileSync(join(dir, "Cargo.toml"), "");
+  writeFileSync(join(shared, "One.tla"), "---- MODULE One ----\n====\n");
+  writeFileSync(join(shared, "One.mutations"), "mutation skip\ndetects Small\n- x\n+ y\n");
+  const link = join(dir, "Two.mutations");
+  symlinkSync(join(shared, "One.mutations"), link);
+  const mutate = () => spawnSync("/usr/bin/python3", ["-B", join(scripts, "mutate.py"), link], { encoding: "utf8" });
+  const alone = mutate();
+  assert.equal(alone.status, 1, alone.stderr);
+  includes(alone.stdout, `${shared}/One.tla`);
+  writeFileSync(join(dir, "Two.tla"), "---- MODULE Two ----\n====\n");
+  const beside = mutate();
+  assert.equal(beside.status, 2, beside.stderr);
+  includes(beside.stdout, `${link} is a link to ${shared}/One.mutations, which goes with ${shared}/One.tla and not with ${dir}/Two.tla; `);
+});
+
+test("a mutation file that is a link to itself does not exist", () => {
+  const mutations = join(fixture(), "One.mutations");
+  symlinkSync("One.mutations", mutations);
+  const result = spawnSync("/usr/bin/python3", ["-B", join(scripts, "mutate.py"), mutations], { encoding: "utf8" });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /^FAIL \S+One\.mutations does not exist\n$/);
 });
 
 test("a Lean mutation counts its - text only outside comments, and replaces the match in the code", () => {
