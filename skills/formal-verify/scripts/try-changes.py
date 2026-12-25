@@ -17,11 +17,14 @@ model, and a model whose checks catch every change can still miss a bug.
       not fully compare with the original.
   FAIL <file>:<line> <definition>: <change>: the engine ended without an answer:
       The next lines give the reason, such as too little memory.
+  NOTE <file>:<line> <definition>: <change>: a run reached its time limit, ...
+      The change may keep that run from ever ending. No check failed.
   SUMMARY <k> of <n> changes uncaught, <counts of the others>
       A change is caught when a check no longer gives the result that it gives
-      on the original, and not judged when the engine ends without an answer or
-      reaches its time limit. A change without a difference allows the same
-      behaviours as the original in every run, so no check can catch it.
+      on the original. It is not judged when none does, but the engine ended
+      without an answer or reached its time limit. A change without a difference
+      allows the same behaviours as the original in every run, so no check can
+      catch it.
 
 The changes, in the definitions that Spec or a check line uses:
   a condition or an alternative is left out
@@ -154,60 +157,88 @@ class Trial:
         for label, directives in self.mutations:
             make_mutation(label, directives, self.spec, self.text, LANGUAGES[".tla"])
         with self.copied(self.text) as model:
-            return self._failure(model)
+            return self._all(model, self.measure)
 
     def judge(self, change):
         """Return the verdict on a change."""
         name, model = change.definition, self.model
         with self.copied(change.apply(self.text)) as changed:
             if name in model.behaviour:
-                failure = self._failure(changed)
+                verdict = self._all(changed, self.verdict)
             else:
                 using = [
                     mutation
                     for mutation in self.mutations
                     if name in model.uses(detectors(mutation))
                 ]
-                failure = self.first_failure(
-                    {**changed.runs(), **changed.detections(using)}
-                )
-            if failure:
-                kind = UNJUDGED if self.broken or self.late else CAUGHT
-                return Verdict(kind, failure if self.broken else "")
+                verdict = self.verdict({**changed.runs(), **changed.detections(using)})
+            if verdict:
+                return verdict
             # A change to what a property says is one for the reviewer, whether or not any run differs.
             return Verdict(UNCAUGHT) if name in model.promises else changed.compare()
 
-    def _failure(self, model):
+    def _all(self, model, look):
         # The check of the actions reads the results of the runs.
-        return self.first_failure(model.runs()) or self.first_failure(
+        return look(model.runs()) or look(
             {"actions": model.actions, **model.detections(self.mutations)}
         )
 
-    def first_failure(self, checks):
-        """Run the checks until one fails, and return its lines. The quick ones that have caught many go first."""
-        for name in sorted(
-            checks, key=lambda name: self.took.get(name, 0) / (1 + self.caught[name])
-        ):
+    def measure(self, checks):
+        """Note what each check takes on the original, until one fails, and return its lines."""
+        for name, check in checks.items():
             start = time.monotonic()
-            failure = checks[name](self.within(name))
-            self.took.setdefault(name, time.monotonic() - start)
-            if failure:
-                self.caught[name] += 1
+            if failure := check(self.checker):
                 return failure
+            self.took[name] = time.monotonic() - start
         return None
 
-    def within(self, name):
-        """Return the engine for the named check, with a time limit from what the check took on the original."""
+    def verdict(self, checks):
+        """Return the verdict of the checks on a changed copy, or None when it passes them all.
+
+        The quick ones that have caught many go first. A change can keep some runs from ever ending while another
+        catches it at once, so each check first has about twice as long as on the original. Those that need longer have
+        another turn after the others. All that end a turn without an answer get as long together as one check may take.
+        """
+        names = sorted(
+            checks, key=lambda name: self.took[name] / (1 + self.caught[name])
+        )
+        broken = ""
+        for short in (True, False):
+            late, spent = [], 0
+            for name in names:
+                limit = self.limit(name)
+                seconds = min(int(2 * self.took[name]) + 1, limit) if short else limit
+                failure = checks[name](self.within(name, seconds))
+                if not failure:
+                    continue
+                if self.broken:
+                    broken = broken or failure
+                elif self.late:
+                    late.append(name)
+                else:
+                    self.caught[name] += 1
+                    return Verdict(CAUGHT)
+                spent += seconds
+                if spent >= limit:
+                    return Verdict(UNJUDGED, broken)
+            names = late
+        return Verdict(UNJUDGED, broken) if broken else None
+
+    def limit(self, name):
+        """Return how many seconds the named check may take on a changed copy, from what it took on the original."""
+        return min(
+            max(SHORTEST_LIMIT, int(10 * self.took[name]) + 1),
+            self.checker.timeout_seconds,
+        )
+
+    def within(self, name, seconds=None):
+        """Return the engine for the named check on a changed copy, with a time limit."""
         checker = copy.copy(self.checker)
-        if name in self.took:
-            checker.timeout_seconds = min(
-                max(SHORTEST_LIMIT, int(10 * self.took[name]) + 1),
-                checker.timeout_seconds,
-            )
-            checker.limit = f"{checker.timeout_seconds}s"
-            # The run of the original has asked which properties are state predicates. What a change leaves of a property
-            # is for the mutations to judge.
-            checker.state_predicate = lambda *_args, **_options: (False, "")
+        checker.timeout_seconds = seconds or self.limit(name)
+        checker.limit = f"{checker.timeout_seconds}s"
+        # The run of the original has asked which properties are state predicates. What a change leaves of a property is
+        # for the mutations to judge.
+        checker.state_predicate = lambda *_args, **_options: (False, "")
         noted = copy.copy(checker)
         noted.run = partial(self._run, checker.run)
         # The check of the actions copes when the engine cannot say whether a quantifier's set is empty.
@@ -253,6 +284,8 @@ class Copy:
         }
 
     def actions(self, checker):
+        # Every run has passed by now. One that was late on its first turn is still noted as failed.
+        self.runner.unjudged.clear()
         return self._matrix(partial(self.runner.check_actions, self.plan), checker)
 
     def _matrix(self, step, checker):
@@ -464,6 +497,8 @@ def main():
             print("\n".join(as_mutation(text, change)))
         if broken:
             print(f"FAIL {shown}: the engine ended without an answer:\n{broken}")
+        elif kind == UNJUDGED:
+            print(f"NOTE {shown}: a run reached its time limit, and no check failed")
     counts = Counter(verdict.kind for verdict in found.values())
     uncaught = counts[UNCAUGHT] + counts[UNCOMPARED]
     summary = f"SUMMARY {uncaught} of {len(found)} changes uncaught"

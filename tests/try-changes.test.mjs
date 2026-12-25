@@ -60,6 +60,8 @@ const uncaught = (at, note = "") => [
 ].join("\n");
 const marked = (at) => uncaught(at, " (may make no difference in any run)");
 const summary = (counts) => () => `ENGINE everystate 0.4.6\nSUMMARY 0 of 1 changes uncaught, ${counts} (everystate 0.4.6)\n`;
+const late = (at) => summary("1 not judged")(at).replace("SUMMARY",
+  `NOTE ${at("One.tla")}:4 Step: leave out the condition ~x: a run reached its time limit, and no check failed\nSUMMARY`);
 const broken = (why, report) => (at) => report(at).replace("SUMMARY",
   `FAIL ${at("One.tla")}:4 Step: leave out the condition ~x: the engine ended without an answer:\n${why}\nSUMMARY`);
 
@@ -75,7 +77,7 @@ for (const [title, changed, report, extra] of [
   ["that keeps a run from a state it should reach is caught", { reach: succeeds }, summary("1 caught")],
   ["that keeps an action from firing is caught", { actions: step([]) }, summary("1 caught")],
   ["that hides a planted bug is caught", { mutation: succeeds }, summary("1 caught")],
-  ["whose run reaches the time limit is not judged", { run: "exec sleep 20" }, summary("1 not judged"), { TLC_TIMEOUT: "3" }],
+  ["whose run reaches the time limit is not judged", { run: "exec sleep 20" }, late, { TLC_TIMEOUT: "3" }],
   ["whose run ends the engine is not judged, for a reason that is shown", { run: "kill -9 $$" }, broken("FAIL One only: everystate exited -9", summary("1 not judged"))],
   ["whose run needs too much memory is not judged, for a reason that is shown", { run: outOfMemory },
     broken("FAIL One only: Error: Java ran out of memory.\nError: Java ran out of memory.", summary("1 not judged"))],
@@ -138,7 +140,33 @@ test("a run on a changed copy stops after ten times what it took on the original
   const { at, env } = project({ run: `sleep 60; ${violates("Invariant Good")}` });
   const judge = "import importlib, sys\nsys.path.insert(0, sys.argv.pop(1))\njudge = importlib.import_module('try-changes')\njudge.SHORTEST_LIMIT = 1\njudge.runner.run(judge.main)";
   const result = spawnSync("python3", ["-c", judge, scripts, at("One.tla"), "Step"], { encoding: "utf8", env: { ...process.env, ...env } });
-  assert.equal(result.stdout, summary("1 not judged")(at), result.stderr);
+  assert.equal(result.stdout, late(at), result.stderr);
+});
+
+const runs = (count) => ({
+  "One.tla": spec.replace("Step ==", "CONSTANT N\nStep =="),
+  "One.matrix": matrix + Array.from({ length: count - 1 }, (_, i) => `run N=${i} | N=${i}\n`).join(""),
+});
+
+for (const [title, noAnswer] of [["never ends", "exec sleep 20"], ["ends the engine", "kill -9 $$"]]) {
+  test(`a change that one run catches is caught, although the run before it ${title}`, () => {
+    const { at, tryChanges } = project({ run: `mkdir "$FIRST" 2>/dev/null && ${noAnswer}; ${violates("Invariant Good")}` }, runs(2));
+    const result = tryChanges(["Step"], { FIRST: at("first"), TLC_TIMEOUT: "3" });
+    assert.equal(result.stdout, summary("1 caught")(at));
+    assert.equal(result.status, 0, result.stderr);
+  });
+
+  test(`a change is given up after as long as one run may take, when each run of it ${title}`, () => {
+    const { at, tryChanges } = project({ run: `echo >> "$STARTED"; ${noAnswer}` }, runs(5));
+    const result = tryChanges(["Step"], { STARTED: at("started"), TLC_TIMEOUT: "2" });
+    includes(result.stdout, "\nSUMMARY 0 of 1 changes uncaught, 1 not judged (everystate 0.4.6)\n");
+    assert.ok(readFileSync(at("started"), "utf8").length <= 2);
+  });
+}
+
+test("a run that needs longer on a changed copy gets it, and the check of the actions still counts", () => {
+  const { at, tryChanges } = project({ run: "sleep 1.5", actions: step([]) });
+  assert.equal(tryChanges(["Step"]).stdout, summary("1 caught")(at));
 });
 
 test("the lines of a change are a mutation of the model, even where the changed line occurs twice", () => {
