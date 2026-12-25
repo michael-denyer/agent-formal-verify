@@ -30,7 +30,7 @@ the first word on stdout and exit code give the result.
 | 0 | `PASS` | Every recorded example matched its expected value. |
 | 1 | `CONTRADICTION` | At least one valid observation disagreed with its recorded expectation. The output gives the expected and observed values and lists any missing observations. |
 | 2 | `INVALID` | The case file, probe output or command usage is malformed, or the recorded case file changed. |
-| 3 | `INCONCLUSIVE` | The probe could not start, exited unsuccessfully or reached its 30-second time limit. |
+| 3 | `INCONCLUSIVE` | The probe could not start, exited unsuccessfully or reached its 30-second time limit. An unexpected error in the helper prints this result to stderr. |
 | 4 | `MISSING` | The case file or one or more observations are missing. |
 
 A contradiction after a fix requires checking both the implementation and probe against the caller evidence. Investigate missing, invalid and inconclusive results before claiming the guarantee on those examples. The digest protects the case file against accidental changes when the same digest is used. Anyone who can replace the digest, probe or helper can change what the run checks.

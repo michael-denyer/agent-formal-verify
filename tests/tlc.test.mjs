@@ -271,6 +271,7 @@ test("only a contiguous witness of the requested invariant can establish a histo
     trace.slice(0, trace.indexOf("State 2:")) + "State 2: <Step>\n"]) {
     const result = check(bad, 1);
     assert.equal(result.status, 4, result.stdout);
+    includes(result.stdout, "INCONCLUSIVE One operations=1\n");
     excludes(result.stdout, "MATCH");
   }
 });

@@ -59,8 +59,8 @@ class SignalTerminated(BaseException):
 def replace_closed_output():
     """Open the null device at the descriptor of each output stream that the caller closed, so that children have it too.
 
-    Such a stream is None. Its methods fail, print sends text for stderr to stdout, and a traceback's exit status 1
-    reads as a verdict. In a command that Bash 5 runs, a closed stderr is instead a stream that can only be read:
+    Such a stream is None. Its methods fail, which would end the script without its verdict, and print sends text for
+    stderr to stdout. In a command that Bash 5 runs, a closed stderr is instead a stream that can only be read:
     Bash opens its script at the free descriptor 2 and leaves it there.
     """
     for descriptor, name in ((1, "stdout"), (2, "stderr")):
@@ -88,7 +88,7 @@ def _read_only(stream):
 def write_utf8(*streams, errors="surrogateescape"):
     """Make the streams write UTF-8 whatever the locale.
 
-    A character that the locale cannot encode would end the script in a traceback, and its exit status 1 reads as a verdict.
+    A character that the locale cannot encode would end the script in a traceback, without its verdict.
     """
     for stream in streams:
         if isinstance(stream, TextIOWrapper):  # None when the caller closed it

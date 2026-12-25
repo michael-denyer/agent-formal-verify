@@ -178,4 +178,4 @@ def check_record(path, expected, probe, *, evidence=None):
 
 
 if __name__ == "__main__":
-    runner.run(main)
+    runner.run(main, inconclusive=3)

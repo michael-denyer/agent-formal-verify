@@ -60,6 +60,35 @@ test("captured text is read as UTF-8 in any locale, and a byte that is not UTF-8
   }
 });
 
+test("an unexpected error in a helper is inconclusive, never a failed check", () => {
+  // Every helper starts to handle signals before its own work, so an error there needs no input that breaks it.
+  const program = [
+    "import runpy, sys",
+    `sys.path.insert(0, ${JSON.stringify(scripts)})`,
+    "import processes",
+    "def fail():",
+    "    print('printed before the error')",
+    "    raise LookupError('injected')",
+    "processes.signal_cleanup = fail",
+    "runpy.run_path(sys.argv[1], run_name='__main__')",
+  ].join("\n");
+  const helpers = readdirSync(scripts).filter((name) => name.endsWith(".py")
+    // compare-steps.py reads how this child of its own ended.
+    && name !== "comparison_driver.py"
+    && /^if __name__ == /m.test(readFileSync(join(scripts, name), "utf8")));
+  includes(helpers.join(" "), "compare-steps.py");
+  for (const name of helpers) {
+    // compare-steps.py starts itself again without these options.
+    const result = spawnSync("python3", ["-I", "-S", "-B", "-c", program, join(scripts, name)], { encoding: "utf8" });
+    // contract.py exits 4 for a missing case and 3 for no verdict.
+    assert.equal(result.status, name === "contract.py" ? 3 : 4, `${name}: ${result.stderr}`);
+    assert.equal(result.stdout, "printed before the error\n");
+    assert.match(result.stderr, /^Traceback \(most recent call last\):\n/);
+    assert.ok(result.stderr.endsWith(
+      `\nLookupError: injected\nINCONCLUSIVE an unexpected error stopped ${name}: LookupError: injected\n`), result.stderr);
+  }
+});
+
 test("a timed capture sends byte input once across progress reports", () => {
   const program = [
     "import processes, sys",
