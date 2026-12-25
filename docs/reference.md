@@ -118,10 +118,10 @@ Verification helpers use consistent exit codes so scripts, agents and CI jobs di
 | `0` | Passed or `COMPLETE` | `MATCH` | `PASS` |
 | `1` | Check failed or `INCOMPLETE` | `MISMATCH` | `CONTRADICTION` |
 | `2` | Usage or input error | Usage error | `INVALID` input or changed digest |
-| `3` | `UNAVAILABLE` tool or prerequisite | `INCONCLUSIVE` because the engine is unavailable | `INCONCLUSIVE` probe start, error or timeout |
-| `4` | `complete.py` does not use this code | `INCONCLUSIVE` for another reason such as a timeout | `MISSING` case file or observation |
+| `3` | `UNAVAILABLE` tool or prerequisite | `INCONCLUSIVE` because the engine is unavailable | `INCONCLUSIVE` probe start, error or timeout, or an unexpected error in the helper |
+| `4` | `INCONCLUSIVE` because of an unexpected error in the helper | `INCONCLUSIVE` for another reason such as a timeout | `MISSING` case file or observation |
 
-Report any helper that prints `UNAVAILABLE` and exits 3 as not checked with its printed remedy, never as a pass or a model failure. Standalone `refute.py` exits 0 on `counterexample_checked`, 1 on `candidate_rejected`, 2 on invalid input, 3 when tools are unavailable and 4 when a check is unsupported or unfinished.
+Report any helper that prints `UNAVAILABLE` and exits 3 as not checked with its printed remedy, never as a pass or a model failure. Do the same for a helper stopped by an unexpected error. It prints its traceback and an `INCONCLUSIVE` line to stderr. Standalone `refute.py` exits 0 on `counterexample_checked`, 1 on `candidate_rejected`, 2 on invalid input, 3 when tools are unavailable and 4 when a check is unsupported or unfinished.
 
 ## Data handling
 

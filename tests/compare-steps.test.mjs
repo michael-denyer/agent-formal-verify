@@ -151,7 +151,7 @@ def run(data, side):
   const reason = 'window 1 has no exact last-row witness: TLC did not complete the reach check: Error: café is not a set';
   const { code, report } = f.run(tla, env);
   assert.deepEqual([code, report.two_way.status, report.reason], [4, 'agree', reason]);
-  // A traceback would exit 1, the status for a difference.
+  // A crash exits 4 as well, but prints no reason to stdout.
   const text = spawnSync('python3', ['-I', '-S', '-B', '-X', 'utf8=0', ...f.args().filter(arg => arg !== '--json'), ...tla],
     { encoding: 'utf8', env: { ...env, LC_ALL: 'C' } });
   assert.equal(text.status, 4, text.stderr);

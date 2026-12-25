@@ -879,9 +879,13 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
+def guarded_main():
     try:
-        runner.run(main)
+        return main()
     except (RuntimeError, ValueError) as error:
         print(f"FAIL {error}")
-        sys.exit(1)
+        return 1
+
+
+if __name__ == "__main__":
+    runner.run(guarded_main)

@@ -130,6 +130,6 @@ The agent writes every report for a reader who knows the codebase and has never 
 - **Weak memory models.** These checkers do not inspect memory ordering below a mutex. Keep ThreadSanitizer or your language's race detector for parallel loops and atomic code without locks.
 - **Floating point math.** The agent models floating point calculations as rounded integers unless rounding is the property under check.
 - **Helper integrity scope.** `baseline.py` and `contract.py` detect accidental weakening when a modelling agent follows its brief. They cannot stop a malicious process that runs with full shell permissions as the same user from altering the record files or helper scripts. Reports state this limit whenever they cite an unchanged specification.
-- **Missing tools.** If a tool is missing or blocked, helpers print `UNAVAILABLE` and exit 3. The agent reports that target as not checked with the printed remedy, never as a pass or model failure.
+- **Missing tools and unexpected errors.** If a tool is missing or blocked, helpers print `UNAVAILABLE` and exit 3. If an unexpected error stops a helper, it prints the traceback and an `INCONCLUSIVE` line and exits 4, or 3 in `contract.py`. The agent reports that target as not checked with the printed remedy or error, never as a pass or model failure.
 
 For definitions of verification terms, see [GLOSSARY.md](../GLOSSARY.md). For host configuration, tool pins and exit codes, see [Reference](reference.md).

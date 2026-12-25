@@ -191,6 +191,7 @@ cover witnesses, mutation results and source location. Give each fix commit from
 the row with the verdict of its mutation, or say it was not replayed. For each
 counter-example, include its inputs and reproducing test and say whether shipped
 callers can pass those inputs. Use `reproduced`, `reachable at shipped settings` or `model-only`
-as appropriate. A pass covers the stated bounded inputs only. Report unavailable
-tools as not checked with the remedy, never as a pass or a model failure. Report
+as appropriate. A pass covers the stated bounded inputs only. If a helper exits
+3 or 4, report the target as not checked with the printed remedy or error, never
+as a pass or a model failure. Report
 each property a harness no longer checks, not only in its header.

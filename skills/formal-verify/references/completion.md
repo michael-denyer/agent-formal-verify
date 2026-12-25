@@ -91,6 +91,8 @@ Each completion command requires one of these options.
 The final line is `COMPLETE <target>` on success (exit 0) and
 `INCOMPLETE <target>` on a failed or unavailable check. A failure gives exit 1.
 If a required tool is unavailable and no check failed, the exit is 3.
+An unexpected error in the helper exits 4 without a final line or JSON object,
+and its traceback and an `INCONCLUSIVE` line go to stderr.
 An invalid invocation exits 2. Report the individual failure or
 unavailability lines alongside the evidence that was obtained. Keep using the
 standalone helpers for initial checks, targeted diagnosis and CI.
