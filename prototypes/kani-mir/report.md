@@ -21,7 +21,7 @@ The most plausible form is a stand-in that a crate gives Kani because the real c
 use crate::model::Vec;
 ```
 
-The shipped code gets `Vec` from the prelude, so nothing in the crate says `cfg(not(kani))`.
+The shipped code gets `Vec` from the prelude, so nothing in the crate says `cfg(not(kani))`. The [Rust guide](../../skills/formal-verify/references/rust-helpers.md) tells an agent to name such a stand-in as an assumption. It does not mention the other forms.
 
 `own_items.py` is a trial of a text rule for such items, and it has three parts. To see its noise, I replaced every feature condition in 1,002 published packages by `kani` and read 40 of the 384 lines that the rule then prints. A line is new when it is right and the reader does not list the difference already. The small comparison has no such count, because it would have to compile the changed packages.
 
@@ -45,7 +45,7 @@ The reader does not read the argument of a `debug_assert!`. Nearly every debug a
 debug_assert!(self.symbol(index)?.has_aux_file());
 ```
 
-For a null symbol, Kani's build returns an error there and a release build goes on. `gaps.py` has a small crate of this form. The checker prints `PASS` for a harness that claims the error.
+For a null symbol, Kani's build returns an error there and a release build goes on. `gaps.py` has a small crate of this form. The checker prints `PASS` for a harness that claims the error. The guide mentions a value that a debug check changes, but no early return.
 
 The reader's own function `leaves` already recognizes such code, so a rule needs little more than a search for `debug_assert!`. The local registry has 7,970 debug assertions in 1,064 packages, and the rule adds 12 lines:
 
@@ -61,8 +61,10 @@ In the packages here that use Kani, the rule adds only the two wrong lines of `z
 
 1. Teach the reader the rule for debug assertions. I recommend this, because published code has the form and the rule is short.
 2. Teach the reader the first part of the rule for items of Kani's own. I recommend this too, although no package that I tested needs it. A wrong `PASS` is the worst result that a checker can give.
-3. Add the small comparison as an extra check after all. That is worth its cost only if you expect stand-ins like `Vec` above.
+3. Add the small comparison as an extra check after all. That is worth its cost only if you expect stand-ins like `Vec` above and the sentence in the guide is not enough.
 4. Keep this folder as a test of the reader, or drop the branch. The checker does not use it.
+
+More sentences in the guide cannot take the place of the two rules. The three guides for Rust hold 29,242 bytes together, and `tests/plugin.test.mjs` allows 29,243.
 
 ## How the comparison works
 
@@ -201,4 +203,4 @@ No script here repeats three things:
 - The judgment which differences are noise and which are real. I made it by hand.
 - The 12 lines about `?`. They come from the reader's own function `leaves`, which I ran on the arguments of `debug_assert!`. I read the code around each.
 
-The numbers are from 25 December 2026, with the reader of `main` at `c63c7171`. The computer is an Apple M5 Pro with 18 cores and 64 GB.
+The numbers are from 25 December 2026, with the reader of `main` at `c63c7171`. The reader at `b06daf0d` lists the same lines for all 1,064 packages and for the crates of `gaps.py`. The computer is an Apple M5 Pro with 18 cores and 64 GB.
