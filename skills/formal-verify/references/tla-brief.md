@@ -66,7 +66,7 @@ Before reporting a pass, list mutations that represent plausible code bugs in th
 
 ## Report
 
-Report only after reading the output of both commands. If either exits 3 or 4, report "not checked" with the printed remedy or error; do not claim a pass or a model failure. Give:
+Report only after reading the output of both commands. If either exits 3 or 4, report each failed check, and the rest as "not checked" with the remedy or error; do not claim a pass. Give:
 
 - the file paths, both commands and their SUMMARY lines;
 - each fix commit from the row and the verdict of its mutation;
