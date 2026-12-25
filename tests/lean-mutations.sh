@@ -609,12 +609,15 @@ attribute [implemented_by later.fast] later
 @[extern c inline "#1 + 1"] def inlined (n : Nat) : Nat := n
 def start : IO Nat := pure 9
 @[init start] def limit : Nat := 1
--- A command makes this one, so like Lean's own replacements it has no source range.
-run_cmd liftCoreM <| addAndCompile <| .defnDecl {
-  name := `Replaced.made.fast, levelParams := [], hints := .opaque, safety := .safe
-  type := .forallE `n (.const ``Nat []) (.const ``Nat []) .default
-  value := .lam `n (.const ``Nat []) (.app (.const ``Nat.succ []) (.bvar 0)) .default }
+-- A command makes these, so like Lean's own replacements they have no source range. Two also end like those.
+run_cmd for name in [`Replaced.made.fast, `Replaced.index._impl, `Replaced.size._override] do
+  liftCoreM <| addAndCompile <| .defnDecl {
+    name, levelParams := [], hints := .opaque, safety := .safe
+    type := .forallE `n (.const ``Nat []) (.const ``Nat []) .default
+    value := .lam `n (.const ``Nat []) (.app (.const ``Nat.succ []) (.bvar 0)) .default }
 @[implemented_by made.fast] def made (n : Nat) : Nat := n
+@[implemented_by index._impl] def index (n : Nat) : Nat := n
+@[implemented_by size._override] def size (n : Nat) : Nat := n
 end Replaced
 EOF
 # So does a file that imports it: its #guard runs that code, and leaves no declaration to show it.
@@ -623,11 +626,12 @@ for arguments in Model/Replaced.lean '--freeze Model/Replaced.lean' Model/Import
   # shellcheck disable=SC2086 # Two of the entries are an option and a file.
   rejected bash "$scripts/lean-check.sh" "$work" $arguments > "$work/result"
   cat "$work/result"
-  grep -q '^FAIL .*, 0 declarations on an added axiom, 8 definitions that run other code, lake exit 0$' "$work/result"
+  grep -q '^FAIL .*, 0 declarations on an added axiom, 10 definitions that run other code, lake exit 0$' "$work/result"
   for line in "'Replaced.take' runs Replaced.shipped (implemented_by)" "'Replaced.later' runs Replaced.later.fast (implemented_by)" \
     "'Replaced.same' runs List.reverse (implemented_by)" "'Replaced._countdown' runs Replaced.shipped (implemented_by)" \
     "'Replaced.next' runs model_next (extern)" "'Replaced.inlined' runs C code (extern)" "'Replaced.limit' runs Replaced.start (init)" \
-    "'Replaced.made' runs Replaced.made.fast (implemented_by)"; do
+    "'Replaced.made' runs Replaced.made.fast (implemented_by)" "'Replaced.index' runs Replaced.index._impl (implemented_by)" \
+    "'Replaced.size' runs Replaced.size._override (implemented_by)"; do
     grep -Fqx "REPLACED $line" "$work/result"
   done
 done
