@@ -1,9 +1,10 @@
 -- Copyright (c) 2026 Michael Denyer
 -- SPDX-License-Identifier: GPL-3.0-only
 -- Read Lean's own record of a model, through the target project's pinned Lake environment.
---   audit [--freeze] <sources> <module-list>
+--   audit [--freeze] <sources> <project-modules> <module-list>
 --       Import the built modules and report declaration records (STATEMENT), added axioms (AXIOMS),
---       witnesses (WITNESS), the count (AUDITED) and the sorry-warning source check (SORRY_OPTION, SORRY_SCAN).
+--       witnesses (WITNESS), the count (AUDITED) and the sorry-warning source check (SORRY_OPTION,
+--       SORRY_SCAN). Report definitions that run other code (REPLACED) in every project module imported.
 --   analyze <source.lean>           elaborate one source without building it and print its declarations,
 --                                   checks and errors as one AFV_LEAN JSON line, for the mutation runner
 -- Both describe a statement in the same position-free form, so a frozen record and a mutation agree on
@@ -244,19 +245,31 @@ private def witnessLine (property : ConstantInfo) (witness? : Option ConstantInf
       return witnessRecord name "checked"
     return witnessRecord name "failed" s!"{name}.witness must state {shown}"
 
+-- The code that `#eval` and `#guard` run in place of a definition, which its proofs do not cover. Lean's own
+-- replacements, such as for computed fields, are named under the constant and have no source range, so they pass.
+open Lean in
+private def otherCode? (env : Environment) (name : Name) : Option String :=
+  if let some other := Compiler.getImplementedBy? env name then
+    if name.isPrefixOf other && (directRanges? env other).isNone then none
+    else some s!"{privateToUserName other} (implemented_by)"
+  else if isExtern env name then some s!"{(getExternNameFor env `c name).getD "C code"} (extern)"
+  else (getInitFnNameFor? env name).map fun other => s!"{privateToUserName other} (init)"
+
 open Lean Elab Command in
-private def audit (freezing : Bool) : CommandElabM Unit := do
+private def audit (freezing : Bool) (project : Array String) : CommandElabM Unit := do
   let env ← getEnv
   let modules := (env.imports.map (·.module)).erase `Lean
-  for module in env.header.moduleNames do IO.println s!"IMPORTED {module.toString (escape := false)}"
+  let imported := env.header.moduleNames.map (·.toString (escape := false))
+  for module in imported do IO.println s!"IMPORTED {module}"
+  let ofProject := imported.map project.contains
   let standard : Array Name := #[``propext, ``Classical.choice, ``Quot.sound]
   let names := env.constants.fold (fun acc name _ => acc.push name) #[]
   let mut audited := 0
   let mut theorems : Array (Name × Name × ModuleIdx) := #[]
   for name in names do
     let some idx := env.getModuleIdxFor? name | continue
+    unless ofProject[idx.toNat]! do continue
     let moduleName := env.header.moduleNames[idx.toNat]!
-    unless modules.contains moduleName do continue
     let info := (env.find? name).get!
     let userName := (privateToUserName? name).getD name
     let internal := userName.isInternal
@@ -264,6 +277,11 @@ private def audit (freezing : Bool) : CommandElabM Unit := do
     -- Lean gives compiler-generated placeholders and internal auxiliaries no source range.
     -- An axiom or a leading-underscore declaration written in the model has one.
     if (isAxiom || internal) && (← findDeclarationRanges? name).isNone then continue
+    -- Every project module, because a checked one's #guard can run imported code and leave no declaration of it.
+    -- An opaque constant passes: a proof about it holds for any value, so also for the one that runs.
+    unless info matches .opaqueInfo _ do
+      if let some other := otherCode? env name then IO.println s!"REPLACED '{userName}' runs {other}"
+    unless modules.contains moduleName do continue
     audited := audited + 1
     if isAxiom then
       IO.println s!"AXIOMS '{userName}' is a declared axiom"
@@ -437,10 +455,11 @@ private def auditSorryWarnings (env : Environment) (path : String) : IO Unit := 
     IO.println s!"SORRY_SCAN {path}:{error.pos.line}:{error.pos.column}: could not check unfinished-proof warnings without elaborating the source ({oneLine detail})"
 
 open Lean Elab in
-unsafe def runAudit (freezing : Bool) (sourceList moduleList : String) : IO UInt32 := do
+unsafe def runAudit (freezing : Bool) (sourceList projectList moduleList : String) : IO UInt32 := do
   let .ok (sources : Array String) := Json.parse (← IO.FS.readFile sourceList) >>= fromJson?
     | throw <| IO.userError s!"cannot read the list of model sources: {sourceList}"
   let modules ← IO.FS.lines moduleList
+  let project ← IO.FS.lines projectList
   -- Types print as they would in a file that opens these namespaces, which the frozen records keep.
   let text := String.join ((#["Lean"] ++ modules).toList.map (s!"import {·}\n")) ++ "open Lean Elab Command\n"
   let inputCtx := Parser.mkInputContext text "<audit>"
@@ -452,7 +471,7 @@ unsafe def runAudit (freezing : Bool) (sourceList moduleList : String) : IO UInt
   if ← printErrors state.commandState.messages then return 1
   for path in sources do
     auditSorryWarnings env path
-  let (_, state) ← (Frontend.runCommandElabM (audit freezing)).run { inputCtx } |>.run state
+  let (_, state) ← (Frontend.runCommandElabM (audit freezing project)).run { inputCtx } |>.run state
   return if ← printErrors state.commandState.messages then 1 else 0
 
 open Lean Elab Command in
@@ -791,8 +810,8 @@ unsafe def main (args : List String) : IO UInt32 := do
   enableInitializersExecution
   Lean.initSearchPath (← Lean.findSysroot)
   match args with
-  | ["audit", sourceList, moduleList] => runAudit false sourceList moduleList
-  | ["audit", "--freeze", sourceList, moduleList] => runAudit true sourceList moduleList
+  | ["audit", sourceList, projectList, moduleList] => runAudit false sourceList projectList moduleList
+  | ["audit", "--freeze", sourceList, projectList, moduleList] => runAudit true sourceList projectList moduleList
   | ["analyze", path] => analyze path
   | ["refute-environment", path, moduleName, mode] =>
     Refutation.sourceEnvironment path moduleName (mode == "original"); return 0

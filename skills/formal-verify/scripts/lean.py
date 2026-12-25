@@ -4,11 +4,12 @@
 """Build a Lean 4 model with Lake, audit its declarations, check its frozen statements and witnesses, and replay it.
 
 Fails when the build fails, a source disables unfinished-proof warnings, the model declares an axiom, a
-declaration uses sorry or rests on an axiom beyond propext, Classical.choice and Quot.sound, no Lake library
-owns a .lean file in the project, a check of the whole project leaves out a module that an audited one imports
-from its libraries, a theorem named <Property>.witness does not state that the hypotheses of <Property> hold
-together, a header's approximation ledger is malformed or names a declaration the model lacks, or the kernel
-replay with the pin's leanchecker rejects a built module or does not finish.
+declaration uses sorry or rests on an axiom beyond propext, Classical.choice and Quot.sound, an attribute makes
+Lean run code that the proofs do not cover for a definition of the model or of a project module it imports, no
+Lake library owns a .lean file in the project, a check of the whole project leaves out a module that an audited
+one imports from its libraries, a theorem named <Property>.witness does not state that the hypotheses of
+<Property> hold together, a header's approximation ledger is malformed or names a declaration the model lacks,
+or the kernel replay with the pin's leanchecker rejects a built module or does not finish.
 Otherwise prints the build output, a WITNESS line for each property, the LEDGER lines of each model and PASS. A
 property without a witness passes, so does a model without a ledger, and so does a pin that ships no leanchecker;
 the PASS line counts the first and reports the replay as unavailable for the third. Named files limit the check to
@@ -496,7 +497,7 @@ def project_files(project):
 
 
 def layout(objects, search_path):
-    """Name the module of each queried object and the library roots that own them, from Lake's search path."""
+    """Name the module of each queried object, and every module built in the library roots that own them."""
     roots = sorted(
         {Path(entry).resolve() for entry in search_path.split(os.pathsep) if entry},
         key=lambda path: len(path.parts),
@@ -512,7 +513,12 @@ def layout(objects, search_path):
             raise ValueError(f"cannot identify the module of {line}")
         names.append(".".join(path.relative_to(owner).with_suffix("").parts))
         owners.add(owner)
-    return names, sorted(owners)
+    built = {
+        ".".join(olean.relative_to(owner).with_suffix("").parts)
+        for owner in owners
+        for olean in owner.rglob("*.olean")
+    }
+    return names, sorted(built.union(names))
 
 
 def fingerprint(expression):
@@ -858,7 +864,7 @@ class Build:
     audit_status: int
     audit: list
     modules: list
-    libraries: list
+    project: list
 
     @functools.cached_property
     def declarations(self):
@@ -873,12 +879,7 @@ class Build:
             for line in self.audit
             if line.startswith("IMPORTED ")
         }
-        built = {
-            ".".join(olean.relative_to(library).with_suffix("").parts)
-            for library in self.libraries
-            for olean in library.rglob("*.olean")
-        }
-        return sorted(imported.difference(self.modules) & built)
+        return sorted(imported.difference(self.modules).intersection(self.project))
 
 
 def build_and_audit(run):
@@ -893,7 +894,7 @@ def build_and_audit(run):
     # lean-analysis.lean audit imports those modules, finds axioms declared in them and collects the axioms under
     # their other declarations, so it needs no #print axioms line in the model. It skips the compiler's auxiliary
     # declarations, which older pins store with opaque placeholders that would read as axioms.
-    audit_exit, audit_status, audit, modules, libraries = None, 0, [], [], []
+    audit_exit, audit_status, audit, modules, project = None, 0, [], [], []
     if status == 0:
         # The module of each source, in source order, for the audit's imports and the frozen records.
         # Lake writes notices to stderr, such as one for a project with both lakefiles, so only stdout is the path.
@@ -903,7 +904,7 @@ def build_and_audit(run):
         try:
             if found:
                 raise ValueError(f"{search_path}{errors}lake env exit {found}")
-            modules, libraries = layout(objects, search_path.rstrip("\n"))
+            modules, project = layout(objects, search_path.rstrip("\n"))
         except (ValueError, OSError) as error:
             raise StageFailure(
                 "cannot resolve Lake's module layout for the audit",
@@ -912,10 +913,9 @@ def build_and_audit(run):
                     *lines(f"{error}\n"),
                 ],
             ) from error
-        module_list = run.work / "modules"
-        module_list.write_text(
-            "".join(name + "\n" for name in modules), encoding="utf-8"
-        )
+        module_list, project_list = run.work / "modules", run.work / "project"
+        for path, names in ((module_list, modules), (project_list, project)):
+            path.write_text("".join(name + "\n" for name in names), encoding="utf-8")
         source_list = run.work / "sources"
         source_list.write_text(
             json.dumps(sources, ensure_ascii=False), encoding="utf-8"
@@ -928,6 +928,7 @@ def build_and_audit(run):
                 "audit",
                 *(["--freeze"] if run.freeze else []),
                 str(source_list),
+                str(project_list),
                 str(module_list),
             ],
             label="audit",
@@ -943,7 +944,7 @@ def build_and_audit(run):
             )
             if run.freeze or not frozen:
                 audit_status = 1
-    return Build(status, log, audit_exit, audit_status, audit, modules, libraries)
+    return Build(status, log, audit_exit, audit_status, audit, modules, project)
 
 
 def check_proof(run, build):
@@ -951,6 +952,7 @@ def check_proof(run, build):
     audit, audit_status, audit_exit = build.audit, build.audit_status, build.audit_exit
     sorries = [line for line in log if SORRY.match(line)]
     axioms = [line for line in audit if line.startswith("AXIOMS ")]
+    replaced = [line for line in audit if line.startswith("REPLACED ")]
     suppressions = [
         line.removeprefix("SORRY_OPTION ")
         for line in audit
@@ -971,6 +973,7 @@ def check_proof(run, build):
         or not run.freeze
         and sorries
         or axioms
+        or replaced
         or warning_failure
         or audit_status
     )
@@ -983,16 +986,27 @@ def check_proof(run, build):
         proof["audit_status"] = "fail" if audit_status else "pass"
         if not audit_status or axioms:
             proof["declarations_with_added_axioms"] = len(axioms)
+    if replaced:
+        proof["definitions_that_run_other_code"] = len(replaced)
     if not proof_failed:
         return
     sorry_status = warning_failure or f"{len(sorries)} unfinished proofs (sorry)"
+    other_code = (
+        f", {len(replaced)} definitions that run other code" if replaced else ""
+    )
     shown = [
-        f"FAIL {run.scope}: {sorry_status}, {len(axioms)} declarations on an added axiom, lake exit {status}",
+        f"FAIL {run.scope}: {sorry_status}, {len(axioms)} declarations on an added axiom{other_code}, lake exit {status}",
         *sorries,
         *axioms,
+        *replaced,
         *suppressions,
         *warning_scan_errors,
     ]
+    if replaced:
+        shown.append(
+            "a proof covers a definition, not the code that #eval and #guard run in its place; remove the attribute, or "
+            "prove that the two are equal and mark that theorem @[csimp] instead"
+        )
     if status:
         shown += failed_build(log)
     if any(line.startswith("error: unknown module source path") for line in log):
