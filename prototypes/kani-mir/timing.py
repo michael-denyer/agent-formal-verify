@@ -58,8 +58,9 @@ def full(folder, texts):
     return compare.compare(compare.Crate(folder, texts))
 
 
-def small(_, texts):
-    return kani_only.changes(*(texts[build] for build in kani_only.TWO))
+def small(folder, texts):
+    source = compare.Crate(folder, {})
+    return kani_only.changes(source, *(texts[build] for build in kani_only.TWO))
 
 
 def report(name, call, work, log):

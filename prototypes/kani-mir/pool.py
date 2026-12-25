@@ -109,7 +109,7 @@ def row(crate):
         small = {
             (file, line)
             for _, file, line in kani_only.changes(
-                *(texts[build] for build in kani_only.TWO)
+                both, *(texts[build] for build in kani_only.TWO)
             )
         }
         covered = {

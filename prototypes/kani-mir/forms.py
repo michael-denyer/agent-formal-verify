@@ -103,7 +103,8 @@ def places(folder, name):
             sys.exit(f"{name} does not compile as {build.name}:\n{done.stderr}")
         texts[build] = path.read_text(encoding="utf-8")
     shown, by_kani = defaultdict(set), defaultdict(set)
-    for place, builds in compare.compare(compare.Crate(folder, texts)).items():
+    crate = compare.Crate(folder, texts)
+    for place, builds in compare.compare(crate).items():
         if compare.SHIPPED[0].name in builds:
             by_kani[place.function].add((place.file, place.line))
         covered = {
@@ -117,7 +118,7 @@ def places(folder, name):
     small = {
         function: (file, line)
         for function, file, line in kani_only.changes(
-            texts[compare.KANI], texts[compare.SHIPPED[0]]
+            crate, texts[compare.KANI], texts[compare.SHIPPED[0]]
         )
     }
     both = by_kani.keys() & small.keys()

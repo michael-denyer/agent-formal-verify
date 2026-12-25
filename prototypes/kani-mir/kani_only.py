@@ -22,7 +22,9 @@ LIBRARY = re.compile(r"\b(?:core|alloc)::")
 NUMBER = re.compile(
     r"DefId\(\d+:\d+ ~|promoted\[\d+\]|\balloc\d+|\{(?:closure|impl|constant)#\d+\}"
 )
-AT = re.compile(r"// (?:in )?scope \d+ at (.*?):(\d+):(\d+): (\d+):(\d+)")
+AT = re.compile(
+    r"// (?:return place )?(?:in )?scope \d+ at (.*?):(\d+):(\d+): (\d+):(\d+)"
+)
 LOCAL = re.compile(r"\b(?:_|bb)\d+\b")
 NOT_A_STATEMENT = re.compile(r"\s*(?:let|debug|goto|return|Storage(?:Live|Dead))\b")
 
@@ -74,8 +76,8 @@ def change(shipped, kani):
     return min((at[:2] for at in other if at[0] == file), default=(file, int(line)))
 
 
-def changes(kani, shipped):
-    """Return the name, file and line of each function of the shipped MIR for which Kani's MIR has other code."""
+def changes(crate, kani, shipped):
+    """Return the name, file and line of each function or constant of the shipped MIR that is not the same in Kani's."""
     ours, theirs = mir.Printed(kani).bodies, mir.Printed(shipped).bodies
     found = []
     for name, bodies in theirs.items():
@@ -85,10 +87,16 @@ def changes(kani, shipped):
         versions = [plain(each.text) for each in ours.get(name, ())]
         for body in bodies:
             text = plain(body.text)
-            if text not in versions and AT.search(text):
+            # A length that is written in a function has a name of its own, and the function changes with it.
+            if text in versions or "::{constant#" in name:
+                continue
+            if AT.search(text):
                 at = change(text, versions)
-                if at:
-                    found.append((name, *at))
+            else:
+                # The compiler prints a constant without a position when it prints the value.
+                at = crate.constant(body) or ("?", 0)
+            if at:
+                found.append((name, *at))
     return found
 
 
@@ -111,12 +119,13 @@ def main():
                     complete = False
                     print(f"NOT COMPARED {unit[1]} as {build.name}: {errors[build]}")
             if all(build in texts for build in TWO):
-                shown = compare.Crate(Path(calls[compare.KANI]["folder"]), texts)
-                found = changes(*(texts[each] for each in TWO))
-                for file, line in sorted({(file, line) for _, file, line in found}):
-                    print(
-                        f"DIFFERS {file}:{line} under Kani: {shown.shown(file, line)}"
-                    )
+                source = compare.Crate(Path(calls[compare.KANI]["folder"]), {})
+                found = changes(source, *(texts[each] for each in TWO))
+                for (file, line), name in sorted(
+                    {each[1:]: each[0] for each in found}.items()
+                ):
+                    code = source.shown(file, line) or name
+                    print(f"DIFFERS {file}:{line} under Kani: {code}")
     sys.exit(not complete)
 
 

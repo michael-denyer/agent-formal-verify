@@ -68,3 +68,23 @@ pub fn only_checks(x: u8) -> u8 {
     x
 }
 pub fn arithmetic(x: u8) -> u8 { x + 1 }
+
+// The first three pass a harness that is wrong about the shipped code.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+    #[kani::proof] #[kani::unwind(1)]
+    fn a_destructor() { let c = Cell::new(9); destructor(&c); kani::cover!(c.get() == 0); assert!(c.get() == 0); }
+    #[kani::proof] #[kani::unwind(1)]
+    fn a_macro() { kani::cover!(!hidden_macro::small(5)); assert!(!hidden_macro::small(5)); }
+    #[kani::proof] #[kani::unwind(1)]
+    fn an_import() { kani::cover!(!hidden_import::allowed(150)); assert!(!hidden_import::allowed(150)); }
+}
+
+#[cfg(test)]
+#[test]
+fn shipped() {
+    let c = Cell::new(9);
+    destructor(&c);
+    assert_eq!((c.get(), hidden_macro::small(5), hidden_import::allowed(150)), (1, true, true));
+}

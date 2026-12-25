@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Run the text reader and both comparisons of MIR on constructed crates in which Kani compiles other code."""
+"""Run the text reader, the trial of a rule for it, and both comparisons of MIR on constructed crates.
+
+In most of them Kani compiles other code than the crate ships. Three of them hold harnesses that claim something false
+about the shipped code, and a test that shows it. For those the output has the lines of the checker and of the test.
+"""
 
 import re
 import subprocess
@@ -11,8 +15,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[1] / "skills/formal-verify/scripts"))
+SCRIPTS = HERE.parents[1] / "skills/formal-verify/scripts"
+sys.path.insert(0, str(SCRIPTS))
 import kani_swaps
+import own_items
 
 PACKAGE = """[package]
 name = "{name}"
@@ -37,6 +43,10 @@ CRATES = {
     "items of Kani's own inside items that ship": {
         "Cargo.toml": PACKAGE.format(name="items"),
         "src/lib.rs": (HERE / "items.rs").read_text(encoding="utf-8"),
+    },
+    "stand-ins for Kani that shipped code does not mention": {
+        "Cargo.toml": PACKAGE.format(name="standins"),
+        "src/lib.rs": (HERE / "standins.rs").read_text(encoding="utf-8"),
     },
     "contracts and other annotations, which change nothing": {
         "Cargo.toml": PACKAGE.format(name="annotated") + UNSTABLE,
@@ -104,19 +114,16 @@ pub fn top() -> u8 { near::limit() }
 }
 
 
-def printed(script, crate, *arguments):
-    """Return what a script beside this one prints for a crate."""
+def printed(*command):
+    """Return what a command prints."""
     done = subprocess.run(
-        [sys.executable, str(HERE / script), str(crate), *arguments],
-        capture_output=True,
-        text=True,
-        check=False,
+        [str(each) for each in command], capture_output=True, text=True, check=False
     )
     return done.stdout.splitlines() + done.stderr.splitlines()[-3:]
 
 
 def run(files):
-    """Return what the reader and the comparison print for the files of a crate."""
+    """Return what each check prints for the files of a crate."""
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         for file, text in files.items():
@@ -124,18 +131,38 @@ def run(files):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
         crate = (root / next(iter(files))).parent
-        swaps = kani_swaps.find([root / file for file in files if file.endswith(".rs")])
+        sources = [root / file for file in files if file.endswith(".rs")]
         shown = {
             "the reader": [
                 f"{swap.path.relative_to(root)}:{swap.line}: {swap.shown}"
-                for swap in swaps
-            ]
+                for swap in kani_swaps.find(sources)
+            ],
+            "own_items.py": [
+                f"{path.relative_to(root)}:{line}: {why}: {text}"
+                for path, line, why, text in sorted(own_items.find(sources))
+            ],
         }
         for how in "check", "builds":
             shown[f"compare.py --from {how}"] = printed(
-                "compare.py", crate, "--from", how
+                sys.executable, HERE / "compare.py", crate, "--from", how
             )
-            shown[f"kani_only.py {how}"] = printed("kani_only.py", crate, how)
+            shown[f"kani_only.py {how}"] = printed(
+                sys.executable, HERE / "kani_only.py", crate, how
+            )
+        if "fn shipped()" in files.get("src/lib.rs", ""):
+            # The harnesses claim what the test refutes.
+            shown["kani.py check"] = printed(
+                sys.executable, SCRIPTS / "kani.py", "check", crate
+            )
+            tests = printed(
+                "cargo",
+                "test",
+                "--offline",
+                "--lib",
+                "--manifest-path",
+                crate / "Cargo.toml",
+            )
+            shown["cargo test"] = [each for each in tests if each.startswith("test ")]
         return shown
 
 
