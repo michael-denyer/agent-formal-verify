@@ -571,6 +571,12 @@ mod disk { pub fn read() -> u8 { 2 } }
         '#[cfg_attr(unix, path = "real.rs", cfg_attr(kani, path = "model.rs"))]\nmod net;\n',
       "real.rs": "pub fn read() {}\n",
     }, []],
+    ["a setting named path", {
+      "lib.rs": '#[cfg_attr(path = "x", allow(dead_code))]\nmod disk;\n' +
+        '#[cfg_attr(unix, cfg_attr(path = "x", cfg_attr(kani, path = "model.rs")))]\nmod net;\n',
+      "disk.rs": "pub fn read() {}\n",
+      "model.rs": "pub fn send() {}\n",
+    }, ["lib.rs:4 net@model.rs:1"]],
     ["a path in a raw string", {
       "lib.rs": '#[cfg_attr(kani, path = r"model.rs")]\nmod disk;\n#[cfg_attr(kani, path = r#"fake.rs"#)]\nmod net;\n',
       "model.rs": "pub fn read() {}\n",
