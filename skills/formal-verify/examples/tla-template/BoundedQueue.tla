@@ -168,8 +168,8 @@ InOrder == out = [k \in 1..consumed |-> k - 1]
 ErrorInOrder == cpc = "error" => slot[consumed] = "failed"
 \* next() delivers no item after the first one whose build failed.
 NoDeliveryAfterError == \A k \in 1..Len(out) : \A i \in FailAt : out[k] < i
-\* Once close() returns, every worker has exited and every item is unclaimed, taken or freed.
-NoLeak == cpc = "closed" => /\ Exited
+\* Once close() returns, the queue is marked closed, every worker has exited and every item is unclaimed, taken or freed.
+NoLeak == cpc = "closed" => /\ closed /\ Exited
                             /\ \A i \in Indices : slot[i] \in {"free", "taken", "freed"}
 
 \* Each wait in next() returns, close() returns, and a consumer that keeps calling next() reaches the end or the error.
