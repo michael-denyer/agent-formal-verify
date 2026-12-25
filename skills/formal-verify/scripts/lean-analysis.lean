@@ -260,7 +260,8 @@ private def otherCode? (env : Environment) (info : ConstantInfo) : Option String
     let ofFields := other == name ++ `_override && match info with
       | .ctorInfo ctor => hasFields ctor.induct
       | _ => (isCasesOnRecursor env name && hasFields name.getPrefix) ||
-        (Elab.ComputedFields.computedFieldAttr.hasTag env name && info.type.getUsedConstants.any hasFields)
+        (Elab.ComputedFields.computedFieldAttr.hasTag env name &&
+          info.type.getUsedConstants.any fun type => hasFields type && type.isPrefixOf name)
     if (directRanges? env other).isNone && (ofIndex || ofFields) then none
     else some s!"{privateToUserName other} (implemented_by)"
   else if isExtern env name then some s!"{(getExternNameFor env `c name).getD "C code"} (extern)"

@@ -642,16 +642,20 @@ structure Crate.Box where n : Nat
 -- A command makes these, so like Lean's own replacements they have no source range. Three also end like those.
 run_cmd
   let more : Expr := .app (.const ``Nat.succ []) (.bvar 0)
-  for (name, type, value) in [(`Replaced.made.fast, ``Nat, more), (`Replaced.made.ctorIdx._impl, ``Nat, more),
-      (`Replaced.size._override, ``Nat, more),
-      (`Replaced.Crate.Box.mk._override, ``Crate.Box, .app (.const ``Crate.Box.mk []) more)] do
+  for (name, given, type, value) in [(`Replaced.made.fast, ``Nat, ``Nat, more), (`Replaced.made.ctorIdx._impl, ``Nat, ``Nat, more),
+      (`Replaced.size._override, ``Crate, ``Nat, mkRawNatLit 9),
+      (`Replaced.Crate.Box.mk._override, ``Nat, ``Crate.Box, .app (.const ``Crate.Box.mk []) more)] do
     liftCoreM <| addAndCompile <| .defnDecl {
       name, levelParams := [], hints := .opaque, safety := .safe
-      type := .forallE `n (.const ``Nat []) (.const type []) .default
-      value := .lam `n (.const ``Nat []) value .default }
+      type := .forallE `n (.const given []) (.const type []) .default
+      value := .lam `n (.const given []) value .default }
 @[implemented_by made.fast] def made (n : Nat) : Nat := n
 @[implemented_by made.ctorIdx._impl] def made.ctorIdx (n : Nat) : Nat := n
-@[implemented_by size._override] def size (n : Nat) : Nat := n
+-- Lean puts a computed field inside its type, so this one is not Lean's, although it has the same mark.
+def size (_ : Crate) : Nat := 1
+run_cmd liftCoreM <| withOptions (·.setBool `elaboratingComputedFields true) do
+  Attribute.add ``size `computed_field (← `(attr| computed_field)) .global
+attribute [implemented_by size._override] size
 attribute [implemented_by Crate.Box.mk._override] Crate.Box.mk
 end Replaced
 EOF
