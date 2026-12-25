@@ -17,14 +17,15 @@ model, and a model whose checks catch every change can still miss a bug.
       not fully compare with the original.
   FAIL <file>:<line> <definition>: <change>: the engine ended without an answer:
       The next lines give the reason, such as too little memory.
-  NOTE <file>:<line> <definition>: <change>: a run reached its time limit, ...
-      The change may keep that run from ever ending. No check failed.
+  NOTE <file>:<line> <definition>: <change>: a run reached its time limit ...
+      The change may keep that run from ever ending. No check had failed by
+      then, but not every check ran to its end.
   SUMMARY <k> of <n> changes uncaught, <counts of the others>
       A change is caught when a check no longer gives the result that it gives
-      on the original. It is not judged when none does, but the engine ended
-      without an answer or reached its time limit. A change without a difference
-      allows the same behaviours as the original in every run, so no check can
-      catch it.
+      on the original. It is not judged when no check caught it and the engine
+      ended without an answer or reached its time limit in one. A change without
+      a difference allows the same behaviours as the original in every run, so
+      no check can catch it.
 
 The changes, in the definitions that Spec or a check line uses:
   a condition or an alternative is left out
@@ -46,9 +47,9 @@ Usage: try-changes.py <Name>.tla [definition ...]
   checks of the original, and the report comes at the end.
 
 Exits 0 when it has tried the changes, whatever it lists, 1 when the original
-does not pass its own checks or has no change to try, or when the engine ended
-without an answer, 2 for a usage error or a matrix line that tlc-matrix.sh
-rejects, and 3 when the engine is unavailable.
+does not pass its own checks or has no change to try, or when a FAIL line names
+a change, 2 for a usage error or a matrix line that tlc-matrix.sh rejects, and 3
+when the engine is unavailable.
 """
 
 from __future__ import annotations
@@ -196,15 +197,15 @@ class Trial:
         """Return the verdict of the checks on a changed copy, or None when it passes them all.
 
         The quick ones that have caught many go first. A change can keep some runs from ever ending while another
-        catches it at once, so each check first has about twice as long as on the original. Those that need longer have
-        another turn after the others. All that end a turn without an answer get as long together as one check may take.
+        catches it at once, so each check first has about twice as long as on the original. Then those that need longer
+        have their full limit, until one of them still gives no answer.
         """
         names = sorted(
             checks, key=lambda name: self.took[name] / (1 + self.caught[name])
         )
         broken = ""
         for short in (True, False):
-            late, spent = [], 0
+            late = []
             for name in names:
                 limit = self.limit(name)
                 seconds = min(int(2 * self.took[name]) + 1, limit) if short else limit
@@ -218,8 +219,7 @@ class Trial:
                 else:
                     self.caught[name] += 1
                     return Verdict(CAUGHT)
-                spent += seconds
-                if spent >= limit:
+                if not short:
                     return Verdict(UNJUDGED, broken)
             names = late
         return Verdict(UNJUDGED, broken) if broken else None
@@ -498,7 +498,7 @@ def main():
         if broken:
             print(f"FAIL {shown}: the engine ended without an answer:\n{broken}")
         elif kind == UNJUDGED:
-            print(f"NOTE {shown}: a run reached its time limit, and no check failed")
+            print(f"NOTE {shown}: a run reached its time limit before any check failed")
     counts = Counter(verdict.kind for verdict in found.values())
     uncaught = counts[UNCAUGHT] + counts[UNCOMPARED]
     summary = f"SUMMARY {uncaught} of {len(found)} changes uncaught"
