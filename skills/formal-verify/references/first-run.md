@@ -33,14 +33,16 @@ sizes, worker counts, item counts and failure settings.
 
 The agent can use this command, which you can also run directly. The example
 has no previous model, application caller or historical fix to replay. It
-requires witnesses for the full window, both kinds of parking, and failure.
+requires witnesses for the full window, both kinds of parking, failure, and a
+close after some of the items but not all of them.
 
 ```sh
 run_queue() {
   TLC_ENGINE=everystate TLC_WORKERS=1 TLC_HTML_REPORT= \
     python3 -B "$skill/scripts/complete.py" tla/BoundedQueue.tla \
     --new --no-fixes --no-contract 'Standalone model with no application caller' \
-    --reach WindowFull --reach WorkerParked --reach ConsumerParked --reach Failed "$@"
+    --reach WindowFull --reach WorkerParked --reach ConsumerParked --reach Failed \
+    --reach ClosesEarly "$@"
 }
 run_queue
 ```
@@ -50,11 +52,11 @@ project's absolute path.
 
 ```text
 DETECTED claim one item past the window: InWindow fails in run 'window=1 items=3 workers=1' (Invariant InWindow is violated)
-SUMMARY 14 of 14 mutations detected (everystate 0.4.12)
+SUMMARY 18 of 18 mutations detected (everystate 0.4.12)
 COMPLETE <project>/tla/BoundedQueue.tla
 ```
 
-The original model passed the six matrix configurations and all four
+The original model passed the six matrix configurations and all five
 required reach checks. The one-extra-claim mutation violates `InWindow` in
 the one-worker, window-one case. That finding is model-only because this
 project contains a standalone model. The run covers the configured sizes and

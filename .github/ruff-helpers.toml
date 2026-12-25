@@ -1,0 +1,20 @@
+# For the scripts in skills/formal-verify/scripts other than processes.py. The "ruff check (programs)" hook applies it.
+# processes.py starts every program, so that each one stops on a signal and its text is read in one way.
+[lint]
+select = ["TID251"]
+
+[lint.flake8-tidy-imports.banned-api]
+"asyncio.create_subprocess_exec".msg = "Use processes.run_captured."
+"asyncio.create_subprocess_shell".msg = "Use processes.run_captured."
+"multiprocessing".msg = "Use processes.run_captured."
+"os.fork".msg = "Use processes.run_captured."
+"os.popen".msg = "Use processes.run_captured."
+"os.posix_spawn".msg = "Use processes.run_captured."
+"os.system".msg = "Use processes.run_captured."
+"subprocess.Popen".msg = "Use processes.guarded."
+"subprocess.call".msg = "Use processes.run_captured."
+"subprocess.check_call".msg = "Use processes.run_captured."
+"subprocess.check_output".msg = "Use processes.run_captured."
+"subprocess.getoutput".msg = "Use processes.run_captured."
+"subprocess.getstatusoutput".msg = "Use processes.run_captured."
+"subprocess.run".msg = "Use processes.run_captured."

@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, test } from "node:test";
-import { excludes, fakeEverystate, fixture, gitEnv, includes, removeFixtures, run, scripts, statePredicate, tlcSuccess } from "./helpers.mjs";
+import { excludes, fakeEverystate, fixture, gitEnv, includes, locales, removeFixtures, run, scripts, statePredicate, tlcSuccess } from "./helpers.mjs";
 
 import { freshProbe, observedWindow, variants } from "./window-fixture.mjs";
 
@@ -268,6 +268,24 @@ test("completion of a linked spec uses the matrix and mutations beside the link 
   status(complete(args), 0, `COMPLETE ${join(shared, "One.tla")}`);
 });
 
+test("completion refuses a linked spec that has a different module beside it than the file that it leads to", () => {
+  const { dir, model, matrix, mutations, complete } = queue();
+  const shared = join(dir, "shared"), args = ["--new", "--no-fixes", "--reach", "Full", ...noContract];
+  const helper = (folder, value) => writeFileSync(join(folder, "Helper.tla"), `---- MODULE Helper ----\nValue == ${value}\n====\n`);
+  mkdirSync(shared);
+  writeFileSync(model, spec("One").replace("MODULE One ----\n", "$&EXTENDS Helper\n"));
+  for (const path of [model, matrix, mutations]) {
+    renameSync(path, join(shared, basename(path)));
+    symlinkSync(`shared/${basename(path)}`, path);
+  }
+  helper(shared, 1);
+  helper(dir, 1);
+  status(complete(args), 0, `COMPLETE ${join(shared, "One.tla")}`);
+  helper(dir, 2);
+  status(complete(args), 1, `${model} is a link to ${join(shared, "One.tla")}, which goes with ${join(shared, "Helper.tla")} `
+    + `and not with ${join(dir, "Helper.tla")}; `, `INCOMPLETE ${join(shared, "One.tla")}`);
+});
+
 test("completion refuses a matrix link that would run a different spec", () => {
   const { dir, model, matrix, complete } = queue();
   const foreign = join(dir, "elsewhere"), foreignMatrix = join(foreign, "One.matrix");
@@ -350,6 +368,11 @@ test("completion gives git's own reason when git cannot look up a required fix",
   const refused = git(["rev-parse", "HEAD"], other).stderr.trim();
   includes(refused, "git config --global --add safe.directory");
   assert.equal(reason(fix, other), `cannot resolve fix commit ${fix} in the target repository: git rev-parse exited 128: ${refused}`);
+  // git's message holds a path, which the locale's encoding may not hold.
+  const missingRepository = { GIT_DIR: join(dir, "café"), ...locales[0] };
+  const lost = git(["rev-parse", "HEAD"], missingRepository).stderr.trim();
+  includes(lost, missingRepository.GIT_DIR);
+  assert.equal(reason(fix, missingRepository), `cannot resolve fix commit ${fix} in the target repository: git rev-parse exited 128: ${lost}`);
   // The history of a shallow clone ends early, so git can lack the fix, or its link to HEAD.
   const boundary = join(dir, ".git/shallow");
   writeFileSync(boundary, git(["rev-parse", "HEAD"]).stdout);

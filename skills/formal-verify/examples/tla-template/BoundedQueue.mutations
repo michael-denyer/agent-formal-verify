@@ -35,6 +35,14 @@ only workers=2
 - /\ slot' = [slot EXCEPT ![item[w]] =
 + /\ slot' = [slot EXCEPT ![next - 1] =
 
+mutation next() leaves the item it delivers in its slot
+detects Owned
+only window=1
+-      THEN /\ slot' = [slot EXCEPT ![consumed] = "taken"]
+-           /\ out' = Append(out, consumed)
++      THEN /\ UNCHANGED slot
++           /\ out' = Append(out, consumed)
+
 mutation deliver the claim count
 detects InOrder
 only workers=2
@@ -47,6 +55,13 @@ only fail=1
 - ELSE IF slot[consumed] = "failed"
 + ELSE IF \E i \in Indices : slot[i] = "failed"
 
+mutation the queue closes without a call to close()
+detects NoLeak
+only window=1
+- cpc = "join"
+-   /\ Exited
++ Exited
+
 mutation close returns before the workers exit
 detects NoLeak
 only window=1
@@ -55,11 +70,25 @@ only window=1
 + cpc = "join"
 +   /\ TRUE
 
+mutation close waits for the builds to finish, not for the workers to exit
+detects NoLeak
+only window=1
+- cpc = "join"
+-   /\ Exited
++ cpc = "join"
++   /\ \A w \in Workers : wpc[w] # "publish"
+
 mutation close returns without freeing the untaken items
 detects NoLeak
 only window=1
 -   /\ slot' = [i \in Indices |-> IF slot[i] \in {"ready", "failed"} THEN "freed" ELSE slot[i]]
 +   /\ UNCHANGED slot
+
+mutation next() delivers the item whose build failed
+detects NoDeliveryAfterError
+only fail=0
+- ELSE IF slot[consumed] = "ready"
++ ELSE IF slot[consumed] \in {"ready", "failed"}
 
 mutation next() skips the item whose build failed
 detects NoDeliveryAfterError

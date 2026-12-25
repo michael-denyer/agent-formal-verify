@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -56,26 +57,70 @@ class SignalTerminated(BaseException):
         sys.exit(self.status)
 
 
-def replace_closed_output():
-    """Open the null device at the descriptor of each output stream that the caller closed, so that children have it too.
+class _Output(TextIOWrapper):
+    """An output stream that sends its text to the null device once nobody reads it, as after `| head`.
 
-    Such a stream is None. Its methods fail, print sends text for stderr to stdout, and a traceback's exit status 1
-    reads as a verdict. In a command that Bash 5 runs, a closed stderr is instead a stream that can only be read:
-    Bash opens its script at the free descriptor 2 and leaves it there.
+    It does so above the buffer. Below it, a signal could come between a write and its count, and the buffer would then
+    write the same text again.
+    """
+
+    def write(self, text):
+        try:
+            return super().write(text)
+        except BrokenPipeError:
+            _redirect_to_null(self.fileno())
+            return len(text)
+
+    def flush(self):
+        try:
+            super().flush()
+        except BrokenPipeError:
+            _redirect_to_null(self.fileno())
+            super().flush()
+
+
+def unread(descriptor):
+    """Say whether nobody reads an output descriptor any more, so that a write there fails."""
+    # Linux lets an empty write succeed and answers in poll. macOS refuses the write, and its poll misses a named pipe.
+    try:
+        os.write(descriptor, b"")
+    except OSError:
+        return True
+    poll = select.poll()
+    poll.register(descriptor, select.POLLOUT)
+    return any(events & (select.POLLERR | select.POLLHUP) for _, events in poll.poll(0))
+
+
+def _redirect_to_null(descriptor):
+    """Open the null device at an output descriptor, so that children have it too."""
+    null = os.open(os.devnull, os.O_WRONLY)
+    # os.open takes the lowest free descriptor. That is another one when stdin is closed too or this one is in use.
+    if null != descriptor:
+        os.dup2(null, descriptor)
+        os.close(null)
+    os.set_inheritable(descriptor, True)
+
+
+def replace_output():
+    """Replace stdout and stderr with streams that go on without a reader, so that the exit status stays the check's.
+
+    A stream that the caller closed is None: its methods fail, and print sends text for stderr to stdout. In a command
+    that Bash 5 runs, a closed stderr is instead a stream that can only be read: Bash opens its script at the free
+    descriptor 2 and leaves it there.
     """
     for descriptor, name in ((1, "stdout"), (2, "stderr")):
         stream = getattr(sys, name)
         if stream is None or _read_only(stream):
-            null = os.open(os.devnull, os.O_WRONLY)
-            # It lands at 0 when stdin is closed too, and above 2 when Bash's script is at 2.
-            if null != descriptor:
-                os.dup2(null, descriptor)
-                os.close(null)
-            os.set_inheritable(descriptor, True)
-            null_stream = os.fdopen(
-                descriptor, "w", errors="backslashreplace", closefd=False
-            )
-            setattr(sys, name, null_stream)
+            _redirect_to_null(descriptor)
+        unbuffered = getattr(stream, "write_through", False)  # as with python3 -u
+        output = _Output(
+            os.fdopen(descriptor, "wb", 0 if unbuffered else -1, closefd=False),
+            encoding=getattr(stream, "encoding", "utf-8"),
+            errors="backslashreplace",
+            line_buffering=getattr(stream, "line_buffering", False),
+            write_through=unbuffered,
+        )
+        setattr(sys, name, output)
 
 
 def _read_only(stream):
@@ -88,7 +133,7 @@ def _read_only(stream):
 def write_utf8(*streams, errors="surrogateescape"):
     """Make the streams write UTF-8 whatever the locale.
 
-    A character that the locale cannot encode would end the script in a traceback, and its exit status 1 reads as a verdict.
+    A character that the locale cannot encode would end the script in a traceback, without its verdict.
     """
     for stream in streams:
         if isinstance(stream, TextIOWrapper):  # None when the caller closed it
@@ -133,7 +178,8 @@ def _listing(columns, timeout):
             ["ps", "-A", "-o", columns],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except OSError:
         return None
@@ -401,7 +447,7 @@ def report_progress(line):
     if stream is None:
         return
     with suppress(OSError, ValueError):
-        if stream is sys.__stderr__:
+        if isinstance(stream, TextIOWrapper):
             # Keep progress out of stderr's buffer: a failed flush there retries at shutdown and sets exit status 120.
             stream.flush()
             with open(
@@ -468,8 +514,11 @@ def run_captured(
 ):
     """Capture a command's output and stop it and its descendants on interruption or timeout.
 
-    With a label, report elapsed time on stderr. input is bytes for stdin, and text=False captures bytes.
+    With a label, report elapsed time on stderr. input is bytes for stdin, and text=False captures bytes. Text is read
+    as UTF-8 whatever the locale, with U+FFFD for each byte that is not, unless kwargs set encoding or errors.
     """
+    if text:
+        kwargs = {"encoding": "utf-8", "errors": "replace"} | kwargs
 
     def collect(process):
         stdout, errors = communicate(process, label, timeout=timeout)

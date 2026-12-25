@@ -5,7 +5,7 @@
 # Each Python readiness check replaces this shell through exec, so a signal sent to this process reaches the check,
 # which stops its probe and ends by the signal. A shell waiting for the check would hold the signal until it ended.
 set -euo pipefail
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(dirname "$0")
 # shellcheck source=skills/formal-verify/scripts/python-tools.sh
 source "$HERE/python-tools.sh"
 

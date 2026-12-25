@@ -22,6 +22,7 @@ sys.pycache_prefix = str(Path(tempfile.gettempdir()) / ('comparison-imports-' + 
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import processes
+import runner
 import storage
 from contract import read_object, render
 
@@ -310,8 +311,6 @@ def compare(args, report):
 
 
 def main():
-    processes.replace_closed_output()
-    processes.write_utf8(sys.stdout)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cases')
     parser.add_argument('--code', required=True)
@@ -329,10 +328,7 @@ def main():
             raise ValueError('--tla requires a nonempty entry path')
         if not 0 < args.timeout <= 3600:
             raise ValueError('timeout must be in (0, 3600]')
-        with processes.signal_cleanup():
-            status = compare(args, report)
-    except processes.SignalTerminated as error:
-        error.exit()
+        status = compare(args, report)
     except FileNotFoundError as error:
         report['reason'], status = str(error), 3
     except (ValueError, TypeError, KeyError) as error:
@@ -345,4 +341,4 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    runner.run(main)

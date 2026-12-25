@@ -59,7 +59,7 @@ def analysis_tool(pin, *args, library=None, stdin=None):
     if library is not None:
         env["LEAN_PATH"] = str(library)
     argv = ["elan", "run", pin, "lean", "--run", str(HERE / "lean-analysis.lean"), "refute-" + args[0], *map(str, args[1:])]
-    result = processes.run_captured(argv, env=env, timeout=90, encoding="utf-8", input=stdin)
+    result = processes.run_captured(argv, env=env, timeout=90, input=stdin)
     if result.returncode:
         output = result.stdout + result.stderr
         # Lean refuses an input with exit 1 and its own words.
@@ -358,7 +358,7 @@ def prepare(mutation_path, request_path, request, raw_request, work):
     if not (prefix / "bin/leanchecker").is_file():
         raise runner.Unavailable(f"UNAVAILABLE kernel replay: {pin} ships no leanchecker")
     tool_inputs = {name: digest((prefix / "bin" / name).read_bytes()) for name in ("lean", "lake", "leanchecker")}
-    version = processes.run_captured(["elan", "run", pin, "lean", "--version"], timeout=15, encoding="utf-8")
+    version = processes.run_captured(["elan", "run", pin, "lean", "--version"], timeout=15)
     if version.returncode:
         raise runner.Unavailable("the pinned Lean compiler cannot report its version: "
                                  f"lean --version exited {version.returncode}\n{version.stdout}{version.stderr}".rstrip())
@@ -514,10 +514,13 @@ def run_candidate(args):
         if project is not None:
             lexical.extend(project / name for name in (*PROJECT_FILES, "lakefile.lean"))
     resolved = {str(path): os.path.realpath(path) for path in lexical}
+    problem = mutate.misleading_link(launch[0], mutation_path, ".lean")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
+        problem = "--timeout must be a finite positive number"
+    if problem:
         emit({"kind": "lean_refutation", "version": 1, "status": "invalid_input",
               "target": str(mutation_path.with_suffix(".lean")), "candidate": str(candidate_path),
-              "reason": "--timeout must be a finite positive number"}, args.json)
+              "reason": problem}, args.json)
         return 2
     try:
         with tempfile.TemporaryDirectory(prefix="afv-refute-", dir=storage.ensure_temp_root()) as temporary:
@@ -530,7 +533,7 @@ def run_candidate(args):
                        "--worker", str(mutation_path), str(candidate_path), temporary]
             if (group := processes.checker_group()) is not None:
                 command.append(str(group))
-            done = processes.run_captured(command, timeout=args.timeout, env=env, encoding="utf-8")
+            done = processes.run_captured(command, timeout=args.timeout, env=env)
             if done.stderr:
                 print(name_sources(done.stderr, mutation_path, Path(temporary)), end="", file=sys.stderr)
             try:

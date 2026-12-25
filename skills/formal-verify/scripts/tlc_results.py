@@ -142,6 +142,7 @@ class ActionResult:
     outcome: Outcome
     detail: str
     operator: str = ""
+    lines: tuple = ()
     category = Category.ACTIONS
 
     @property
@@ -158,7 +159,10 @@ class ActionResult:
 
     def render(self, timed=False):
         subject = f"action {self.operator}" if self.operator else "actions"
-        return [f"{self.outcome.value.upper()} {self.name} {subject}: {self.detail}"]
+        return [
+            f"{self.outcome.value.upper()} {self.name} {subject}: {self.detail}",
+            *self.lines,
+        ]
 
     def record(self):
         fields = {"kind": self.kind, **module_identity(self.module)}

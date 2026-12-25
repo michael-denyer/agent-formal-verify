@@ -1,11 +1,14 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""What the checker runners share: the unavailable-tool error, time limits, raw reads, atomic writes and the entry point."""
+"""What the checker runners share: the unavailable-tool error, time limits, links, raw reads, atomic writes and the entry
+point."""
 
+import filecmp
 import os
 import re
 import sys
 import tempfile
+import traceback
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -39,6 +42,31 @@ def parse_limit(setting, raw, kind, default):
     return limit[1] + (limit[2] or "s"), int(limit[1]) * SECONDS[limit[2]]
 
 
+def _alike(own, read):
+    """Whether a check reads the same at both paths. A copy of a Lean or Rust file lies in a project that can differ."""
+    return own.samefile(read) or (
+        own.suffix == ".tla" and filecmp.cmp(own, read, shallow=False)
+    )
+
+
+def misleading_link(given, used, pairs):
+    """Return why given may not stand for the model that its caller means, or None.
+
+    used is the path that a command reads for given, which differs when given is a link. Each pair names what the model
+    beside the link consists of or depends on, and what the command reads instead. A path can be None or missing. When
+    a pair differs, the caller probably means the model beside the link.
+    """
+    if not os.path.islink(given):
+        return None
+    for own, read in pairs:
+        if own and read and own.exists() and read.exists() and not _alike(own, read):
+            return (
+                f"{given} is a link to {used}, which goes with {read} and not with {own}; "
+                f"name {used} to use the first, or replace the link with a copy to use the second"
+            )
+    return None
+
+
 def read_raw(path):
     """Return a file's text as bash reads it: line ends untouched, a byte that is not UTF-8 replaced."""
     with open(path, encoding="utf-8", errors="replace", newline="") as stream:
@@ -64,9 +92,12 @@ def atomic_write(path, text):
         os.replace(temporary, path)
 
 
-def run(main):
-    """Exit with main's status: 1 when TMPDIR is unusable, 3 when a tool is unavailable, or by a handled signal."""
-    processes.replace_closed_output()
+def run(main, inconclusive=4):
+    """Exit with main's status: 1 when TMPDIR is unusable, 3 when a tool is unavailable, or by a handled signal.
+
+    An error that main does not expect exits with the inconclusive status, because Python's own 1 reads as a failed check.
+    """
+    processes.replace_output()
     processes.write_utf8(sys.stdout)
     try:
         with processes.signal_cleanup():
@@ -79,4 +110,10 @@ def run(main):
         status = 3
     except processes.SignalTerminated as error:
         error.exit()
+    except Exception as error:  # noqa: BLE001 - its traceback is printed
+        cause = f"{type(error).__name__}: {error}".splitlines()[0]
+        processes.report_progress(
+            f"{traceback.format_exc()}INCONCLUSIVE an unexpected error stopped {Path(sys.argv[0]).name}: {cause}"
+        )
+        status = inconclusive
     sys.exit(status)

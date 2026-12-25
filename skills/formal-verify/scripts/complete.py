@@ -13,7 +13,6 @@ from collections.abc import Iterable
 from contextlib import nullcontext, redirect_stdout
 from dataclasses import dataclass, field
 from enum import Enum
-from io import TextIOWrapper
 from os.path import realpath
 from pathlib import Path
 
@@ -401,6 +400,8 @@ def check_all(args, model, probe, checks):
         problem = f"target {model} is missing"
     elif model.suffix == ".tla" and matrix.resolve().parent != model.parent:
         problem = f"{matrix} resolves outside the target's directory, which changes which specs TLC runs"
+    else:
+        problem = mutate.misleading_link(args.model, model, model.suffix)
     if problem:
         fail(problem, checker)
         return stages
@@ -568,8 +569,6 @@ def main():
             "--baseline requires the 64-digit digest printed by baseline.py record"
         )
     checks = {name: {} for name in STAGES if name != "reach" or model.suffix == ".tla"}
-    if args.json and isinstance(sys.stderr, TextIOWrapper):
-        sys.stderr.reconfigure(errors="backslashreplace")
     with redirect_stdout(sys.stderr) if args.json else nullcontext():
         status, stages = run_checks(args, model, probe, checks)
     if not args.json:

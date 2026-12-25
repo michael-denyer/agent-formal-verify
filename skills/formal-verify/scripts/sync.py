@@ -47,12 +47,12 @@ import itertools
 import os
 import re
 import shlex
-import subprocess
 import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-import runner
+import runner  # isort: skip -- first, since it stops a Python that cannot load the others
+import processes
 import rust_source
 
 HEADER = re.compile(r"Source read at ([0-9a-fA-F]{7,40})\b")
@@ -150,21 +150,13 @@ def role(file, paths, suffixes):
     return "uses" if suffix in SELDOM_DEFINE else "defines"
 
 
-def git(root, *arguments, check=True, text=True, env=None):
-    done = subprocess.run(
-        ["git", "-C", str(root), *arguments],
-        capture_output=True,
-        check=False,
-        env=env,
+def git(root, *arguments, check=True, text=True, env=None, input=None):
+    done = processes.run_captured(
+        ["git", "-C", str(root), *arguments], text=False, env=env, input=input
     )
     if text:
         # Decode as Python decodes a path, so that one that is not UTF-8 or holds a carriage return stays the same.
-        done = subprocess.CompletedProcess(
-            done.args,
-            done.returncode,
-            os.fsdecode(done.stdout),
-            os.fsdecode(done.stderr),
-        )
+        done.stdout, done.stderr = os.fsdecode(done.stdout), os.fsdecode(done.stderr)
     if done.returncode < 0:
         # That is no answer, even where the caller reads the status as one.
         raise RuntimeError(f"git {arguments[0]} was ended by signal {-done.returncode}")
@@ -435,12 +427,13 @@ def sync_commit(root, models, shared):
         text = model.read_text(encoding="utf-8", errors="replace")
         found = HEADER.search(text)
         if found:
-            # git merge-base exits 128 for a commit that git lacks, but also when it cannot read the history, so look
-            # the commit up first.
-            read = git(
-                root, "rev-parse", "--verify", f"{found[1]}^{{commit}}", check=False
-            ).stdout.strip()
-            if read:
+            # git merge-base and git rev-parse exit 128 for a commit that git lacks, but also when they fail, so look
+            # the commit up first in the way that prints "missing" for it.
+            wanted = f"{found[1]}^{{commit}}\n".encode()
+            read, kind, *_ = git(
+                root, "cat-file", "--batch-check", input=wanted
+            ).stdout.split()
+            if kind == "commit":
                 ancestor = git(
                     root, "merge-base", "--is-ancestor", read, "HEAD", check=False
                 )
@@ -674,27 +667,23 @@ def held(root, sync, name, pathspec):
             )
     files = set()
     for revisions, paths in batches(changed):
-        found = git(
-            root,
-            "grep",
-            "-l",
-            "-z",
-            "-w",
-            "-F",
-            "-e",
-            name,
-            *revisions,
-            "--",
-            *(f":(literal){path}" for path in paths),
-            check=False,
-        )
-        if found.returncode > 1:
-            raise RuntimeError(
-                f"git grep for {name} exited {found.returncode}: {found.stderr.strip()}"
-            )
-        hits = (hit.partition(":") for hit in found.stdout.split("\0") if hit)
+        literal = (f":(literal){path}" for path in paths)
+        found = grep(root, name, *revisions, "--", *literal)
+        hits = (hit.partition(":") for hit in found)
         files.update(file for revision, _, file in hits if file in changed[revision])
     return files
+
+
+def grep(root, name, *arguments):
+    """Return the files that hold name as a whole word, each as revision:file when arguments name revisions."""
+    # With color.ui or color.grep set to always, git would put color codes into the paths.
+    options = ("--no-color", "-l", "-z", "-w", "-F", "-e", name)
+    found = git(root, "grep", *options, *arguments, check=False)
+    if found.returncode > 1:
+        raise RuntimeError(
+            f"git grep for {name} exited {found.returncode}: {found.stderr.strip()}"
+        )
+    return [hit for hit in found.stdout.split("\0") if hit]
 
 
 def batches(changed, limit=100_000):
@@ -810,28 +799,9 @@ def main():
     suffixes = {Path(path).suffix.lower() for path in source_paths}
     missing = []
     for name in arguments.name:
-        found = git(
-            root,
-            "grep",
-            "-l",
-            "-z",
-            "-w",
-            "-F",
-            "-e",
-            name,
-            "--",
-            ".",
-            *excluded,
-            check=False,
-        )
-        if found.returncode > 1:
-            raise RuntimeError(
-                f"git grep for {name} exited {found.returncode}: {found.stderr.strip()}"
-            )
         roles = {
             file: role(file, source_paths, suffixes)
-            for file in found.stdout.split("\0")
-            if file
+            for file in grep(root, name, "--", ".", *excluded)
         }
         if not any(
             kind == "defines" and in_code(root, file, name)
@@ -879,9 +849,13 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
+def guarded_main():
     try:
-        runner.run(main)
+        return main()
     except (RuntimeError, ValueError) as error:
         print(f"FAIL {error}")
-        sys.exit(1)
+        return 1
+
+
+if __name__ == "__main__":
+    runner.run(guarded_main)

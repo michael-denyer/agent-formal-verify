@@ -228,7 +228,6 @@ def screen(work, prepared, theorem, plan, expected):
         ["elan", "run", prepared.pin, "lean", check.name],
         cwd=screening,
         timeout=MAX_TIMEOUT,
-        encoding="utf-8",
     )
     if result.returncode:
         output = result.stdout + result.stderr
@@ -462,7 +461,7 @@ def replay_hit(work, prepared, document, first, deadline):
         command.extend(("--shared-checker-group", str(group)))
     # refute.py has its own child worker and clean build directory. It receives
     # the remaining time from the search, never a fresh deadline.
-    result = processes.run_captured(command, timeout=remaining, encoding="utf-8")
+    result = processes.run_captured(command, timeout=remaining)
     if result.returncode != 0:
         try:
             reason = json.loads(result.stdout).get("reason", "")
@@ -913,6 +912,8 @@ def launch_paths(args):
         locations = {str(path): str(path.resolve()) for path in lexical}
     except (OSError, RuntimeError) as error:
         raise refute.BadInput(f"cannot resolve search inputs: {error}") from error
+    if problem := mutate.misleading_link(inputs[0], resolved[0], ".lean"):
+        raise refute.BadInput(problem)
     return resolved, locations, output
 
 
@@ -954,7 +955,6 @@ def run_search(args, deadline):
             command,
             timeout=max(0, deadline - time.monotonic()),
             env=env,
-            encoding="utf-8",
         )
         if done.stderr:
             errors = refute.name_sources(done.stderr, mutation_path, Path(temporary))

@@ -13,6 +13,10 @@ prek run --all-files
 
 prek prepares the pinned lint tools in its own cache. The hooks check plugin metadata, skill references, helper tests, shell scripts, Python, Markdown, JSON, YAML and GitHub Actions workflows. CI runs the same checks and also copies the skills into an isolated installation to check that their files match. It runs the helper and metadata tests again with GNU Bash 3.2, the version a Mac runs for the helpers' `#!/bin/bash`, so keep the shell helpers to Bash 3.2 features. Keep every skill reference, helper and template within `skills/` so copied installations work. ty checks the Python under `skills/`, `evals/` and `.github/` against Python 3.9, the oldest release the skill supports, with the settings in `ty.toml`. `tests/` is left out.
 
+`tests/host-conditions.test.mjs` runs every command under each condition of the host in its list, such as a closed output stream, an ASCII locale or a path through a link, and compares the result with a plain run. A new script needs a row in `tests/commands.mjs`, and the test fails until it has one. When a command fails because of the host, add that condition to the list instead of a test for that command alone.
+
+`tests/tool-endings.test.mjs` runs every command of that table again for each tool call it makes. In each run that one call is killed or fails with a message, or the tool is missing. The command must then fail and say how the tool ended. The test lists the few calls whose answer holds or is not needed even then.
+
 CI also checks local documentation links and heading anchors with lychee in offline mode and audits workflow security with zizmor. A separate workflow scans the lockfiles for known vulnerabilities with OSV-Scanner on every pull request, on every push to `main` and once a week. Dependency review fails a pull request that adds a dependency with a known vulnerability. OpenSSF Scorecard scores the repository on every push to `main`, once a week and when branch protection changes, and publishes the score to api.scorecard.dev. To run the link and workflow checks locally, install lychee 0.24.2 and zizmor 1.29.0, then run:
 
 ```shell

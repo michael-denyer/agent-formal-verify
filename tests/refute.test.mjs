@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { command, elanListsPin, fixture, leanPin, locales, python, removeFixtures, root, scripts } from "./helpers.mjs";
+import { command, elanListsPin, fixture, includes, leanPin, locales, python, removeFixtures, root, scripts } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 const valid = { version: 1, mutation: "one edit", theorem: "Outer.Inner.property", inputs: [1, [1, 0]] };
@@ -102,6 +102,18 @@ for (const [script, request, args] of [
       { cwd: work, encoding: "utf8" });
     assert.equal(result.status, 2, result.stdout + result.stderr);
     assert.equal(JSON.parse(result.stdout).reason, `${realpathSync(record)}: malformed declaration`);
+  });
+
+  test(`${script} refuses a link to the mutations of another folder's model`, () => {
+    const [work, other] = [fixture(), fixture()].map((path) => realpathSync(path));
+    for (const dir of [work, other]) cpSync(join(root, "skills/formal-verify/examples/lean-template"), dir, { recursive: true });
+    const mutations = "Model/BoundedQueue.mutations";
+    rmSync(join(work, mutations));
+    symlinkSync(join(other, mutations), join(work, mutations));
+    const result = spawnSync(python, ["-B", join(scripts, script), mutations, request, ...args], { cwd: work, encoding: "utf8" });
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    includes(JSON.parse(result.stdout).reason, `${work}/${mutations} is a link to ${other}/${mutations}, which goes with `
+      + `${other}/Model/BoundedQueue.lean and not with ${work}/Model/BoundedQueue.lean; `);
   });
 }
 

@@ -27,10 +27,12 @@ The mutation checks use that same matrix, even if the mutation file is a
 symlink. When the target has no applicable reach requirement, give the reason
 from its target row with `--no-reach 'reason'`.
 
-If the model is a symlink, the helper checks the file that it leads to. Two
-kinds of symlink are checked in their own folder instead, with the mutations
-beside them: a TLA+ symlink with its own matrix, and a symlink that takes a
-Rust file, or the folder around it, out of its crate.
+If the model is a symlink, the helper checks the file that it leads to. The
+check fails when a TLA+ symlink has a different version of an imported module
+beside it, or when a Lean symlink leads to another Lake project. Two kinds of
+symlink are checked in their own folder instead, with the mutations beside them:
+a TLA+ symlink with its own matrix, and a symlink that takes a Rust file, or the
+folder around it, out of its crate.
 
 For an existing Lean model that must replay a fix, use its statements digest
 from the target row and the fix's short or full Git hash:
@@ -91,6 +93,10 @@ Each completion command requires one of these options.
 The final line is `COMPLETE <target>` on success (exit 0) and
 `INCOMPLETE <target>` on a failed or unavailable check. A failure gives exit 1.
 If a required tool is unavailable and no check failed, the exit is 3.
+An unexpected error that stops the helper exits 4 without a final line or JSON
+object, and its traceback and an `INCONCLUSIVE` line go to stderr. Some errors,
+such as a file that cannot be read, end only one check. That check then counts
+as failed, with the error text in its `FAIL` line.
 An invalid invocation exits 2. Report the individual failure or
 unavailability lines alongside the evidence that was obtained. Keep using the
 standalone helpers for initial checks, targeted diagnosis and CI.

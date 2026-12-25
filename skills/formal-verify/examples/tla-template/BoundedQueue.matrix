@@ -12,6 +12,7 @@ check PROPERTIES NextReturns CloseReturns AllConsumed
 reach WindowFull | window=1
 reach WorkerParked | window=1
 reach ConsumerParked | window=1
+reach ClosesEarly | window=1
 reach Failed | fail=
 # Windows of 1, 2 and the shipped 4; 0, 1, 3 and 5 items; one, two and three workers; and an
 # injected failure at the only item and at an item behind one still being built.

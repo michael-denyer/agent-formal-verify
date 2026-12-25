@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, fakeTlc, fixture, includes, isStopped, logs, processesWhere, removeFixtures, root, runPython, scripts, waitFor } from "./helpers.mjs";
+import { assertProcessStopped, command, fakeTlc, fixture, includes, isStopped, locales, logs, processesWhere, removeFixtures, root, runPython, scripts, waitFor } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -45,10 +45,76 @@ test("a script whose output streams are closed keeps its exit status", () => {
     assert.equal(result.status, 2, `${closed} ${args[0]}: ${result.stderr}`);
   }
   // A child that prints to the closed stream must not fail.
-  const program = "import subprocess, sys, processes; processes.replace_closed_output(); sys.exit(subprocess.call(['sh', '-c', 'echo lost >&2']))";
+  const program = "import subprocess, sys, processes; processes.replace_output(); sys.exit(subprocess.call(['sh', '-c', 'echo lost >&2']))";
   for (const closed of ["2>&-", "<&- 2>&-", "2</dev/null"]) {
     const result = spawnSync("sh", ["-c", `exec python3 -B -c "$1" ${closed}`, "sh", program], { cwd: scripts, encoding: "utf8" });
     assert.deepEqual([result.status, result.stdout], [0, ""], closed);
+  }
+});
+
+test("captured text is read as UTF-8 in any locale, and a byte that is not UTF-8 does not end the run", () => {
+  const program = "import processes; print(ascii(processes.run_captured(['printf', r'caf\\303\\251 \\377']).stdout))";
+  for (const locale of locales) {
+    const result = spawnSync("python3", ["-B", "-c", program], { cwd: scripts, encoding: "utf8", env: { ...process.env, ...locale } });
+    assert.equal(result.stdout, "'caf\\xe9 \\ufffd'\n", result.stderr);
+  }
+});
+
+test("a script keeps its status when stderr has no room for its progress, and does not buffer when Python is told not to", () => {
+  const script = (last) => ["-B", "-c", [
+    "import os, processes, runner",
+    `def main(): print('verdict'); ${last}; return 7`,
+    "runner.run(main)",
+  ].join("\n")];
+  const options = { cwd: scripts, encoding: "utf8" };
+  const full = spawnSync("sh", ["-c", 'ulimit -f 0; exec python3 "$@" 2>"$0"', join(fixture(), "full"),
+    ...script("processes.report_progress('1s elapsed')")], options);
+  assert.deepEqual([full.status, full.stdout], [7, "verdict\n"], full.stderr);
+  const killed = spawnSync("python3", script("os.kill(os.getpid(), 9)"), { ...options, env: { ...process.env, PYTHONUNBUFFERED: "1" } });
+  assert.deepEqual([killed.signal, killed.stdout], ["SIGKILL", "verdict\n"], killed.stderr);
+});
+
+test("a signal in the middle of a write prints no line twice", () => {
+  const program = [
+    "import os, subprocess, sys, time",
+    "script = 'import runner; runner.run(lambda: [print(number) for number in range(10**6)])'",
+    "child = subprocess.Popen([sys.executable, '-B', '-c', script], stdout=subprocess.PIPE)",
+    "text = os.read(child.stdout.fileno(), 3000)",
+    "time.sleep(0.3)  # The child fills the pipe again and waits in the middle of a write.",
+    "child.terminate()",
+    "*lines, _ = (text + child.stdout.read()).split(b'\\n')  # The signal can cut the last line.",
+    "print(child.wait(), lines == [str(number).encode() for number in range(len(lines))])",
+  ].join("\n");
+  const result = spawnSync("python3", ["-B", "-c", program], { cwd: scripts, encoding: "utf8" });
+  assert.equal(result.stdout, "-15 True\n", result.stderr);
+});
+
+test("an unexpected error in a helper is inconclusive, never a failed check", () => {
+  // Every helper starts to handle signals before its own work, so an error there needs no input that breaks it.
+  const program = [
+    "import runpy, sys",
+    `sys.path.insert(0, ${JSON.stringify(scripts)})`,
+    "import processes",
+    "def fail():",
+    "    print('printed before the error')",
+    "    raise LookupError('injected')",
+    "processes.signal_cleanup = fail",
+    "runpy.run_path(sys.argv[1], run_name='__main__')",
+  ].join("\n");
+  const helpers = readdirSync(scripts).filter((name) => name.endsWith(".py")
+    // compare-steps.py reads how this child of its own ended.
+    && name !== "comparison_driver.py"
+    && /^if __name__ == /m.test(readFileSync(join(scripts, name), "utf8")));
+  includes(helpers.join(" "), "compare-steps.py");
+  for (const name of helpers) {
+    // compare-steps.py starts itself again without these options.
+    const result = spawnSync("python3", ["-I", "-S", "-B", "-c", program, join(scripts, name)], { encoding: "utf8" });
+    // contract.py exits 4 for a missing case and 3 for no verdict.
+    assert.equal(result.status, name === "contract.py" ? 3 : 4, `${name}: ${result.stderr}`);
+    assert.equal(result.stdout, "printed before the error\n");
+    assert.match(result.stderr, /^Traceback \(most recent call last\):\n/);
+    assert.ok(result.stderr.endsWith(
+      `\nLookupError: injected\nINCONCLUSIVE an unexpected error stopped ${name}: LookupError: injected\n`), result.stderr);
   }
 });
 

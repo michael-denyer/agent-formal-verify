@@ -72,6 +72,24 @@ def load_cases(path):
     return cases, hashlib.sha256(raw).hexdigest()
 
 
+def run_probe(command, inputs):
+    """Run the probe with the check's stderr, but give it the null device when nobody reads there.
+
+    A failed write can end the probe or change its answer, so a probe whose reader left meanwhile runs again.
+    """
+    while True:
+        unread = processes.unread(2)
+        probe = processes.run_captured(
+            command,
+            input=inputs,
+            text=False,
+            timeout=PROBE_TIMEOUT,
+            stderr=subprocess.DEVNULL if unread else None,
+        )
+        if unread or not processes.unread(2):
+            return probe
+
+
 def check(cases, command, *, evidence=None):
     evidence = {} if evidence is None else evidence
     inputs = render({name: case["input"] for name, case in cases.items()}).encode(
@@ -84,9 +102,7 @@ def check(cases, command, *, evidence=None):
         return 3
 
     try:
-        probe = processes.run_captured(
-            command, input=inputs, text=False, timeout=PROBE_TIMEOUT, stderr=None
-        )
+        probe = run_probe(command, inputs)
         status, stdout = probe.returncode, probe.stdout
     except subprocess.TimeoutExpired:
         return inconclusive(f"probe timed out after {PROBE_TIMEOUT}s")
@@ -178,4 +194,4 @@ def check_record(path, expected, probe, *, evidence=None):
 
 
 if __name__ == "__main__":
-    runner.run(main)
+    runner.run(main, inconclusive=3)

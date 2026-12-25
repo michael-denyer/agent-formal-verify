@@ -162,6 +162,17 @@ test("storage.parse_df_mounts selects only writable larger local volume director
   ]);
 });
 
+test("a volume whose name is not ASCII does not end the storage report in any locale", () => {
+  const dir = fixture();
+  mkdirSync(join(dir, "café"));
+  command(dir, "df", `printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/disk9 9 1 8 1%% %s\\n' "${dir}/café"`);
+  for (const locale of locales) {
+    const result = run(dir, "setup.sh", ["storage"], locale);
+    assert.deepEqual([result.status, result.stderr], [0, ""]);
+    assert.match(result.stdout, /^TEMP_DIR /);
+  }
+});
+
 test("an explicitly configured TMPDIR that cannot be created fails cleanly without falling back", () => {
   const dir = fixture();
   const blocker = join(dir, "not-a-dir");

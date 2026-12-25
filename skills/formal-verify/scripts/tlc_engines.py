@@ -23,7 +23,7 @@ import runner
 import storage
 from surface import STRING
 from tla_snapshot import copy_modules
-from tla_source import IDENTIFIER, read_module
+from tla_source import IDENTIFIER, reached, read_module
 
 # One step of TLC's coverage statistics. The whole of step tells it apart from every other: its name, the place TLC
 # files it under, and the line of the expression TLC splits off when the step is not a whole definition.
@@ -228,23 +228,6 @@ def _bounds(source, line, column):
     return None
 
 
-def _reached(directory, module):
-    """Follow EXTENDS and INSTANCE edges once per module in this snapshot."""
-    reached = [module]
-    for name in reached:
-        source = directory / f"{name}.tla"
-        if not source.is_file():
-            continue
-        try:
-            parsed = read_module(runner.read_raw(source))
-        except ValueError:
-            continue
-        for found in (*parsed.extends, *parsed.instances):
-            if found not in reached:
-                reached.append(found)
-    return reached
-
-
 def _defines_spec(path):
     if not path.is_file():
         return False
@@ -268,12 +251,12 @@ def _written_in(directory, module, line, column):
     The step stands in module or in one that module extends or instances. Spec may only name a formula of another of
     them, so each is searched for a quantifier. Finding one in any counts, which can note a step but never pass it.
     """
-    reached = _reached(directory, module)
+    modules = reached(directory, module)
     quantifiers = [
-        name for name in reached if _quantified(directory / f"{name}.tla", line, column)
+        name for name in modules if _quantified(directory / f"{name}.tla", line, column)
     ]
     holders = quantifiers or [
-        name for name in reached if _defines_spec(directory / f"{name}.tla")
+        name for name in modules if _defines_spec(directory / f"{name}.tla")
     ]
     return holders[0] if len(holders) == 1 else module, bool(quantifiers)
 
@@ -434,7 +417,7 @@ class _Engine:
             return None
         holders = [
             name
-            for name in _reached(directory, module)
+            for name in reached(directory, module)
             if _quantified(directory / f"{name}.tla", step.line, int(column))
         ]
         if (
@@ -486,7 +469,7 @@ class _Engine:
             elif NO_SPECIFICATION in errors or completed_search(log) is not None:
                 self._state_predicates[key] = True
             else:
-                return None, errors[0] if errors else f"{self.name} exited {status}"
+                return None, stop_reason(self.name, status, log)
         return self._state_predicates[key], ""
 
     def preflight(self):
@@ -562,9 +545,8 @@ class Tlc(_Engine):
         super().__init__(isolated=isolated)
         self.java = self._executable(os.environ.get("JAVA") or "java")
         try:
-            # The JVM prints in the platform encoding, which need not be UTF-8.
             probe = processes.run_captured(
-                [self.java, "-version"], errors="replace", **self._process_options
+                [self.java, "-version"], **self._process_options
             )
             status = probe.returncode
             said = f"{self.java} -version exited {status}\n{probe.stdout}{probe.stderr}"
@@ -590,7 +572,6 @@ class Tlc(_Engine):
         try:
             probe = processes.run_captured(
                 [self.java, "-cp", self.jar, "tlc2.TLC", "-help"],
-                errors="replace",
                 **self._process_options,
             )
             status, output = probe.returncode, probe.stdout + probe.stderr
@@ -599,7 +580,7 @@ class Tlc(_Engine):
         if status and "TLC - provides model checking" not in output:
             raise runner.Unavailable(
                 f"UNAVAILABLE tlc2.TLC cannot run from {self.jar}; save a working JAR from {self.release} "
-                f"or set TLC_JAR\n{output.rstrip()}"
+                f"or set TLC_JAR\ntlc2.TLC -help exited {status}\n{output}".rstrip()
             )
         # The TLC version in the help banner and the tla2tools release tag use different numbering.
         banner = re.search(
@@ -657,7 +638,7 @@ class Tlc(_Engine):
         if status or completed_search(log) is None:
             raise runner.Unavailable(
                 f"UNAVAILABLE TLC did not complete a one-state model with {self.java} and {self.jar}\n"
-                + (log.rstrip() or f"TLC exited {status}")
+                f"TLC exited {status}\n{log}".rstrip()
             )
 
     def list_actions(
@@ -780,7 +761,7 @@ class Everystate(_Engine):
         )
         try:
             probe = processes.run_captured(
-                [self.binary, "--version"], errors="replace", **self._process_options
+                [self.binary, "--version"], **self._process_options
             )
             status, stdout, stderr = probe.returncode, probe.stdout, probe.stderr
         except OSError as error:
@@ -978,6 +959,24 @@ class Search:
     def states(self):
         """The distinct state count, or None when the engine printed none."""
         return int(self.distinct.replace(",", "")) if self.distinct else None
+
+
+def stop_reason(engine_name, status, log):
+    """Return the first error in the log of a run that did not finish its search, or its exit status when it has none."""
+    lines = re.split(r"\r\n|\r|\n", log)
+    return next(
+        (line for line in lines if line.startswith("Error:")),
+        f"{engine_name} exited {status}",
+    )
+
+
+def log_end(log):
+    """Return the last ten lines of a log that are neither blank nor the marks that TLC's -tool option puts around text."""
+    return tuple(
+        line
+        for line in log.split("\n")
+        if line.strip() and not line.startswith("@!@!@")
+    )[-10:]
 
 
 def completed_search(log):

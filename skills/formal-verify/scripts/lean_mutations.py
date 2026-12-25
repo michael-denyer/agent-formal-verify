@@ -72,8 +72,6 @@ def _analyze(model, project, toolchain, label, limit, timeout):
             command,
             label=f"[lean] {label}",
             timeout=timeout,
-            encoding="utf-8",
-            errors="replace",
         )
     except subprocess.TimeoutExpired as error:
         raise AnalysisTimeout(

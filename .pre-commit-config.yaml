@@ -35,6 +35,12 @@ repos:
     hooks:
       - id: ruff-check
         args: [--isolated]
+      - id: ruff-check
+        alias: ruff-check-programs
+        name: ruff check (programs)
+        args: [--config, .github/ruff-helpers.toml]
+        files: ^skills/formal-verify/scripts/[^/]+\.py$
+        exclude: ^skills/formal-verify/scripts/processes\.py$
       - id: ruff-format
         args: [--isolated]
         # These files are not formatted yet. Formatting them changes shipped files, so it needs

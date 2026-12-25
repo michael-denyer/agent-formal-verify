@@ -298,8 +298,6 @@ class Kani:
                 env=env,
                 cwd=cwd,
                 label=f"[kani] {label}" if label else None,
-                encoding="utf-8",
-                errors="replace",
             )
         except OSError as error:
             raise CheckError(f"cannot execute Kani: {error}") from error
@@ -319,14 +317,12 @@ class Kani:
                 ],
                 cwd=cwd or crate,
                 env=self.env,
-                encoding="utf-8",
-                errors="replace",
             )
         except OSError as error:
             raise CheckError(f"cannot read Cargo metadata: {error}") from error
         if done.returncode:
             raise CheckError(
-                f"Cargo metadata failed for {crate}:\n{done.stdout}{done.stderr}"
+                f"Cargo metadata failed for {crate} (exit {done.returncode}):\n{done.stderr}"
             )
         try:
             report = json.loads(done.stdout)
@@ -550,7 +546,7 @@ def harness_result(report, kani, name, returncode):
         or summary["failed"] != int(failed)
         or summary["successful"] != int(not failed)
     ):
-        raise CheckError("Kani process and result disagree")
+        raise CheckError(f"Kani process and result disagree (exit {returncode})")
     checks = tuple((check, classify(check)) for check in result["checks"])
     verdict = max(outcome for _, outcome in checks)
     # Kani can succeed with an unreachable cover. An ordinary failed check

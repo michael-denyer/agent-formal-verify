@@ -65,6 +65,8 @@ test("the Kani completion check accepts a target and mutations that link to file
     symlinkSync(join(shared, name), join(source, name));
   }
   complete(target);
+  const mutated = runKani(dir, "mutate.py", [join(source, "lib.mutations")]);
+  assert.equal(mutated.status, 0, mutated.stdout + mutated.stderr);
 });
 
 test("Kani mutation evidence distinguishes assertion failure, cover loss and both", () => {
