@@ -51,6 +51,10 @@ ITEM = re.compile(
     + r"(?:fn|mod|impl|trait|struct|enum|union(?=\s+\w)|use|static|type|extern|macro_rules"
     r"|const(?!\s*\{)|unsafe(?!\s*\{)|async(?!\s*(?:move\b|\{)))(?!\w)"
 )
+# The word that says what kind an item is, after those that qualify it. A block of foreign functions has none.
+KIND = re.compile(
+    PUBLIC + r'(?:(?:const|async|unsafe|extern)\b\s*(?:"[^"]*"\s*)?)*(\w*)'
+)
 # Code that ends at its `;`, whatever braced groups it holds.
 TO_SEMICOLON = re.compile(
     PUBLIC
@@ -59,7 +63,7 @@ TO_SEMICOLON = re.compile(
 # Code that ends with a braced group: a header and its body, a block or a macro call.
 BLOCK = re.compile(
     r"(?:'\w+\s*:\s*)?(?:(if|while|for|match)\b"
-    r"|(?:(?:unsafe|const|loop|async(?:\s+move)?)\s*|(?:\w+\s*::\s*)*\w+\s*!\s*)?\{)"
+    r"|(?:(?:unsafe|const|loop|async(?:\s+move)?)\s*|(?:\$?\w*\s*::\s*)*\$?\w+\s*!\s*)?\{)"
 )
 IN_HEADER = re.compile(r"[()\[\]{};]|=>|\b(?:if|while|for(?!\s*<)|match)\b")
 # A braced group in a header is an operand after one of these, and part of a pattern before one of the others.
@@ -67,6 +71,8 @@ BEFORE_OPERAND = re.compile(
     r"(?:\b(?:unsafe|const|async|move|loop|else|in|if|while|match)|[=&|!<+*/%^(,-])\s*$"
 )
 AFTER_PATTERN = re.compile(r"\s*(?:=(?!=)|\|(?!\|)|in\b)")
+# Braces before one of these belong to a pattern or a type, and end no statement.
+SAME_STATEMENT = re.compile(r"\s*(?:[=|>]|:(?!:))")
 ELSE = re.compile(r"\s*else\b\s*")
 AT_AN_END = re.compile(r"[()\[\]{};,]|=>")
 DECLARATION = re.compile(r"\b(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+((?:r#)?\w+)\s*;")
@@ -238,11 +244,11 @@ def in_generics(mask, start, i):
 
 def start_of(mask, i):
     """Return where the statement, or the header of a group, that holds i starts."""
-    depth = 0
-    while i and (depth or mask[i - 1] not in ";{}(["):
-        i -= 1
-        depth += (mask[i] in ")]") - (mask[i] in "([")
-    return i
+    while i > 0 and mask[i - 1] not in ";{([":
+        if mask[i - 1] == "}" and not SAME_STATEMENT.match(mask, i):
+            break
+        i = opener_of(mask, i - 1) if mask[i - 1] in ")]}" else i - 1
+    return max(i, 0)
 
 
 def opener_of(mask, i):
@@ -254,17 +260,35 @@ def opener_of(mask, i):
     return i
 
 
+def after_attributes(mask, i):
+    while attribute := re.compile(r"\s*#\s*!?\s*\[").match(mask, i):
+        i = after_closing(mask, attribute.end() - 1)
+    return after_spaces(mask, i)
+
+
+def holder_of(mask, i):
+    """Return where the code starts whose brackets hold i, or None when none do."""
+    opener = opener_of(mask, i)
+    return None if opener < 0 else after_attributes(mask, start_of(mask, opener))
+
+
+def kind_of(mask, i):
+    """Return the word that says what kind of item starts at i, or "" when none does."""
+    found = KIND.match(mask, i)
+    return found[1] if found else ""
+
+
 def runs(mask, code):
     """Say whether some code is part of what a function runs or a macro makes, and not of a type or a module."""
-    if ITEM.match(mask, code):
+    holder = holder_of(mask, code)
+    if holder is None or ITEM.match(mask, code):
         return False
-    opener = opener_of(mask, code)
-    if opener < 0:
-        return False
-    header = mask[start_of(mask, opener) : opener]
-    return re.search(r"\bfn\b", header) or not re.search(
-        r"\b(?:struct|enum|union|mod|impl|trait|extern)\b", header
-    )
+    if not ITEM.match(mask, holder):
+        # A variant holds its fields in brackets of its own.
+        holder = holder_of(mask, holder)
+        return holder is None or kind_of(mask, holder) != "enum"
+    types = ("struct", "enum", "union", "mod", "impl", "trait", "")
+    return kind_of(mask, holder) not in types
 
 
 def chooses(mask, code, end):
@@ -308,10 +332,13 @@ def leaves(mask, start, end):
         range(loop.start(), end_of_block(mask, loop.start()) or loop.end())
         for loop in LOOP.finditer(mask, start, end)
     ]
-    functions = [
-        range(f.end(), end_of(mask, f.start() if f[0].startswith("fn") else f.end()))
-        for f in FUNCTION.finditer(mask, start, end)
-    ]
+    functions = []
+    for function in FUNCTION.finditer(mask, start, end):
+        body, named = function.end(), function[0].startswith("fn")
+        close = end_of(mask, function.start() if named else body)
+        # A bar can also start the pattern of an arm, as in `| 0 | 1 => 2`.
+        if named or not chooses(mask, body, close):
+            functions.append(range(body, close))
     for leave in LEAVES.finditer(mask, start, end):
         if leave[1] not in ("break", "continue"):
             held = any(leave.start() in function for function in functions)
@@ -324,15 +351,27 @@ def leaves(mask, start, end):
     return False
 
 
+def without_groups(code):
+    """Return some code without its brackets and what is in them."""
+    group = r"\([^()]*\)|\[[^][]*\]|\{[^{}]*\}"
+    while (outside := re.sub(group, "", code)) != code:
+        code = outside
+    return code
+
+
 def assigns(mask, start, end):
     """Say whether the code between two positions assigns to a variable that it does not declare."""
     for sign in ASSIGNMENT.finditer(mask, start, end):
         statement = start_of(mask, sign.start())
-        *before, target = re.split(r"\||=>", mask[statement : sign.start()])
+        before = without_groups(mask[statement : sign.start()])
         # In brackets, as in `trace!(size = 3)`, a name belongs to a macro or an attribute.
-        if not before and mask[statement - 1] in "([":
+        if mask[statement - 1] in "([" and not re.search(r"\||=>", before):
             continue
-        if re.search(r"\b(?:let|const|static|type)\b|^\s*_\s*$", target):
+        target = re.split(r"\||=>", before)[-1]
+        # A bar can stand between two patterns, and not only before the body of a closure.
+        pattern = re.split(rf"=>|{ASSIGNMENT.pattern}", before)[-1]
+        declares = re.compile(r"(?<!#)\b(?:let|const|static|type)\b")
+        if declares.search(target) or declares.search(pattern) or target.strip() == "_":
             continue
         name = re.match(r"\s*(\w+)", target)
         if not name or not re.search(
@@ -413,7 +452,7 @@ class SourceFile:
             compact = self._compact(attribute.end(), close - 1)
             if compact.startswith(("cfg(", "cfg_attr(", "path=")):
                 inner = bool(attribute[1])
-                code = close if inner else self._after_attributes(close)
+                code = close if inner else after_attributes(self.mask, close)
                 attributes = marked.setdefault((code, inner), [])
                 attributes.append((attribute.start(), close, compact))
         for (code, inner), attributes in marked.items():
@@ -452,8 +491,9 @@ class SourceFile:
         else:
             end = len(self.mask)
         added = []
+        guarded = holder_of(self.mask, code) if inner else code
         # An item or a field of Kani's own changes nothing that ships.
-        if not inner and varies(needs) and runs(self.mask, code):
+        if guarded is not None and varies(needs) and runs(self.mask, guarded):
             only_checks = not chooses(self.mask, code, end) and self._checks(code, end)
             added = DEBUG if only_checks else SHIPPED
         place = self._line(code), " ".join([*shown, self._rest_of_line(code)])
@@ -521,11 +561,6 @@ class SourceFile:
     def _checks(self, start, end):
         """Say whether some code can only stop the program or do nothing, as far as its text shows."""
         return not leaves(self.mask, start, end) and not assigns(self.mask, start, end)
-
-    def _after_attributes(self, i):
-        while attribute := re.compile(r"\s*#\s*\[").match(self.mask, i):
-            i = after_closing(self.mask, attribute.end() - 1)
-        return after_spaces(self.mask, i)
 
     def _rest_of_line(self, position):
         return self.text[position:].partition("\n")[0]

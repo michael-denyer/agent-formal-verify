@@ -122,6 +122,28 @@ fn f(v: &[u8]) {
     _ => { fn f(x: u8) -> u8 { x } }
 }
 `, []],
+    ["fields of Kani's own in a variant or a union", `enum E {
+    A(#[cfg(kani)] u8),
+    B { #[cfg(kani)] ghost: u8, a: u8 },
+}
+union U { #[cfg(kani)] ghost: u8, a: u8 }
+`, []],
+    ["checks in debug builds that take a value apart, or that a braced macro makes", `fn f(p: &P) -> u8 {
+    if cfg!(debug_assertions) {
+        let P { x, y } = *p;
+        let size: Size<{ N }> = p.size();
+        let points: Box<dyn Iterator<Item = u8>> = p.points();
+        assert!(x <= y && size.fits());
+    }
+    #[cfg(debug_assertions)]
+    if let P { x: 0, .. } | P { y: 0, .. } = p { panic!(); }
+    #[cfg(debug_assertions)]
+    if let Some(0 | 1) = p.low() { panic!(); }
+    #[cfg(debug_assertions)]
+    ::core::assert! { p.x < 200 }
+    return p.y;
+}
+`, []],
     ["modules of Kani's own, with a file name", {
       "lib.rs": `#[cfg(kani)]
 #[cfg_attr(kani, path = "model.rs")]
@@ -276,6 +298,40 @@ fn g() -> u8 { return 1; }
     Some(x)
 }
 `, ["lib.rs:3", "lib.rs:8", "lib.rs:12", "lib.rs:16", "lib.rs:18", "lib.rs:21"]],
+    ["statements beside the name union", `fn f(a: &Set, b: &Set, union: u8) -> u8 {
+    for x in a.union(b) {
+        #[cfg(debug_assertions)]
+        if x > 3 { return 0; }
+    }
+    if union as u16 > 1 {
+        #[cfg(kani)]
+        kani::assume(union < 4);
+    }
+    match a.union(b).next() {
+        #[cfg(kani)]
+        Some(9) => 0,
+        _ => 1,
+    }
+}
+`, ["lib.rs:4", "lib.rs:8", "lib.rs:12"]],
+    ["a block with an attribute inside, a braced macro and an arm that starts with a bar", `fn f(x: u8) -> u8 {
+    {
+        #![cfg(kani)]
+        kani::assume(x < 10);
+    }
+    fn g() -> u8 {
+        #![cfg(kani)]
+        1
+    }
+    #[cfg(not(kani))]
+    ::log::trace! { "x" }
+    #[cfg(kani)]
+    kani::assume(x > 2);
+    #[cfg(debug_assertions)]
+    match x { | 0 | 1 => return 9, _ => {} }
+    x
+}
+`, ["lib.rs:3", "lib.rs:11", "lib.rs:13", "lib.rs:15"]],
     ["statements in debug builds that assign", `fn f(&mut self, mut x: u8, v: &mut [u8]) -> u8 {
     #[cfg(debug_assertions)]
     { x = x.min(100); }
@@ -286,9 +342,10 @@ fn g() -> u8 { return 1; }
     match x { 0 => self.count <<= 1, _ => {} }
     #[cfg(debug_assertions)]
     v.iter_mut().for_each(|y| *y |= 1);
+    if cfg!(debug_assertions) { self.r#type = 1; }
     x
 }
-`, ["lib.rs:3", "lib.rs:4", "lib.rs:6", "lib.rs:8", "lib.rs:10"]],
+`, ["lib.rs:3", "lib.rs:4", "lib.rs:6", "lib.rs:8", "lib.rs:10", "lib.rs:11"]],
     ["statements in functions that a macro makes", `macro_rules! check {
     ($ty:ty) => {
         fn check(low: $ty) -> Result<(), Error> {
