@@ -121,6 +121,25 @@ test("setup.sh storage warns when free space is below FORMAL_MIN_FREE_GIB", () =
   includes(result.stdout, "WARN low free space (< 999999 GiB):");
 });
 
+test("without FORMAL_MIN_FREE_GIB, setup warns below 64 GiB and a checker below 10 GiB", () => {
+  const script = `
+import collections, os, runpy, shutil, sys
+sys.argv.pop(0)
+free = int(sys.argv.pop()) << 30
+shutil.disk_usage = lambda path: collections.namedtuple("usage", "free")(free)
+os.environ.pop("FORMAL_MIN_FREE_GIB")
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
+runpy.run_path(sys.argv[0], run_name="__main__")
+`;
+  for (const [action, enough, stream] of [["report", 64, "stdout"], ["warn", 10, "stderr"]]) {
+    for (const free of [enough, enough - 1]) {
+      const result = runPython(script, join(scripts, "storage.py"), action, String(free));
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(result[stream].includes("WARN low free space"), free < enough, `${free} GiB: ${result[stream]}`);
+    }
+  }
+});
+
 test("storage.parse_df_mounts selects only writable larger local volume directories", () => {
   const dir = fixture();
   mkdirSync(join(dir, "tmp"));
