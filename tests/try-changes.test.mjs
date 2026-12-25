@@ -167,12 +167,12 @@ for (const [title, noAnswer, starts] of [["never ends", '{ sleep 8; touch "$WAIT
 }
 
 test("a run that had its full limit on its first turn does not start again, and a mutation stops at such a run", () => {
-  const noAnswer = 'echo >> "$STARTED"; exec sleep 20';
-  const { at, tryChanges } = project({ run: noAnswer, mutation: noAnswer }, runs(2));
+  const noAnswer = (name) => `echo ${name} >> "$STARTED"; exec sleep 20`;
+  const { at, tryChanges } = project({ run: noAnswer("run"), mutation: noAnswer("mutation") }, runs(2));
   const result = tryChanges(["Step"], { STARTED: at("started"), TLC_TIMEOUT: "1" });
   includes(result.stdout, "\nSUMMARY 0 of 1 changes uncaught, 1 not judged (everystate 0.4.6)\n");
-  // Both runs of the changed model, and the first of the two that the mutation has.
-  assert.equal(readFileSync(at("started"), "utf8").length, 3);
+  // The mutation has two runs as well.
+  assert.equal(readFileSync(at("started"), "utf8"), "run\nrun\nmutation\n");
 });
 
 test("a run that had its full limit on its first turn leaves another its second", () => {
