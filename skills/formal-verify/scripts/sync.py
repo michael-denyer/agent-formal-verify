@@ -150,9 +150,9 @@ def role(file, paths, suffixes):
     return "uses" if suffix in SELDOM_DEFINE else "defines"
 
 
-def git(root, *arguments, check=True, text=True, env=None):
+def git(root, *arguments, check=True, text=True, env=None, input=None):
     done = processes.run_captured(
-        ["git", "-C", str(root), *arguments], text=False, env=env
+        ["git", "-C", str(root), *arguments], text=False, env=env, input=input
     )
     if text:
         # Decode as Python decodes a path, so that one that is not UTF-8 or holds a carriage return stays the same.
@@ -427,12 +427,13 @@ def sync_commit(root, models, shared):
         text = model.read_text(encoding="utf-8", errors="replace")
         found = HEADER.search(text)
         if found:
-            # git merge-base exits 128 for a commit that git lacks, but also when it cannot read the history, so look
-            # the commit up first.
-            read = git(
-                root, "rev-parse", "--verify", f"{found[1]}^{{commit}}", check=False
-            ).stdout.strip()
-            if read:
+            # git merge-base and git rev-parse exit 128 for a commit that git lacks, but also when they fail, so look
+            # the commit up first in the way that prints "missing" for it.
+            wanted = f"{found[1]}^{{commit}}\n".encode()
+            read, kind, *_ = git(
+                root, "cat-file", "--batch-check", input=wanted
+            ).stdout.split()
+            if kind == "commit":
                 ancestor = git(
                     root, "merge-base", "--is-ancestor", read, "HEAD", check=False
                 )

@@ -1347,12 +1347,13 @@ def ready(project):
     except CheckError as error:
         print(error)
         return 1
-    if not pin_ready(toolchain)[0]:
+    runs, error = pin_ready(toolchain)
+    if not runs:
         status, log, _ = step(["elan", "toolchain", "install", toolchain])
         log = log.rstrip("\n")
         if status:
             raise runner.Unavailable(
-                f"UNAVAILABLE cannot install {toolchain}; run elan toolchain install {toolchain}\n{log}"
+                f"UNAVAILABLE cannot install {toolchain}; run elan toolchain install {toolchain}{error}\n{log}"
             )
         runs, error = pin_ready(toolchain)
         if not runs:

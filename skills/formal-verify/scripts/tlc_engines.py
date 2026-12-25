@@ -561,7 +561,7 @@ class Tlc(_Engine):
         if status and "TLC - provides model checking" not in output:
             raise runner.Unavailable(
                 f"UNAVAILABLE tlc2.TLC cannot run from {self.jar}; save a working JAR from {self.release} "
-                f"or set TLC_JAR\n{output.rstrip()}"
+                f"or set TLC_JAR\ntlc2.TLC -help exited {status}\n{output}".rstrip()
             )
         # The TLC version in the help banner and the tla2tools release tag use different numbering.
         banner = re.search(
@@ -619,7 +619,7 @@ class Tlc(_Engine):
         if status or completed_search(log) is None:
             raise runner.Unavailable(
                 f"UNAVAILABLE TLC did not complete a one-state model with {self.java} and {self.jar}\n"
-                + (log.rstrip() or f"TLC exited {status}")
+                f"TLC exited {status}\n{log}".rstrip()
             )
 
     def list_actions(
@@ -935,6 +935,24 @@ class Search:
     def states(self):
         """The distinct state count, or None when the engine printed none."""
         return int(self.distinct.replace(",", "")) if self.distinct else None
+
+
+def stop_reason(engine_name, status, log):
+    """Return the first error in the log of a run that did not finish its search, or its exit status when it has none."""
+    lines = re.split(r"\r\n|\r|\n", log)
+    return next(
+        (line for line in lines if line.startswith("Error:")),
+        f"{engine_name} exited {status}",
+    )
+
+
+def log_end(log):
+    """Return the last ten lines of a log that are neither blank nor the marks that TLC's -tool option puts around text."""
+    return tuple(
+        line
+        for line in log.split("\n")
+        if line.strip() and not line.startswith("@!@!@")
+    )[-10:]
 
 
 def completed_search(log):

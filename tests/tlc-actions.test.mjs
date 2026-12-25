@@ -132,6 +132,16 @@ test("an exploration that lists no action is noted, and one that fails fails the
   includes(broken.stdout, "FAIL One actions: not collected in run 'n=1': Error: out of memory\n");
 });
 
+test("a killed exploration shows the end of its output in the console and in the HTML report", () => {
+  const dir = model(["spec One.tla", "run n=1 | N=1"]);
+  const report = join(dir, "report.html");
+  const message = 'printf "%s\\n" "@!@!@STARTMSG 2199:0 @!@!@" "3 states left on queue." "@!@!@ENDMSG 2199 @!@!@"';
+  const result = tlc(dir, `${message}; kill -KILL $$`, { env: { TLC_HTML_REPORT: report } });
+  assert.equal(result.status, 1, result.stdout);
+  includes(result.stdout, "FAIL One actions: not collected in run 'n=1': TLC exited -9\n3 states left on queue.\n");
+  includes(readFileSync(report, "utf8"), "<summary>Output (1 lines)</summary><pre>3 states left on queue.</pre>");
+});
+
 // A coverage entry at any place, with its generated states.
 const at = (name, place, generated, code) => `echo "${entry(name, place, generated, code)}"`;
 const oneRun = ["spec One.tla", "run n=1 | N=1"];
