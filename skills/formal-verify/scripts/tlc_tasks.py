@@ -51,6 +51,23 @@ def run_task(checker, task, work, source=None, traces=False, *, expected_modules
         engine_name = getattr(checker, "name", "TLC")
         if not operator:
             start = time.monotonic()
+            # The mutation runner gives source for a mutant, once its original passed this check.
+            levels = {
+                prop: checker.state_predicate(
+                    task, prop, work, expected_modules=expected
+                )
+                for check in task.checks
+                if source is None and check.kind.startswith("PROPERT")
+                for prop in check.names
+            }
+            if initial_only := [prop for prop, (answer, _) in levels.items() if answer]:
+                return RunResult(
+                    task,
+                    Outcome.INCOMPLETE,
+                    detail=f"{engine_name} checks a state predicate under PROPERTIES in the initial states only; "
+                    f"check {', '.join(initial_only)} under INVARIANTS",
+                    duration_s=time.monotonic() - start,
+                )
             status, log, timed_out = run_engine(
                 checker,
                 directory,
@@ -70,6 +87,19 @@ def run_task(checker, task, work, source=None, traces=False, *, expected_modules
                 traces,
                 engine_name=engine_name,
             )
+            unclear = [
+                (prop, said)
+                for prop, (answer, said) in levels.items()
+                if answer is None
+            ]
+            if result.outcome is Outcome.PASS and unclear:
+                prop, said = unclear[0]
+                result = replace(
+                    result,
+                    outcome=Outcome.INCOMPLETE,
+                    detail=f"{engine_name} did not say whether {prop} is a state predicate, "
+                    f"which it checks under PROPERTIES in the initial states only: {said}",
+                )
             return replace(
                 result,
                 duration_s=elapsed,

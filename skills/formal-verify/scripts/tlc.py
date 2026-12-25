@@ -12,6 +12,9 @@ of a run ends with its wall time as " in <seconds>s", and a FAIL line gives it
 before the colon, after any symmetry words. Reach lines have none, and nor has
 a run whose spec is missing.
 
+A run that names a state predicate under PROPERTY or PROPERTIES fails, because
+the engine checks one there in the initial states only.
+
 Matrix file, one directive per line (# starts a comment):
   spec <path.tla>             the spec for the runs below, relative to the file;
                               TLC checks the formula it names Spec
