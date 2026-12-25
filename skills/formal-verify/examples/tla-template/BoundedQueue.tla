@@ -182,4 +182,6 @@ WindowFull == next = consumed + Window
 WorkerParked == parked \cap Workers # {}
 ConsumerParked == Consumer \in parked
 Failed == cpc = "error"
+\* The consumer has taken some of the items, not all, and closes the queue.
+ClosesEarly == cpc = "close" /\ consumed > 0 /\ consumed < Items
 ====

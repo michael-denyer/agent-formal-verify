@@ -70,6 +70,14 @@ only window=1
 + cpc = "join"
 +   /\ TRUE
 
+mutation close waits for the builds to finish, not for the workers to exit
+detects NoLeak
+only window=1
+- cpc = "join"
+-   /\ Exited
++ cpc = "join"
++   /\ \A w \in Workers : wpc[w] # "publish"
+
 mutation close returns without freeing the untaken items
 detects NoLeak
 only window=1
