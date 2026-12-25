@@ -34,7 +34,7 @@ sizes, worker counts, item counts and failure settings.
 The agent can use this command, which you can also run directly. The example
 has no previous model, application caller or historical fix to replay. It
 requires witnesses for the full window, both kinds of parking, failure, and a
-close before the last item.
+close after some of the items but not all of them.
 
 ```sh
 run_queue() {
@@ -56,7 +56,7 @@ SUMMARY 18 of 18 mutations detected (everystate 0.4.12)
 COMPLETE <project>/tla/BoundedQueue.tla
 ```
 
-The original model passed the six matrix configurations and all four
+The original model passed the six matrix configurations and all five
 required reach checks. The one-extra-claim mutation violates `InWindow` in
 the one-worker, window-one case. That finding is model-only because this
 project contains a standalone model. The run covers the configured sizes and
