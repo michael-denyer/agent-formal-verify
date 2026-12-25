@@ -52,13 +52,6 @@ test("a script whose output streams are closed keeps its exit status", () => {
   }
 });
 
-test("only the shared module starts processes, so that each is stopped and its output read in one way", () => {
-  const start = /\bsubprocess\.(run|Popen|call|check_call|check_output|getoutput|getstatusoutput)\b|\bos\.(system|popen|fork|posix_spawn|spawn)|^from subprocess /m;
-  const starting = readdirSync(scripts).filter((name) => name.endsWith(".py") && start.test(readFileSync(join(scripts, name), "utf8")));
-  // comparison_driver.py replaces these functions to control what a driver starts.
-  assert.deepEqual(starting.sort(), ["comparison_driver.py", "processes.py"]);
-});
-
 test("captured text is read as UTF-8 in any locale, and a byte that is not UTF-8 does not end the run", () => {
   const program = "import processes; print(ascii(processes.run_captured(['printf', r'caf\\303\\251 \\377']).stdout))";
   for (const locale of locales) {

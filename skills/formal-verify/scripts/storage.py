@@ -138,9 +138,11 @@ def inspect_storage(default_min_gib=DEFAULT_PREFLIGHT_MIN_GIB):
     min_gib = _min_free_gib(default_min_gib)
     candidates = []
     try:
-        done = processes.run_captured(["df", "-lkP"])
+        done = processes.run_captured(["df", "-lkP"], text=False)
         if done.returncode == 0 and done.stdout:
-            candidates = parse_df_mounts(done.stdout, temp_root, root_path)
+            # Decode as Python decodes a path, so that a mount point whose name is not UTF-8 is still found.
+            mounts = os.fsdecode(done.stdout)
+            candidates = parse_df_mounts(mounts, temp_root, root_path)
     except OSError:
         candidates = []
     return StorageReport(

@@ -133,7 +133,8 @@ def _listing(columns, timeout):
             ["ps", "-A", "-o", columns],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except OSError:
         return None
