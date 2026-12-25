@@ -630,20 +630,33 @@ attribute [implemented_by later.fast] later
 @[extern c inline "#1 + 1"] def inlined (n : Nat) : Nat := n
 def start : IO Nat := pure 9
 @[init start] def limit : Nat := 1
-structure Box where n : Nat
+inductive Crate
+  | empty
+  | full (n : Nat)
+with
+  @[computed_field] size : Crate → Nat
+    | .empty => 0
+    | .full n => n
+-- Lean makes no replacement for a type without computed fields, also when its name is inside that of a type with some.
+structure Crate.Box where n : Nat
 -- A command makes these, so like Lean's own replacements they have no source range. Three also end like those.
 run_cmd
   let more : Expr := .app (.const ``Nat.succ []) (.bvar 0)
-  for (name, type, value) in [(`Replaced.made.fast, ``Nat, more), (`Replaced.made.ctorIdx._impl, ``Nat, more),
-      (`Replaced.size._override, ``Nat, more), (`Replaced.Box.mk._override, ``Box, .app (.const ``Box.mk []) more)] do
+  for (name, given, type, value) in [(`Replaced.made.fast, ``Nat, ``Nat, more), (`Replaced.made.ctorIdx._impl, ``Nat, ``Nat, more),
+      (`Replaced.size._override, ``Crate, ``Nat, mkRawNatLit 9),
+      (`Replaced.Crate.Box.mk._override, ``Nat, ``Crate.Box, .app (.const ``Crate.Box.mk []) more)] do
     liftCoreM <| addAndCompile <| .defnDecl {
       name, levelParams := [], hints := .opaque, safety := .safe
-      type := .forallE `n (.const ``Nat []) (.const type []) .default
-      value := .lam `n (.const ``Nat []) value .default }
+      type := .forallE `n (.const given []) (.const type []) .default
+      value := .lam `n (.const given []) value .default }
 @[implemented_by made.fast] def made (n : Nat) : Nat := n
 @[implemented_by made.ctorIdx._impl] def made.ctorIdx (n : Nat) : Nat := n
-@[implemented_by size._override] def size (n : Nat) : Nat := n
-attribute [implemented_by Box.mk._override] Box.mk
+-- Lean puts a computed field inside its type, so this one is not Lean's, although it has the same mark.
+def size (_ : Crate) : Nat := 1
+run_cmd liftCoreM <| withOptions (·.setBool `elaboratingComputedFields true) do
+  Attribute.add ``size `computed_field (← `(attr| computed_field)) .global
+attribute [implemented_by size._override] size
+attribute [implemented_by Crate.Box.mk._override] Crate.Box.mk
 end Replaced
 EOF
 # So does a file that imports it: its #guard runs that code, and leaves no declaration to show it.
@@ -657,7 +670,8 @@ for arguments in Model/Replaced.lean '--freeze Model/Replaced.lean' Model/Import
     "'Replaced.same' runs List.reverse (implemented_by)" "'Replaced._countdown' runs Replaced.shipped (implemented_by)" \
     "'Replaced.next' runs model_next (extern)" "'Replaced.inlined' runs C code (extern)" "'Replaced.limit' runs Replaced.start (init)" \
     "'Replaced.made' runs Replaced.made.fast (implemented_by)" "'Replaced.made.ctorIdx' runs Replaced.made.ctorIdx._impl (implemented_by)" \
-    "'Replaced.size' runs Replaced.size._override (implemented_by)" "'Replaced.Box.mk' runs Replaced.Box.mk._override (implemented_by)"; do
+    "'Replaced.size' runs Replaced.size._override (implemented_by)" \
+    "'Replaced.Crate.Box.mk' runs Replaced.Crate.Box.mk._override (implemented_by)"; do
     grep -Fqx "REPLACED $line" "$work/result"
   done
 done
@@ -699,6 +713,15 @@ with
   @[computed_field] size : Term → Nat
     | .var _ => 1
     | .app f a => f.size + a.size + 1
+-- The names of a constructor and a computed field can have dots of their own.
+inductive Dotted
+  | lit.nat (n : Nat)
+  | neg (e : Dotted)
+with
+  @[computed_field] stats.size : Dotted → Nat
+    | Dotted.lit.nat _ => 1
+    | Dotted.neg e => Dotted.stats.size e + 1
+#guard Dotted.stats.size (.neg (Dotted.lit.nat 3)) = 2
 def twice (n : Nat) : Nat := n + n
 def shifted (n : Nat) : Nat := 2 * n
 @[csimp] theorem twice_eq : @twice = @shifted := by funext n; simp only [twice, shifted]; omega
