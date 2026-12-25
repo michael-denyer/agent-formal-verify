@@ -1,0 +1,678 @@
+The cases of tests/kani-swaps.test.mjs as code that compiles. What a case needs besides stands after it, so that each line keeps its number.
+
+A title ends with the lines that the table of the reader expects. A letter says why the comparison does not list a line itself:
+    m  It lists the same difference at another line: at the function in the file of a module, or where an import is used.
+    u  The line cannot run in one of the builds, because the function has returned at an earlier difference.
+    s  The code is the same in both builds.
+    n  The line has no code: a field, or a macro that nothing uses.
+    t  The line is for another target.
+    f  The line is for a feature that is not on.
+A line with + in front is one that only the comparison lists.
+
+==== a stub for Kani
+#[cfg(kani)]
+fn stub() {}
+
+==== attributes
+#![cfg_attr(not(kani), forbid(unsafe_code))]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub struct S;
+#[cfg_attr(kani, kani::requires(x < 3), kani::ensures(|r| *r > 0))]
+pub fn f(x: u8) -> u8 { x + 1 }
+
+==== a harness inside a shipped function
+pub fn f(x: u8) -> u8 {
+    #[cfg(kani)]
+    #[kani::proof]
+    fn check() { f(1); }
+    x
+}
+
+==== comments and strings
+// #[cfg(not(kani))] fn f() {}
+/* cfg!(kani) */
+#[doc = "#[cfg(not(kani))]"]
+pub const A: &str = "#[cfg(not(kani))] fn g() {} cfg!(kani)";
+
+==== a feature named kani
+#[cfg(not(feature = "kani"))]
+pub fn f() -> u8 { 1 }
+#[cfg(feature = "kani")]
+pub fn f() -> u8 { 2 }
+
+==== two versions in a test module
+#[cfg(any(test, kani))]
+mod tests {
+    #[cfg(kani)]
+    fn f() -> u8 { 1 }
+    #[cfg(not(kani))]
+    fn f() -> u8 { if cfg!(kani) { 2 } else { 3 } }
+}
+
+==== checks in debug builds that leave only a loop, closure or function of their own: +13
+pub fn f(v: &[u8], strict: bool) -> usize {
+    #[cfg(debug_assertions)]
+    for pair in v.windows(2) {
+        if pair[0] == 0 { continue; }
+        assert!(pair[0] < pair[1]);
+    }
+    if cfg!(debug_assertions) {
+        assert!(v.iter().all(|x| { return *x < 9; }));
+        fn small(x: u8) -> Option<u8> { Some(x.checked_add(1)?) }
+        'rows: for x in v { while next() { small(*x); break 'rows; } }
+    }
+    if strict && cfg!(debug_assertions) { assert!(v.len() < 100); }
+    if strict || cfg!(debug_assertions) { assert!(v.len() < 100); }
+    v.len()
+}
+fn next() -> bool { false }
+
+==== checks in debug builds that log and that assign to their own variables, beside a macro call for Kani
+#[cfg(kani)]
+crate::proofs! { f }
+pub fn f(v: &[u8]) {
+    #[cfg(debug_assertions)]
+    crate::trace!(?v, size = ?v.len());
+    #[cfg(debug_assertions)]
+    {
+        let mut sum = 0;
+        let last;
+        for x in v { sum += x; }
+        last = sum;
+        assert!(last <= 100 && matches!(sum, 0..=100));
+    }
+}
+#[macro_export]
+macro_rules! proofs { ($($code:tt)*) => {}; }
+#[macro_export]
+macro_rules! trace { (?$value:ident, size = ?$size:expr) => { eprintln!("{:?} {}", $value, $size) }; }
+
+==== a check in debug builds in an arm of a macro
+cfg_select! {
+    unix => {
+        pub fn f(x: u8) -> u8 {
+            #[cfg(debug_assertions)]
+            assert!(x > 3);
+            x
+        }
+    }
+    _ => { pub fn f(x: u8) -> u8 { x } }
+}
+
+==== fields of Kani's own in a variant or a union
+pub enum E {
+    A(#[cfg(kani)] u8),
+    B { #[cfg(kani)] ghost: u8, a: u8 },
+}
+pub union U { #[cfg(kani)] ghost: u8, a: u8 }
+
+==== checks in debug builds that take a value apart, or that a braced macro makes
+pub fn f(p: &P) -> u8 {
+    if cfg!(debug_assertions) {
+        let P { x, y } = *p;
+        let size: Size<{ N }> = p.size();
+        let points: Box<dyn Iterator<Item = u8>> = p.points();
+        assert!(x <= y && size.fits());
+    }
+    #[cfg(debug_assertions)]
+    if let P { x: 0, .. } | P { y: 0, .. } = p { panic!(); }
+    #[cfg(debug_assertions)]
+    if let Some(0 | 1) = p.low() { panic!(); }
+    #[cfg(debug_assertions)]
+    ::core::assert! { p.x < 200 }
+    return p.y;
+}
+const N: usize = 4;
+pub struct P { pub x: u8, pub y: u8 }
+pub struct Size<const N: usize>(usize);
+impl<const N: usize> Size<N> { fn fits(&self) -> bool { self.0 < N } }
+impl P {
+    fn size(&self) -> Size<N> { Size(1) }
+    fn points(&self) -> Box<dyn Iterator<Item = u8>> { Box::new(std::iter::once(1)) }
+    fn low(&self) -> Option<u8> { None }
+}
+
+==== modules of Kani's own, with a file name
+#[cfg(kani)]
+#[cfg_attr(kani, path = "model.rs")]
+mod a;
+#[cfg_attr(not(kani), cfg(any()), path = "real.rs")]
+mod b;
+---- model.rs
+pub fn f() {}
+---- real.rs
+pub fn f() {}
+---- b.rs
+pub fn f() {}
+
+==== two versions in a file that only Kani loads
+#[cfg(kani)]
+mod support;
+#[cfg(kani)]
+mod proofs { mod deep; }
+---- support.rs
+#[cfg(kani)]
+fn f() -> u8 { 1 }
+#[cfg(not(kani))]
+fn f() -> u8 { 2 }
+---- proofs/deep.rs
+#[cfg(not(kani))]
+fn g() {}
+
+==== constants, fields and match arms: 4 9n 11n 16 18
+#[cfg(kani)]
+pub const N: usize = 4;
+#[cfg(not(kani))]
+pub const N: usize = if cfg!(unix) { 1024 } else { 512 };
+pub struct S {
+    #[cfg(kani)]
+    pub ghost: u8,
+    #[cfg(not(kani))]
+    pub a: u32,
+    #[cfg(not(kani))]
+    pub b: u32,
+}
+pub fn f(x: u8) -> u8 {
+    match x {
+        #[cfg(kani)]
+        0 => 2,
+        #[cfg(not(kani))]
+        0 => { 1 }
+        _ => 3,
+    }
+}
+
+==== public fields: 5n
+pub struct S {
+    #[cfg(kani)]
+    pub ghost: u8,
+    #[cfg(not(kani))]
+    pub a: u32,
+}
+
+==== code for one of several targets, or for one feature without another: 2 4f
+#[cfg(any(windows, all(unix, not(kani))))]
+pub fn f() {}
+#[cfg(all(feature = "a", not(feature = "b"), not(kani)))]
+pub fn g() {}
+
+==== imports, foreign functions and macros: 4m 8m 10n
+#[cfg(kani)]
+use model::clock;
+#[cfg(not(kani))]
+use real::clock;
+#[cfg(kani)]
+unsafe fn now() -> u64 { 1 }
+#[cfg(not(kani))]
+extern "C" { fn now() -> u64; }
+#[cfg(all(not(kani), feature = "std"))]
+macro_rules! log { () => {} }
+pub mod model { pub fn clock() -> u64 { 1 } }
+pub mod real { pub fn clock() -> u64 { 2 } }
+pub fn time() -> u64 { clock() ^ unsafe { now() } }
+
+==== statements and cfg!: 3 5 6 8
+pub fn f(x: u8) -> u8 {
+    #[cfg(kani)]
+    kani::assume(x < 8);
+    #[cfg(kani)]
+    unsafe { g() }
+    if cfg!(any(kani, miri)) { return 0; }
+    #[cfg(not(kani))]
+    { log(x); }
+    x
+}
+#[cfg(kani)]
+unsafe fn g() {}
+pub fn log(_: u8) {}
+
+==== branches of a macro: 2 4m 9
+cfg_if::cfg_if! {
+    if #[cfg(kani)] { pub fn f() -> u8 { 1 } } else { pub fn f() -> u8 { 2 } }
+}
+cfg_select! {
+    kani => { pub fn g() -> u8 { 1 } }
+    _ => { pub fn g() -> u8 { 2 } }
+}
+cfg_select! {
+    unix => { pub fn h() { #[cfg(kani)] kani::any::<u8>(); } }
+    _ => {}
+}
+CFG_IF
+
+==== code for release builds, but no extra checks in debug builds: 4 10
+#[cfg(debug_assertions)]
+pub fn f() -> u8 { 1 }
+#[cfg(not(debug_assertions))]
+pub fn f() -> u8 { 2 }
+pub fn g(x: u8) -> u8 {
+    #[cfg(debug_assertions)]
+    check(x);
+    if cfg!(debug_assertions) { check(x); }
+    #[cfg(not(any(debug_assertions, feature = "slow")))]
+    { return x; }
+    x
+}
+pub fn check(x: u8) { assert!(x < 200); }
+
+==== cfg! for release builds: 2 3u 4 6 7
+pub fn f(x: u8) -> u8 {
+    if cfg!(not(debug_assertions)) { return 1; }
+    if !cfg!(debug_assertions) { return 2; }
+    if cfg!(debug_assertions) { check(x); } else { return 3; }
+    if cfg!(debug_assertions) && x > 3 { check(x); }
+    if cfg!(debug_assertions) && x > 3 { check(x); } else { return 4; }
+    let limit = if cfg!(debug_assertions) { 4 } else { 1024 };
+    (x as u16).min(limit) as u8
+}
+pub fn check(x: u8) { assert!(x < 200); }
+
+==== checks in debug builds that leave the function or loop: 2 3u 5u 7u 9u
+pub fn f(x: u8) -> Result<u8, E> {
+    if cfg!(debug_assertions) { return Ok(x / 2); }
+    if cfg!(debug_assertions) && x > 3 { return Err(E); }
+    #[cfg(debug_assertions)]
+    check(x)?;
+    #[cfg(debug_assertions)]
+    if x > 3 { return Err(E); }
+    while next() {
+        if cfg!(debug_assertions) { break; }
+        #[cfg(debug_assertions)]
+        { assert!(x < 4); }
+    }
+    Ok(x + 1)
+}
+#[cfg(debug_assertions)]
+pub fn g() -> u8 { return 1; }
+pub struct E;
+pub fn check(x: u8) -> Result<(), E> { if x < 200 { Ok(()) } else { Err(E) } }
+pub fn next() -> bool { false }
+
+==== a check in debug builds that leaves a loop: 3m
+pub fn f(x: u8) -> u8 {
+    while next() {
+        if cfg!(debug_assertions) { break; }
+        #[cfg(debug_assertions)]
+        { assert!(x < 4); }
+    }
+    x
+}
+pub fn next() -> bool { false }
+
+==== checks in debug builds that leave after a pattern or in a later branch: 3 8 12 16 18 21
+pub fn f(x: u8, size: Size) -> Option<u8> {
+    #[cfg(debug_assertions)]
+    if x == 0 {
+    } else if x > 9 {
+        return None;
+    }
+    #[cfg(debug_assertions)]
+    if let Size { bytes: 9.. } = size {
+        return None;
+    }
+    #[cfg(debug_assertions)]
+    let Size { bytes: ..=8 } = size else {
+        return None;
+    };
+    #[cfg(debug_assertions)]
+    if unsafe { odd(x) } { return None; }
+    #[cfg(debug_assertions)]
+    all::<A, B>(x)?;
+    'rows: while next() {
+        #[cfg(debug_assertions)]
+        for y in 0..x { if y > 3 { break 'rows; } }
+    }
+    Some(x)
+}
+pub struct Size { pub bytes: u8 }
+pub struct A;
+pub struct B;
+pub unsafe fn odd(x: u8) -> bool { x % 2 == 1 }
+pub fn all<T, U>(x: u8) -> Option<u8> { Some(x) }
+pub fn next() -> bool { false }
+
+==== statements beside the name union: 4 8 12
+pub fn f(a: &Set, b: &Set, union: u8) -> u8 {
+    for x in a.union(b) {
+        #[cfg(debug_assertions)]
+        if x > 3 { return 0; }
+    }
+    if union as u16 > 1 {
+        #[cfg(kani)]
+        kani::assume(union < 4);
+    }
+    match a.union(b).next() {
+        #[cfg(kani)]
+        Some(9) => 0,
+        _ => 1,
+    }
+}
+pub struct Set(pub Vec<u8>);
+impl Set { fn union<'a>(&'a self, b: &'a Set) -> impl Iterator<Item = u8> + 'a { self.0.iter().chain(&b.0).copied() } }
+
+==== a block with an attribute inside, a braced macro and an arm that starts with a bar: 3m 11m 13 15
+pub fn f(x: u8) -> u8 {
+    {
+        #![cfg(kani)]
+        kani::assume(x < 10);
+    }
+    fn g() -> u8 {
+        #![cfg(kani)]
+        1
+    }
+    #[cfg(not(kani))]
+    ::std::eprintln! { "x" }
+    #[cfg(kani)]
+    kani::assume(x > 2);
+    #[cfg(debug_assertions)]
+    match x { | 0 | 1 => return 9, _ => {} }
+    x
+}
+
+==== statements in debug builds that assign: 3 4 6 8 10 11
+impl S { pub fn f(&mut self, mut x: u8, v: &mut [u8]) -> u8 {
+    #[cfg(debug_assertions)]
+    { x = x.min(100); }
+    if cfg!(debug_assertions) && x > 3 { x -= 1; }
+    #[cfg(debug_assertions)]
+    for y in v.iter_mut() { *y = 0; }
+    #[cfg(debug_assertions)]
+    match x { 0 => self.count <<= 1, _ => {} }
+    #[cfg(debug_assertions)]
+    v.iter_mut().for_each(|y| *y |= 1);
+    if cfg!(debug_assertions) { self.r#type = 1; }
+    x
+} }
+pub struct S { pub count: u8, pub r#type: u8 }
+
+==== statements in functions that a macro makes: 5 7
+macro_rules! check {
+    ($ty:ty) => {
+        pub fn check(low: $ty) -> Result<(), Error> {
+            #[cfg(debug_assertions)]
+            if !low.is_finite() { return Err(Error); }
+            #[cfg(kani)]
+            kani::assume(low > 0.0);
+            Ok(())
+        }
+    };
+}
+pub struct Error;
+check!(f32);
+
+==== arms and conditions in debug builds that choose a value: 4 5 6 7
+pub fn f(x: u8) -> u8 {
+    match x {
+        #[cfg(debug_assertions)]
+        0 => 1,
+        1 if cfg!(debug_assertions) => 2,
+        2 if x > 0 && cfg!(debug_assertions) => { 3 }
+        _ => if same(x > 0 && cfg!(debug_assertions)) { 4 } else { 5 },
+    }
+}
+pub fn same(x: bool) -> bool { x }
+
+==== statements for the panic strategy of Kani: 2 4
+pub fn f(mut x: u8) -> u8 {
+    if cfg!(panic = "abort") { x = 1; }
+    #[cfg(panic = "abort")]
+    { x += 1; }
+    x
+}
+
+==== branches and conditions for release builds: 2 7m 12 14
+cfg_if::cfg_if! {
+    if #[cfg(debug_assertions)] { pub fn f() -> u8 { 1 } } else { pub fn f() -> u8 { 2 } }
+}
+cfg_if::cfg_if! {
+    if #[cfg(debug_assertions)] { pub fn check() {} }
+}
+cfg_select! {
+    debug_assertions => { pub fn g() -> u8 { 1 } }
+    _ => { pub fn g() -> u8 { 2 } }
+}
+#[cfg(any(not(debug_assertions), feature = "fast"))]
+pub fn h() {}
+#[cfg(any(not(debug_assertions), all(kani, feature = "fast")))]
+pub fn i() {}
+CFG_IF
+
+==== module files for release builds: 2m 4m
+#[cfg_attr(not(debug_assertions), path = "release.rs")]
+pub mod a;
+#[cfg_attr(debug_assertions, path = "debug.rs")]
+pub mod b;
+---- a.rs
+pub fn f() {}
+---- release.rs
+pub fn f() {}
+---- b.rs
+pub fn f() {}
+---- debug.rs
+pub fn f() {}
+
+==== code for another panic strategy: 4 5
+#[cfg(panic = "abort")]
+pub fn f() -> u8 { 1 }
+#[cfg(not(panic = "abort"))]
+pub fn f() -> u8 { 2 }
+pub fn g() -> bool { cfg!(panic = "unwind") }
+
+==== two attributes that leave the code to release builds, in both orders: 5 10
+#[cfg(any(debug_assertions, kani))]
+pub fn f() -> u8 { 1 }
+#[cfg(not(debug_assertions))]
+#[cfg(not(kani))]
+pub fn f() -> u8 { 2 }
+#[cfg(any(debug_assertions, kani))]
+pub fn g() -> u8 { 1 }
+#[cfg(not(kani))]
+#[cfg(not(debug_assertions))]
+pub fn g() -> u8 { 2 }
+
+==== a file without its code: a.rs:1m
+pub mod a;
+---- a.rs
+#![cfg(not(kani))]
+pub fn f() {}
+
+==== versions with the same code: 5
+#[cfg(kani)]
+#[kani::requires(x < 9)]
+pub fn f(x: u8) -> u8 { x + 1 }
+#[cfg(not(kani))]
+fn f(x: u8)  ->  u8 {
+    // The same code.
+    x + 1
+}
+pub fn call() -> u8 { f(1) }
+
+==== one file for both versions of a module: 4s 8
+#[cfg(kani)]
+pub mod a;
+#[cfg(not(kani))]
+mod a;
+#[cfg(kani)]
+mod b { mod c; }
+#[cfg(not(kani))]
+mod b { mod c; fn d() {} }
+---- a.rs
+pub fn f() {}
+---- b/c.rs
+pub fn g() {}
+
+==== functions: 4 6
+#[cfg(kani)]
+fn f() -> u8 { 1 }
+#[cfg(not(kani))]
+pub(crate) unsafe fn f() -> u8 { 2 }
+#[cfg_attr(kani, cfg(any()))]
+fn g() -> u8 { 1 }
+#[cfg(kani)]
+fn g() -> u8 { 2 }
+
+==== a portable version for Kani: 5t
+#[cfg(any(kani, not(target_arch = "x86_64")))]
+fn f() -> u8 { 1 }
+#[cfg(all(not(kani), target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+fn f() -> u8 { 2 }
+
+==== a version for Kani beside one for some targets and one for the rest: 3t
+#[cfg(not(kani))]
+#[cfg(target_arch = "x86_64")]
+fn f() -> u8 { 1 }
+#[cfg(not(target_arch = "x86_64"))]
+fn f() -> u8 { 2 }
+#[cfg(kani)]
+#[cfg(target_arch = "x86_64")]
+fn f() -> u8 { 3 }
+
+==== a version for Kani on one of several targets: 2
+#[cfg(any(windows, all(unix, not(kani))))]
+fn f() -> u8 { 1 }
+#[cfg(all(unix, kani))]
+fn f() -> u8 { 2 }
+
+==== a version for Kani and for builds without a feature: 2f
+#[cfg(all(feature = "simd", not(kani)))]
+fn f() -> u8 { 1 }
+#[cfg(any(not(feature = "simd"), all(kani, feature = "simd")))]
+fn f() -> u8 { 2 }
+
+==== versions in a module that a feature or a release build has: 2m 4
+#[cfg(any(feature = "fast", not(debug_assertions)))]
+mod m {
+    #[cfg(not(kani))]
+    fn f() -> u8 { 1 }
+    #[cfg(kani)]
+    fn f() -> u8 { 2 }
+}
+
+==== a version for Kani in one of two modules of a name: 6t
+#[cfg(unix)]
+mod sys { pub fn page() -> u8 { 1 } }
+#[cfg(not(unix))]
+mod sys {
+    #[cfg(not(kani))]
+    pub fn page() -> u8 { 2 }
+    #[cfg(kani)]
+    pub fn page() -> u8 { 3 }
+}
+
+==== versions for Kani beside ones that only release builds or one panic strategy hold: 4 8
+#[cfg(kani)]
+fn f() -> u8 { 1 }
+#[cfg(all(not(kani), not(debug_assertions)))]
+fn f() -> u8 { 2 }
+#[cfg(kani)]
+fn g() -> u8 { 1 }
+#[cfg(all(not(kani), panic = "unwind"))]
+fn g() -> u8 { 2 }
+
+==== a version under an alias that a build script sets for Kani: 6
+#[cfg(not(feature = "no_std"))]
+mod disk {
+    #[cfg(model)]
+    pub fn read() -> u8 { 1 }
+    #[cfg(not(kani))]
+    pub fn read() -> u8 { 2 }
+}
+
+==== methods: 5 10
+impl Step for Counter {
+    #[cfg(kani)]
+    fn next(&self) -> u8 { 1 }
+    #[cfg(not(kani))]
+    fn next(&self) -> u8 { 2 }
+}
+#[cfg(kani)]
+impl Counter { fn reset(&self) -> u8 { 1 } }
+#[cfg(not(kani))]
+impl Counter { fn reset(&self) -> u8 { 2 } fn only_shipped(&self) {} }
+pub struct Counter;
+pub trait Step { fn next(&self) -> u8; }
+
+==== inline modules: 4
+#[cfg(kani)]
+mod disk { pub fn read() -> u8 { 1 } pub fn any() {} }
+#[cfg(not(kani))]
+mod disk { pub fn read() -> u8 { 2 } }
+
+==== a path for Kani: 2m 4m
+#[cfg_attr(kani, path = "model.rs")]
+pub mod disk;
+#[cfg_attr(not(kani), path = "real.rs")]
+mod net;
+---- model.rs
+pub fn read() {}
+---- disk.rs
+pub fn read() {}
+---- net.rs
+pub fn send() {}
+---- real.rs
+pub fn send() {}
+
+==== a file for Kani that ships for some targets: 2m 4m
+#[cfg_attr(any(kani, windows), path = "portable.rs")]
+mod disk;
+#[cfg_attr(any(windows, all(unix, not(kani))), path = "real.rs")]
+mod net;
+---- portable.rs
+pub fn read() {}
+---- disk.rs
+pub fn read() {}
+---- net.rs
+pub fn send() {}
+---- real.rs
+pub fn send() {}
+
+==== a file for Kani and a file or an inline module for the rest: 6 sub.rs:5m
+mod sub;
+#[cfg(kani)]
+#[path = "model.rs"]
+mod disk;
+#[cfg(not(kani))]
+mod disk { pub fn read() {} }
+---- model.rs
+pub fn read() {}
+---- sub.rs
+#[cfg(kani)]
+#[path = "sub_model.rs"]
+mod deep;
+#[cfg(not(kani))]
+mod deep;
+---- sub_model.rs
+pub fn read() {}
+---- sub/deep.rs
+pub fn read() {}
+
+==== an inline module for Kani and a file for the rest: 4m
+#[cfg(kani)]
+mod disk { pub fn read() {} }
+#[cfg(not(kani))]
+mod disk;
+---- disk.rs
+pub fn read() {}
+
+==== modules that hold module files, one of them in both versions: 4m 6m
+#[cfg(kani)]
+mod disk { mod read; mod both; }
+#[cfg(not(kani))]
+mod disk { #[path = "real.rs"] mod read; mod both; }
+#[cfg_attr(kani, path = "model.rs")]
+mod net;
+---- disk/both.rs
+pub fn go() {}
+---- disk/read.rs
+mod deep;
+---- disk/read/deep.rs
+pub fn go() {}
+---- disk/real.rs
+pub fn go() {}
+---- model.rs
+mod send;
+---- send.rs
+pub fn go() {}
+---- net.rs
+pub fn go() {}
