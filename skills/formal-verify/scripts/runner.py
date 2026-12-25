@@ -86,7 +86,7 @@ def run(main, inconclusive=4):
 
     An error that main does not expect exits with the inconclusive status, because Python's own 1 reads as a failed check.
     """
-    processes.replace_closed_output()
+    processes.replace_output()
     processes.write_utf8(sys.stdout)
     try:
         with processes.signal_cleanup():

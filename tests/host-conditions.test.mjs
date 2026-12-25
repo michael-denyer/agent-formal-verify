@@ -57,6 +57,10 @@ function clutter(dir) {
   symlinkSync(".", join(dir, "self"));
 }
 
+// Make descriptor 4 a pipe that nobody reads, as `| head` leaves one.
+const unread = 'mkfifo "$TMPDIR/pipe" && exec 3<>"$TMPDIR/pipe" 4>"$TMPDIR/pipe" 3<&- && rm "$TMPDIR/pipe" &&';
+const sameStatus = (was, is) => is.status === was.status;
+
 // Move each folder of a project elsewhere and leave a link to it.
 function linkFolders(dir, elsewhere = fixture()) {
   for (const name of folders(dir)) {
@@ -78,9 +82,12 @@ function shareChecks(dir, other = join(fixture(), "other version")) {
 
 for (const [condition, setting, expected = same] of [
   ["stdin is closed", { streams: "<&-" }],
-  ["stdout is closed", { streams: ">&-" }, (was, is) => is.status === was.status],
+  ["stdout is closed", { streams: ">&-" }, sameStatus],
   ["stderr is closed", { streams: "2>&-" }],
-  ["every stream is closed", { streams: "<&- >&- 2>&-" }, (was, is) => is.status === was.status],
+  ["every stream is closed", { streams: "<&- >&- 2>&-" }, sameStatus],
+  ["nobody reads stdout", { before: unread, streams: ">&4 4>&-" }, sameStatus],
+  ["nobody reads stderr", { before: unread, streams: "2>&4 4>&-" }],
+  ["nobody reads its output", { before: unread, streams: ">&4 2>&4 4>&-" }, sameStatus],
   // Bash 5 opens its script at a closed descriptor 2 and leaves it there, where it can only be read.
   ["stderr can only be read", { streams: "2</dev/null" }],
   ["the locale has only ASCII and the paths go through a link to a folder whose name has a space", { env: locales[0], folder: inAscii }],
