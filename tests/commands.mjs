@@ -3,7 +3,7 @@
 // One call of every command in the skill, for tests that repeat all of them under one condition of the host.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { baseline, compiles, examples, models } from "./baseline-fixture.mjs";
 import { command, elanListsPin, fakeEverystate, fakeTlc, fixture, gitEnv, heldCall, leanPin, logs, run, tlcSuccess, writeJson } from "./helpers.mjs";
@@ -106,14 +106,17 @@ export const commands = {
   "complete.py for Lean": { call: () => lean((dir, mutations, env) => completeLean(dir, mutations, env, ["Step.property"])) },
   "complete.py for Rust": { call: () => rust((dir) => runKani(dir, "complete.py", [join(dir, "src/lib.rs"), ...free])) },
   "lean-check.sh": { call: () => lean((dir, _mutations, env) => run(dir, "lean-check.sh", [join(dir, "lean")], env)) },
+  "lean-check.sh --freeze": { call: () => lean((dir, _mutations, env) => run(dir, "lean-check.sh", [join(dir, "lean"), "--freeze", "Model/Step.lean"], env)) },
   "kani-check.sh": { call: () => rust((dir) => runKani(dir, "kani-check.sh", [dir])) },
   "baseline.py record": { inPlace: true, call: recordAgain },
   "baseline.py compare": { inPlace: true, call: compare },
-  "contract.py": { inPlace: true, call: checkContract },
+  "baseline.py move": { inPlace: true, call: move },
+  "contract.py record": { inPlace: true, call: recordContract },
+  "contract.py check": { inPlace: true, call: checkContract },
   "sync.py": { inPlace: true, call: sync },
   "compare-steps.py": { call: compareSteps },
   "trace-check.py": { call: () => tla(({ dir, at, env }) => run(dir, "trace-check.py", [at("One.tla"), "1"], env)) },
-  "tlc_trace.py": { inPlace: true, call: () => heldCall(() => run(fixture(), "tlc_trace.py", [join(logs, "tlc-reach.log")])) },
+  "tlc_trace.py": { inPlace: true, call: reduceTrace },
   "refute.py": { status: 4, call: () => refused("refute.py", { inputs: [1] }) },
   "search-lean.py": { status: 4, call: () => refused("search-lean.py", { inputs: [[0, 1]] }, (dir) => ["--out", join(dir, "found.json")]) },
 };
@@ -155,10 +158,29 @@ function compare() {
   return heldCall(() => baseline(dir, "compare", record));
 }
 
+function move() {
+  const { dir, record, statements } = recorded();
+  const moved = join(dir, "lean/Moved.statements");
+  renameSync(statements, moved);
+  return heldCall(() => baseline(dir, "move", record, statements, moved));
+}
+
+function recordContract() {
+  const dir = fixture();
+  const [cases] = contract(dir);
+  return heldCall(() => run(dir, "contract.py", ["record", cases]));
+}
+
 function checkContract() {
   const dir = fixture();
   const args = contract(dir);
   return heldCall(() => run(dir, "contract.py", ["check", ...args]));
+}
+
+function reduceTrace() {
+  const dir = fixture();
+  cpSync(join(logs, "tlc-reach.log"), join(dir, "tlc.log"));
+  return heldCall(() => run(dir, "tlc_trace.py", [join(dir, "tlc.log")]));
 }
 
 function sync() {
