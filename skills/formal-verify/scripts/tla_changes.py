@@ -17,6 +17,7 @@ JUNCTIONS = ("/\\", "\\/")
 # The words that give a variable its next value.
 PRIMING = {"'", "UNCHANGED"}
 FAIRNESS = ("WF_", "SF_")
+TEMPORAL = {"[]", "<>", *FAIRNESS}
 BRACKETS = {")": "(", "]": "[", "]_": "[", "}": "{", ">>": "<<", ">>_": "<<"}
 QUANTIFIERS = {
     "\\E",
@@ -150,10 +151,8 @@ class Change:
         return text[: self.start] + self.new + text[self.end :]
 
 
-def _in_place(old, new):
-    """Return new with blanks for the rest of old, so that what follows keeps its column where it can."""
-    blank = re.sub(r"\S", " ", old)
-    return new + blank[min(len(new), len(blank.partition("\n")[0])) :]
+def _blank(text):
+    return re.sub(r"\S", " ", text)
 
 
 def _tokens(code, start, end):
@@ -174,20 +173,38 @@ def _spaced(words):
     return f" {' '.join(words)} "
 
 
-def _call_end(words, at):
-    """Return the place after the operator at a word and after its arguments."""
+def _group_end(words, at):
+    """Return the place after a word, or after the brackets that it opens."""
     depth = 0
-    for end, word in enumerate(words[at + 1 :], at + 1):
-        depth += (word == "(") - (word == ")")
+    for end, word in enumerate(words[at:], at + 1):
+        depth += (word in BRACKETS.values()) - (word in BRACKETS)
         if depth <= 0:
-            return end + (depth == 0 and word == ")")
+            return end
     return len(words)
 
 
-def _ends_expression(token):
-    return token.text in POSTFIXES or (
-        token.text not in PREFIXES
-        and (token.text[0] == '"' or token.text[0].isalnum() or token.text[0] == "_")
+def _call_end(words, at):
+    """Return the place after the operator at a word and after its arguments."""
+    return _group_end(words, at + 1) if words[at + 1 : at + 2] == ["("] else at + 1
+
+
+def _in_fairness(words):
+    """Return the places of the words that belong to a WF_ or SF_ formula."""
+    places = set()
+    for at, word in enumerate(words):
+        if word in FAIRNESS:
+            subscript = _group_end(words, at + 1)
+            places.update(range(at, _group_end(words, subscript)))
+    return places
+
+
+def _after_expression(tokens, at):
+    """Whether an expression ends right before a token, so that a /\\ there joins two operands and starts no list."""
+    if not at:
+        return False
+    word = tokens[at - 1].text
+    return word in POSTFIXES or (
+        word not in PREFIXES and (word[0] in '"_' or word[0].isalnum())
     )
 
 
@@ -270,7 +287,7 @@ class _Parts:
             return
         token, last = self.tokens[at], at - 1
         word = token.text
-        after_expression = at > 0 and _ends_expression(self.tokens[last])
+        after_expression = _after_expression(self.tokens, at)
         inner = self.open[-1]
         if word in JUNCTIONS and not after_expression:
             self.open.append(_Reading(word, at + 1, token.column))
@@ -357,6 +374,13 @@ class Model:
         self._words = {
             name: [token.text for token in body] for name, body in self._bodies.items()
         }
+        # Where a list starts. The items on later lines have to stand below its first bullet.
+        self._lists = {
+            token.start
+            for body in self._bodies.values()
+            for at, token in enumerate(body)
+            if token.text in JUNCTIONS and not _after_expression(body, at)
+        }
         self.behaviour = self.uses(["Spec"])
         self.promises = self.uses(checked)
         # Leaving out an operand that takes a step leaves variables without a next value, which no engine runs.
@@ -365,11 +389,14 @@ class Model:
             for name in self._bodies
             if any(PRIMING & {*self._words[used]} for used in self.uses([name]))
         }
+        self._fair = {name: _in_fairness(words) for name, words in self._words.items()}
         # The definitions that Spec uses outside its fairness.
         self._moving = self._reached(["Spec"], self._unfair)
-        spec = self._words.get("Spec", [])
-        always = spec.index("[]") if "[]" in spec else len(spec)
-        self._initial = self.uses(spec[:always]) - self.uses(spec[always:])
+        # Those that only say where a run starts, which Spec names outside its temporal formulas.
+        start = self._reached(["Spec"], self._untimed)
+        timed = {name: self._words[name][len(self._untimed(name)) :] for name in start}
+        later = self.uses(word for words in timed.values() for word in words)
+        self._initial = {name for name in start - later if not timed[name]}
 
     def uses(self, names):
         """Return the definitions among names, and those that they use."""
@@ -384,18 +411,30 @@ class Model:
                 pending += follow(name)
         return frozenset(reached)
 
-    def _unfair(self, name):
-        """Return the words of a definition before its first WF_ or SF_ formula."""
-        words = self._words[name]
-        return words[
-            : next(
-                (at for at, word in enumerate(words) if word in FAIRNESS), len(words)
-            )
+    def _untimed(self, name):
+        """Return the words of a definition before its first temporal formula."""
+        words, tokens = self._words[name], self._bodies[name]
+        # After an expression, [] separates two cases of a CASE.
+        timed = (
+            at
+            for at, word in enumerate(words)
+            if word in TEMPORAL and not _after_expression(tokens, at)
+        )
+        return words[: next(timed, len(words))]
+
+    def _unfair(self, name, left_out=()):
+        """Return the words of a definition outside its WF_ and SF_ formulas and outside the places left_out."""
+        return [
+            word
+            for at, word in enumerate(self._words[name])
+            if at not in self._fair[name] and at not in left_out
         ]
 
     def _fairness(self, name):
-        """Return where the fairness starts in a definition: at its first word when nothing else in Spec uses it."""
-        return len(self._unfair(name)) if name in self._moving else 0
+        """Return the places of a definition's words that belong to fairness: all when nothing else in Spec uses it."""
+        if name in self._moving:
+            return self._fair[name]
+        return range(len(self._words[name]))
 
     def changes(self):
         """Return the changes in the order of the text."""
@@ -440,9 +479,22 @@ class Model:
         line = self._line + source.count("\n", 0, edits[0][0])
         start = end = min(edits)[0]
         for first, last, text in sorted(edits):
-            new += source[end:first] + _in_place(source[first:last], text)
+            new += source[end:first] + self._in_place(first, last, text)
             end = last
         return Change(line, name, what, self._before + start, self._before + end, new)
+
+    def _in_place(self, first, last, new):
+        """Return new with blanks for the rest of the text from first to last, so that what follows keeps its column.
+
+        A longer text moves the rest of its line. When a list starts there, a line break after new keeps the column.
+        """
+        source = self._module.source
+        blank = _blank(source[first:last])
+        line_end = (source + "\n").index("\n", last)
+        if len(new) > len(blank) and any(last <= at < line_end for at in self._lists):
+            line = source[source.rfind("\n", 0, last) + 1 : last]
+            return f"{new}\n{_blank(line)}"
+        return new + blank[min(len(new), len(blank.partition("\n")[0])) :]
 
     def _promised(self, name, first, last):
         """Yield where Spec's fairness names a step that no longer happens without the words from first to last in name.
@@ -451,29 +503,28 @@ class Model:
         that a property about what comes after it holds.
         """
         words = self._words[name][first : last + 1]
-        if first >= self._fairness(name) or not self._takes_step(words):
+        if first in self._fairness(name) or not self._takes_step(words):
             return
 
         def left(used):
-            rest = self._unfair(used)
-            return rest[:first] + rest[last + 1 :] if used == name else rest
+            return self._unfair(used, range(first, last + 1) if used == name else ())
 
         reached = self._reached(["Spec"], left)
         if any(_spaced(words) in _spaced(left(used)) for used in reached):
             return
         gone = self._steps & self._moving - reached
         for used in self.behaviour:
-            tokens, texts = self._bodies[used], self._words[used]
-            at = self._fairness(used)
-            while at < len(texts):
-                end = at
+            tokens, texts, end = self._bodies[used], self._words[used], 0
+            for at in sorted(self._fairness(used)):
+                if at < end:
+                    continue
                 if texts[at] in gone:
                     end = _call_end(texts, at)
                 elif texts[at : at + len(words)] == words:
-                    end += len(words)
-                if end > at:
-                    yield tokens[at].start, tokens[end - 1].end
-                at = max(end, at + 1)
+                    end = at + len(words)
+                else:
+                    continue
+                yield tokens[at].start, tokens[end - 1].end
 
     def _is_setting(self, words):
         """Whether an expression uses constants alone, so that it has one value in all of a run."""

@@ -11,9 +11,10 @@ model, and a model whose checks catch every change can still miss a bug.
 
   UNCAUGHT <file>:<line> <definition>: <change>
       every run and reach check still passes, every action still fires and
-      every mutation is still detected. The - and + lines show the change as a
-      mutations file does. "(may make no difference in any run)" follows a
-      change that the engine could not fully compare with the original.
+      every mutation is still detected, but for one whose - text the change
+      edits. The - and + lines show the change as a mutations file does. "(may
+      make no difference in any run)" follows a change that the engine could
+      not fully compare with the original.
   FAIL <file>:<line> <definition>: <change>: the engine ended without an answer:
       The next lines give the reason, such as too little memory.
   SUMMARY <k> of <n> changes uncaught, <counts of the others>
@@ -28,8 +29,9 @@ The changes, in the definitions that Spec or a check line uses:
   the condition of an IF is always true, or always false
   what a => or ~> implies is FALSE
   a bound moves by one, such as < to =<
-A condition that only gives a variable's type, or that uses constants alone,
-is left alone. So is a checked property when the model has no mutations.
+A condition that only gives a variable's type or start value, or that uses
+constants alone, is left alone. So is a checked property when the model has no
+mutations.
 
 Usage: try-changes.py <Name>.tla [definition ...]
   With definitions, tries only the changes in those.
@@ -88,7 +90,7 @@ from mutate import (
 )
 from tla_source import HEADER, reached
 from tlc import Runner
-from tlc_engines import engine, run_directory
+from tlc_engines import completed_search, engine, run_directory
 from tlc_matrix import Check, MatrixError, MatrixPlan
 from tlc_tasks import run_task
 
@@ -103,6 +105,16 @@ SAME = "without a difference"
 # No check catches the change, and whether any could is not known.
 UNCOMPARED = "uncaught, and not compared with the original"
 
+# The exit statuses for a model that breaks a check, with 151 for a check that is always FALSE.
+BREAKS_CHECK = {*range(10, 15), 151}
+# Those for a model that asks for a value it does not have. TLC also ends with them when the machine fails it.
+HAS_NO_VALUE = {*range(75, 78), 255}
+MACHINE_FAILS = re.compile(
+    r"out of memory|heap space|GC overhead limit|java\.(lang\.OutOfMemory|n?io\.[\w.]*)(Error|Exception)",
+    re.IGNORECASE,
+)
+FIRST_ERROR = re.compile(r"^Error:.*?(?=^Error:|\Z)", re.MULTILINE | re.DOTALL)
+
 
 class Verdict(NamedTuple):
     """What the checks say about a change, and the lines of a run that the engine ended without an answer."""
@@ -111,17 +123,30 @@ class Verdict(NamedTuple):
     broken: str = ""
 
 
+def answered(status, log):
+    """Whether the engine ended by saying what it found in the model."""
+    if status == 0:
+        search = completed_search(log)
+        return search is not None and not search.problem
+    if not (error := FIRST_ERROR.search(log)):
+        return False
+    return status in BREAKS_CHECK or (
+        status in HAS_NO_VALUE and not MACHINE_FAILS.search(error[0])
+    )
+
+
 class Trial:
     """One model with its checks, which run on the original first and then on each changed copy.
 
     A check is a function that takes the engine and returns the lines it fails with, or None. Its name is the same for
-    every copy.
+    every copy. late and broken say whether a run of the last check reached its time limit or ended without an answer.
     """
 
     def __init__(self, checker, spec, text, model, mutations, work):
         self.checker, self.spec, self.text = checker, spec, text
         self.model, self.mutations, self.work = model, mutations, work
         self.took, self.caught = {}, Counter()
+        self.late = self.broken = False
 
     def original(self):
         """Return the lines of the first check that the original does not pass, or None."""
@@ -146,16 +171,10 @@ class Trial:
                     {**changed.runs(), **changed.detections(using)}
                 )
             if failure:
-                broken = self.broken_off(failure)
-                late = f"{self.checker.name} timed out after " in failure
-                return Verdict(UNJUDGED if broken or late else CAUGHT, broken)
+                kind = UNJUDGED if self.broken or self.late else CAUGHT
+                return Verdict(kind, failure if self.broken else "")
             # A change to what a property says is one for the reviewer, whether or not any run differs.
             return Verdict(UNCAUGHT) if name in model.promises else changed.compare()
-
-    def broken_off(self, failure):
-        """Return the lines of a failure if the engine ended without an answer before its time limit, or ""."""
-        ended = rf"{self.checker.name} exited |Error: .*out of memory"
-        return failure if re.search(ended, failure, re.IGNORECASE) else ""
 
     def _failure(self, model):
         # The check of the actions reads the results of the runs.
@@ -177,15 +196,27 @@ class Trial:
         return None
 
     def within(self, name):
-        """Return the engine with a time limit from what the named check took on the original."""
-        if name not in self.took:
-            return self.checker
+        """Return the engine for the named check, with a time limit from what the check took on the original."""
         checker = copy.copy(self.checker)
-        checker.timeout_seconds = min(
-            max(SHORTEST_LIMIT, int(10 * self.took[name]) + 1), checker.timeout_seconds
-        )
-        checker.limit = f"{checker.timeout_seconds}s"
-        return checker
+        if name in self.took:
+            checker.timeout_seconds = min(
+                max(SHORTEST_LIMIT, int(10 * self.took[name]) + 1),
+                checker.timeout_seconds,
+            )
+            checker.limit = f"{checker.timeout_seconds}s"
+        noted = copy.copy(checker)
+        noted.run = partial(self._run, checker.run)
+        # The check of the actions copes when the engine cannot say whether a quantifier's set is empty.
+        noted.quantifier_empty = checker.quantifier_empty
+        self.late = self.broken = False
+        return noted
+
+    def _run(self, run, *args, **options):
+        """Run the engine, and note when it reaches its time limit or ends without an answer."""
+        status, log, timed_out = run(*args, **options)
+        self.late |= timed_out
+        self.broken |= not timed_out and not answered(status, log)
+        return status, log, timed_out
 
     @contextmanager
     def copied(self, text):
@@ -299,7 +330,7 @@ class Copy:
                     return Verdict(UNCAUGHT)
                 if not result.outcome.passed:
                     failure = "\n".join((result.detail, *result.lines))
-                    return Verdict(UNCOMPARED, self.trial.broken_off(failure))
+                    return Verdict(UNCOMPARED, failure if self.trial.broken else "")
         # What the runs of another spec allow is not compared.
         others = {task.name for task in self.tasks.values()} - {name}
         return Verdict(UNCOMPARED if others else SAME)

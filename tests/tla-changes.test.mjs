@@ -149,6 +149,13 @@ test("a change replaces one part of the text and keeps the columns of the rest",
     "       \\/ x > 5",
     "            \\/ x > 6",
   ].join("\n");
+  const branch = [
+    "IF y THEN \\/ /\\ x < 3 => \\/ done",
+    "                                \\/ x > 1",
+    "                    /\\ x' = 1",
+    "                 \\/ x' = 2 /\\ done",
+    "       ELSE x' = 3",
+  ].join("\n");
   const edits = [
     [step, "leave out the condition ~done", "/\\ ~done\n", "/\\ TRUE \n"],
     [step, "skip the update of x", "x' = 1", "UNCHANGED x"],
@@ -164,8 +171,11 @@ test("a change replaces one part of the text and keeps the columns of the rest",
     [list, "leave out the alternative x > 4", "\\/ x > 4", ""],
     [list, "leave out the alternative x > 5", "\\/ x > 5\n            \\/ x > 6", "\\/\n               x > 6"],
     [list, "leave out the alternative x > 6", "\\/ x > 6", ""],
+    [branch, "always take ELSE, whatever y", "IF y THEN", "IF FALSE\n            THEN"],
+    [branch, "< becomes =<", "x < 3 =>", "x =<\n                           3 =>"],
+    [branch, "skip the update of x", "x' = 2 /\\ done", "UNCHANGED x /\\ done"],
   ];
-  const acts = [step, list];
+  const acts = [step, list, branch];
   const texts = acts.map((act) => "A note about x /\\ y before the module.\n" + module("Act == " + act + "\nSpec == Act"));
   const result = runPython(finder, scripts, JSON.stringify(texts.map((text) => [text, []])));
   assert.equal(result.status, 0, result.stderr);
@@ -198,6 +208,10 @@ test("a step is left out together with every promise that Spec makes about it", 
     ["Quick and its fairness", "Next == (\\E n \\in 1..Max : Down(n))", "Quick == Up", "Spec == [][Next]_x /\\ WF_x(FALSE) /\\ \\A m \\in 1..Max : SF_x(Down((m)) \\/ FALSE)"],
     ["(\\E n \\in 1..Max : Down(n)) and its fairness", "Next == Quick", "Quick == Up", "Spec == [][Next]_x /\\ WF_x(Up) /\\ \\A m \\in 1..Max : SF_x(FALSE \\/ Up)"],
   ]);
+  assert.deepEqual(withoutAlternatives("Next == Up \\/ Down(1)", "Spec == WF_x(Up) /\\ SF_<<x, y>>(Down(1)) /\\ [][Next]_x"), [
+    ["Up and its fairness", "Next == Down(1)", "Spec == WF_x(FALSE) /\\ SF_<<x, y>>(Down(1)) /\\ [][Next]_x"],
+    ["Down(1) and its fairness", "Next == Up", "Spec == WF_x(Up) /\\ SF_<<x, y>>(FALSE) /\\ [][Next]_x"],
+  ]);
 });
 
 test("the fairness stays when the model can still take the step, and when only the fairness or a guard changes", () => {
@@ -210,6 +224,8 @@ test("the fairness stays when the model can still take the step, and when only t
   assert.deepEqual(withoutAlternatives("Main == Up \\/ Down(1)", promised), [["Up", "Main == Down(1)", promised], ["Down(1)", "Main == Up", promised]]);
   const chosen = "Spec == [][\\E n \\in 1..2 : Down(n)]_y /\\ WF_y(Main)";
   assert.deepEqual(withoutAlternatives("Main == Down(1) \\/ Down(2)", chosen), [["Down(1)", "Main == Down(2)", chosen], ["Down(2)", "Main == Down(1)", chosen]]);
+  const after = "Spec == WF_y(Up) /\\ [][Up \\/ Next]_y";
+  assert.deepEqual(withoutAlternatives("Next == Up \\/ x' = 1", after)[0], ["Up", "Next == x' = 1", after]);
   const guarded = "Spec == [][Act]_y /\\ WF_y(Act /\\ x = 5)";
   assert.deepEqual(withoutAlternatives("Act == (y \\/ x = 5) /\\ Up", guarded), [["y", "Act == ( x = 5) /\\ Up", guarded], ["x = 5", "Act == (y) /\\ Up", guarded]]);
 });
@@ -266,4 +282,27 @@ test("the changes cover what Spec and the checked names use, without a variable'
     ["Good", "leave out the condition TypeOK"],
     ["Good", "leave out the condition Small"],
   ]);
+});
+
+test("only what Spec names outside its temporal formulas says where a run starts", () => {
+  const rest = "Shut == y \\in {2} /\\ f = 1\nInit == x = 0 /\\ Shut /\\ (CASE done -> y [] OTHER -> TRUE)\nMove == x = 1 /\\ Shut /\\ x' = 2\nNext == Move\n";
+  const specs = [
+    "Spec == Init /\\ [][Next]_x /\\ WF_x(Move)",
+    "Spec == Init /\\ WF_x(Move) /\\ [][Next]_x",
+    "Safe == Init /\\ [][Next]_x\nSpec == Safe /\\ WF_x(Move)",
+    "Fair == WF_x(Move)\nSafe == Init /\\ [][Next]_x\nSpec == Safe /\\ Fair",
+  ];
+  const guards = [
+    ["Shut", "leave out the condition y \\in {2}"],
+    ["Shut", "leave out the condition f = 1"],
+    ["Init", "leave out the condition Shut"],
+    ["Init", "leave out the condition (CASE done -> y [] OTHER -> TRUE)"],
+    ["Move", "leave out the condition x = 1"],
+    ["Move", "leave out the condition Shut"],
+    ["Move", "skip the update of x"],
+  ];
+  const inline = "Safe == x = 0 /\\ [][x = 1 /\\ x' = 2]_x\nSpec == Safe /\\ WF_x(x' = 2)";
+  const found = changes([...specs.map((spec) => rest + spec), inline].map((body) => [body, []])).map((made) => made.map((change) => change.slice(0, 2)));
+  specs.forEach((spec, at) => assert.deepEqual(found[at].filter(([name]) => !["Spec", "Safe", "Fair"].includes(name)), guards, spec));
+  assert.deepEqual(found.at(-1).filter(([, what]) => what.includes("x = 1")), [["Safe", "leave out the condition x = 1"]]);
 });

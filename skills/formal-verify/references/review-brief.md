@@ -34,7 +34,11 @@ python3 <skill-dir>/scripts/try-changes.py <absolute-path>/tla/<Name>.tla
 
 It makes one change at a time in a temporary copy, such as a condition left out, and runs the matrix and the mutations on the copy. Allow the command ten minutes. It stops trying changes after five, and its `SUMMARY` line counts those that it did not try. `TRY_CHANGES_TIMEOUT=30m` gives it longer.
 
-It does not change the values that variables start with, conditions on constants alone, or calculations such as `sent + 1` and `Append(got, value)`. Look for mistakes in those yourself.
+It does not try these mistakes, so look for them yourself:
+
+- a wrong value, such as `sent = 1` for `sent = 0` in `Init`;
+- a wrong calculation, such as `sent + 2` for `sent + 1`, or `Append(got, value)` with the wrong value;
+- a wrong condition on the constants alone.
 
 An `UNCAUGHT` line is evidence for question 3, not yet a finding. Find the code that the changed place stands for, then decide what the line shows:
 

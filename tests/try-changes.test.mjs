@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { excludes, explored, fakeEverystate, fixture, includes, logs, removeFixtures, run, scripts, tlcSuccess } from "./helpers.mjs";
@@ -17,7 +17,10 @@ const mutations = "mutation set x to a number\ndetects Good\n- Set == x' = TRUE\
 
 const succeeds = `${tlcSuccess()}; exit 0`;
 const violates = (name) => `echo "Error: ${name} is violated."; exit 12`;
-const outOfMemory = 'echo "Error: Java ran out of memory."; exit 153';
+const fails = (status, ...lines) => `${lines.map((line) => `echo "${line}"`).join("; ")}; exit ${status}`;
+const outOfMemory = fails(153, "Error: Java ran out of memory.");
+const unreadable = fails(150, "Error: Parsing or semantic analysis failed.");
+const notStarted = fails(1, "Error: Could not find or load main class tlc2.TLC");
 const step = (fired) => explored([["Step", 4]], fired);
 
 // A model with an engine that gives every check of the original the result that passes, and the same on a changed copy
@@ -65,7 +68,10 @@ for (const [title, changed, report, extra] of [
   ["that loses a behaviour and adds none is uncaught", { compare: `[[ $last == */Added* ]] || { ${violates("Action property Allowed")}; }; ${succeeds}` }, uncaught],
   ["that adds a behaviour and loses none is uncaught", { compare: `[[ $last == */Lost* ]] || { ${violates("Action property Allowed")}; }; ${succeeds}` }, uncaught],
   ["that violates a property is caught", { run: violates("Invariant Good") }, summary("1 caught")],
-  ["that the engine cannot run is caught", { run: 'echo "Error: Attempted to compare a number with a string."; exit 75' }, summary("1 caught")],
+  ["that asks for a value that does not exist is caught", { run: fails(75, "Error: Attempted to compare a number with a string.") }, summary("1 caught")],
+  ["that asks for the head of an empty sequence is caught", { run: fails(255, "Error: Attempted to apply Head to the empty sequence.") }, summary("1 caught")],
+  ["that makes a check always FALSE is caught", { run: fails(151, "Error: The invariant of Good is equal to FALSE") }, summary("1 caught")],
+  ["that leaves no state to start in is caught", { run: `${tlcSuccess(0)}; exit 0` }, summary("1 caught")],
   ["that keeps a run from a state it should reach is caught", { reach: succeeds }, summary("1 caught")],
   ["that keeps an action from firing is caught", { actions: step([]) }, summary("1 caught")],
   ["that hides a planted bug is caught", { mutation: succeeds }, summary("1 caught")],
@@ -73,8 +79,24 @@ for (const [title, changed, report, extra] of [
   ["whose run ends the engine is not judged, for a reason that is shown", { run: "kill -9 $$" }, broken("FAIL One only: everystate exited -9", summary("1 not judged"))],
   ["whose run needs too much memory is not judged, for a reason that is shown", { run: outOfMemory },
     broken("FAIL One only: Error: Java ran out of memory.\nError: Java ran out of memory.", summary("1 not judged"))],
+  ["that needs too much memory in a step is not judged, for a reason that is shown",
+    { run: fails(75, "Error: TLC threw an unexpected exception.", ": Java heap space", "Error: The behavior up to this point is:") },
+    broken("FAIL One only: Error: TLC threw an unexpected exception.\nError: The behavior up to this point is:\nError: TLC threw an unexpected exception.\n: Java heap space\nError: The behavior up to this point is:", summary("1 not judged"))],
+  ["whose run finds the disk full is not judged, for a reason that is shown",
+    { run: fails(255, "Error: TLC threw an unexpected exception.", ": java.io.IOException: No space left on device") },
+    broken("FAIL One only: Error: TLC threw an unexpected exception.\nError: TLC threw an unexpected exception.\n: java.io.IOException: No space left on device", summary("1 not judged"))],
+  ["whose run leaves states to explore is not judged, for a reason that is shown", { run: `${tlcSuccess(4, 4, 2)}; exit 0` },
+    broken("FAIL One only: everystate did not complete the search: 2 states left on queue", summary("1 not judged"))],
+  ["whose text the engine cannot read is not judged, for a reason that is shown", { run: unreadable },
+    broken("FAIL One only: Error: Parsing or semantic analysis failed.\nError: Parsing or semantic analysis failed.", summary("1 not judged"))],
+  ["whose actions the engine does not list is not judged, for a reason that is shown", { actions: notStarted },
+    broken("FAIL One actions: not collected in run 'only': Error: Could not find or load main class tlc2.TLC\nError: Could not find or load main class tlc2.TLC", summary("1 not judged"))],
+  ["whose mutation the engine does not run is not judged, for a reason that is shown", { mutation: notStarted },
+    broken("mutation 'set x to a number' did not reach a verdict:\nFAIL One only: Error: Could not find or load main class tlc2.TLC\nError: Could not find or load main class tlc2.TLC", summary("1 not judged"))],
   ["that makes no difference is only counted", { compare: succeeds }, summary("1 without a difference")],
-  ["that the engine cannot compare with the original is marked", { compare: 'echo "Error: INSTANCE is not supported."; exit 1' }, marked],
+  ["that the engine cannot compare with the original is marked", { compare: fails(255, "Error: TLC cannot handle the temporal formula line 2, col 1 of module One") }, marked],
+  ["whose comparison the engine does not start is marked, for a reason that is shown", { compare: notStarted },
+    broken("Error: Could not find or load main class tlc2.TLC\nError: Could not find or load main class tlc2.TLC", marked)],
   ["whose comparison ends the engine is marked, for a reason that is shown", { compare: "kill -9 $$" }, broken("everystate exited -9", marked)],
   ["whose comparison needs too much memory is marked, for a reason that is shown", { compare: outOfMemory },
     broken("Error: Java ran out of memory.\nError: Java ran out of memory.", marked)],
@@ -95,6 +117,15 @@ test("a change that only a spec which extends the model could notice is caught t
   assert.equal(tryChanges(["Step"]).stdout, summary("1 caught")(at));
   const quiet = project({ compare: succeeds }, files);
   assert.equal(quiet.tryChanges(["Step"]).stdout, marked(quiet.at));
+});
+
+test("an action that never fires is caught, even where the engine cannot say whether a quantifier's set is empty", () => {
+  const files = { "One.tla": spec.replace("Step == ", "CONSTANT N\nStep ==\n\\E n \\in {1} :\n"), "One.matrix": `${matrix}run two | N=2\n` };
+  // Only one of the two runs lists the step at the quantifier, so the check of the actions asks about its set.
+  const actions = `if grep -q "N = 2" "$cfg"; then\n${explored([["Step", 7]], [])}\nelse\n${explored([["Step", 6]], [])}\nfi`;
+  const { dir, at, tryChanges } = project({ actions, run: `[[ $last != */Bound* ]] || { touch "$ASKED"; ${unreadable}; }` }, files);
+  assert.equal(tryChanges(["Step"], { ASKED: join(dir, "asked") }).stdout, summary("1 caught")(at));
+  assert.ok(existsSync(join(dir, "asked")));
 });
 
 test("a change is compared with the original without the symmetry of the runs", () => {
