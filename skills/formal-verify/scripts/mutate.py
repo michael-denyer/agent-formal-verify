@@ -87,7 +87,7 @@ import lean_source
 import storage
 from baseline import model_path
 from kani_reader import function_sources, item_path
-from tla_source import detector_sources, imported_detector
+from tla_source import detector_sources, imported_detector, reached
 from tlc_engines import engine
 from tlc_matrix import MatrixError, MatrixPlan
 from tlc_results import Outcome
@@ -679,15 +679,33 @@ def main():
         stop("usage: mutate.py <Name.mutations>", 2)
     given = Path(sys.argv[1])
     path = Path(realpath(given))
-    if given.with_suffix(".rs").is_file():
-        path = model_path(given)
-    if problem := runner.misleading_link(given, path, models_beside):
-        stop(problem, 2)
+    if path.is_file() and (model := model_beside(path)):
+        if problem := misleading_link(given, path, model.suffix):
+            stop(problem, 2)
+        # Kani compiles a linked file in the crate that holds the link.
+        if model.suffix == ".rs" and given.with_suffix(".rs").is_file():
+            path = model_path(given)
     return check(path)
 
 
 def models_beside(path):
     return [path.with_suffix(suffix) for suffix in LANGUAGES]
+
+
+def model_beside(path):
+    return next((model for model in models_beside(path) if model.is_file()), None)
+
+
+def misleading_link(given, used, suffix):
+    """Apply runner.misleading_link to the model with this suffix that goes with a path, and to a spec's modules."""
+
+    def models(path):
+        yield path.with_suffix(suffix)
+        if suffix == ".tla":
+            for module in reached(used.parent, used.stem)[1:]:
+                yield path.with_name(f"{module}.tla")
+
+    return runner.misleading_link(given, used, models)
 
 
 def check(path, *, expected_model=None, suite=None, original=None):
@@ -699,7 +717,7 @@ def check(path, *, expected_model=None, suite=None, original=None):
     if not path.is_file():
         stop(f"{path} does not exist")
     models = models_beside(path)
-    model = next((model for model in models if model.is_file()), None)
+    model = model_beside(path)
     if model is None:
         stop(
             f"no {', '.join(model.name for model in models[:-1])} or {models[-1].name} beside {path}"

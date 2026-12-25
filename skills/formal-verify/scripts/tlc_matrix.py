@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from runner import misleading_link, read_raw
+from tla_source import reached
 
 CHECK_KINDS = ("INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES")
 REACH = re.compile(r"([^\s|]+)\s*\|\s*(.*\S)\s*")
@@ -525,11 +526,15 @@ class MatrixPlan:
         if rejected:
             raise MatrixError(rejected)
         sections.append((spec, body))
-        if problem := misleading_link(
-            self.path,
-            self.path.resolve(),
-            lambda path: [path.parent / spec for spec, _ in sections if spec],
-        ):
+
+        def modules(path):
+            for spec, _ in sections:
+                if spec:
+                    entry = self.module_path(spec)
+                    for module in reached(entry.parent, entry.stem):
+                        yield (path.parent / spec).parent / f"{module}.tla"
+
+        if problem := misleading_link(self.path, self.path.resolve(), modules):
             raise MatrixError([problem])
         self._sections = [
             _Section(spec, self.module_path(spec) if spec else None, body)

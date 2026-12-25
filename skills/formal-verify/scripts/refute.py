@@ -514,7 +514,7 @@ def run_candidate(args):
         if project is not None:
             lexical.extend(project / name for name in (*PROJECT_FILES, "lakefile.lean"))
     resolved = {str(path): os.path.realpath(path) for path in lexical}
-    problem = runner.misleading_link(launch[0], mutation_path, lambda path: [path.with_suffix(".lean")])
+    problem = mutate.misleading_link(launch[0], mutation_path, ".lean")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         problem = "--timeout must be a finite positive number"
     if problem:

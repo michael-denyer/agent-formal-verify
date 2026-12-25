@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { assertProcessStopped, command, disconnectProgress, excludes, fakeEverystate, fakeTlc, fixture, includes, locales, logs, removeFixtures, root, run, scripts, tlcSuccess, tlcSuccessBanner, untimed } from "./helpers.mjs";
@@ -280,8 +280,8 @@ test("the action coverage walk follows real EXTENDS and INSTANCE edges once", ()
   const dir = fixture();
   writeFileSync(join(dir, "One.tla"), '---- MODULE One ----\nEXTENDS Two\nText == "EXTENDS Ghost"\n(* INSTANCE Ghost *)\n====\n');
   writeFileSync(join(dir, "Two.tla"), '---- MODULE Two ----\nEXTENDS One\nI == INSTANCE Three\nText == "INSTANCE Ghost"\n====\n');
-  const script = "import sys, json, pathlib; sys.path.insert(0, sys.argv[1]); import tlc_engines; " +
-    "print(json.dumps(tlc_engines._reached(pathlib.Path(sys.argv[2]), 'One')))";
+  const script = "import sys, json, pathlib; sys.path.insert(0, sys.argv[1]); import tla_source; " +
+    "print(json.dumps(tla_source.reached(pathlib.Path(sys.argv[2]), 'One')))";
   const result = spawnSync("python3", ["-IB", "-c", script, scripts, dir], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), ["One", "Two", "Three"]);
@@ -594,20 +594,30 @@ test("the matrix runner exits 2 before any run on a name or constant that could 
   }
 });
 
-test("a linked matrix runs the specs beside the file that it leads to, unless there are others beside the link", () => {
+test("a linked matrix runs the specs beside the file that it leads to, unless the link's own specs or modules differ", () => {
   const { dir } = matrixFixture(["spec a/One.tla", "run n=1 | N=1"]);
-  const link = join(fixture(), "shared.matrix");
+  const module = (folder, name, body) => writeFileSync(join(folder, `a/${name}.tla`), `---- MODULE ${name} ----\n${body}\n====\n`);
+  module(dir, "One", "EXTENDS Helper");
+  module(dir, "Helper", "INSTANCE Deep");
+  module(dir, "Deep", "Value == 1");
+  const own = fixture(), link = join(own, "shared.matrix"), real = realpathSync(join(dir, "checks.matrix"));
   symlinkSync(join(dir, "checks.matrix"), link);
-  const matrix = () => run(dir, "tlc-matrix.sh", [link], engineEnv(dir, "tlc"));
-  const alone = matrix();
-  assert.equal(alone.status, 0, alone.stdout + alone.stderr);
-  mkdirSync(join(link, "../a"));
-  writeFileSync(join(link, "../a/One.tla"), "---- MODULE One ----\nOther == TRUE\n====\n");
-  const beside = matrix();
-  assert.equal(beside.status, 2, beside.stdout + beside.stderr);
-  const real = realpathSync(join(dir, "checks.matrix"));
-  assert.equal(beside.stdout, `FAIL ${link} is a link to ${real}, which goes with ${join(real, "../a/One.tla")} and not with ${join(link, "../a/One.tla")}; `
-    + `name ${real} to use the first, or replace the link with a copy to use the second\n`);
+  const matrix = (status) => {
+    const result = run(dir, "tlc-matrix.sh", [link], engineEnv(dir, "tlc"));
+    assert.equal(result.status, status, result.stdout + result.stderr);
+    return result.stdout;
+  };
+  matrix(0);
+  // Neither a copy misleads nor a module that the spec does not import.
+  cpSync(join(dir, "a"), join(own, "a"), { recursive: true });
+  module(own, "Unread", "Value == 1");
+  module(dir, "Unread", "Value == 2");
+  matrix(0);
+  for (const name of ["Deep", "One"]) {
+    module(own, name, "Other == TRUE");
+    assert.equal(matrix(2), `FAIL ${link} is a link to ${real}, which goes with ${join(real, `../a/${name}.tla`)} and not with ${join(own, `a/${name}.tla`)}; `
+      + `name ${real} to use the first, or replace the link with a copy to use the second\n`);
+  }
 });
 
 test("a dangling .tla link beside the spec, such as an Emacs lock file, does not stop the run", () => {

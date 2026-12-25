@@ -69,16 +69,23 @@ function linkFolders(dir, elsewhere = fixture()) {
   }
 }
 
-// Take the matrix and the mutations of a project from another version of it, whose models are broken.
-function shareChecks(dir, other = join(fixture(), "other version")) {
+// Take the shared files of a project from another version of it, whose models are broken where they are its own.
+const share = (shared) => (dir) => {
+  const other = join(fixture(), "other version");
   cpSync(dir, other, { recursive: true, filter: (source) => !notOfTheProject.includes(basename(source)) });
   for (const name of readdirSync(other, { recursive: true })) {
-    if (/\.(tla|lean|rs)$/.test(name)) writeFileSync(join(other, name), "BUG of the other version\n");
-    if (!/\.(matrix|mutations)$/.test(name)) continue;
-    rmSync(join(dir, name));
-    symlinkSync(join(other, name), join(dir, name));
+    if (shared.test(name)) {
+      rmSync(join(dir, name));
+      symlinkSync(join(other, name), join(dir, name));
+    } else if (/\.(tla|lean|rs)$/.test(name)) {
+      writeFileSync(join(other, name), `---- MODULE ${basename(name, ".tla")} ----\nBUG of the other version\n====\n`);
+    }
   }
-}
+};
+const sameOrOutside = (was, is, { ownFolders }) => same(was, is) || (ownFolders && is.status > 0);
+// No command may check the other version's models without a word.
+const sameOrRefused = (was, is) => same(was, is)
+  || (is.status > 0 && /is a link to|outside the target's directory|not the requested model/.test(is.stdout + is.stderr));
 
 for (const [condition, setting, expected = same] of [
   ["stdin is closed", { streams: "<&-" }],
@@ -102,11 +109,10 @@ for (const [condition, setting, expected = same] of [
     },
   }],
   ["the project holds an editor's lock links, a link to itself and one to its own folder", { change: clutter }],
-  ["the project's folders are links", { change: linkFolders },
-    (was, is, { ownFolders }) => same(was, is) || (ownFolders && is.status > 0)],
-  // No command may check the other version's models without a word.
-  ["the project's matrix and mutations are links to those of another version", { change: shareChecks },
-    (was, is) => same(was, is) || (is.status > 0 && /is a link to|outside the target's directory|not the requested model/.test(is.stdout + is.stderr))],
+  ["the project's folders are links", { change: linkFolders }, sameOrOutside],
+  ["the project's matrix and mutations are links to those of another version", { change: share(/\.(matrix|mutations)$/) }, sameOrRefused],
+  ["only the module that a spec imports is not a link to another version's", { change: share(/One\./) },
+    (was, is, command) => sameOrRefused(was, is) || sameOrOutside(was, is, command)],
 ]) {
   test(`every command gives the same result when ${condition}`, async () => {
     assert.deepEqual(await unexpected(setting, expected), {});

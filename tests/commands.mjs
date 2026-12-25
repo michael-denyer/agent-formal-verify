@@ -16,18 +16,19 @@ const succeed = (result) => {
 };
 const digestIn = (result) => succeed(result).match(/([0-9a-f]{64})\n/)[1];
 
-// A spec whose mutation breaks Good and whose reach check has the witness of tlc-reach.log.
+// A spec whose mutation, or whose module, breaks Good and whose reach check has the witness of tlc-reach.log.
 const engine = [
   'for last; do :; done',
   'reach=$(sed -n "s/^INVARIANT \\(Reach.*\\)/\\1/p" "${last%/*}/MC.cfg")',
   `[ -z "$reach" ] || { sed "s/ReachNegated/$reach/g" "${join(logs, "tlc-reach.log")}"; exit 12; }`,
-  'if grep -q BUG "$last"; then echo "Error: Invariant Good is violated."; exit 12; fi',
+  'if grep -q BUG "${last%/*}"/*.tla; then echo "Error: Invariant Good is violated."; exit 12; fi',
   tlcSuccess(),
 ].join("\n");
 function tlaProject(everystate) {
   const dir = fixture();
   const at = (name) => join(dir, name);
-  writeFileSync(at("One.tla"), "---- MODULE One ----\nStep == x = 1\nSpec == Step\nGood == x <= 1\nFull == x > 0\n====\n");
+  writeFileSync(at("One.tla"), "---- MODULE One ----\nEXTENDS Helper\nStep == x = 1\nSpec == Step\nGood == x <= 1\nFull == x > 0\n====\n");
+  writeFileSync(at("Helper.tla"), "---- MODULE Helper ----\n====\n");
   writeFileSync(at("One.matrix"), "spec One.tla\ncheck INVARIANT Good\nreach Full | n=4\nrun n=4 | N=4\n");
   writeFileSync(at("One.mutations"), "mutation change value\ndetects Good\n- x = 1\n+ x = 2 \\* BUG\n");
   writeFileSync(at("tools.jar"), "fake");

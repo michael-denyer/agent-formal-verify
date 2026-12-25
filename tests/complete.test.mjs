@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { excludes, fakeEverystate, fixture, gitEnv, includes, locales, removeFixtures, run, scripts, tlcSuccess } from "./helpers.mjs";
 
@@ -251,6 +251,24 @@ test("completion of a linked spec uses the matrix and mutations beside the link 
   status(complete(args), 0, `COMPLETE ${join(shared, "One.tla")}`);
   symlinkSync("shared/One.matrix", matrix);
   status(complete(args), 0, `COMPLETE ${join(shared, "One.tla")}`);
+});
+
+test("completion refuses a linked spec that has a different module beside it than the file that it leads to", () => {
+  const { dir, model, matrix, mutations, complete } = queue();
+  const shared = join(dir, "shared"), args = ["--new", "--no-fixes", "--reach", "Full", ...noContract];
+  const helper = (folder, value) => writeFileSync(join(folder, "Helper.tla"), `---- MODULE Helper ----\nValue == ${value}\n====\n`);
+  mkdirSync(shared);
+  writeFileSync(model, spec("One").replace("\n", "\nEXTENDS Helper\n"));
+  for (const path of [model, matrix, mutations]) {
+    renameSync(path, join(shared, basename(path)));
+    symlinkSync(`shared/${basename(path)}`, path);
+  }
+  helper(shared, 1);
+  helper(dir, 1);
+  status(complete(args), 0, `COMPLETE ${join(shared, "One.tla")}`);
+  helper(dir, 2);
+  status(complete(args), 1, `${model} is a link to ${join(shared, "One.tla")}, which goes with ${join(shared, "Helper.tla")} `
+    + `and not with ${join(dir, "Helper.tla")}; `, `INCOMPLETE ${join(shared, "One.tla")}`);
 });
 
 test("completion refuses a matrix link that would run a different spec", () => {

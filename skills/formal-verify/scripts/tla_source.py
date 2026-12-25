@@ -5,6 +5,7 @@
 import re
 from dataclasses import dataclass
 
+from runner import read_raw
 from surface import STRING
 
 HEADER = re.compile(r"-{4,}[ \t]*MODULE\b")
@@ -378,6 +379,23 @@ def read_module(source):
             active, start = word, header
 
     return Module(source, code, tuple(declarations), tuple(dict.fromkeys(fallbacks)))
+
+
+def reached(directory, module):
+    """List a module and each one that it reaches by EXTENDS and INSTANCE through the files in directory."""
+    names = [module]
+    for name in names:
+        source = directory / f"{name}.tla"
+        if not source.is_file():
+            continue
+        try:
+            parsed = read_module(read_raw(source))
+        except ValueError:
+            continue
+        for found in (*parsed.extends, *parsed.instances):
+            if found not in names:
+                names.append(found)
+    return names
 
 
 def detector_sources(source, detectors):

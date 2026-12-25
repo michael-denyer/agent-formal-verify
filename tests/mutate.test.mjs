@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { excludes, fakeEverystate, fakeTlc, fixture, includes, logs, removeFixtures, run, scripts, tlcSuccess } from "./helpers.mjs";
@@ -27,30 +27,60 @@ for i, edit in enumerate(edits):
   assert.equal(result.status, 0, result.stderr);
 });
 
-test("a linked mutation file goes with the model beside the file that it leads to, unless there is another beside the link", () => {
-  // A link out of a Rust crate is no different, unless the model is Rust.
+const mutate = (path) => spawnSync("/usr/bin/python3", ["-B", join(scripts, "mutate.py"), path], { encoding: "utf8" });
+
+test("a linked mutation file goes with the model beside the file that it leads to, unless the link's own files differ", () => {
   const [dir, shared] = [fixture(), fixture()].map((path) => realpathSync(path));
-  writeFileSync(join(dir, "Cargo.toml"), "");
-  writeFileSync(join(shared, "One.tla"), "---- MODULE One ----\n====\n");
-  writeFileSync(join(shared, "One.mutations"), "mutation skip\ndetects Small\n- x\n+ y\n");
+  const write = (folder, name, text) => { rmSync(join(folder, name), { force: true }); writeFileSync(join(folder, name), text); };
+  write(shared, "One.tla", "---- MODULE One ----\nEXTENDS Helper\n====\n");
+  write(shared, "Helper.tla", "---- MODULE Helper ----\n====\n");
+  write(shared, "One.mutations", "mutation skip\ndetects Small\n- x\n+ y\n");
   const link = join(dir, "Two.mutations");
   symlinkSync(join(shared, "One.mutations"), link);
-  const mutate = () => spawnSync("/usr/bin/python3", ["-B", join(scripts, "mutate.py"), link], { encoding: "utf8" });
-  const alone = mutate();
-  assert.equal(alone.status, 1, alone.stderr);
-  includes(alone.stdout, `${shared}/One.tla`);
-  writeFileSync(join(dir, "Two.tla"), "---- MODULE Two ----\n====\n");
-  const beside = mutate();
-  assert.equal(beside.status, 2, beside.stderr);
-  includes(beside.stdout, `${link} is a link to ${shared}/One.mutations, which goes with ${shared}/One.tla and not with ${dir}/Two.tla; `);
+  const goesOn = () => {
+    const result = mutate(link);
+    assert.equal(result.status, 1, result.stderr);
+    includes(result.stdout, `${shared}/One.tla`);
+  };
+  goesOn();
+  // The same spec can have another matrix there, and Rust code of the same name.
+  write(dir, "Cargo.toml", '[package]\nname = "two"\n');
+  write(dir, "Two.rs", "");
+  write(shared, "One.matrix", "spec One.tla\n");
+  write(dir, "Two.matrix", "spec Two.tla\ncheck INVARIANT Small\n");
+  symlinkSync(join(shared, "One.tla"), join(dir, "Two.tla"));
+  goesOn();
+  for (const [own, used] of [["Helper.tla", "Helper.tla"], ["Two.tla", "One.tla"]]) {
+    write(dir, own, "another version");
+    const result = mutate(link);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    includes(result.stdout, `${link} is a link to ${shared}/One.mutations, which goes with ${shared}/${used} and not with ${dir}/${own}; `);
+  }
 });
 
-test("a mutation file that is a link to itself does not exist", () => {
+test("a mutation file linked from another crate does not go with a model that differs, even as a copy", () => {
+  const crates = [fixture(), fixture()].map((path) => realpathSync(path));
+  for (const crate of crates) {
+    mkdirSync(join(crate, "src"));
+    writeFileSync(join(crate, "Cargo.toml"), '[package]\nname = "one"\n');
+    writeFileSync(join(crate, "src/one.rs"), "fn one() {}\n");
+  }
+  const [link, linked] = crates.map((crate) => join(crate, "src/one.mutations"));
+  writeFileSync(linked, "mutation skip\ndetects one\n- one\n+ two\n");
+  symlinkSync(linked, link);
+  const result = mutate(link);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  includes(result.stdout, `${link} is a link to ${linked}, which goes with ${crates[1]}/src/one.rs and not with ${crates[0]}/src/one.rs; `);
+});
+
+test("a mutation file that is a link to itself does not exist, and neither does a folder", () => {
   const mutations = join(fixture(), "One.mutations");
   symlinkSync("One.mutations", mutations);
-  const result = spawnSync("/usr/bin/python3", ["-B", join(scripts, "mutate.py"), mutations], { encoding: "utf8" });
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stdout, /^FAIL \S+One\.mutations does not exist\n$/);
+  for (const path of [mutations, ".", "/", ""]) {
+    const result = mutate(path);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /^FAIL \/.* does not exist\n$/);
+  }
 });
 
 test("a Lean mutation counts its - text only outside comments, and replaces the match in the code", () => {
