@@ -49,6 +49,8 @@ An `UNCAUGHT` line is evidence for question 3, not yet a finding. Find the code 
 
 A line that ends in `(may make no difference in any run)` can also mean that another condition already rules the change out. Look for that condition first.
 
+A `NOTE` line names a change that made a run reach its time limit before any check failed. Judge it like an `UNCAUGHT` line.
+
 ## Proposed mutations
 
 Write each finding that a bug in the model can show as a mutation, in the syntax that `<skill-dir>/scripts/mutate.py` documents at its top:
