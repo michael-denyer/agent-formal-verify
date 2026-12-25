@@ -46,6 +46,10 @@ SEARCH_STATS = re.compile(
     rf"({STATE_COUNT}) states left on queue\.\r?$",
     re.MULTILINE,
 )
+# What an engine says of a cfg that gives no specification, once it has accepted each invariant the cfg names.
+NO_SPECIFICATION = (
+    "Error: The configuration file did not specify the initial state predicate."
+)
 # The start of an unnamed INSTANCE statement, or of a definition such as I(y) == INSTANCE M.
 STATEMENT_HEAD = re.compile(r"INSTANCE\b|[A-Za-z0-9_]+\s*(?:\([^)]*\))?\s*==")
 EXISTS = re.compile(r"\\(?:E|exists)(?![A-Za-z0-9_])")
@@ -344,6 +348,7 @@ class _Engine:
                 "number from 1 to 2147483647, or unset it for auto"
             )
         self._warned_disk = False
+        self._state_predicates = {}
 
     def _executable(self, name):
         if not self._isolated:
@@ -435,6 +440,37 @@ class _Engine:
             rf'^<<\s*"{token}",\s*(TRUE|FALSE)\s*>>$', log, re.MULTILINE
         )
         return printed[1] == "FALSE" if printed else None
+
+    def state_predicate(self, task, name, work, *, expected_modules=None):
+        """Return whether the operator name of task's module is a state predicate, or None and what the engine said instead.
+
+        Both engines refuse a temporal formula as an invariant, so a cfg that names it as one and gives no
+        specification tells the two apart without a search.
+        """
+        # A run can bind the name of a definition, which gives every formula that uses it another level.
+        key = task.module, name, frozenset(bound for bound, _ in task.run.bindings)
+        if key not in self._state_predicates:
+            with run_directory(task.module, work, "level.") as directory:
+                status, log, _ = run_engine(
+                    self,
+                    directory,
+                    task.name,
+                    f"{constants(task)}INVARIANT {name}\n",
+                    expected_modules,
+                    reach=False,
+                    workers="1",
+                    progress_label=f"{task.name} {name}",
+                )
+            errors = [line for line in log.splitlines() if line.startswith("Error:")]
+            refused = f"Error: The invariant {name} is not a state predicate"
+            if any(line.startswith(refused) for line in errors):
+                self._state_predicates[key] = False
+            # everystate 0.4.6 searches nothing and reports success where TLC and later releases miss the specification.
+            elif NO_SPECIFICATION in errors or completed_search(log) is not None:
+                self._state_predicates[key] = True
+            else:
+                return None, stop_reason(self.name, status, log)
+        return self._state_predicates[key], ""
 
     def preflight(self):
         """Check, before setup reports the engine ready, what its version probe cannot show; nothing by default."""
@@ -892,10 +928,15 @@ def run_directory(spec, work, prefix, source=None):
         shutil.rmtree(directory, ignore_errors=True)
 
 
+def constants(task):
+    """Return the part of a task's cfg that gives its constants their values."""
+    bindings = "".join(f"  {name} = {value}\n" for name, value in task.run.bindings)
+    return f"CONSTANTS\n{bindings}"
+
+
 def config(task):
     """Return the cfg of a task, without its checks."""
-    constants = "".join(f"  {name} = {value}\n" for name, value in task.run.bindings)
-    config = f"CONSTANTS\n{constants}SPECIFICATION Spec\n"
+    config = f"{constants(task)}SPECIFICATION Spec\n"
     if task.symmetry:
         config += f"SYMMETRY {task.symmetry}\n"
     if not task.check_deadlock:

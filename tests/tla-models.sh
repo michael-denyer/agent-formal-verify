@@ -316,6 +316,52 @@ rejected python3 "$scripts/mutate.py" "$work/tla-missed/BoundedQueue.mutations" 
 grep -q "^MISSED reorder a sum$" "$work/tla.out"
 grep -q "^UNCOVERED AllConsumed$" "$work/tla.out"
 
+# An engine checks a state predicate under PROPERTIES in the initial states only, so the runner refuses one. Small is
+# false in the third state of a run whose other properties hold: each kind of temporal formula, one that another
+# definition names, and a refinement.
+mkdir "$work/levels"
+cat > "$work/levels/Counter.tla" <<'EOF'
+---- MODULE Counter ----
+EXTENDS Naturals
+VARIABLE n
+Spec == n = 0 /\ [][n' = n + 1]_n
+====
+EOF
+cat > "$work/levels/Levels.tla" <<'EOF'
+---- MODULE Levels ----
+EXTENDS Naturals
+VARIABLE x
+Step == x < 3 /\ x' = x + 1
+Done == x = 3 /\ UNCHANGED x
+Init == x = 0
+Spec == Init /\ [][Step \/ Done]_x /\ WF_x(Step)
+Small == x < 2
+Always == [](x <= 3)
+Through == Always
+Eventually == <>(x = 3)
+EachValue == \A n \in 1..3 : <>(x = n)
+Leads == x = 0 ~> x = 3
+Weak == WF_x(Step)
+Strong == SF_x(Step)
+Grows == [][x' > x]_x
+Abstract == INSTANCE Counter WITH n <- x
+Refines == Abstract!Spec
+====
+EOF
+printf 'spec Levels.tla\ncheck PROPERTIES Always Through Eventually EachValue Leads\ncheck PROPERTY Weak Strong Grows Refines\nrun three |\n' > "$work/levels/Levels.matrix"
+bash "$scripts/tlc-matrix.sh" "$work/levels/Levels.matrix" | tee "$work/levels.out"
+grep -q '^PASS Levels three 4 distinct states found' "$work/levels.out"
+refused="$checker checks a state predicate under PROPERTIES in the initial states only; check"
+printf 'spec Levels.tla\ncheck PROPERTIES Init Always Small\nrun three |\n' > "$work/levels/Levels.matrix"
+rejected bash "$scripts/tlc-matrix.sh" "$work/levels/Levels.matrix" | tee "$work/levels.out"
+grep -q "^FAIL Levels three .*: $refused Init, Small under INVARIANTS\$" "$work/levels.out"
+# Detecting a changed Init would otherwise complete a target that holds Small in the first state alone.
+printf 'spec Levels.tla\ncheck PROPERTY Small\nrun three |\n' > "$work/levels/Levels.matrix"
+printf 'mutation start too high\ndetects Small\n- Init == x = 0\n+ Init == x = 2\n' > "$work/levels/Levels.mutations"
+rejected python3 "$scripts/complete.py" "$work/levels/Levels.tla" --new --no-fixes --no-contract 'synthetic model' \
+  --no-reach 'synthetic model' | tee "$work/levels.out"
+grep -q "^FAIL unmutated model did not pass Small: FAIL Levels three: $refused Small under INVARIANTS\$" "$work/levels.out"
+
 # Positive real-engine check: both TLC and everystate receive the exact parsed constant values
 # (32-bit max int, leading zeros, empty/nested sets, printable ASCII string, reserved word and 1-digit model values).
 mkdir "$work/values"

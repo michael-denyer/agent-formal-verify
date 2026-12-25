@@ -204,6 +204,9 @@ class Trial:
                 checker.timeout_seconds,
             )
             checker.limit = f"{checker.timeout_seconds}s"
+            # The run of the original has asked which properties are state predicates. What a change leaves of a property
+            # is for the mutations to judge.
+            checker.state_predicate = lambda *_args, **_options: (False, "")
         noted = copy.copy(checker)
         noted.run = partial(self._run, checker.run)
         # The check of the actions copes when the engine cannot say whether a quantifier's set is empty.

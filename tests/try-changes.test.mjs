@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterEach, test } from "node:test";
-import { excludes, explored, fakeEverystate, fixture, includes, logs, removeFixtures, run, scripts, tlcSuccess } from "./helpers.mjs";
+import { excludes, explored, fakeEverystate, fixture, includes, logs, removeFixtures, run, scripts, statePredicate, tlcSuccess } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -167,6 +167,14 @@ test("a checked property is changed only when a mutation can show the difference
   const refused = tryChanges(["Good"]);
   includes(refused.stdout, "FAIL no change to try in Good\n");
   assert.equal(refused.status, 1);
+});
+
+test("a property that a change leaves without its temporal part is judged by the mutations", () => {
+  const files = { "One.tla": spec.replace("x \\in BOOLEAN", "Full /\\ <>x"), "One.matrix": matrix.replace("INVARIANT", "PROPERTY") };
+  // The engine says that Good is a state predicate once <>x is gone.
+  const level = `grep -q "<>x" "$(dirname "$cfg")/One.tla" || { ${statePredicate.tlc}; }`;
+  const { at, tryChanges } = project({}, files);
+  includes(tryChanges(["Good"], { FAKE_LEVEL: level }).stdout, `\nUNCAUGHT ${at("One.tla")}:6 Good: leave out the condition <>x\n`);
 });
 
 test("the search stops at its time limit and counts what is left", () => {
