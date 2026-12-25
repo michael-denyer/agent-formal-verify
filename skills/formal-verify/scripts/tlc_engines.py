@@ -526,9 +526,8 @@ class Tlc(_Engine):
         super().__init__(isolated=isolated)
         self.java = self._executable(os.environ.get("JAVA") or "java")
         try:
-            # The JVM prints in the platform encoding, which need not be UTF-8.
             probe = processes.run_captured(
-                [self.java, "-version"], errors="replace", **self._process_options
+                [self.java, "-version"], **self._process_options
             )
             status = probe.returncode
             said = f"{self.java} -version exited {status}\n{probe.stdout}{probe.stderr}"
@@ -554,7 +553,6 @@ class Tlc(_Engine):
         try:
             probe = processes.run_captured(
                 [self.java, "-cp", self.jar, "tlc2.TLC", "-help"],
-                errors="replace",
                 **self._process_options,
             )
             status, output = probe.returncode, probe.stdout + probe.stderr
@@ -744,7 +742,7 @@ class Everystate(_Engine):
         )
         try:
             probe = processes.run_captured(
-                [self.binary, "--version"], errors="replace", **self._process_options
+                [self.binary, "--version"], **self._process_options
             )
             status, stdout, stderr = probe.returncode, probe.stdout, probe.stderr
         except OSError as error:

@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { excludes, fakeEverystate, fixture, gitEnv, includes, removeFixtures, run, scripts, tlcSuccess } from "./helpers.mjs";
+import { excludes, fakeEverystate, fixture, gitEnv, includes, locales, removeFixtures, run, scripts, tlcSuccess } from "./helpers.mjs";
 
 import { freshProbe, observedWindow, variants } from "./window-fixture.mjs";
 
@@ -335,6 +335,11 @@ test("completion gives git's own reason when git cannot look up a required fix",
   const refused = git(["rev-parse", "HEAD"], other).stderr.trim();
   includes(refused, "git config --global --add safe.directory");
   assert.equal(reason(fix, other), `cannot resolve fix commit ${fix} in the target repository: git rev-parse exited 128: ${refused}`);
+  // git's message holds a path, which the locale's encoding may not hold.
+  const missingRepository = { GIT_DIR: join(dir, "café"), ...locales[0] };
+  const lost = git(["rev-parse", "HEAD"], missingRepository).stderr.trim();
+  includes(lost, missingRepository.GIT_DIR);
+  assert.equal(reason(fix, missingRepository), `cannot resolve fix commit ${fix} in the target repository: git rev-parse exited 128: ${lost}`);
   // The history of a shallow clone ends early, so git can lack the fix, or its link to HEAD.
   const boundary = join(dir, ".git/shallow");
   writeFileSync(boundary, git(["rev-parse", "HEAD"]).stdout);

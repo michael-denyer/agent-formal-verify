@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, fakeTlc, fixture, includes, isStopped, logs, processesWhere, removeFixtures, root, runPython, scripts, waitFor } from "./helpers.mjs";
+import { assertProcessStopped, command, fakeTlc, fixture, includes, isStopped, locales, logs, processesWhere, removeFixtures, root, runPython, scripts, waitFor } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -49,6 +49,14 @@ test("a script whose output streams are closed keeps its exit status", () => {
   for (const closed of ["2>&-", "<&- 2>&-", "2</dev/null"]) {
     const result = spawnSync("sh", ["-c", `exec python3 -B -c "$1" ${closed}`, "sh", program], { cwd: scripts, encoding: "utf8" });
     assert.deepEqual([result.status, result.stdout], [0, ""], closed);
+  }
+});
+
+test("captured text is read as UTF-8 in any locale, and a byte that is not UTF-8 does not end the run", () => {
+  const program = "import processes; print(ascii(processes.run_captured(['printf', r'caf\\303\\251 \\377']).stdout))";
+  for (const locale of locales) {
+    const result = spawnSync("python3", ["-B", "-c", program], { cwd: scripts, encoding: "utf8", env: { ...process.env, ...locale } });
+    assert.equal(result.stdout, "'caf\\xe9 \\ufffd'\n", result.stderr);
   }
 });
 

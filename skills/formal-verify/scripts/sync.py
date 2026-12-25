@@ -47,12 +47,12 @@ import itertools
 import os
 import re
 import shlex
-import subprocess
 import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-import runner
+import runner  # isort: skip -- first, since it stops a Python that cannot load the others
+import processes
 import rust_source
 
 HEADER = re.compile(r"Source read at ([0-9a-fA-F]{7,40})\b")
@@ -151,20 +151,12 @@ def role(file, paths, suffixes):
 
 
 def git(root, *arguments, check=True, text=True, env=None):
-    done = subprocess.run(
-        ["git", "-C", str(root), *arguments],
-        capture_output=True,
-        check=False,
-        env=env,
+    done = processes.run_captured(
+        ["git", "-C", str(root), *arguments], text=False, env=env
     )
     if text:
         # Decode as Python decodes a path, so that one that is not UTF-8 or holds a carriage return stays the same.
-        done = subprocess.CompletedProcess(
-            done.args,
-            done.returncode,
-            os.fsdecode(done.stdout),
-            os.fsdecode(done.stderr),
-        )
+        done.stdout, done.stderr = os.fsdecode(done.stdout), os.fsdecode(done.stderr)
     if done.returncode < 0:
         # That is no answer, even where the caller reads the status as one.
         raise RuntimeError(f"git {arguments[0]} was ended by signal {-done.returncode}")

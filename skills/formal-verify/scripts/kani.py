@@ -298,8 +298,6 @@ class Kani:
                 env=env,
                 cwd=cwd,
                 label=f"[kani] {label}" if label else None,
-                encoding="utf-8",
-                errors="replace",
             )
         except OSError as error:
             raise CheckError(f"cannot execute Kani: {error}") from error
@@ -319,8 +317,6 @@ class Kani:
                 ],
                 cwd=cwd or crate,
                 env=self.env,
-                encoding="utf-8",
-                errors="replace",
             )
         except OSError as error:
             raise CheckError(f"cannot read Cargo metadata: {error}") from error

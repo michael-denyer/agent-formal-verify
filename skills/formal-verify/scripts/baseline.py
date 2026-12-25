@@ -620,7 +620,7 @@ def read_record(path, kinds):
 def locked_models(path, kinds):
     """Lock a stable sibling across the read and replacement of a record."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_name(f".{path.name}.lock").open("a") as lock:
+    with path.with_name(f".{path.name}.lock").open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield read_record(path, kinds) if path.exists() else {}
 

@@ -110,7 +110,7 @@ if __name__ == '__main__':
         print(describe(error, request['source']), file=sys.stderr, flush=True)
         completed = {'status': 4, 'stdout': ''}
     temporary = destination.with_suffix('.pending')
-    temporary.write_text(json.dumps(completed))
+    temporary.write_text(json.dumps(completed), encoding='utf-8')
     temporary.replace(destination)
     while True:
         time.sleep(60)
