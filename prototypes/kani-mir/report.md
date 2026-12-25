@@ -98,7 +98,7 @@ The repeated call keeps Kani's library and the `kani` crate, so a harness module
 
 ### 3. The small comparison does 11 to 13 times the reader's work on large packages
 
-| Billions of instructions | Two small packages, 39 lines | A project, 40,998 lines | `regex-automata`, 65,228 lines |
+| Billions of instructions | Two small packages, 39 lines | A project, 40,998 lines | `regex-automata` 0.4.19, 65,228 lines |
 | --- | --- | --- | --- |
 | The reader | 0.02 | 5.9 | 2.3 |
 | The small comparison and its 2 compiler runs | 1.6 | 63.6 | 29.3 |
@@ -206,4 +206,4 @@ No script here repeats three things:
 - The judgment which differences are noise and which are real. I made it by hand.
 - The 12 lines about `?`. They come from the reader's own function `leaves`, which I ran on the arguments of `debug_assert!`. I read the code around each.
 
-The numbers are from 25 December 2026, with the reader of `main` at `c63c7171`. The reader at `b06daf0d` lists the same lines for all 1,064 packages and for the crates of `gaps.py`. The computer is an Apple M5 Pro with 18 cores and 64 GB.
+The numbers are from 25 December 2026. The cost table and the 57 cases used the reader of `main` at `b06daf0d`, and all other numbers come from the one at `c63c7171`. Both list the same lines for all 1,064 packages and for the crates of `gaps.py`. The older one stops with an error on one of the 57 cases, the one with a setting named `path`. The computer is an Apple M5 Pro with 18 cores and 64 GB.
