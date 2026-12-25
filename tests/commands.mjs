@@ -52,7 +52,7 @@ function commit(dir, message) {
 function contract(dir) {
   const cases = join(dir, "cases.json");
   writeJson(cases, { sample: { input: 1, expected: 1 } });
-  return [cases, digestIn(run(dir, "contract.py", ["record", cases])), "--", command(dir, "probe", "cat")];
+  return [cases, digestIn(run(dir, "contract.py", ["record", cases])), "--", command(dir, "probe", "echo reading the cases >&2\ncat")];
 }
 
 const free = ["--new", "--no-fixes", "--no-contract", "none"];
