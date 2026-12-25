@@ -42,9 +42,11 @@ Usage: try-changes.py <Name>.tla [definition ...]
   With definitions, tries only the changes in those.
   The environment settings of tlc-matrix.sh apply. A run on a changed copy also
   stops after ten times what it took on the original, or ten seconds if that is
-  longer. TRY_CHANGES_TIMEOUT limits the time for all changes, 5m by default,
-  and the SUMMARY line counts those that were not tried. It starts after the
-  checks of the original, and the report comes at the end.
+  longer. It first has about twice what it took, and starts again if it needs
+  longer and no other check has caught the change. TRY_CHANGES_TIMEOUT limits
+  the time for all changes, 5m by default, and the SUMMARY line counts those
+  that were not tried. It starts after the checks of the original, and the
+  report comes at the end.
 
 Exits 0 when it has tried the changes, whatever it lists, 1 when the original
 does not pass its own checks or has no change to try, or when a FAIL line names
