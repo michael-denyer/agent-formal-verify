@@ -243,6 +243,11 @@ pub fn size() -> u8 { 1 }
 #[cfg(not(kani))]
 pub fn size() -> u8 { 2 }
 EOF
+cat > "$p/build.rs" <<'EOF'
+fn main() {
+    if std::env::var_os("CARGO_CFG_KANI").is_some() { println!("cargo::rustc-env=MODEL=1"); }
+}
+EOF
 printf 'pub fn read() -> u8 { 1 }\n' > "$p/src/disk_model.rs"
 printf 'pub fn read() -> u8 { 2 }\n' > "$p/src/disk.rs"
 cat > "$p/src/lib.rs" <<'EOF'
@@ -289,6 +294,7 @@ echo '}' >> "$p/src/lib.rs"
 bash "$scripts/kani-check.sh" "$p" proofs::constant proofs::stubbed proofs::debug | tee "$work/versions-result"
 diff <(grep '^DIFFERS\|^SUMMARY' "$work/versions-result") - <<'EOF'
 DIFFERS ../shared/src/lib.rs:4 under Kani: #[cfg(not(kani))] pub fn size() -> u8 { 2 }
+DIFFERS build.rs:2 under Kani: if std::env::var_os("CARGO_CFG_KANI").is_some() { println!("cargo::rustc-env=MODEL=1"); }
 DIFFERS src/lib.rs:5 under Kani: #[cfg(not(kani))] const LIMIT: usize = 1024;
 DIFFERS src/lib.rs:9 under Kani: #[cfg(not(kani))] pub fn clamp(i: usize, _len: usize) -> usize { i }
 DIFFERS src/lib.rs:15 under Kani: #[cfg(not(kani))] impl Counter { pub fn next(&self) -> u8 { self.0 } }

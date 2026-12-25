@@ -418,6 +418,30 @@ fn g() -> u8 { 1 }
 #[cfg(not(debug_assertions))]
 fn g() -> u8 { 2 }
 `, ["lib.rs:5", "lib.rs:10"]],
+    ["a name that a build script sets for Kani", {
+      "build.rs": `fn main() {
+    // Cargo sets CARGO_CFG_KANI.
+    println!("cargo::rerun-if-env-changed=CARGO_CFG_KANI");
+    if std::env::var_os("CARGO_CFG_KANI").is_some() {
+        println!("cargo::rustc-cfg=checked");
+    }
+}
+`,
+    }, ["build.rs:4"]],
+    ["names in cfg_aliases!", {
+      "build.rs": `use cfg_aliases::cfg_aliases;
+fn main() {
+    println!("cargo::rustc-check-cfg=cfg(kani)");
+    cfg_aliases! {
+        wide: { target_pointer_width = "64" },
+        model: { any(kani, loom) },
+        bare: {
+            all(not(test), not(kani), target_os = "none")
+        },
+    }
+}
+`,
+    }, ["build.rs:6", "build.rs:7"]],
     ["a file without its code", { "lib.rs": "mod a;\n", "a.rs": "#![cfg(not(kani))]\npub fn f() {}\n" }, ["a.rs:1"]],
     ["versions with the same code", `#[cfg(kani)]
 #[kani::requires(x < 9)]
@@ -534,6 +558,12 @@ mod disk { pub fn read() -> u8 { 2 } }
       "portable.rs": "pub fn read() {}\n",
       "net.rs": "pub fn send() {}\n",
     }, ["lib.rs:2 disk@portable.rs:1", "lib.rs:4 net@net.rs:1"]],
+    ["paths in nested attributes", {
+      "lib.rs": '#[cfg_attr(unix, cfg_attr(kani, path = "model.rs"))]\npub mod disk;\n' +
+        '#[cfg_attr(unix, cfg_attr(not(kani), path = "real.rs"), cfg_attr(kani, path = "fake.rs"))]\nmod net;\n',
+      "model.rs": "pub fn read() {}\n",
+      "fake.rs": "pub fn send() {}\n",
+    }, ["lib.rs:2 disk@model.rs:1", "lib.rs:4 net@fake.rs:1"]],
     ["a file for Kani and a file or an inline module for the rest", {
       "lib.rs": 'mod sub;\n#[cfg(kani)]\n#[path = "model.rs"]\nmod disk;\n#[cfg(not(kani))]\nmod disk { pub fn read() {} }\n',
       "model.rs": "pub fn read() {}\n",
