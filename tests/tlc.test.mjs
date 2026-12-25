@@ -118,6 +118,18 @@ test("a property whose level TLC does not give fails a run that passes, and leav
   includes(untimed(failing.stdout), "FAIL One n=4 in <t>s: Error: The property Ends is not defined.\n");
 });
 
+test("a run that replaces a definition gets a level of its own for each property, whichever run comes first", () => {
+  const runs = ["run four | N=4", "run five | N=5", "run replaced | N=4 Gate=FALSE"];
+  for (const order of [runs, [...runs].reverse()]) {
+    const { dir, matrix } = matrixFixture(["spec a/One.tla", "check PROPERTY Ends", ...order]);
+    const { stdout } = matrix([], { FAKE_LEVEL: `echo asked >> "$TASK_TRACE"; if grep -q "Gate = FALSE" "$cfg"; then ${statePredicate.tlc}; fi` });
+    includes(stdout, "PASS One four ");
+    includes(stdout, "PASS One five ");
+    includes(untimed(stdout), "FAIL One replaced in <t>s: TLC checks a state predicate under PROPERTIES in the initial states only; check Ends under INVARIANTS\n");
+    assert.equal(readFileSync(join(dir, "calls"), "utf8"), "asked\nasked\n");
+  }
+});
+
 test("the matrix runner reports a missing spec in one line without starting TLC", () => {
   const { dir, matrix } = matrixFixture(["spec a/Gone.tla", "run only | N=1"], 'echo started >> "$TASK_TRACE"');
   const result = matrix();
