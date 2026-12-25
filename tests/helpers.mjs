@@ -17,7 +17,8 @@ delete process.env.TLC_CACHE;
 delete process.env.TLC_HTML_REPORT;
 delete process.env.KANI_HARNESS_TIMEOUT;
 delete process.env.LEAN_MUTATION_TIMEOUT;
-delete process.env.FORMAL_MIN_FREE_GIB;
+// At its default, a checker warns on stderr when the disk is nearly full, and a test that reads stderr would fail.
+process.env.FORMAL_MIN_FREE_GIB = "0";
 
 export const root = fileURLToPath(new URL("..", import.meta.url));
 export const scripts = join(root, "skills/formal-verify/scripts");

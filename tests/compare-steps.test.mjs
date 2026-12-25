@@ -6,13 +6,25 @@ import { copyFileSync, mkdtempSync, writeFileSync, rmSync, statSync, utimesSync,
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync, spawn } from 'node:child_process';
-import { fakeTlc } from './helpers.mjs';
+import { assertProcessStopped, fakeTlc } from './helpers.mjs';
 
 const helper = resolve('skills/formal-verify/scripts/compare-steps.py');
 const driver = `def run(data, side):
     return {'settings': data['settings'], 'tools': {}, 'results': [
         {'input': c, 'outcome': 'accepted', 'value': VALUE, 'post': c['pre']} for c in data['cases']]}
 `;
+// Python accepts cached bytecode while the source keeps its size and its time in whole seconds. A time read as a Date is
+// rounded to milliseconds, which can move it into the next second, so each version gets this time instead.
+const stamp = new Date('2026-01-01T00:00:00Z');
+const writeStamped = (path, text) => { writeFileSync(path, text); utimesSync(path, stamp, stamp); };
+// Wait until a run has started its driver, or has ended. Only a hung run reaches the bound of a minute, so a loaded
+// machine has time to start Python and the driver.
+async function started(run, condition) {
+  let ended = false;
+  const end = () => { ended = true; };
+  run.then(end, end);
+  for (let i = 0; !ended && !condition() && i < 6000; i++) await new Promise(res => setTimeout(res, 10));
+}
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'comparison space '));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -61,13 +73,12 @@ for (const side of ['code', 'model']) for (const indirect of [false, true]) {
   test(`timestamp-valid cache isolated on ${side}, indirect=${indirect}`, t => {
     const f = fixture(t);
     const module = join(f.root, 'target.py');
-    writeFileSync(module, 'VALUE = 1\n');
+    writeStamped(module, 'VALUE = 1\n');
     // -E here and below keeps the stale cache beside the source whatever the caller's shell sets:
     // PYTHONDONTWRITEBYTECODE would stop it being written, and PYTHONPYCACHEPREFIX would put it elsewhere.
     const cached = spawnSync('python3', ['-E', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' });
     assert.equal(cached.stdout.trim(), '1');
-    const old = statSync(module);
-    writeFileSync(module, 'VALUE = 2\n'); utimesSync(module, old.atime, old.mtime);
+    writeStamped(module, 'VALUE = 2\n');
     assert.equal(spawnSync('python3', ['-E', '-B', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
     writeFileSync(join(f.root, 'bridge.py'), 'from target import VALUE\n');
     writeFileSync(join(f.root, `${side}.py`), `from ${indirect ? 'bridge' : 'target'} import VALUE\n${driver}`);
@@ -186,10 +197,9 @@ test('a declared source cannot shadow a bootstrap module silently', t => {
 test('shebang children and explicit external loaders cannot reuse stale bytecode', t => {
   const f = fixture(t);
   const target = join(f.root, 'target.py');
-  writeFileSync(target, 'VALUE = 1\n');
+  writeStamped(target, 'VALUE = 1\n');
   assert.equal(spawnSync('python3', ['-E', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
-  const old = statSync(target);
-  writeFileSync(target, 'VALUE = 2\n'); utimesSync(target, old.atime, old.mtime);
+  writeStamped(target, 'VALUE = 2\n');
   assert.equal(spawnSync('python3', ['-E', '-B', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
   const script = join(f.root, 'step');
   writeFileSync(script, '#!/usr/bin/env python3\nfrom target import VALUE\nprint(VALUE)\n', { mode: 0o755 });
@@ -217,8 +227,7 @@ test('background native children are stopped after success, failure and timeout'
     const r = f.run(timed ? ['--timeout', '0.6'] : []);
     if (timed) assert.match(r.report.reason, /driver timed out/);
     assert.equal(r.code, mode === 'pass' ? 0 : 4);
-    const status = spawnSync('ps', ['-p', readFileSync(pid, 'utf8'), '-o', 'stat='], { encoding: 'utf8' });
-    assert.ok(status.status === 1 || status.stdout.trim().startsWith('Z'), status.stdout);
+    assertProcessStopped(Number(readFileSync(pid, 'utf8')));
   }
 });
 test('retargeting a release alias invalidates case, driver and root bindings', async t => {
@@ -240,7 +249,7 @@ test('retargeting a release alias invalidates case, driver and root bindings', a
     p.stdout.on('data', b => { out += b; }); p.on('error', rej);
     p.on('close', code => res({ code, report: JSON.parse(out) }));
   });
-  for (let i = 0; !existsSync(marker) && i < 300; i++) await new Promise(res => setTimeout(res, 10));
+  await started(result, () => existsSync(marker));
   assert.ok(existsSync(marker));
   symlinkSync(replacement, join(f.root, 'next'), 'dir'); renameSync(join(f.root, 'next'), alias);
   const r = await result; assert.equal(r.code, 4); assert.match(r.report.reason, /lexical input path changed/);
@@ -248,10 +257,9 @@ test('retargeting a release alias invalidates case, driver and root bindings', a
 test('relative file loaders cannot read cached or undeclared project code', t => {
   const f = fixture(t);
   const target = join(f.root, 'target.py');
-  writeFileSync(target, 'VALUE = 1\n');
+  writeStamped(target, 'VALUE = 1\n');
   assert.equal(spawnSync('python3', ['-E', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
-  const old = statSync(target);
-  writeFileSync(target, 'VALUE = 2\n'); utimesSync(target, old.atime, old.mtime);
+  writeStamped(target, 'VALUE = 2\n');
   assert.equal(spawnSync('python3', ['-E', '-B', '-c', 'import target; print(target.VALUE)'], { cwd: f.root, encoding: 'utf8' }).stdout.trim(), '1');
   const load = `import importlib.machinery, importlib.util, os, sys\nassert sys.pycache_prefix\nloader = importlib.machinery.SourceFileLoader('target', os.path.relpath(${JSON.stringify(target)}))\nspec = importlib.util.spec_from_loader('target', loader)\nmodule = importlib.util.module_from_spec(spec)\nloader.exec_module(module)\n`;
   writeFileSync(join(f.root, 'code.py'), load + driver.replace('VALUE', 'module.VALUE'));
@@ -275,15 +283,14 @@ test('a killed driver retains its session until surviving children are stopped',
       p.stdout.on('data', b => { out += b; }); p.on('error', rej);
       p.on('close', code => res({ code, report: JSON.parse(out) }));
     });
-    for (let i = 0; (!existsSync(ids) || !readFileSync(ids, 'utf8').trim()) && i < 300; i++) await new Promise(res => setTimeout(res, 10));
+    await started(result, () => existsSync(ids) && readFileSync(ids, 'utf8').trim());
     const [leader, child] = readFileSync(ids, 'utf8').split(' ').map(Number);
     const killedAt = Date.now();
     if (signal !== 'exit') process.kill(leader, signal);
     const r = await result; assert.equal(r.code, 4); assert.equal(r.report.status, 'inconclusive');
     assert.equal(r.report.reason, `code driver exited ${exit} without a result`);
     assert.ok(Date.now() - killedAt < 15000, 'a dead driver should be reported before the timeout');
-    const status = spawnSync('ps', ['-p', String(child), '-o', 'stat='], { encoding: 'utf8' });
-    assert.ok(status.status === 1 || status.stdout.trim().startsWith('Z'), status.stdout);
+    assertProcessStopped(child);
   }
 });
 test('a driver that dies without a result reports what it wrote to stderr', t => {
