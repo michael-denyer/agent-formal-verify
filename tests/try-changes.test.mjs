@@ -17,6 +17,7 @@ const mutations = "mutation set x to a number\ndetects Good\n- Set == x' = TRUE\
 
 const succeeds = `${tlcSuccess()}; exit 0`;
 const violates = (name) => `echo "Error: ${name} is violated."; exit 12`;
+const outOfMemory = 'echo "Error: Java ran out of memory."; exit 153';
 const step = (fired) => explored([["Step", 4]], fired);
 
 // A model with an engine that gives every check of the original the result that passes, and the same on a changed copy
@@ -70,11 +71,13 @@ for (const [title, changed, report, extra] of [
   ["that hides a planted bug is caught", { mutation: succeeds }, summary("1 caught")],
   ["whose run reaches the time limit is not judged", { run: "exec sleep 20" }, summary("1 not judged"), { TLC_TIMEOUT: "3" }],
   ["whose run ends the engine is not judged, for a reason that is shown", { run: "kill -9 $$" }, broken("FAIL One only: everystate exited -9", summary("1 not judged"))],
-  ["whose run needs too much memory is not judged, for a reason that is shown", { run: 'echo "Error: Java ran out of memory."; exit 153' },
+  ["whose run needs too much memory is not judged, for a reason that is shown", { run: outOfMemory },
     broken("FAIL One only: Error: Java ran out of memory.\nError: Java ran out of memory.", summary("1 not judged"))],
   ["that makes no difference is only counted", { compare: succeeds }, summary("1 without a difference")],
   ["that the engine cannot compare with the original is marked", { compare: 'echo "Error: INSTANCE is not supported."; exit 1' }, marked],
   ["whose comparison ends the engine is marked, for a reason that is shown", { compare: "kill -9 $$" }, broken("everystate exited -9", marked)],
+  ["whose comparison needs too much memory is marked, for a reason that is shown", { compare: outOfMemory },
+    broken("Error: Java ran out of memory.\nError: Java ran out of memory.", marked)],
 ]) {
   test(`a change ${title}`, () => {
     const { at, tryChanges } = project(changed);
