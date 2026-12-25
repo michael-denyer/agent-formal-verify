@@ -468,8 +468,11 @@ def run_captured(
 ):
     """Capture a command's output and stop it and its descendants on interruption or timeout.
 
-    With a label, report elapsed time on stderr. input is bytes for stdin, and text=False captures bytes.
+    With a label, report elapsed time on stderr. input is bytes for stdin, and text=False captures bytes. Text is read
+    as UTF-8 whatever the locale, with U+FFFD for each byte that is not, unless kwargs set encoding or errors.
     """
+    if text:
+        kwargs = {"encoding": "utf-8", "errors": "replace"} | kwargs
 
     def collect(process):
         stdout, errors = communicate(process, label, timeout=timeout)

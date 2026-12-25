@@ -165,9 +165,7 @@ def pin(project):
 
 def elan_output(*arguments):
     """Return what an elan command prints, or raise ChildProcessError with its status and output when it fails."""
-    done = processes.run_captured(
-        ["elan", *arguments], encoding="utf-8", errors="replace"
-    )
+    done = processes.run_captured(["elan", *arguments])
     if done.returncode:
         raise ChildProcessError(
             f"elan {' '.join(arguments)} exited {done.returncode}\n{done.stdout}{done.stderr}".rstrip()
@@ -380,8 +378,6 @@ def compile_analysis(tools, work, text):
                 command,
                 stdin=source,
                 label="[lean] analysis build",
-                encoding="utf-8",
-                errors="replace",
             )
             if done.returncode:
                 log = lines(done.stdout + done.stderr)[-20:]

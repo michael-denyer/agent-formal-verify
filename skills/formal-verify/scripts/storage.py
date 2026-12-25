@@ -15,7 +15,6 @@ import os
 import shlex
 import shutil
 import stat
-import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -139,9 +138,7 @@ def inspect_storage(default_min_gib=DEFAULT_PREFLIGHT_MIN_GIB):
     min_gib = _min_free_gib(default_min_gib)
     candidates = []
     try:
-        done = subprocess.run(
-            ["df", "-lkP"], capture_output=True, text=True, check=False
-        )
+        done = processes.run_captured(["df", "-lkP"])
         if done.returncode == 0 and done.stdout:
             candidates = parse_df_mounts(done.stdout, temp_root, root_path)
     except OSError:

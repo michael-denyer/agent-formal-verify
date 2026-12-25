@@ -107,6 +107,8 @@ for (const [condition, setting, expected = same] of [
   // Bash 5 opens its script at a closed descriptor 2 and leaves it there, where it can only be read.
   ["stderr can only be read", { streams: "2</dev/null" }],
   ["the locale has only ASCII and the paths go through a link to a folder whose name has a space", { env: locales[0], folder: inAscii }],
+  // From Python 3.10, this stops each read and write that depends on the locale, even of text that is ASCII.
+  ["Python refuses to read or write in the locale's encoding", { env: { PYTHONWARNDEFAULTENCODING: "1", PYTHONWARNINGS: "error::EncodingWarning" } }],
   ["the user calls it by a relative path and exports settings for the shell, git, Python and storage", {
     before: "umask 077;", cwd: skill, folder: () => linkedFolder(),
     env: {

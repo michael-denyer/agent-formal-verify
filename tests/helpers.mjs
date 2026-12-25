@@ -95,8 +95,8 @@ export function installKani(dir, config = {}) {
   }
   for (const executable of ["bin/kani-driver", "toolchain/bin/cargo"]) {
     const path = join(bundle(dir), executable);
-    // The real driver reads and prints UTF-8 whatever the locale.
-    writeFileSync(path, `#!${python} -Xutf8\n${DRIVER}`);
+    // The real driver is no Python program: it reads and prints UTF-8 whatever the locale and Python's settings are.
+    writeFileSync(path, `#!${python} -EXutf8\n${DRIVER}`);
     chmodSync(path, 0o755);
   }
   writeFileSync(join(bundle(dir), "rust-toolchain-version"), `${TOOLCHAIN}\n`);
