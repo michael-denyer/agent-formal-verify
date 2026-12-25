@@ -230,6 +230,84 @@ MUTATIONS
 python3 "$scripts/mutate.py" "$p/src/lib.mutations" | tee "$work/switch-control"
 grep -q '^DETECTED skip the addition: assertion Failure:' "$work/switch-control"
 
+# A proof about a function that Kani compiles in place of the shipped one says nothing about the shipped one.
+p=$work/versions
+mkdir -p "$p/src" "$p/.cargo" "$work/shared/src"
+printf '[package]\nname="versions"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nshared={path="../shared"}\n' > "$p/Cargo.toml"
+# A project can make Cargo leave the project's folder out of the paths in its records, which the checker reads.
+printf '[build]\ndep-info-basedir="."\n' > "$p/.cargo/config.toml"
+printf '[package]\nname="shared"\nversion="0.1.0"\nedition="2021"\n' > "$work/shared/Cargo.toml"
+cat > "$work/shared/src/lib.rs" <<'EOF'
+#[cfg(kani)]
+pub fn size() -> u8 { 1 }
+#[cfg(not(kani))]
+pub fn size() -> u8 { 2 }
+EOF
+printf 'pub fn read() -> u8 { 1 }\n' > "$p/src/disk_model.rs"
+printf 'pub fn read() -> u8 { 2 }\n' > "$p/src/disk.rs"
+cat > "$p/src/lib.rs" <<'EOF'
+#![cfg_attr(not(kani), forbid(unsafe_code))]
+#[cfg(kani)]
+const LIMIT: usize = 4;
+#[cfg(not(kani))]
+const LIMIT: usize = 1024;
+#[cfg(kani)]
+pub fn clamp(i: usize, len: usize) -> usize { if i < len { i } else { 0 } }
+#[cfg(not(kani))]
+pub fn clamp(i: usize, _len: usize) -> usize { i }
+pub fn last(len: usize) -> usize { clamp(len, len) }
+pub struct Counter(pub u8);
+#[cfg(kani)]
+impl Counter { pub fn next(&self) -> u8 { self.0 | 1 } }
+#[cfg(not(kani))]
+impl Counter { pub fn next(&self) -> u8 { self.0 } }
+#[cfg_attr(kani, path = "disk_model.rs")]
+pub mod disk;
+pub fn bounded(i: usize) -> usize { i.min(LIMIT) }
+#[cfg(kani)]
+fn bounded_stub(_: usize) -> usize { 3 }
+#[cfg(debug_assertions)]
+pub fn step(x: u8) -> u8 { x.saturating_add(1) }
+#[cfg(not(debug_assertions))]
+pub fn step(x: u8) -> u8 { x.wrapping_add(1) }
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+EOF
+for proof in 'function|clamp(kani::any(), 3) < 3|' 'caller|last(3) < 3|' 'method|Counter(kani::any()).next() > 0|' \
+  'module|disk::read() == 1|' 'dependency|shared::size() == 1|' 'constant|bounded(kani::any()) <= 4|' \
+  'stubbed|bounded(kani::any()) == 3|#[kani::stub(bounded, bounded_stub)]' 'debug|step(kani::any()) > 0|'; do
+  IFS='|' read -r name claim stub <<< "$proof"
+  printf '    #[kani::proof]\n    #[kani::unwind(2)]\n    %s\n    fn %s() { assert!(%s); kani::cover!(true); }\n' "$stub" "$name" "$claim"
+done >> "$p/src/lib.rs"
+echo '}' >> "$p/src/lib.rs"
+bash "$scripts/kani-check.sh" "$p" proofs::constant proofs::stubbed proofs::debug | tee "$work/versions-result"
+diff <(grep '^DIFFERS\|^SUMMARY' "$work/versions-result") - <<'EOF'
+DIFFERS ../shared/src/lib.rs:4 under Kani: #[cfg(not(kani))] pub fn size() -> u8 { 2 }
+DIFFERS src/lib.rs:5 under Kani: #[cfg(not(kani))] const LIMIT: usize = 1024;
+DIFFERS src/lib.rs:9 under Kani: #[cfg(not(kani))] pub fn clamp(i: usize, _len: usize) -> usize { i }
+DIFFERS src/lib.rs:15 under Kani: #[cfg(not(kani))] impl Counter { pub fn next(&self) -> u8 { self.0 } }
+DIFFERS src/lib.rs:17 under Kani: #[cfg_attr(kani, path = "disk_model.rs")] pub mod disk;
+DIFFERS src/lib.rs:24 under Kani: #[cfg(not(debug_assertions))] pub fn step(x: u8) -> u8 { x.wrapping_add(1) }
+SUMMARY 3 of 3 harnesses passed
+EOF
+for refused in 'function|clamp at src/lib.rs:7|src/lib.rs:9' 'caller|clamp at src/lib.rs:7|src/lib.rs:9' \
+  'method|<impl Counter>::next at src/lib.rs:13|src/lib.rs:15' 'module|disk at src/disk_model.rs:1|src/lib.rs:17' \
+  'dependency|size at ../shared/src/lib.rs:2|../shared/src/lib.rs:4'; do
+  IFS='|' read -r name checked shipped <<< "$refused"
+  rejected bash "$scripts/kani-check.sh" "$p" "proofs::$name" | tee "$work/versions-result"
+  grep -Fq "FAIL proofs::$name checks $checked, which Kani compiles in place of the code that ships at $shipped: " "$work/versions-result"
+done
+cat > "$p/src/lib.mutations" <<'EOF'
+mutation skip the bound
+detects proofs::function
+- if i < len { i } else { 0 }
++ i
+EOF
+rejected python3 "$scripts/mutate.py" "$p/src/lib.mutations" > "$work/versions-result"
+grep -q '^FAIL proofs::function checks clamp at src/lib.rs:7, which Kani compiles in place of' "$work/versions-result"
+echo 'ok: a harness fails when Kani compiles other code for it than the crate ships'
+
 p=$work/order
 mkdir -p "$p/src"
 printf '[package]\nname="order"\nversion="0.1.0"\nedition="2021"\n' > "$p/Cargo.toml"

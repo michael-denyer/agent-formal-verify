@@ -609,6 +609,96 @@ test("Rust mutations reject a should_panic harness they name and check the other
   includes(rejected.stdout, "FAIL proofs::panics is marked #[kani::should_panic]");
 });
 
+// Add source to the fixture's crate, and give the harness's program the harness's own line and the lines that hold reaches.
+function withSource({ dir, name }, source, reaches = []) {
+  const mutations = rustMutation(dir, name), driver = join(dir, "driver.json");
+  const text = rustSource(name) + source;
+  writeFileSync(join(dir, "src/lib.rs"), text);
+  const line = (part) => text.split("\n").findIndex((each) => each.includes(part)) + 1;
+  const program = [`fn ${name.split("::").at(-1)}(`, ...reaches].map((part) => ["src/lib.rs", line(part)]);
+  writeJson(driver, { ...JSON.parse(readFileSync(driver, "utf8")), reaches: { [name]: program } });
+  return { dir, name, mutations, line };
+}
+
+const kaniClamp = "pub fn clamp(i: usize, len: usize) -> usize { if i < len { i } else { 0 } }";
+const shippedClamp = "pub fn clamp(i: usize, _len: usize) -> usize { i }";
+const shippedLimit = "const LIMIT: usize = 1024;";
+const twoVersions = `#[cfg(kani)]
+${kaniClamp}
+#[cfg(not(kani))]
+${shippedClamp}
+#[cfg(not(kani))]
+${shippedLimit}
+`;
+// The places where twoVersions ships other code than Kani compiles, as evidence and as printed lines.
+function shippedPlaces(line) {
+  const places = [shippedClamp, shippedLimit].map((code) => ({ file: "src/lib.rs", line: line(code), code: `#[cfg(not(kani))] ${code}` }));
+  return { places, printed: places.map((place) => `DIFFERS ${place.file}:${place.line} under Kani: ${place.code}\n`).join("") };
+}
+const completeRust = (dir) =>
+  runKani(dir, "complete.py", [join(dir, "src/lib.rs"), "--new", "--no-fixes", "--no-contract", "checker fixture", "--json"]);
+
+test("a harness that reaches a function Kani compiles in place of the shipped one fails before verification", () => {
+  const { dir, name, mutations, line } = withSource(kaniFixture("failure"), twoVersions, [kaniClamp]);
+  const { places, printed } = shippedPlaces(line);
+  const reason = `${name} checks clamp at src/lib.rs:${line(kaniClamp)}, which Kani compiles in place of the code that ships at ` +
+    `src/lib.rs:${line(shippedClamp)}: #[cfg(not(kani))] ${shippedClamp}\n` +
+    "Keep one version. If Kani needs a replacement, name it in the harness with #[kani::stub].";
+  for (const [script, target, before] of [["kani-check.sh", dir, printed], ["mutate.py", mutations, ""]]) {
+    const result = runKani(dir, script, [target]);
+    assert.deepEqual([result.status, result.stdout], [1, `${before}FAIL ${reason}\n`], result.stderr);
+  }
+  const completion = completeRust(dir);
+  assert.equal(completion.status, 1, completion.stdout + completion.stderr);
+  const { checker } = JSON.parse(completion.stdout).checks;
+  assert.deepEqual([checker.reason, checker.differs_under_kani], [reason, places]);
+  excludes(calls(dir), "--export-json");
+});
+
+test("the Kani checker prints each other place where Kani compiles other code than the crate ships", () => {
+  const { dir, name, line } = withSource(kaniFixture("failure"), twoVersions);
+  const result = runKani(dir, "kani-check.sh", [dir]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const { places, printed } = shippedPlaces(line);
+  assert.ok(result.stdout.startsWith(`${printed}PASS ${name} `), result.stdout);
+  const completion = completeRust(dir);
+  assert.equal(completion.status, 0, completion.stdout + completion.stderr);
+  assert.deepEqual(JSON.parse(completion.stdout).checks.checker.differs_under_kani, places);
+});
+
+test("a harness inside a module that also ships passes unless it reaches a function with two versions", () => {
+  const check = (reaches) => {
+    const { dir, name } = withSource(kaniFixture(), "#[cfg(not(kani))]\nmod proofs { pub fn step(x: u8) -> u8 { x } }\n", reaches);
+    const file = join(dir, "src/lib.rs");
+    writeFileSync(file, readFileSync(file, "utf8").replace("mod proofs {", "mod proofs { pub fn step(x: u8) -> u8 { x + 1 }"));
+    return { name, ...runKani(dir, "kani-check.sh", [dir]) };
+  };
+  const passing = check([]);
+  assert.equal(passing.status, 0, passing.stdout + passing.stderr);
+  includes(passing.stdout, "under Kani: #[cfg(not(kani))] mod proofs { pub fn step(x: u8) -> u8 { x } }\n");
+  const failing = check(["mod proofs {"]);
+  assert.equal(failing.status, 1, failing.stdout + failing.stderr);
+  includes(failing.stdout, `FAIL ${failing.name} checks proofs::step at src/lib.rs:3, which Kani compiles in place of`);
+});
+
+test("the Kani checker fails when it cannot tell whether Kani compiles the code that ships", () => {
+  const tool = (dir) => join(bundle(dir), "bin/goto-instrument");
+  for (const { reason, config, source = "", change = () => {} } of [
+    { reason: "goto-instrument cannot read the program of proofs::", change: (dir) => writeFileSync(tool(dir), "#!/bin/sh\necho 'no symbols' >&2\nexit 6\n") },
+    { reason: "cannot execute goto-instrument: ", change: (dir) => rmSync(tool(dir)) },
+    { reason: "Cargo left no record of the source files", config: { record: false } },
+    { reason: "cannot tell whether Kani compiles the code that ships: ", source: "fn open() { cfg!(kani" },
+  ]) {
+    const { dir } = withSource(kaniFixture("success", config), twoVersions + source, [kaniClamp]);
+    change(dir);
+    const result = runKani(dir, "kani-check.sh", [dir]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    includes(result.stdout, `FAIL ${reason}`);
+    excludes(result.stderr, "Traceback");
+    excludes(calls(dir), "--export-json");
+  }
+});
+
 test("Rust mutation coverage reports harnesses no mutation targets", () => {
   const { dir, name } = kaniFixture("failure");
   writeJson(join(dir, "driver.json"), { version: KANI, harnesses: { [name]: 3, "proofs::other": 3 } });

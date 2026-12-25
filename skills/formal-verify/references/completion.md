@@ -143,7 +143,8 @@ or `not_checked`. Fields for work the checker did not reach are omitted.
   and `reason`, and an `invalid` one its `problems`, each with `line` and
   `problem`; an `absent` one has neither.
   For Kani, `harnesses` gives each harness verdict, unwind bound and any cover
-  verdicts returned by Kani.
+  verdicts returned by Kani. When Kani compiles other code than the crate ships,
+  `differs_under_kani` gives the `file`, `line` and `code` of each place.
 - `reach` gives the requested TLA+ operators and whether the target spec
   witnessed each one. The requirement also depends on the matrix check
   passing, even when an individual reach was witnessed.

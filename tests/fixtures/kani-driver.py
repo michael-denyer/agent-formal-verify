@@ -73,6 +73,34 @@ if "--only-codegen" in args:
             1,
         )
 
+    if config.get("record", True):
+        record = target / "kani/fixture/debug/libfixture.d"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        # Cargo always records a source, and a fixture's crate can have none of its own.
+        generated = target / "generated.rs"
+        generated.touch()
+        # An editor's lock link names no file, so rustc cannot have read one.
+        sources = [
+            generated,
+            *(p for p in (crate / "src").rglob("*.rs") if p.is_file()),
+        ]
+        record.write_text(
+            f"{record.with_suffix('.rlib')}: "
+            + " ".join(str(path).replace(" ", "\\ ") for path in sources)
+            + "\n"
+        )
+
+    # Kani compiles one program for each harness. The fixture's is the table that goto-instrument would print for it.
+    def program(name):
+        path = target / f"{name.replace('::', '.')}.symtab.out"
+        path.write_text(
+            "".join(
+                f"Symbol......: _RN{line}\nLocation....: file {file} line {line} column 1 function f\n"
+                for file, line in config.get("reaches", {}).get(name, [])
+            )
+        )
+        return str(path)
+
     metadata = config.get(
         "metadata",
         {
@@ -85,6 +113,7 @@ if "--only-codegen" in args:
                         )
                     ),
                     "original_start_line": start_line(name, source),
+                    "goto_file": program(name),
                     "attributes": {"kind": "Proof", "unwind_value": bound},
                 }
                 # A file that two module declarations or two targets load compiles each harness once for each.

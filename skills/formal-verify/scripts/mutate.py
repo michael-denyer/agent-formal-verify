@@ -606,6 +606,8 @@ def rust_runner(model, mutations, run):
                 )
         selected = {mutation.detects for mutation in mutations}
         kani.reject_should_panic(bounds, sorted(selected))
+        swaps = kani.swapped_code(work)
+        kani.reject_swapped_code(swaps, bounds, sorted(selected), verifier)
         staged_model = (copy / model.relative_to(project)).resolve()
         local = {name for name in selected if bounds[name].source == staged_model}
         original = function_sources(mutations[0].original, local) if local else []
