@@ -162,6 +162,18 @@ test("the Lean checker fails a declaration that the audit finds resting on a dec
   includes(result.stdout, "AXIOMS 'bogus' depends on axioms: #[cheat]\n");
 });
 
+test("the Lean checker fails a definition that the audit finds running other code, also when freezing", () => {
+  const replaced = "REPLACED 'Model.take' runs Model.shipped (implemented_by)\n";
+  const { check, complete, project, result } = leanFixture("lake-search.log", { audit: replaced + audited });
+  assert.equal(result.status, 1);
+  includes(result.stdout, `FAIL ${project}: 0 unfinished proofs (sorry), 0 declarations on an added axiom, 1 definitions that run other code, lake exit 0\n${replaced}`);
+  const frozen = check(["--freeze"]);
+  assert.equal(frozen.status, 1);
+  includes(frozen.stdout, replaced);
+  const { proof } = JSON.parse(complete(replaced + audited, "--json").stdout).checks.checker;
+  assert.deepEqual([proof.status, proof.definitions_that_run_other_code], ["fail", 1]);
+});
+
 test("the Lean checker fails when the audit reports no declarations", () => {
   for (const audit of ["error: unknown constant", "AUDITED 0 declarations"]) {
     const { result, complete } = leanFixture("lake-search.log", { audit });

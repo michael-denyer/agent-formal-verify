@@ -590,6 +590,95 @@ done
 [ ! -e "$work/Model/Assumed.statements" ]
 [ ! -e "$work/Model/Axioms.statements" ]
 
+# A definition for which Lean runs other code than its proofs cover fails check and freeze, with that code named.
+cat > "$work/Model/Replaced.lean" <<'EOF'
+import Lean
+open Lean Elab Command
+namespace Replaced
+def shipped (n : Nat) : Nat := n + 1
+@[implemented_by shipped] def take (n : Nat) : Nat := n
+theorem take_le (n : Nat) : take n ≤ n := Nat.le_refl n
+private def later.fast (n : Nat) : Nat := n + 2
+private def later (n : Nat) : Nat := n
+attribute [implemented_by later.fast] later
+@[implemented_by List.reverse] def same {α : Type u} (as : List α) : List α := as
+@[implemented_by shipped] def _countdown : Nat → Nat
+  | 0 => 0
+  | n + 1 => _countdown n
+@[extern "model_next"] def next (n : Nat) : Nat := n
+@[extern c inline "#1 + 1"] def inlined (n : Nat) : Nat := n
+def start : IO Nat := pure 9
+@[init start] def limit : Nat := 1
+-- A command makes this one, so like Lean's own replacements it has no source range.
+run_cmd liftCoreM <| addAndCompile <| .defnDecl {
+  name := `Replaced.made.fast, levelParams := [], hints := .opaque, safety := .safe
+  type := .forallE `n (.const ``Nat []) (.const ``Nat []) .default
+  value := .lam `n (.const ``Nat []) (.app (.const ``Nat.succ []) (.bvar 0)) .default }
+@[implemented_by made.fast] def made (n : Nat) : Nat := n
+end Replaced
+EOF
+# So does a file that imports it: its #guard runs that code, and leaves no declaration to show it.
+printf 'import Model.Replaced\n#guard Replaced.take 1 = 2\ntheorem imports : Replaced.take 1 = 1 := rfl\n' > "$work/Model/Importer.lean"
+for arguments in Model/Replaced.lean '--freeze Model/Replaced.lean' Model/Importer.lean; do
+  # shellcheck disable=SC2086 # Two of the entries are an option and a file.
+  rejected bash "$scripts/lean-check.sh" "$work" $arguments > "$work/result"
+  cat "$work/result"
+  grep -q '^FAIL .*, 0 declarations on an added axiom, 8 definitions that run other code, lake exit 0$' "$work/result"
+  for line in "'Replaced.take' runs Replaced.shipped (implemented_by)" "'Replaced.later' runs Replaced.later.fast (implemented_by)" \
+    "'Replaced.same' runs List.reverse (implemented_by)" "'Replaced._countdown' runs Replaced.shipped (implemented_by)" \
+    "'Replaced.next' runs model_next (extern)" "'Replaced.inlined' runs C code (extern)" "'Replaced.limit' runs Replaced.start (init)" \
+    "'Replaced.made' runs Replaced.made.fast (implemented_by)"; do
+    grep -Fqx "REPLACED $line" "$work/result"
+  done
+done
+[ ! -e "$work/Model/Replaced.statements" ]
+# The code that Lean itself makes for a definition passes, as do an opaque constant, whose value no proof can use,
+# and a replacement that a @[csimp] theorem proves equal.
+cat > "$work/Model/Compiled.lean" <<'EOF'
+namespace Compiled
+def factorial : Nat → Nat
+  | 0 => 1
+  | n + 1 => (n + 1) * factorial n
+def halvings (n : Nat) : Nat := if h : n < 2 then 0 else 1 + halvings (n / 2)
+termination_by n
+decreasing_by omega
+mutual
+def isEven : Nat → Bool
+  | 0 => true
+  | n + 1 => isOdd n
+def isOdd : Nat → Bool
+  | 0 => false
+  | n + 1 => isEven n
+end
+partial def collatz (n : Nat) : Nat := if n ≤ 1 then 0 else 1 + collatz (if n % 2 = 0 then n / 2 else 3 * n + 1)
+def search (n : Nat) : Option Nat := if n = 0 then some 0 else search (n - 1)
+partial_fixpoint
+inductive Color | red | green
+  deriving Repr, BEq, DecidableEq, Ord, Hashable, Inhabited
+inductive Tree (α : Type)
+  | leaf
+  | node (left : Tree α) (value : α) (right : Tree α)
+  deriving Repr, BEq, DecidableEq, Ord, Hashable, Inhabited
+inductive Term
+  | var (i : Nat)
+  | app (f a : Term)
+with
+  @[computed_field] size : Term → Nat
+    | .var _ => 1
+    | .app f a => f.size + a.size + 1
+def twice (n : Nat) : Nat := n + n
+def shifted (n : Nat) : Nat := 2 * n
+@[csimp] theorem twice_eq : @twice = @shifted := by funext n; simp only [twice, shifted]; omega
+@[extern "model_clock"] opaque clock : Unit → Nat
+@[implemented_by shifted] opaque unknown : Nat → Nat
+initialize counter : IO.Ref Nat ← IO.mkRef 0
+@[export model_step] def step (n : Nat) : Nat := n + 1
+#guard factorial 4 = 24 && halvings 8 = 3 && isEven 4 && collatz 6 = 8 && search 3 = some 0
+#guard (Term.app (.var 0) (.var 1)).size = 3 && compare Color.red Color.green = .lt && twice 4 = 8
+end Compiled
+EOF
+bash "$scripts/lean-check.sh" "$work" Model/Compiled.lean
+
 # The selected file can import unused axioms and use Lean's standard axioms.
 cat > "$work/Model/Selected.lean" <<'EOF'
 import Model.Axioms
