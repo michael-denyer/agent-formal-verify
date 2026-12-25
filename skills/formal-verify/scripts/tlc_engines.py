@@ -447,7 +447,7 @@ class _Engine:
         Both engines refuse a temporal formula as an invariant, so a cfg that names it as one and gives no
         specification tells the two apart without a search.
         """
-        # A run can bind the name of a definition, which gives every formula that uses it another level.
+        # A run can bind the name of a definition, which can give each formula that uses it another level.
         key = task.module, name, frozenset(bound for bound, _ in task.run.bindings)
         if key not in self._state_predicates:
             with run_directory(task.module, work, "level.") as directory:
