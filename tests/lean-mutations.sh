@@ -592,6 +592,8 @@ done
 
 # A definition for which Lean runs other code than its proofs cover fails check and freeze, with that code named.
 cat > "$work/Model/Replaced.lean" <<'EOF'
+import Lean
+open Lean Elab Command
 namespace Replaced
 def shipped (n : Nat) : Nat := n + 1
 @[implemented_by shipped] def take (n : Nat) : Nat := n
@@ -607,6 +609,12 @@ attribute [implemented_by later.fast] later
 @[extern c inline "#1 + 1"] def inlined (n : Nat) : Nat := n
 def start : IO Nat := pure 9
 @[init start] def limit : Nat := 1
+-- A command makes this one, so like Lean's own replacements it has no source range.
+run_cmd liftCoreM <| addAndCompile <| .defnDecl {
+  name := `Replaced.made.fast, levelParams := [], hints := .opaque, safety := .safe
+  type := .forallE `n (.const ``Nat []) (.const ``Nat []) .default
+  value := .lam `n (.const ``Nat []) (.app (.const ``Nat.succ []) (.bvar 0)) .default }
+@[implemented_by made.fast] def made (n : Nat) : Nat := n
 end Replaced
 EOF
 # So does a file that imports it: its #guard runs that code, and leaves no declaration to show it.
@@ -615,10 +623,11 @@ for arguments in Model/Replaced.lean '--freeze Model/Replaced.lean' Model/Import
   # shellcheck disable=SC2086 # Two of the entries are an option and a file.
   rejected bash "$scripts/lean-check.sh" "$work" $arguments > "$work/result"
   cat "$work/result"
-  grep -q '^FAIL .*, 0 declarations on an added axiom, 7 definitions that run other code, lake exit 0$' "$work/result"
+  grep -q '^FAIL .*, 0 declarations on an added axiom, 8 definitions that run other code, lake exit 0$' "$work/result"
   for line in "'Replaced.take' runs Replaced.shipped (implemented_by)" "'Replaced.later' runs Replaced.later.fast (implemented_by)" \
     "'Replaced.same' runs List.reverse (implemented_by)" "'Replaced._countdown' runs Replaced.shipped (implemented_by)" \
-    "'Replaced.next' runs model_next (extern)" "'Replaced.inlined' runs C code (extern)" "'Replaced.limit' runs Replaced.start (init)"; do
+    "'Replaced.next' runs model_next (extern)" "'Replaced.inlined' runs C code (extern)" "'Replaced.limit' runs Replaced.start (init)" \
+    "'Replaced.made' runs Replaced.made.fast (implemented_by)"; do
     grep -Fqx "REPLACED $line" "$work/result"
   done
 done

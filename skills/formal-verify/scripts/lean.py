@@ -1005,7 +1005,7 @@ def check_proof(run, build):
     if replaced:
         shown.append(
             "a proof covers a definition, not the code that #eval and #guard run in its place; remove the attribute, or "
-            "prove that the two are equal and mark that theorem @[csimp] instead"
+            "for implemented_by prove that the two are equal and mark that theorem @[csimp] instead"
         )
     if status:
         shown += failed_build(log)

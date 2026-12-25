@@ -246,11 +246,12 @@ private def witnessLine (property : ConstantInfo) (witness? : Option ConstantInf
     return witnessRecord name "failed" s!"{name}.witness must state {shown}"
 
 -- The code that `#eval` and `#guard` run in place of a definition, which its proofs do not cover. Lean's own
--- replacements, such as for computed fields, are named under the constant and have no source range, so they pass.
+-- replacements pass: those for computed fields end in `_override`, the one for `ctorIdx` in `_impl`, and none has a
+-- source range.
 open Lean in
 private def otherCode? (env : Environment) (name : Name) : Option String :=
   if let some other := Compiler.getImplementedBy? env name then
-    if name.isPrefixOf other && (directRanges? env other).isNone then none
+    if (other == name ++ `_override || other == name ++ `_impl) && (directRanges? env other).isNone then none
     else some s!"{privateToUserName other} (implemented_by)"
   else if isExtern env name then some s!"{(getExternNameFor env `c name).getD "C code"} (extern)"
   else (getInitFnNameFor? env name).map fun other => s!"{privateToUserName other} (init)"
@@ -838,4 +839,4 @@ unsafe def main (args : List String) : IO UInt32 := do
   | ["refute-type", moduleName, certificate] =>
     Refutation.withTheorem moduleName certificate (fun property => Refutation.display property.type)
     return 0
-  | _ => throw <| IO.userError "usage: lean-analysis.lean audit [--freeze] <sources> <module-list> | analyze <source.lean>"
+  | _ => throw <| IO.userError "usage: lean-analysis.lean audit [--freeze] <sources> <project-modules> <module-list> | analyze <source.lean>"
