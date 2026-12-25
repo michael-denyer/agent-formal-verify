@@ -1,0 +1,45 @@
+Verdicts on the 40 lines that `planted.py --draw 40` prints, read on 25 December 2026.
+new: shipped code does something else with the item, and the reader does not list it.
+listed: the same, and the reader lists the shipped version of the item already.
+wrong: the item changes nothing in shipped code, or only the value of a derived `Hash`.
+
+ 1  variant     wrong   rustls-0.23.41 src/common_state.rs:915: no code reads the number of a `Limit`
+ 2  name        listed  parking-2.2.1 src/lib.rs:56: the reader lists the shipped `use std::sync` at line 53
+ 3  destructor  new     block-buffer-0.12.1 src/read.rs:182: it clears the buffer
+ 4  default     new     foldhash-0.2.0 src/fast.rs:108: `Hasher::write_str`
+ 5  name        listed  rusqlite-0.43.0 src/lib.rs:71: the reader lists the shipped import at line 65
+ 6  name        wrong   rand-0.10.3 src/lib.rs:70: the item is a function, and shipped code means the module `rng`
+ 7  default     new     pyo3-0.30.1 src/types/dict.rs:583: `Iterator::try_fold`
+ 8  default     new     serde_json-1.0.151 src/raw.rs:504: `Visitor::visit_string`
+ 9  variant     wrong   crossterm-0.29.0 src/event.rs:562: only the derived `Hash` reads the number of an `Event`
+10  variant     wrong   object-0.40.0 src/common.rs:651: only the derived `Hash` reads the number of `SymbolFlags`
+11  name        wrong   deranged-0.5.8 src/lib.rs:69: the macro `int` above it exists for the documentation only
+12  name        wrong   quick-xml-0.42.0 src/reader/buffered_reader.rs:354: the item exports the shipped macro itself
+13  default     new     serde_json-1.0.151 src/map.rs:531: `Visitor::visit_map`
+14  destructor  new     zerovec-0.11.6 src/cow.rs:63: it frees the buffer
+15  name        wrong   wasmparser-0.255.0 src/validator/operators.rs:39: the use is a word in a macro
+16  name        wrong   faster-hex-0.10.1 src/serde.rs:11: it imports the `format!` of the library
+17  name        wrong   derive_more-2.1.1 src/lib.rs:367: a macro hides the condition of the use
+18  name        wrong   digest-0.10.7 src/digest.rs:151: shipped code calls the `finalize` of another trait
+19  default     new     erased-serde-0.4.10 src/de.rs:1237: `Visitor::visit_string`
+20  default     wrong   tracing-subscriber-0.3.23 src/fmt/format/json.rs:481: the shipped trait has no such function
+21  destructor  new     zerovec-0.11.6 src/zerovec/mod.rs:186: it frees the vector
+22  variant     wrong   jiff-0.2.38 src/util/borrow.rs:48: only the derived `Hash` reads the number of a `StringCow`
+23  default     new     time-0.3.53 src/serde/visitor.rs:38: `Visitor::visit_str`
+24  variant     wrong   cc-1.4.7 src/lib.rs:451: no code reads the number of an `ErrorKind`
+25  name        wrong   elliptic-curve-0.13.8 src/secret_key/pkcs8.rs:14: the use is part of another import
+26  variant     new     clap_builder-4.6.7 src/builder/arg_settings.rs:58: `1 << (self as u8)` reads the number
+27  name        wrong   portable-atomic-util-0.2.8 src/arc.rs:2828: no shipped code uses the name where the item counts
+28  name        wrong   derive_more-2.1.1 src/lib.rs:318: a macro hides the condition of the use
+29  destructor  listed  hashbrown-0.12.3 src/raw/mod.rs:1801: the reader lists the shipped destructor at line 1813
+30  default     new     pyo3-0.30.1 src/types/tuple.rs:457: `Iterator::advance_by`
+31  default     new     bytes-utils-0.1.4 src/segmented.rs:140: `Buf::chunks_vectored`
+32  name        wrong   nix-0.32.0 src/unistd.rs:915: a macro hides the condition of the uses
+33  name        wrong   ff-0.13.1 src/lib.rs:19: the item is a derive macro, and shipped code means the trait
+34  name        wrong   derive_more-impl-2.1.1 src/lib.rs:49: a macro hides the condition of the uses
+35  variant     wrong   glib-0.18.5 src/auto/enums.rs:1633: only the derived `Hash` reads the number of a `UnicodeScript`
+36  name        wrong   derive_more-2.1.1 src/lib.rs:393: a macro hides the condition of the use
+37  name        wrong   writeable-0.6.4 src/try_writeable.rs:208: a macro hides the condition of the uses
+38  name        wrong   derive_more-2.1.1 src/lib.rs:280: a macro hides the condition of the use
+39  default     listed  tauri-runtime-wry-2.12.5 src/lib.rs:1728: the reader lists the shipped version at line 1743
+40  default     new     zerovec-0.11.6 src/zerovec/serde.rs:47: `Visitor::visit_seq`

@@ -8,11 +8,11 @@ I tested two versions. The full comparison sets Kani's build against all four bu
 - **The full comparison is noisy.** In the same packages it lists 82 places that the reader does not. 41 of them are noise.
 - **The small comparison is quiet, but it found nothing new in real code.** Four of the tested packages use `cfg(kani)`, and the reader already lists the cause of each line there. The comparison costs about 540 lines of Python and two more compiler runs for each package.
 
-The tests did show a gap in the reader, and a text rule can close most of it.
+The tests did show a gap in the reader. A small text rule can close a part of it.
 
 ## Items of Kani's own can make a check pass wrongly
 
-The reader takes an item that only Kani's build has for harmless ([`kani_swaps.py`](../../skills/formal-verify/scripts/kani_swaps.py), line 502). That is not always right. `gaps.py` builds 14 harnesses that claim something false about the shipped code. The checker prints `PASS` for all of them and no line about the cause.
+The reader takes an item that only Kani's build has for harmless ([`kani_swaps.py`](../../skills/formal-verify/scripts/kani_swaps.py), line 502). That is not always right. `gaps.py` builds 14 harnesses that claim something false about the shipped code. The checker prints `PASS` for all of them and no line about the cause. No package tested here has one of these gaps.
 
 The most plausible form is a stand-in that a crate gives Kani because the real code is slow to check:
 
@@ -23,22 +23,26 @@ use crate::model::Vec;
 
 The shipped code gets `Vec` from the prelude, so nothing in the crate says `cfg(not(kani))`.
 
-| | Trial rule, `own_items.py` | Small comparison, `kani_only.py` | Both |
-| --- | --- | --- | --- |
-| Gaps that get a line, of 14 | 10 | 9 | 13 |
-| New causes in the four packages that use `cfg(kani)` | 0 | 0 | 0 |
-| Lines of Python | 316 | about 540 | about 860 |
-| Added compiler runs for each package | none | 2 | 2 |
+`own_items.py` is a trial of a text rule for such items, and it has three parts. To see its noise, I replaced every feature condition in 1,002 published packages by `kani` and read 40 of the 384 lines that the rule then prints. A line is new when it is right and the reader does not list the difference already. The small comparison has no such count, because it would have to compile the changed packages.
 
-No package tested here has one of the 14 gaps. A wrong `PASS` is still the worst result that a checker can give, and the rule adds no compiler run. So I would add the rule and not the comparison.
+| Check | Gaps found, of 14 | Lines in those packages | New | Listed already | Wrong |
+| --- | --- | --- | --- | --- | --- |
+| Rule for destructors, replaced defaults and a `repr` | 4 | 120 | 12 | 2 | 1 |
+| Rule for variants of an `enum` | 1 | 116 | 1 | 0 | 6 |
+| Rule for names | 5 | 148 | 0 | 2 | 16 |
+| Small comparison, `kani_only.py` | 9 | not measured | | | |
 
-**What speaks for the comparison.** It resolves names as the compiler does, and a name can mislead the rule. But it reads text as well. While this prototype was tested, it left out whole programs and constants without a message.
+- **The first part of the rule is worth adding.** It is precise and runs no compiler. A wrong `PASS` is the worst result that a checker can give.
+- **Names need the compiler.** The rule for names finds the stand-in above, but most of its lines are wrong. The small comparison finds the stand-in too. It printed 4 lines in 770 unchanged packages, and all 4 are right. Together with the first part of the rule it finds 12 of the 14 gaps.
 
-**Three decisions are open:**
+The gap counts favour the rule, because I wrote and corrected it with these 14 forms at hand. The small comparison has faults of its own. While this prototype was tested, it left out whole programs and constants without a message.
 
-1. Add the trial rule to the reader, so that it prints a `DIFFERS` line for 10 of the 14 gaps.
-2. Teach the reader that a `?` inside `debug_assert!` can leave the function in debug builds only. That adds 13 lines in 1,049 published packages. 11 of them are real, 8 by their MIR and 3 by reading the code, and 2 are false.
-3. Keep this folder as a test of the reader, or drop the branch. The checker does not use it.
+**Four decisions are open:**
+
+1. Teach the reader the first part of the rule. I recommend this. The three parts together take 316 lines in the trial.
+2. Add the small comparison as an extra check after all. That is worth its cost only if you expect stand-ins like the one above.
+3. Teach the reader that a `?` inside `debug_assert!` can leave the function in debug builds only. That adds 13 lines in the 1,064 packages of the local registry. 11 of them are real, 8 by their MIR and 3 by reading the code, and 2 are false.
+4. Keep this folder as a test of the reader, or drop the branch. The checker does not use it.
 
 ## How the comparison works
 
@@ -57,11 +61,17 @@ The logged call holds all that the repetition needs: the options, the features, 
 
 - `--emit=mir` prints the same bytes for 29% more instructions (`regex-automata`). After a plain `cargo check` it fails with `missing optimized MIR`.
 - `kani-compiler` prints the same bytes as `rustc`, so it is not needed.
-- A name that a build script sets for Kani shows up only when Cargo runs once more without `cfg(kani)`. None of the 168 build scripts among the published packages reads `CARGO_CFG_KANI`.
+- A name that a build script sets for Kani shows up only when Cargo runs once more without `cfg(kani)`. None of the 171 build scripts in the local registry reads `CARGO_CFG_KANI`.
 
 ### 2. Modules that need the `kani` crate compile, and only shipped functions count
 
-The repeated call keeps Kani's library and the `kani` crate, so a harness module compiles in Kani's build. The other builds do not have that module. The comparison ignores a function that only Kani's build has, and it compares every function that ships. A package that does not compile without `cfg(kani)` gives a `NOT COMPARED` line and exit status 1.
+The repeated call keeps Kani's library and the `kani` crate, so a harness module compiles in Kani's build. The other builds do not have that module, so there is nothing to compare it with. A package that does not compile without `cfg(kani)` gives a `NOT COMPARED` line and exit status 1.
+
+| Functions in 770 published packages | Count | What happens to them |
+| --- | --- | --- |
+| In Kani's build and in the debug build | 419,066 | Both comparisons compare them |
+| Only in Kani's build | 1,275, all in the three packages that use `cfg(kani)` | The small comparison skips them, and the full one lists only destructors and members of a shipped trait `impl` |
+| Only in the debug build | 2, one in each `zerocopy` | Both comparisons list them |
 
 ### 3. The small comparison does 11 to 13 times the reader's work on large packages
 
@@ -73,7 +83,7 @@ The repeated call keeps Kani's library and the `kani` crate, so a harness module
 
 The table counts instructions because the computer was busy. The load average was 18 to 28 on 18 cores when the last run ended. In three runs the counts of the compiler moved by less than 2%, while its CPU time for the small comparison of `regex-automata` ranged from 2.0 to 5.3 seconds.
 
-CPU time is therefore an upper limit. In the last run the small comparison took 0.2, 5.2 and 2.1 seconds. Kani's own discovery run, which the checker makes anyway, took 8.7, 37.3 and 3.2 seconds. The wrapper adds about 0.5 billion instructions for each crate that Cargo compiles, because it starts Python.
+CPU time is therefore an upper limit. In the last run the reader took 0.00, 0.23 and 0.09 seconds, and the small comparison took 0.2, 5.2 and 2.1 seconds. Kani's own discovery run, which the checker makes anyway, took 8.7, 37.3 and 3.2 seconds. The wrapper adds about 0.5 billion instructions for each crate that Cargo compiles, because it starts Python.
 
 ### 4. Two of three functions differ in text, and five rules remove almost all of the noise
 
@@ -114,28 +124,26 @@ The local registry has 1,064 packages. 770 of the 774 that Cargo could resolve o
 
 Four of the tested packages use `cfg(kani)`: `half` 2.7.1, `zerocopy` 0.8.54 and 0.8.66, and a project that is not in the registry. What only Kani's build has there are modules and functions. One module stands in for `std::thread`, and the reader lists the shipped import beside it. The small comparison lists two lines in each `zerocopy` and four in the project. The trial rule lists nothing.
 
-### A name can mislead the trial rule
+### Most lines of the trial rule about names are wrong
 
-Four packages say little about noise. As a harder test, `planted.py` replaces every feature condition in 1,002 published packages by `kani`. The rule then lists 384 of 49,806 items that only Kani's build has. I read 40 of these lines, at most one for each package and name:
+Four packages say little about noise. `planted.py` therefore replaces every feature condition in 1,002 published packages by `kani`, which gives 49,806 items that only Kani's build has. The rule lists 384 of them. I read 40 of these lines, at most one for each package and name, and `planted.txt` has the verdicts.
 
-| The rule says that the item | Lines read | Right |
-| --- | --- | --- |
-| replaces a default, is a destructor or moves the number of a variant | 22 | 22 |
-| has a name that shipped code uses | 18 | 3 |
-
-Most of the 15 wrong lines come from code about features. A macro hides the condition of a use, or a derive macro has the name of a trait. Items for Kani may mislead the rule less often, but this test cannot show that.
+- **Destructors and replaced defaults.** 14 of 15 lines are right. The reader lists 2 of those already, because the trial does not recognize the shipped version beside them. No line is about a `repr`.
+- **Variants.** An added variant moves the numbers of those after it, but in 6 of 7 cases no code reads the number, or only a derived `Hash` does.
+- **Names.** 16 of 18 lines are wrong, and the reader lists the other 2 already. In 7 of the 16 a macro hides the condition of the use. Code for Kani may mislead the rule less often, but this test cannot show that.
 
 ### The 14 gaps by form
 
-| What only Kani's build has | Forms | Trial rule | Small comparison |
+| What only Kani's build has | Forms | Part of the rule that finds it | Small comparison |
 | --- | --- | --- | --- |
-| A destructor | 1 | yes | yes |
-| A macro or an import that hides a name of the prelude, the standard library or a glob import | 4 | yes | yes |
-| A method that hides one of a trait | 1 | yes | yes |
-| An import of a whole module, or a macro from one | 2 | no | yes |
-| A method of another trait, which the compiler finds first | 1 | no | yes |
-| A default method, a default constant, a variant or a `repr` | 4 | yes | no |
-| A field that changes a size | 1 | no | no |
+| A destructor | 1 | first | yes |
+| A default method, a default constant or a `repr` | 3 | first | no |
+| A variant that moves the numbers of others | 1 | variants | no |
+| A macro or an import that hides a name of the prelude, the standard library or a glob import | 4 | names | yes |
+| A method that hides one of a trait | 1 | names | yes |
+| An import of a whole module, or a macro from one | 2 | none | yes |
+| A method of another trait, which the compiler finds first | 1 | none | yes |
+| A field that changes a size | 1 | none | no |
 
 The full comparison finds the same nine as the small one. It also finds the seven differences of the probe that come from debug builds, of which the reader lists one.
 

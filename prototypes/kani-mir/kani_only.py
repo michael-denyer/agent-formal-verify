@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """List where `cfg(kani)` changes the functions of a crate, by the text of the MIR of two builds.
 
-The smaller check of `report.md`. It compares Kani's build with the debug build that aborts on a panic. Both have debug
+The small comparison of `report.md`. It compares Kani's build with the debug build that aborts on a panic. Both have debug
 assertions, and neither cleans up after a panic, so that only `cfg(kani)` can change the text of a function.
 """
 
