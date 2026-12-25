@@ -74,6 +74,21 @@ test("a script keeps its status when stderr has no room for its progress, and do
   assert.deepEqual([killed.signal, killed.stdout], ["SIGKILL", "verdict\n"], killed.stderr);
 });
 
+test("a signal in the middle of a write prints no line twice", () => {
+  const program = [
+    "import os, subprocess, sys, time",
+    "script = 'import runner; runner.run(lambda: [print(number) for number in range(10**6)])'",
+    "child = subprocess.Popen([sys.executable, '-B', '-c', script], stdout=subprocess.PIPE)",
+    "text = os.read(child.stdout.fileno(), 3000)",
+    "time.sleep(0.3)  # The child fills the pipe again and waits in the middle of a write.",
+    "child.terminate()",
+    "lines = (text + child.stdout.read()).splitlines()",
+    "print(child.wait(), len(lines) - len(set(lines)))",
+  ].join("\n");
+  const result = spawnSync("python3", ["-B", "-c", program], { cwd: scripts, encoding: "utf8" });
+  assert.equal(result.stdout, "-15 0\n", result.stderr);
+});
+
 test("an unexpected error in a helper is inconclusive, never a failed check", () => {
   // Every helper starts to handle signals before its own work, so an error there needs no input that breaks it.
   const program = [

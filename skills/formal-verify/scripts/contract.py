@@ -9,8 +9,6 @@ import math
 import re
 import subprocess
 import sys
-import tempfile
-from contextlib import contextmanager
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -74,16 +72,22 @@ def load_cases(path):
     return cases, hashlib.sha256(raw).hexdigest()
 
 
-@contextmanager
-def shown_errors():
-    """Yield a file for the probe's stderr and then print it: a probe that writes where nobody reads would fail."""
-    with tempfile.TemporaryFile() as stream:
-        try:
-            yield stream
-        finally:
-            stream.seek(0)
-            if text := stream.read().decode("utf-8", errors="replace"):
-                processes.report_progress(text.removesuffix("\n"))
+def run_probe(command, inputs):
+    """Run the probe with the check's stderr, but give it the null device when nobody reads there.
+
+    A failed write can end the probe or change its answer, so a probe whose reader left meanwhile runs again.
+    """
+    while True:
+        unread = processes.unread(2)
+        probe = processes.run_captured(
+            command,
+            input=inputs,
+            text=False,
+            timeout=PROBE_TIMEOUT,
+            stderr=subprocess.DEVNULL if unread else None,
+        )
+        if unread or not processes.unread(2):
+            return probe
 
 
 def check(cases, command, *, evidence=None):
@@ -98,14 +102,7 @@ def check(cases, command, *, evidence=None):
         return 3
 
     try:
-        with shown_errors() as errors:
-            probe = processes.run_captured(
-                command,
-                input=inputs,
-                text=False,
-                timeout=PROBE_TIMEOUT,
-                stderr=errors,
-            )
+        probe = run_probe(command, inputs)
         status, stdout = probe.returncode, probe.stdout
     except subprocess.TimeoutExpired:
         return inconclusive(f"probe timed out after {PROBE_TIMEOUT}s")

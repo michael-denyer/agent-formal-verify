@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import threading
 import time
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from io import BufferedWriter, FileIO, TextIOWrapper
+from io import TextIOWrapper
 
 _capture_deadline = ContextVar("capture_deadline", default=None)
 _checker_group: ContextVar[int | None] = ContextVar("checker_group", default=None)
@@ -56,15 +57,38 @@ class SignalTerminated(BaseException):
         sys.exit(self.status)
 
 
-class _Output(FileIO):
-    """An output stream that sends its text to the null device once nobody reads it, as after `| head`."""
+class _Output(TextIOWrapper):
+    """An output stream that sends its text to the null device once nobody reads it, as after `| head`.
 
-    def write(self, data):
+    It does so above the buffer. Below it, a signal could come between a write and its count, and the buffer would then
+    write the same text again.
+    """
+
+    def write(self, text):
         try:
-            return super().write(data)
+            return super().write(text)
         except BrokenPipeError:
             _redirect_to_null(self.fileno())
-            return super().write(data)
+            return len(text)
+
+    def flush(self):
+        try:
+            super().flush()
+        except BrokenPipeError:
+            _redirect_to_null(self.fileno())
+            super().flush()
+
+
+def unread(descriptor):
+    """Say whether nobody reads an output descriptor any more, so that a write there fails."""
+    # Linux lets an empty write succeed and answers in poll. macOS refuses the write, and its poll misses a named pipe.
+    try:
+        os.write(descriptor, b"")
+    except OSError:
+        return True
+    poll = select.poll()
+    poll.register(descriptor, select.POLLOUT)
+    return any(events & (select.POLLERR | select.POLLHUP) for _, events in poll.poll(0))
 
 
 def _redirect_to_null(descriptor):
@@ -88,10 +112,9 @@ def replace_output():
         stream = getattr(sys, name)
         if stream is None or _read_only(stream):
             _redirect_to_null(descriptor)
-        raw = _Output(descriptor, "w", closefd=False)
         unbuffered = getattr(stream, "write_through", False)  # as with python3 -u
-        output = TextIOWrapper(
-            raw if unbuffered else BufferedWriter(raw),
+        output = _Output(
+            os.fdopen(descriptor, "wb", 0 if unbuffered else -1, closefd=False),
             encoding=getattr(stream, "encoding", "utf-8"),
             errors="backslashreplace",
             line_buffering=getattr(stream, "line_buffering", False),
