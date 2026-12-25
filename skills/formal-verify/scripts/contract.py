@@ -9,6 +9,8 @@ import math
 import re
 import subprocess
 import sys
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -72,6 +74,18 @@ def load_cases(path):
     return cases, hashlib.sha256(raw).hexdigest()
 
 
+@contextmanager
+def shown_errors():
+    """Yield a file for the probe's stderr and then print it: a probe that writes where nobody reads would fail."""
+    with tempfile.TemporaryFile() as stream:
+        try:
+            yield stream
+        finally:
+            stream.seek(0)
+            if text := stream.read().decode("utf-8", errors="replace"):
+                processes.report_progress(text.removesuffix("\n"))
+
+
 def check(cases, command, *, evidence=None):
     evidence = {} if evidence is None else evidence
     inputs = render({name: case["input"] for name, case in cases.items()}).encode(
@@ -84,9 +98,14 @@ def check(cases, command, *, evidence=None):
         return 3
 
     try:
-        probe = processes.run_captured(
-            command, input=inputs, text=False, timeout=PROBE_TIMEOUT, stderr=None
-        )
+        with shown_errors() as errors:
+            probe = processes.run_captured(
+                command,
+                input=inputs,
+                text=False,
+                timeout=PROBE_TIMEOUT,
+                stderr=errors,
+            )
         status, stdout = probe.returncode, probe.stdout
     except subprocess.TimeoutExpired:
         return inconclusive(f"probe timed out after {PROBE_TIMEOUT}s")

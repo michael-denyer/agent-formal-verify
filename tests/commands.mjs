@@ -52,7 +52,7 @@ function commit(dir, message) {
 function contract(dir) {
   const cases = join(dir, "cases.json");
   writeJson(cases, { sample: { input: 1, expected: 1 } });
-  writeFileSync(join(dir, "probe.py"), "import sys\nprint(sys.stdin.read())\n");
+  writeFileSync(join(dir, "probe.py"), "import sys\nprint('reading the cases', file=sys.stderr)\nprint(sys.stdin.read())\n");
   return [cases, digestIn(run(dir, "contract.py", ["record", cases])), "--", "python3", "-B", join(dir, "probe.py")];
 }
 

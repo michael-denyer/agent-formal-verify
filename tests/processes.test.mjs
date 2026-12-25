@@ -45,7 +45,7 @@ test("a script whose output streams are closed keeps its exit status", () => {
     assert.equal(result.status, 2, `${closed} ${args[0]}: ${result.stderr}`);
   }
   // A child that prints to the closed stream must not fail.
-  const program = "import subprocess, sys, processes; processes.replace_closed_output(); sys.exit(subprocess.call(['sh', '-c', 'echo lost >&2']))";
+  const program = "import subprocess, sys, processes; processes.replace_output(); sys.exit(subprocess.call(['sh', '-c', 'echo lost >&2']))";
   for (const closed of ["2>&-", "<&- 2>&-", "2</dev/null"]) {
     const result = spawnSync("sh", ["-c", `exec python3 -B -c "$1" ${closed}`, "sh", program], { cwd: scripts, encoding: "utf8" });
     assert.deepEqual([result.status, result.stdout], [0, ""], closed);
@@ -58,6 +58,20 @@ test("captured text is read as UTF-8 in any locale, and a byte that is not UTF-8
     const result = spawnSync("python3", ["-B", "-c", program], { cwd: scripts, encoding: "utf8", env: { ...process.env, ...locale } });
     assert.equal(result.stdout, "'caf\\xe9 \\ufffd'\n", result.stderr);
   }
+});
+
+test("a script keeps its status when stderr has no room for its progress, and does not buffer when Python is told not to", () => {
+  const script = (last) => ["-B", "-c", [
+    "import os, processes, runner",
+    `def main(): print('verdict'); ${last}; return 7`,
+    "runner.run(main)",
+  ].join("\n")];
+  const options = { cwd: scripts, encoding: "utf8" };
+  const full = spawnSync("sh", ["-c", 'ulimit -f 0; exec python3 "$@" 2>"$0"', join(fixture(), "full"),
+    ...script("processes.report_progress('1s elapsed')")], options);
+  assert.deepEqual([full.status, full.stdout], [7, "verdict\n"], full.stderr);
+  const killed = spawnSync("python3", script("os.kill(os.getpid(), 9)"), { ...options, env: { ...process.env, PYTHONUNBUFFERED: "1" } });
+  assert.deepEqual([killed.signal, killed.stdout], ["SIGKILL", "verdict\n"], killed.stderr);
 });
 
 test("an unexpected error in a helper is inconclusive, never a failed check", () => {

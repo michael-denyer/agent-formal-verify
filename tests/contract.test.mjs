@@ -117,6 +117,7 @@ test("missing, malformed and inconclusive checks have distinct results", (t) => 
   outcome(check(cwd, digest, "print('diagnostics go to stderr')"), 2, /^INVALID probe output/);
   outcome(check(cwd, digest, "print('{\"typo\": true}')"), 2, /^INVALID probe returned unknown cases/);
   outcome(check(cwd, digest, "print('{\"sample\": true}'); raise SystemExit(1)"), 3, /^INCONCLUSIVE probe exited 1/);
+  assert.equal(check(cwd, digest, "raise SystemExit('the probe found no window')").stderr, "the probe found no window\n");
   const binaryOutput = "import sys; sys.stdout.buffer.write(bytes([255]))";
   outcome(check(cwd, digest, binaryOutput), 2, /^INVALID probe output/);
   outcome(check(cwd, digest, `${binaryOutput}; raise SystemExit(1)`), 3, /^INCONCLUSIVE probe exited 1/);
