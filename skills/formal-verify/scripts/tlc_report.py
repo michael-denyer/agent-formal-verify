@@ -397,11 +397,11 @@ def _table_row(
             parts.append(
                 f'<a href="#trace-{idx}">View trace ({len(result.trace.steps)})</a>'
             )
-        if result.lines:
-            joined = _esc("\n".join(result.lines))
-            parts.append(
-                f"<details><summary>Output ({len(result.lines)} lines)</summary><pre>{joined}</pre></details>"
-            )
+    if isinstance(result, (RunResult, ActionResult)) and result.lines:
+        joined = _esc("\n".join(result.lines))
+        parts.append(
+            f"<details><summary>Output ({len(result.lines)} lines)</summary><pre>{joined}</pre></details>"
+        )
     ref = " ".join(parts) or "-"
     cells = [
         _esc(result.category.title),

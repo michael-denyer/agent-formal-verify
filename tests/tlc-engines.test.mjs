@@ -163,15 +163,12 @@ test("TLC setup adds what an installed Java said when it cannot start, and nothi
 test("TLC setup is unavailable when TLC prints its help but cannot check a model", () => {
   const dir = fixture();
   writeFileSync(join(dir, "tools.jar"), "user supplied");
-  for (const body of [
-    'echo "java.lang.InternalError: Error loading java.security file"; exit 1',
-    'echo "java.lang.InternalError: Error loading java.security file"',
-  ]) {
-    const java = fakeTlc(dir, body);
+  for (const status of [1, 0]) {
+    const java = fakeTlc(dir, `echo "java.lang.InternalError: Error loading java.security file"; exit ${status}`);
     const result = run(dir, "setup.sh", ["tla"], { JAVA: java, TLC_JAR: join(dir, "tools.jar") });
     assert.equal(result.status, 3, result.stdout + result.stderr);
     assert.equal(result.stdout, `UNAVAILABLE TLC did not complete a one-state model with ${java} and ${join(dir, "tools.jar")}\n`
-      + "java.lang.InternalError: Error loading java.security file\n");
+      + `TLC exited ${status}\njava.lang.InternalError: Error loading java.security file\n`);
   }
   const killed = fakeTlc(dir, "kill -KILL $$");
   const silent = run(dir, "setup.sh", ["tla"], { JAVA: killed, TLC_JAR: join(dir, "tools.jar") });

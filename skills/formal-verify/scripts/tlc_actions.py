@@ -7,7 +7,13 @@ from __future__ import annotations
 from dataclasses import replace
 from functools import partial
 
-from tlc_engines import completed_search, config, run_directory
+from tlc_engines import (
+    completed_search,
+    config,
+    log_end,
+    run_directory,
+    stop_reason,
+)
 from tlc_results import ActionResult, Outcome
 
 
@@ -116,8 +122,8 @@ def action_verdicts(checker, runs, exempt, work, *, expected_modules=None):
     module = ordered[0][0].module
     name = ordered[0][0].name
 
-    def verdict(outcome, detail):
-        return [ActionResult(module, outcome, detail)]
+    def verdict(outcome, detail, lines=()):
+        return [ActionResult(module, outcome, detail, lines=lines)]
 
     def exploration_status(seen):
         """Return whether firings can be read and why the search is incomplete, if it is."""
@@ -131,14 +137,13 @@ def action_verdicts(checker, runs, exempt, work, *, expected_modules=None):
             )
             # A final count, including 0 distinct states, confirms an engine summary is present.
             return search.states is not None, reason
-        return False, next(
-            (line for line in seen.log.split("\n") if line.startswith("Error:")),
-            f"{checker.name} exited {seen.status}",
-        )
+        return False, stop_reason(checker.name, seen.status, seen.log)
 
-    def failure(task, reason):
+    def failure(task, reason, log):
         return verdict(
-            Outcome.FAIL, f"not collected in run '{task.run.label}': {reason}"
+            Outcome.FAIL,
+            f"not collected in run '{task.run.label}': {reason}",
+            log_end(log),
         )
 
     limit = checker.explore_limit
@@ -152,7 +157,7 @@ def action_verdicts(checker, runs, exempt, work, *, expected_modules=None):
         seen = _without_checks(checker.list_actions, task, work, expected_modules)
         _, reason = exploration_status(seen)
         if reason:
-            return failure(task, reason)
+            return failure(task, reason, seen.log)
         listings.append(seen.listed)
     listings = _without_empty_quantifiers(
         checker, ordered, listings, work, expected_modules
@@ -174,7 +179,7 @@ def action_verdicts(checker, runs, exempt, work, *, expected_modules=None):
         seen = _without_checks(checker.fired_actions, task, work, expected_modules)
         usable, reason = exploration_status(seen)
         if not usable:
-            return failure(task, reason)
+            return failure(task, reason, seen.log)
         if reason:
             stopped.append((listing, task.run.label, reason))
         unseen = frozenset(step for step in unseen if step.seen_as not in seen.fired)

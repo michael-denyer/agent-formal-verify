@@ -1,16 +1,13 @@
 // Copyright (c) 2026 Michael Denyer
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { cpSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { afterEach, test } from "node:test";
-import { commands, within } from "./commands.mjs";
-import { fixture, gitEnv, locales, removeFixtures, scripts, untimed } from "./helpers.mjs";
+import { commands, eachOf, outcome, skill, within } from "./commands.mjs";
+import { fixture, locales, removeFixtures, scripts } from "./helpers.mjs";
 
 afterEach(removeFixtures);
-
-const skill = dirname(scripts);
 
 test("every script that can be started has a row in the table of commands", () => {
   const rows = Object.keys(commands);
@@ -23,58 +20,16 @@ test("every script that can be started has a row in the table of commands", () =
   }
 });
 
-// Call make with TMPDIR set to a folder, so that the fixtures it builds are named through that folder.
-function below(folder, make) {
-  const before = process.env.TMPDIR;
-  if (folder) process.env.TMPDIR = folder;
-  try {
-    return make();
-  } finally {
-    if (before === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = before;
-  }
-}
-
-// What a run printed, without its own paths, commit names, digests and times, and without what it says about free space.
-function stable(text, paths) {
-  text = text.replace(/^(WARN low free space|EXTERNAL_VOLUME ).*\n/gm, "");
-  for (const [label, path] of Object.entries(paths)) {
-    for (const spelling of [realpathSync(path), path].flatMap((name) => [`'${name}'`, name, name.replaceAll("é", "\\u00e9")])) {
-      text = text.replaceAll(spelling, label);
-    }
-  }
-  return untimed(text).replace(/\b[0-9a-f]{40}([0-9a-f]{24})?\b/g, "<hash>").replace(/[\d.]+ GiB/g, "<n> GiB");
-}
-
-async function outcome(name, { before = "", streams = "", env = {}, folder, cwd, change, installed = skill } = {}) {
-  const place = folder?.();
-  const { dir, argv: [program, script, ...args], env: own } = below(place, commands[name].call);
-  change?.(dir);
-  const temporary = join(below(place, fixture), "tmp");
-  mkdirSync(temporary);
-  const copy = join(installed, relative(skill, script));
-  const child = spawn("bash", ["-c", `${before} exec "$@" ${streams}`, "bash", program, cwd ? relative(cwd, copy) : copy, ...args], {
-    cwd,
-    env: { ...gitEnv, ...Object.fromEntries(Object.entries(own).filter(([variable]) => !variable.startsWith("GIT_"))), TMPDIR: temporary, ...env },
-  });
-  const printed = { stdout: "", stderr: "" };
-  for (const stream of ["stdout", "stderr"]) child[stream].setEncoding("utf8").on("data", (text) => { printed[stream] += text; });
-  const status = await new Promise((resolve) => child.on("close", (code, signal) => resolve(code ?? signal)));
-  return { status, stdout: stable(printed.stdout, { "<dir>": dir, "<tmp>": temporary }), stderr: printed.stderr, left: readdirSync(temporary) };
-}
-
-// Run every command under a setting, four at a time, and return those whose run is not as expected of their plain run.
+// Run every command under a setting and return those whose run is not as expected of their plain run.
 const plain = {};
 async function unexpected(setting, expected) {
-  const names = Object.keys(commands), found = {};
-  await Promise.all(Array.from({ length: 4 }, async () => {
-    for (let name; (name = names.shift());) {
-      const was = await (plain[name] ??= outcome(name));
-      assert.equal(was.status, commands[name].status ?? 0, `${name}: ${was.stdout}${was.stderr}`);
-      const is = await outcome(name, setting);
-      if (/Traceback/.test(is.stdout + is.stderr) || is.left.length || !expected(was, is, commands[name])) found[name] = { was, is };
-    }
-  }));
+  const found = {};
+  await eachOf(Object.keys(commands), async (name) => {
+    const was = await (plain[name] ??= outcome(name));
+    assert.equal(was.status, commands[name].status ?? 0, `${name}: ${was.stdout}${was.stderr}`);
+    const is = await outcome(name, setting);
+    if (/Traceback/.test(is.stdout + is.stderr) || is.left.length || !expected(was, is, commands[name])) found[name] = { was, is };
+  });
   return found;
 }
 const same = (was, is) => is.status === was.status && is.stdout === was.stdout;

@@ -12,7 +12,14 @@ import uuid
 from dataclasses import replace
 
 import tlc_trace
-from tlc_engines import completed_search, config, run_directory, run_engine
+from tlc_engines import (
+    completed_search,
+    config,
+    log_end,
+    run_directory,
+    run_engine,
+    stop_reason,
+)
 from tlc_results import Outcome, RunResult, violation
 
 
@@ -113,10 +120,10 @@ def run_task(checker, task, work, source=None, traces=False, *, expected_modules
 
 
 def _timed_out(engine_name, limit, log):
-    """Return the timeout message and the last ten lines of the log that are not blank."""
+    """Return the timeout message and the end of the log."""
     return (
         f"{engine_name} timed out after {limit}; set TLC_TIMEOUT to change the limit",
-        tuple(line for line in log.split("\n") if line.strip())[-10:],
+        log_end(log),
     )
 
 
@@ -159,7 +166,7 @@ def ordinary(task, status, log, timeout_limit=None, traces=False, *, engine_name
         )
     lines = re.split(r"\r\n|\r|\n", log)
     errors = [line for line in lines if line.startswith("Error:")]
-    first = errors[0] if errors else f"{engine_name} exited {status}"
+    first = stop_reason(engine_name, status, log)
     return RunResult(
         task,
         Outcome.FAIL,
@@ -198,10 +205,11 @@ def witness(
             )
     if status == 0 and (search := completed_search(log)) is not None:
         return _searched(task, search, incomplete, engine_name, Outcome.UNREACHED)
-    cause = next(
-        (line for line in lines if line.startswith("Error:")),
-        f"{engine_name} exited {status}",
-    )
+    cause = stop_reason(engine_name, status, log)
+    found = violation(cause)
+    if found and found.name == invariant:
+        # The check looks for this violation, so when its trace is cut off, only the exit status says why.
+        cause = f"{engine_name} exited {status}"
     return RunResult(
         task,
         Outcome.INCOMPLETE,

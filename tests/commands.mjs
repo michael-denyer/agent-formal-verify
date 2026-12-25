@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Michael Denyer
 // SPDX-License-Identifier: GPL-3.0-only
-// One call of every command in the skill, for tests that repeat all of them under one condition of the host.
+// One call of every command in the skill, for tests that repeat all of them under one condition of the host or its tools.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { baseline, compiles, examples, models } from "./baseline-fixture.mjs";
-import { command, elanListsPin, fakeEverystate, fakeTlc, fixture, gitEnv, heldCall, leanPin, logs, run, tlcSuccess, writeJson } from "./helpers.mjs";
+import { spawn, spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { baseline, cargoToml, compiles, examples, harness, models } from "./baseline-fixture.mjs";
+import { command, elanListsPin, fakeEverystate, fakeTlc, fixture, gitEnv, heldCall, leanPin, logs, run, scripts, tlcSuccess, untimed, writeJson } from "./helpers.mjs";
 import { kaniBundle, kaniFixture, runKani, rustMutation } from "./kani-fixture.mjs";
 import { completeLean, leanAnalysis, leanDecl, leanError, leanMutations, ledger, noStep } from "./lean-mutation-fixture.mjs";
 
@@ -52,8 +52,7 @@ function commit(dir, message) {
 function contract(dir) {
   const cases = join(dir, "cases.json");
   writeJson(cases, { sample: { input: 1, expected: 1 } });
-  writeFileSync(join(dir, "probe.py"), "import sys\nprint(sys.stdin.read())\n");
-  return [cases, digestIn(run(dir, "contract.py", ["record", cases])), "--", "python3", "-B", join(dir, "probe.py")];
+  return [cases, digestIn(run(dir, "contract.py", ["record", cases])), "--", command(dir, "probe", "cat")];
 }
 
 const free = ["--new", "--no-fixes", "--no-contract", "none"];
@@ -108,8 +107,8 @@ export const commands = {
   "lean-check.sh": { call: () => lean((dir, _mutations, env) => run(dir, "lean-check.sh", [join(dir, "lean")], env)) },
   "lean-check.sh --freeze": { call: () => lean((dir, _mutations, env) => run(dir, "lean-check.sh", [join(dir, "lean"), "--freeze", "Model/Step.lean"], env)) },
   "kani-check.sh": { call: () => rust((dir) => runKani(dir, "kani-check.sh", [dir])) },
-  "baseline.py record": { inPlace: true, call: recordAgain },
-  "baseline.py compare": { inPlace: true, call: compare },
+  "baseline.py record": { call: recordAgain },
+  "baseline.py compare": { call: compare },
   "baseline.py move": { inPlace: true, call: move },
   "contract.py record": { inPlace: true, call: recordContract },
   "contract.py check": { inPlace: true, call: checkContract },
@@ -142,10 +141,13 @@ function completeTla(...options) {
 }
 
 function recorded() {
-  const files = models();
-  compiles(files.dir, files.rust, ["proofs::never_overflows"]);
-  succeed(baseline(files.dir, "record", files.record, files.matrix, files.statements, files.rust));
-  return files;
+  const files = models(), rust = join(files.dir, "src/lib.rs");
+  mkdirSync(join(files.dir, "src"));
+  writeFileSync(join(files.dir, "Cargo.toml"), cargoToml);
+  writeFileSync(rust, harness);
+  compiles(files.dir, rust, ["a"]);
+  succeed(baseline(files.dir, "record", files.record, files.matrix, files.statements, rust));
+  return { ...files, rust };
 }
 
 function recordAgain() {
@@ -211,4 +213,54 @@ function compareSteps() {
   });
   return heldCall(() => run(dir, "compare-steps.py",
     [join(dir, "cases.json"), "--code", join(dir, "code.py"), "--model", join(dir, "model.py"), "--json"]));
+}
+
+export const skill = dirname(scripts);
+
+// Call make with TMPDIR set to a folder, so that the fixtures it builds are named through that folder.
+function below(folder, make) {
+  const before = process.env.TMPDIR;
+  if (folder) process.env.TMPDIR = folder;
+  try {
+    return make();
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = before;
+  }
+}
+
+// What a run printed, without its own paths, commit names, digests and times, and without what it says about free space.
+function stable(text, paths) {
+  text = text.replace(/^(WARN low free space|EXTERNAL_VOLUME ).*\n/gm, "");
+  for (const [label, path] of Object.entries(paths)) {
+    for (const spelling of [realpathSync(path), path].flatMap((name) => [`'${name}'`, name, name.replaceAll("é", "\\u00e9")])) {
+      text = text.replaceAll(spelling, label);
+    }
+  }
+  return untimed(text).replace(/\b[0-9a-f]{40}([0-9a-f]{24})?\b/g, "<hash>").replace(/[\d.]+ GiB/g, "<n> GiB");
+}
+
+// Run a command of the table under a setting and return what it did. change edits the fixture before the run and may
+// return variables for it.
+export async function outcome(name, { before = "", streams = "", env = {}, folder, cwd, change, installed = skill } = {}) {
+  const place = folder?.();
+  const { dir, argv: [program, script, ...args], env: own } = below(place, commands[name].call);
+  const more = change?.(dir);
+  const temporary = join(below(place, fixture), "tmp");
+  mkdirSync(temporary);
+  const copy = join(installed, relative(skill, script));
+  const child = spawn("bash", ["-c", `${before} exec "$@" ${streams}`, "bash", program, cwd ? relative(cwd, copy) : copy, ...args], {
+    cwd,
+    env: { ...gitEnv, ...Object.fromEntries(Object.entries(own).filter(([variable]) => !variable.startsWith("GIT_"))), TMPDIR: temporary, ...env, ...more },
+  });
+  const printed = { stdout: "", stderr: "" };
+  for (const stream of ["stdout", "stderr"]) child[stream].setEncoding("utf8").on("data", (text) => { printed[stream] += text; });
+  const status = await new Promise((resolve) => child.on("close", (code, signal) => resolve(code ?? signal)));
+  return { status, stdout: stable(printed.stdout, { "<dir>": dir, "<tmp>": temporary }), stderr: printed.stderr, left: readdirSync(temporary) };
+}
+
+// Do work for each item, four at a time.
+export async function eachOf(items, work) {
+  const waiting = [...items];
+  await Promise.all(Array.from({ length: 4 }, async () => { while (waiting.length) await work(waiting.shift()); }));
 }

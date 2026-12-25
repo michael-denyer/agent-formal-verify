@@ -367,6 +367,15 @@ test("a TLC that ends without an error line is named with its exit status in a r
   }
 });
 
+test("a TLC that is killed after it reached the state is named with its exit status", () => {
+  for (const log of ["tlc-reach.log", "tlc-reach-initial.log"]) {
+    const { matrix } = reachFixture(["spec a/One.tla", "reach Full | n=1", "run n=1 | N=1"], reachJava.replace("exit 12", () => "kill -KILL $$"), log);
+    const result = matrix();
+    assert.equal(result.status, 1, result.stdout);
+    includes(result.stdout, "FAIL One reach Full n=1: TLC did not complete the reach check: TLC exited -9\n");
+  }
+});
+
 test("reach searches do not inherit ordinary checks", () => {
   const { dir, matrix } = reachFixture(["spec a/One.tla", "check INVARIANTS Small", "check PROPERTIES Ends", "reach Full | n=1", "run n=1 | N=1"],
     'for last; do :; done\ngrep -E "^(INVARIANT|PROPERT)" "$(dirname "$last")/MC.cfg" >> "$TASK_TRACE"\n' + reachJava);

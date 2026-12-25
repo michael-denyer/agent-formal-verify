@@ -15,6 +15,8 @@ prek prepares the pinned lint tools in its own cache. The hooks check plugin met
 
 `tests/host-conditions.test.mjs` runs every command under each condition of the host in its list, such as a closed output stream, an ASCII locale or a path through a link, and compares the result with a plain run. A new script needs a row in `tests/commands.mjs`, and the test fails until it has one. When a command fails because of the host, add that condition to the list instead of a test for that command alone.
 
+`tests/tool-endings.test.mjs` runs every command of that table again for each tool call it makes. In each run that one call is killed or fails with a message, or the tool is missing. The command must then fail and say how the tool ended.
+
 CI also checks local documentation links and heading anchors with lychee in offline mode and audits workflow security with zizmor. A separate workflow scans the lockfiles for known vulnerabilities with OSV-Scanner on every pull request, on every push to `main` and once a week. Dependency review fails a pull request that adds a dependency with a known vulnerability. OpenSSF Scorecard scores the repository on every push to `main`, once a week and when branch protection changes, and publishes the score to api.scorecard.dev. To run the link and workflow checks locally, install lychee 0.24.2 and zizmor 1.29.0, then run:
 
 ```shell
