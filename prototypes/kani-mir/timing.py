@@ -1,71 +1,107 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Time the comparison on the packages of a crate, next to the text reader and to Kani's discovery run.
+"""Measure what the comparisons cost on the packages of a crate, next to the text reader and to Kani's discovery run.
 
-Each number is the best of three runs. The discovery run starts with an empty target folder, as in a new checkout.
+It prints CPU time and executed instructions, because the time on the clock depends on what else the computer does. The
+CPU time is the best of three runs, and a busy computer still makes it longer. The number of instructions stays the
+same. macOS counts it, so this script runs on macOS only. The discovery run happens once and starts with an empty target
+folder, as in a new checkout.
 """
 
+import ctypes
 import os
+import re
+import resource
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 import compare
+import kani_only
 import pool
 
+# Runs the compiler and logs how many instructions it executed.
+COUNTED = """#!/bin/sh
+exec /usr/bin/time -l -a -o '{log}' '{rustc}' "$@"
+"""
 
-def best(action, *arguments, runs=3):
-    """Return the shortest time of an action in seconds, and what it returned last."""
-    times = []
+
+def cpu_seconds():
+    """Return the CPU time of this process and of those that it has waited for."""
+    used = map(resource.getrusage, (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
+    return sum(each.ru_utime + each.ru_stime for each in used)
+
+
+def instructions(log):
+    """Return the instructions that this process and the logged compiler runs have executed."""
+    usage = (ctypes.c_uint64 * 64)()
+    # `ri_instructions` is the 32nd word of `struct rusage_info_v4` in <sys/resource.h>.
+    ctypes.CDLL(None).proc_pid_rusage(os.getpid(), 4, usage)
+    logged = re.findall(r"(\d+)  instructions retired", log.read_text(encoding="utf-8"))
+    return usage[31] + sum(map(int, logged))
+
+
+def cost(log, action, *arguments, runs=3):
+    """Return the CPU seconds of an action, its instructions in millions, and what it returned last."""
+    found = []
     for _ in range(runs):
-        start = time.perf_counter()
+        before = cpu_seconds(), instructions(log)
         result = action(*arguments)
-        times.append(time.perf_counter() - start)
-    return min(times), result
+        after = cpu_seconds(), instructions(log)
+        found.append([end - start for start, end in zip(before, after)])
+    seconds, executed = map(min, zip(*found))
+    return seconds, executed / 1e6, result
 
 
-def report(name, call, work):
-    """Print the times for one package."""
+def full(folder, texts):
+    return compare.compare(compare.Crate(folder, texts))
+
+
+def small(_, texts):
+    return kani_only.changes(*(texts[build] for build in kani_only.TWO))
+
+
+def report(name, call, work, log):
+    """Print the cost of each step for one package."""
     files = pool.sources(call)
     lines = sum(file.read_bytes().count(b"\n") for file in files)
-    reader, _ = best(pool.kani_swaps.find, files)
-    print(f"{name}, {lines:,} lines: the reader {reader:.3f} s")
-    for title, builds in (
-        ("five builds", compare.BUILDS),
-        ("Kani and one debug build", compare.BUILDS[:2]),
+    print(f"{name}, {lines:,} lines")
+    row = "    {:36} {:7.3f} CPU seconds {:9,.0f} million instructions"
+    print(row.format("the reader", *cost(log, pool.kani_swaps.find, files)[:2]))
+    for script, builds, comparison in (
+        ("kani_only.py", kani_only.TWO, small),
+        ("compare.py", compare.BUILDS, full),
     ):
         calls = dict.fromkeys(builds, call)
-        printing, (texts, _) = best(compare.printed, calls, work / "mir")
+        *printing, (texts, _) = cost(log, compare.printed, calls, work / "mir")
         size = sum(map(len, texts.values())) / 1e6
-        both = Path(call["folder"]), texts
-        reading, _ = best(lambda each: compare.compare(compare.Crate(*each)), both)
-        print(f"    {title}: MIR {printing:.2f} s, {size:.1f} MB; ", end="")
-        print(f"comparison {reading:.2f} s")
+        title = f"{script}: {len(builds)} builds, {size:.1f} MB"
+        print(row.format(title, *printing))
+        reading = cost(log, comparison, Path(call["folder"]), texts)
+        print(row.format(f"{script}: comparison", *reading[:2]))
 
 
 def main():
     crate = Path(sys.argv[1]).resolve()
     folders = compare.local_packages(crate)
-    print(f"load average {os.getloadavg()[0]:.0f} on {os.cpu_count()} cores")
     with tempfile.TemporaryDirectory(prefix="kani-mir-") as temporary:
         work = Path(temporary).resolve()
-        runs = iter(work / f"run-{i}" for i in range(9))
-
-        def discovery():
-            found = compare.recorded(
-                crate,
-                "kani",
-                next(runs),
-                lambda each: each["CARGO_MANIFEST_DIR"] in folders,
-            )
-            return found[compare.KANI]
-
-        seconds, units = best(discovery)
-        print(f"Kani's discovery run: {seconds:.2f} s")
-        for (_, name, _), call in units.items():
-            report(name, call, work)
+        log, counted = work / "instructions.txt", work / "rustc"
+        log.touch()
+        counted.write_text(
+            COUNTED.format(log=log, rustc=compare.RUSTC), encoding="utf-8"
+        )
+        counted.chmod(0o755)
+        arguments = (
+            *(crate, "kani", work / "run"),
+            lambda each: each["CARGO_MANIFEST_DIR"] in folders,
+        )
+        seconds, _, units = cost(log, compare.recorded, *arguments, runs=1)
+        print(f"Kani's discovery run: {seconds:.1f} CPU seconds")
+        compare.RUSTC = counted
+        for (_, name, _), call in units[compare.KANI].items():
+            report(name, call, work, log)
 
 
 if __name__ == "__main__":

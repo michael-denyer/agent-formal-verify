@@ -15,6 +15,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import compare
+import kani_only
 import mir
 
 HERE = Path(__file__).resolve().parent
@@ -100,13 +101,17 @@ def row(crate):
             for swap in kani_swaps.find(files)
         }
         # The compiler gets the whole path of a file from the registry.
-        both = compare.Crate(
-            Path(folder),
-            {build: text.replace(f"{folder}/", "") for build, text in texts.items()},
-        )
+        texts = {build: text.replace(f"{folder}/", "") for build, text in texts.items()}
+        both = compare.Crate(Path(folder), texts)
         counts = {}
         places = compare.compare(both, counts, ladder=True)
         shown = {(place.file, place.line) for place in places}
+        small = {
+            (file, line)
+            for _, file, line in kani_only.changes(
+                *(texts[build] for build in kani_only.TWO)
+            )
+        }
         covered = {
             line for line in read if any(covers(place, *line) for place in places)
         }
@@ -126,10 +131,10 @@ def row(crate):
             release["functions"],
             *(release.get(step, 0) for step in mir.STEPS.values()),
             debug.get(mir.STEPS[mir.RAW], 0),
-            debug.get(mir.STEPS[mir.CALLS], 0),
             len(shown),
             len(read),
             len(covered),
+            len(small),
         ]
         return cells, sorted(alone), sorted(read - covered)
 
@@ -156,10 +161,10 @@ def main():
         "functions",
         *steps,
         "debug: text",
-        "debug: all rules",
-        "listed",
+        "compare.py",
         "reader",
         "both",
+        "kani_only.py",
     ]
     total = ["total", *map(sum, zip(*(cells[1:] for cells, *_ in rows)))]
     for cells in (titles, ["---"] * len(titles), *(cells for cells, *_ in rows), total):

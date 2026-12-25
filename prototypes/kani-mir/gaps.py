@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""Run the text reader and the comparison of MIR on whole crates, where Cargo and imports decide what a build has."""
+"""Run the text reader and both comparisons of MIR on constructed crates in which Kani compiles other code."""
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,8 +20,28 @@ version = "0.1.0"
 edition = "2021"
 """
 
-# The files of each crate. In every one `top()` is 200 in the crate that ships and 100 in Kani's build.
+UNSTABLE = """
+[package.metadata.kani.unstable]
+function-contracts = true
+loop-contracts = true
+mem-predicates = true
+"""
+
+# The files of each crate, first the manifest of the package to compare. Where the package has a function `top`, that is
+# 200 in the crate that ships and 100 in Kani's build.
 CRATES = {
+    "the probe": {
+        "Cargo.toml": PACKAGE.format(name="probe"),
+        "src/lib.rs": (HERE / "probe.rs").read_text(encoding="utf-8"),
+    },
+    "items of Kani's own inside items that ship": {
+        "Cargo.toml": PACKAGE.format(name="items"),
+        "src/lib.rs": (HERE / "items.rs").read_text(encoding="utf-8"),
+    },
+    "contracts and other annotations, which change nothing": {
+        "Cargo.toml": PACKAGE.format(name="annotated") + UNSTABLE,
+        "src/lib.rs": (HERE / "annotated.rs").read_text(encoding="utf-8"),
+    },
     "a program": {
         "Cargo.toml": PACKAGE.format(name="app"),
         "src/main.rs": """\
@@ -34,19 +55,14 @@ fn top() -> u8 {
 fn main() { println!("{}", top()); }
 """,
     },
-    "an item of Kani's own hides one from a glob import": {
-        "Cargo.toml": PACKAGE.format(name="app"),
-        "src/lib.rs": """\
-mod shipped { pub fn limit() -> u8 { 200 } }
-#[cfg(kani)]
-mod model { pub fn limit() -> u8 { 100 } }
-#[allow(unused_imports)]
-use shipped::*;
-#[cfg(kani)]
-use model::limit;
-
-pub fn top() -> u8 { limit() }
+    "a member of a workspace, where the compiler's paths start at the workspace": {
+        "member/Cargo.toml": PACKAGE.format(name="member"),
+        "member/src/lib.rs": """\
+pub fn top() -> u8 {
+    if cfg!(kani) { 100 } else { 200 }
+}
 """,
+        "Cargo.toml": '[workspace]\nresolver = "2"\nmembers = ["member"]\n',
     },
     "a build script sets an alias for Kani": {
         "Cargo.toml": PACKAGE.format(name="app"),
@@ -102,17 +118,16 @@ def printed(script, crate, *arguments):
 def run(files):
     """Return what the reader and the comparison print for the files of a crate."""
     with tempfile.TemporaryDirectory() as temporary:
-        crate = Path(temporary).resolve()
+        root = Path(temporary).resolve()
         for file, text in files.items():
-            path = crate / file
+            path = root / file
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
-        swaps = kani_swaps.find(
-            [crate / file for file in files if file.endswith(".rs")]
-        )
+        crate = (root / next(iter(files))).parent
+        swaps = kani_swaps.find([root / file for file in files if file.endswith(".rs")])
         shown = {
             "the reader": [
-                f"{swap.path.relative_to(crate)}:{swap.line}: {swap.shown}"
+                f"{swap.path.relative_to(root)}:{swap.line}: {swap.shown}"
                 for swap in swaps
             ]
         }
@@ -125,12 +140,16 @@ def run(files):
 
 
 def main():
+    without_code = False
     with ThreadPoolExecutor() as pool:
         for title, shown in zip(CRATES, pool.map(run, CRATES.values())):
             print(title)
             for source, found in shown.items():
                 for line in found or ["nothing"]:
                     print(f"    {source:24} {line}")
+                    without_code |= bool(re.search(r"under Kani: *(\(|$)", line))
+    if without_code:
+        sys.exit("a line of a comparison shows no code")
 
 
 if __name__ == "__main__":

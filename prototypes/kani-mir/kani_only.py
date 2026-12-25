@@ -22,7 +22,7 @@ LIBRARY = re.compile(r"\b(?:core|alloc)::")
 NUMBER = re.compile(
     r"DefId\(\d+:\d+ ~|promoted\[\d+\]|\balloc\d+|\{(?:closure|impl|constant)#\d+\}"
 )
-AT = re.compile(r"// (?:in )?scope \d+ at (.*?):(\d+):(\d+): \d+:\d+")
+AT = re.compile(r"// (?:in )?scope \d+ at (.*?):(\d+):(\d+): (\d+):(\d+)")
 LOCAL = re.compile(r"\b(?:_|bb)\d+\b")
 NOT_A_STATEMENT = re.compile(r"\s*(?:let|debug|goto|return|Storage(?:Live|Dead))\b")
 
@@ -44,17 +44,31 @@ def statements(texts):
     return found
 
 
+def loop_invariants(texts):
+    """Return the first and the last position of each loop invariant in Kani's versions of a function."""
+    found = []
+    for line in "\n".join(texts).split("\n"):
+        if "::kani_register_loop_contract" in line and (at := AT.search(line)):
+            first, last = at.group(2, 3), at.group(4, 5)
+            found.append([(at[1], *map(int, each)) for each in (first, last)])
+    return found
+
+
 def change(shipped, kani):
     """Return the file and line at which Kani's versions of a function have other code than the shipped one, or None."""
     here, there = statements([shipped]), statements(kani)
     file, line = AT.search(shipped).group(1, 2)
     body = [at for at in here if at[0] == file]
     other = [at for at in here if not here[at] <= there.get(at, set())]
-    # Kani's contracts add code outside the body, and copies of the body.
+    # Kani's contracts add code outside the body, and copies of the body. A loop invariant adds code inside it.
+    invariants = loop_invariants(kani)
     other += [
-        at for at in there if body and at not in here and min(body) <= at <= max(body)
+        at
+        for at in there
+        if body and at not in here and min(body) <= at <= max(body)
+        if not any(first <= at <= last for first, last in invariants)
     ]
-    if not other and any("kani_contract_mode" in each for each in kani):
+    if not other and (invariants or any("kani_contract_mode" in each for each in kani)):
         return None
     # Code of a macro can stand in another file. Then the line is that of the function.
     return min((at[:2] for at in other if at[0] == file), default=(file, int(line)))
@@ -65,6 +79,9 @@ def changes(kani, shipped):
     ours, theirs = mir.Printed(kani).bodies, mir.Printed(shipped).bodies
     found = []
     for name, bodies in theirs.items():
+        # Most functions have the same text, and `plain` takes most of the time.
+        if {each.text for each in bodies} <= {each.text for each in ours.get(name, ())}:
+            continue
         versions = [plain(each.text) for each in ours.get(name, ())]
         for body in bodies:
             text = plain(body.text)
@@ -94,7 +111,7 @@ def main():
                     complete = False
                     print(f"NOT COMPARED {unit[1]} as {build.name}: {errors[build]}")
             if all(build in texts for build in TWO):
-                shown = compare.Crate(Path(unit[0]), texts)
+                shown = compare.Crate(Path(calls[compare.KANI]["folder"]), texts)
                 found = changes(*(texts[each] for each in TWO))
                 for file, line in sorted({(file, line) for _, file, line in found}):
                     print(
