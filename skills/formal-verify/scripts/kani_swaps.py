@@ -518,10 +518,11 @@ class SourceFile:
         for path in PATH.finditer(self.source.uncommented, start, close):
             needs, inner = [], path.start()
             while (opener := opener_of(self.mask, inner)) > outermost:
-                if not CFG_ATTR.search(self.mask, start, opener):
-                    # The path belongs to the attribute of a tool.
+                before = arguments(self._compact(opener + 1, inner))
+                if not before or not CFG_ATTR.search(self.mask, start, opener):
+                    # The path is a setting in the condition, or belongs to the attribute of a tool.
                     break
-                needs.append(parsed(arguments(self._compact(opener + 1, inner))[0]))
+                needs.append(parsed(before[0]))
                 inner = opener
             else:
                 paths.append((("all", *needs), [path[1]]))
