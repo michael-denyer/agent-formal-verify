@@ -27,10 +27,12 @@ The mutation checks use that same matrix, even if the mutation file is a
 symlink. When the target has no applicable reach requirement, give the reason
 from its target row with `--no-reach 'reason'`.
 
-If the model is a symlink, the helper checks the file that it leads to. Two
-kinds of symlink are checked in their own folder instead, with the mutations
-beside them: a TLA+ symlink with its own matrix, and a symlink that takes a
-Rust file, or the folder around it, out of its crate.
+If the model is a symlink, the helper checks the file that it leads to. The
+check fails when a TLA+ symlink has a different version of an imported module
+beside it, or when a Lean symlink leads to another Lake project. Two kinds of
+symlink are checked in their own folder instead, with the mutations beside them:
+a TLA+ symlink with its own matrix, and a symlink that takes a Rust file, or the
+folder around it, out of its crate.
 
 For an existing Lean model that must replay a fix, use its statements digest
 from the target row and the fix's short or full Git hash:

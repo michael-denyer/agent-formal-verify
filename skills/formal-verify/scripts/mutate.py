@@ -73,6 +73,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from enum import Enum
 from functools import lru_cache, partial
+from os.path import realpath
 from pathlib import Path
 from typing import NoReturn
 
@@ -84,8 +85,9 @@ import kani
 import lean_mutations
 import lean_source
 import storage
+from baseline import model_path
 from kani_reader import function_sources, item_path
-from tla_source import detector_sources, imported_detector
+from tla_source import detector_sources, imported_detector, reached
 from tlc_engines import engine
 from tlc_matrix import MatrixError, MatrixPlan
 from tlc_results import Outcome
@@ -487,6 +489,10 @@ def project_root(model, *markers):
     )
 
 
+def lake_project(model):
+    return project_root(model, "lakefile.toml", "lakefile.lean")
+
+
 def tla_runner(spec, mutations, run, *, original=None):
     """Preserve the execution plan of every matching spec section, check TLC once, and pass the unmutated
     spec on every run the mutations select."""
@@ -564,7 +570,7 @@ def lean_runner(
     model, mutations, run, *, require_frozen_properties=False, original=None
 ):
     """Target the frozen theorems that Lean finds public in the source, including their namespaces."""
-    project = project_root(model, "lakefile.toml", "lakefile.lean")
+    project = lake_project(model)
     if project is None:
         stop(f"{model} is in no Lake project")
     targets, broken_checks = lean_mutations.prepare(
@@ -675,7 +681,41 @@ LANGUAGES = {
 def main():
     if len(sys.argv) != 2:
         stop("usage: mutate.py <Name.mutations>", 2)
-    return check(Path(sys.argv[1]).resolve())
+    given = Path(sys.argv[1])
+    path = Path(realpath(given))
+    if path.is_file() and (model := model_beside(path)):
+        if problem := misleading_link(given, path, model.suffix):
+            stop(problem, 2)
+        # Kani compiles a linked file in the crate that holds the link.
+        if model.suffix == ".rs" and given.with_suffix(".rs").is_file():
+            path = model_path(given)
+    return check(path)
+
+
+def models_beside(path):
+    return [path.with_suffix(suffix) for suffix in LANGUAGES]
+
+
+def model_beside(path):
+    return next((model for model in models_beside(path) if model.is_file()), None)
+
+
+def misleading_link(given, used, suffix):
+    """Apply runner.misleading_link to the model with this suffix that goes with each path, and to what it imports."""
+    own, read = given.with_suffix(suffix), used.with_suffix(suffix)
+
+    def pairs():
+        yield own, read
+        if suffix == ".tla":
+            for module in reached(read.parent, read.stem)[1:]:
+                yield own.with_name(f"{module}.tla"), read.with_name(f"{module}.tla")
+        elif suffix == ".lean" and own.is_file():
+            # Lean imports from the Lake project around a model, and Lake builds no model that a link takes out of it.
+            yield tuple(
+                lake_project(path.parent.resolve() / path.name) for path in (own, read)
+            )
+
+    return runner.misleading_link(given, used, pairs())
 
 
 def check(path, *, expected_model=None, suite=None, original=None):
@@ -686,8 +726,8 @@ def check(path, *, expected_model=None, suite=None, original=None):
     """
     if not path.is_file():
         stop(f"{path} does not exist")
-    models = [path.with_suffix(suffix) for suffix in LANGUAGES]
-    model = next((model for model in models if model.is_file()), None)
+    models = models_beside(path)
+    model = model_beside(path)
     if model is None:
         stop(
             f"no {', '.join(model.name for model in models[:-1])} or {models[-1].name} beside {path}"

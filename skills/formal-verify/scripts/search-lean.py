@@ -912,6 +912,8 @@ def launch_paths(args):
         locations = {str(path): str(path.resolve()) for path in lexical}
     except (OSError, RuntimeError) as error:
         raise refute.BadInput(f"cannot resolve search inputs: {error}") from error
+    if problem := mutate.misleading_link(inputs[0], resolved[0], ".lean"):
+        raise refute.BadInput(problem)
     return resolved, locations, output
 
 

@@ -400,6 +400,8 @@ def check_all(args, model, probe, checks):
         problem = f"target {model} is missing"
     elif model.suffix == ".tla" and matrix.resolve().parent != model.parent:
         problem = f"{matrix} resolves outside the target's directory, which changes which specs TLC runs"
+    else:
+        problem = mutate.misleading_link(args.model, model, model.suffix)
     if problem:
         fail(problem, checker)
         return stages

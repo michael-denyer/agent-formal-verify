@@ -639,13 +639,13 @@ def write_record(path, models):
 
 
 def model_path(file):
-    """Return the path that names file in a record: its real path, or, when a symlink takes a Rust file out of its Cargo
-    package, its path in that package, where Kani compiles it."""
-    real, given = file.resolve(), Path(os.path.abspath(file))
+    """Return the path that names file in a record: its real path, or, when a symlink takes a Rust file or its mutations
+    out of its Cargo package, its path in that package, where Kani compiles it."""
+    real, given = Path(os.path.realpath(file)), Path(os.path.abspath(file))
     package = cargo_package(given)
     # A typed path such as link/../x.rs can name another file once abspath removes its `..`.
     if (
-        file.suffix == ".rs"
+        file.suffix in (".rs", ".mutations")
         and package is not None
         and package.resolve() not in real.parents
         and given.resolve() == real
@@ -667,7 +667,10 @@ def record(record_path, files):
     for file in files:
         path = model_path(file)
         model = str(path)
-        updates[model], note = by_suffix[file.suffix].entry(path)
+        # A matrix says itself whether a link to it is misleading, so it is read by the path that the caller gave.
+        updates[model], note = by_suffix[file.suffix].entry(
+            file if file.suffix == ".matrix" else path
+        )
         if note:
             notes[model] = note
     with locked_models(record_path, kinds) as models:

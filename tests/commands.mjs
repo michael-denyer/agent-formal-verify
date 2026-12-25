@@ -16,18 +16,19 @@ const succeed = (result) => {
 };
 const digestIn = (result) => succeed(result).match(/([0-9a-f]{64})\n/)[1];
 
-// A spec whose mutation breaks Good and whose reach check has the witness of tlc-reach.log.
+// A spec whose mutation, or whose module, breaks Good and whose reach check has the witness of tlc-reach.log.
 const engine = [
   'for last; do :; done',
   'reach=$(sed -n "s/^INVARIANT \\(Reach.*\\)/\\1/p" "${last%/*}/MC.cfg")',
   `[ -z "$reach" ] || { sed "s/ReachNegated/$reach/g" "${join(logs, "tlc-reach.log")}"; exit 12; }`,
-  'if grep -q BUG "$last"; then echo "Error: Invariant Good is violated."; exit 12; fi',
+  'if grep -q BUG "${last%/*}"/*.tla; then echo "Error: Invariant Good is violated."; exit 12; fi',
   tlcSuccess(),
 ].join("\n");
 function tlaProject(everystate) {
   const dir = fixture();
   const at = (name) => join(dir, name);
-  writeFileSync(at("One.tla"), "---- MODULE One ----\nStep == x = 1\nSpec == Step\nGood == x <= 1\nFull == x > 0\n====\n");
+  writeFileSync(at("One.tla"), "---- MODULE One ----\nEXTENDS Helper\nStep == x = 1\nSpec == Step\nGood == x <= 1\nFull == x > 0\n====\n");
+  writeFileSync(at("Helper.tla"), "---- MODULE Helper ----\n====\n");
   writeFileSync(at("One.matrix"), "spec One.tla\ncheck INVARIANT Good\nreach Full | n=4\nrun n=4 | N=4\n");
   writeFileSync(at("One.mutations"), "mutation change value\ndetects Good\n- x = 1\n+ x = 2 \\* BUG\n");
   writeFileSync(at("tools.jar"), "fake");
@@ -87,8 +88,8 @@ function refused(script, claim, args = () => []) {
   return heldCall(() => run(dir, script, [join(dir, "Model/BoundedQueue.mutations"), join(dir, "claim.json"), ...args(dir)]));
 }
 
-// Each command by name: how to build its fixture and call it, its exit status when that is not 0, and inPlace when it
-// needs no temporary folder.
+// Each command by name: how to build its fixture and call it, its exit status when that is not 0, inPlace when it needs
+// no temporary folder, and ownFolders when it refuses a file whose folder is a link out of the project.
 export const commands = {
   "setup.sh tla with TLC": { call: () => tla(({ dir, env }) => run(dir, "setup.sh", ["tla"], env)) },
   "setup.sh tla with everystate": { call: () => tla(({ dir, env }) => run(dir, "setup.sh", ["tla"], env), true) },
@@ -109,15 +110,15 @@ export const commands = {
   "kani-check.sh": { call: () => rust((dir) => runKani(dir, "kani-check.sh", [dir])) },
   "baseline.py record": { call: recordAgain },
   "baseline.py compare": { call: compare },
-  "baseline.py move": { inPlace: true, call: move },
+  "baseline.py move": { inPlace: true, ownFolders: true, call: move },
   "contract.py record": { inPlace: true, call: recordContract },
   "contract.py check": { inPlace: true, call: checkContract },
-  "sync.py": { inPlace: true, call: sync },
+  "sync.py": { inPlace: true, ownFolders: true, call: sync },
   "compare-steps.py": { call: compareSteps },
   "trace-check.py": { call: () => tla(({ dir, at, env }) => run(dir, "trace-check.py", [at("One.tla"), "1"], env)) },
   "tlc_trace.py": { inPlace: true, call: reduceTrace },
-  "refute.py": { status: 4, call: () => refused("refute.py", { inputs: [1] }) },
-  "search-lean.py": { status: 4, call: () => refused("search-lean.py", { inputs: [[0, 1]] }, (dir) => ["--out", join(dir, "found.json")]) },
+  "refute.py": { status: 4, ownFolders: true, call: () => refused("refute.py", { inputs: [1] }) },
+  "search-lean.py": { status: 4, ownFolders: true, call: () => refused("search-lean.py", { inputs: [[0, 1]] }, (dir) => ["--out", join(dir, "found.json")]) },
 };
 
 // The scripts that no caller starts by name, each with the command that reaches it.
@@ -229,7 +230,8 @@ function below(folder, make) {
   }
 }
 
-// What a run printed, without its own paths, commit names, digests and times, and without what it says about free space.
+// What a run printed, without the paths of its fixtures, commit names, digests and times, and without what it says about
+// free space.
 function stable(text, paths) {
   text = text.replace(/^(WARN low free space|EXTERNAL_VOLUME ).*\n/gm, "");
   for (const [label, path] of Object.entries(paths)) {
@@ -237,6 +239,7 @@ function stable(text, paths) {
       text = text.replaceAll(spelling, label);
     }
   }
+  text = text.replace(/\/\S*\/formal-tools-\w+/g, "<dir>");
   return untimed(text).replace(/\b[0-9a-f]{40}([0-9a-f]{24})?\b/g, "<hash>").replace(/[\d.]+ GiB/g, "<n> GiB");
 }
 
