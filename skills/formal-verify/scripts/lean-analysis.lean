@@ -246,12 +246,18 @@ private def witnessLine (property : ConstantInfo) (witness? : Option ConstantInf
     return witnessRecord name "failed" s!"{name}.witness must state {shown}"
 
 -- The code that `#eval` and `#guard` run in place of a definition, which its proofs do not cover. Lean's own
--- replacements pass: those for computed fields end in `_override`, the one for `ctorIdx` in `_impl`, and none has a
--- source range.
+-- replacements pass. They have no source range, and belong to an inductive type `T`. The one for `T.ctorIdx` ends in
+-- `_impl`. When `T` has computed fields, Lean also makes a type `T._impl`, and those for the constructors, the `casesOn`
+-- and the computed fields end in `_override`. A model's own code passes too when a command imitates all of that.
 open Lean in
 private def otherCode? (env : Environment) (name : Name) : Option String :=
   if let some other := Compiler.getImplementedBy? env name then
-    if (other == name ++ `_override || other == name ++ `_impl) && (directRanges? env other).isNone then none
+    let type := name.getPrefix
+    let isType (name : Name) := env.find? name matches some (.inductInfo _)
+    let ofIndex := name == type ++ `ctorIdx && other == name ++ `_impl
+    let ofFields := isType (type ++ `_impl) && other == name ++ `_override &&
+      (env.isConstructor name || isCasesOnRecursor env name || Elab.ComputedFields.computedFieldAttr.hasTag env name)
+    if (directRanges? env other).isNone && isType type && (ofIndex || ofFields) then none
     else some s!"{privateToUserName other} (implemented_by)"
   else if isExtern env name then some s!"{(getExternNameFor env `c name).getD "C code"} (extern)"
   else (getInitFnNameFor? env name).map fun other => s!"{privateToUserName other} (init)"
