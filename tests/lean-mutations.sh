@@ -590,6 +590,21 @@ done
 [ ! -e "$work/Model/Assumed.statements" ]
 [ ! -e "$work/Model/Axioms.statements" ]
 
+# An unsafe cast can make a value that no proof covers, such as a Fin 3 out of 5, so it fails too.
+cat > "$work/Model/Casts.lean" <<'EOF'
+namespace Casts
+unsafe def five : Fin 3 := unsafeCast (5 : Nat)
+unsafe def claim : 1 = 2 := lcProof
+unsafe def misnamed : TypeName Nat := .mk _ ``String
+unsafe def shared : TypeName PUnit.{1} := .mk _ ``PUnit
+end Casts
+EOF
+rejected bash "$scripts/lean-check.sh" "$work" Model/Casts.lean > "$work/result"
+cat "$work/result"
+for name in five claim misnamed shared; do
+  grep -Fqx "AXIOMS 'Casts.$name' depends on axioms: #[lcProof]" "$work/result"
+done
+
 # A definition for which Lean runs other code than its proofs cover fails check and freeze, with that code named.
 cat > "$work/Model/Replaced.lean" <<'EOF'
 import Lean
@@ -664,7 +679,9 @@ partial def collatz (n : Nat) : Nat := if n ≤ 1 then 0 else 1 + collatz (if n 
 def search (n : Nat) : Option Nat := if n = 0 then some 0 else search (n - 1)
 partial_fixpoint
 inductive Color | red | green
-  deriving Repr, BEq, DecidableEq, Ord, Hashable, Inhabited
+  deriving Repr, BEq, DecidableEq, Ord, Hashable, Inhabited, TypeName
+private structure Hidden where n : Nat
+  deriving TypeName
 inductive Tree (α : Type)
   | leaf
   | node (left : Tree α) (value : α) (right : Tree α)

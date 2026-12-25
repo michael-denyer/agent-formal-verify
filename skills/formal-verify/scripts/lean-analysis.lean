@@ -262,6 +262,16 @@ private def otherCode? (env : Environment) (name : Name) : Option String :=
   else if isExtern env name then some s!"{(getExternNameFor env `c name).getD "C code"} (extern)"
   else (getInitFnNameFor? env name).map fun other => s!"{privateToUserName other} (init)"
 
+-- `deriving TypeName` makes an unsafe definition that gives a type its own name. `TypeName.mk` casts the name, so the
+-- definition depends on `lcProof`, an axiom that Lean keeps out of proofs. With the name of another type, or one name for
+-- a type at two universe levels, `Dynamic.get?` can return a value of the wrong type.
+open Lean Meta in
+private def namesOwnType (info : ConstantInfo) : MetaM Bool := do
+  let .app (.const ``TypeName _) (.const type []) := info.type | return false
+  let some (mkApp2 (.const ``TypeName.mk _) _ name) := body? info | return false
+  -- Not `==`: for a private type, `deriving` writes the name with `Name.mkStr`, and `toExpr` with `Name.str`.
+  isDefEq name (toExpr type)
+
 open Lean Elab Command in
 private def audit (freezing : Bool) (project : Array String) : CommandElabM Unit := do
   let env ← getEnv
@@ -295,6 +305,7 @@ private def audit (freezing : Bool) (project : Array String) : CommandElabM Unit
       continue
     let extra := (← collectAxioms name).filter (!standard.contains ·)
     let extra := if freezing then extra.filter (· != ``sorryAx) else extra
+    let extra := if (← liftTermElabM <| namesOwnType info) then extra.filter (· != ``lcProof) else extra
     unless extra.isEmpty do IO.println s!"AXIOMS '{name}' depends on axioms: {extra}"
     let ranged := (← findDeclarationRanges? name).isSome
     let matcherChild := match name with
