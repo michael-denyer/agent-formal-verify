@@ -23,7 +23,7 @@ import runner
 import storage
 from surface import STRING
 from tla_snapshot import copy_modules
-from tla_source import IDENTIFIER, read_module
+from tla_source import IDENTIFIER, reached, read_module
 
 # One step of TLC's coverage statistics. The whole of step tells it apart from every other: its name, the place TLC
 # files it under, and the line of the expression TLC splits off when the step is not a whole definition.
@@ -224,23 +224,6 @@ def _bounds(source, line, column):
     return None
 
 
-def reached_modules(directory, module):
-    """Follow EXTENDS and INSTANCE edges once per module in this snapshot."""
-    reached = [module]
-    for name in reached:
-        source = directory / f"{name}.tla"
-        if not source.is_file():
-            continue
-        try:
-            parsed = read_module(runner.read_raw(source))
-        except ValueError:
-            continue
-        for found in (*parsed.extends, *parsed.instances):
-            if found not in reached:
-                reached.append(found)
-    return reached
-
-
 def _defines_spec(path):
     if not path.is_file():
         return False
@@ -264,12 +247,12 @@ def _written_in(directory, module, line, column):
     The step stands in module or in one that module extends or instances. Spec may only name a formula of another of
     them, so each is searched for a quantifier. Finding one in any counts, which can note a step but never pass it.
     """
-    reached = reached_modules(directory, module)
+    modules = reached(directory, module)
     quantifiers = [
-        name for name in reached if _quantified(directory / f"{name}.tla", line, column)
+        name for name in modules if _quantified(directory / f"{name}.tla", line, column)
     ]
     holders = quantifiers or [
-        name for name in reached if _defines_spec(directory / f"{name}.tla")
+        name for name in modules if _defines_spec(directory / f"{name}.tla")
     ]
     return holders[0] if len(holders) == 1 else module, bool(quantifiers)
 
@@ -429,7 +412,7 @@ class _Engine:
             return None
         holders = [
             name
-            for name in reached_modules(directory, module)
+            for name in reached(directory, module)
             if _quantified(directory / f"{name}.tla", step.line, int(column))
         ]
         if (

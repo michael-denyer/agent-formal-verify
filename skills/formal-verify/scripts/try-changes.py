@@ -86,9 +86,9 @@ from mutate import (
     parse,
     read_utf8,
 )
-from tla_source import HEADER
+from tla_source import HEADER, reached
 from tlc import Runner
-from tlc_engines import engine, reached_modules, run_directory
+from tlc_engines import engine, run_directory
 from tlc_matrix import Check, MatrixError, MatrixPlan
 from tlc_tasks import run_task
 
@@ -208,7 +208,7 @@ class Copy:
         self.tasks = {
             ("run", index): task
             for index, task in enumerate(self.plan)
-            if spec.stem in reached_modules(task.module.parent, task.name)
+            if spec.stem in reached(task.module.parent, task.name)
         }
 
     def runs(self):

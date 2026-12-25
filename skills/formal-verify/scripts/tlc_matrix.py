@@ -8,7 +8,8 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from runner import read_raw
+from runner import misleading_link, read_raw
+from tla_source import reached
 
 CHECK_KINDS = ("INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES")
 REACH = re.compile(r"([^\s|]+)\s*\|\s*(.*\S)\s*")
@@ -525,6 +526,17 @@ class MatrixPlan:
         if rejected:
             raise MatrixError(rejected)
         sections.append((spec, body))
+
+        def pairs():
+            for spec, _ in sections:
+                if spec:
+                    own, read = self.path.parent / spec, self.module_path(spec)
+                    for module in reached(read.parent, read.stem):
+                        name = f"{module}.tla"
+                        yield own.parent / name, read.parent / name
+
+        if problem := misleading_link(self.path, self.path.resolve(), pairs()):
+            raise MatrixError([problem])
         self._sections = [
             _Section(spec, self.module_path(spec) if spec else None, body)
             for spec, body in sections

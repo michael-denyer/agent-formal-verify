@@ -1,7 +1,9 @@
 # Copyright (c) 2026 Michael Denyer
 # SPDX-License-Identifier: GPL-3.0-only
-"""What the checker runners share: the unavailable-tool error, time limits, raw reads, atomic writes and the entry point."""
+"""What the checker runners share: the unavailable-tool error, time limits, links, raw reads, atomic writes and the entry
+point."""
 
+import filecmp
 import os
 import re
 import sys
@@ -38,6 +40,31 @@ def parse_limit(setting, raw, kind, default):
             f"with an optional unit s, m or h, such as 90s or 20m, or unset it for {default}"
         )
     return limit[1] + (limit[2] or "s"), int(limit[1]) * SECONDS[limit[2]]
+
+
+def _alike(own, read):
+    """Whether a check reads the same at both paths. A copy of a Lean or Rust file lies in a project that can differ."""
+    return own.samefile(read) or (
+        own.suffix == ".tla" and filecmp.cmp(own, read, shallow=False)
+    )
+
+
+def misleading_link(given, used, pairs):
+    """Return why given may not stand for the model that its caller means, or None.
+
+    used is the path that a command reads for given, which differs when given is a link. Each pair names what the model
+    beside the link consists of or depends on, and what the command reads instead. A path can be None or missing. When
+    a pair differs, the caller probably means the model beside the link.
+    """
+    if not os.path.islink(given):
+        return None
+    for own, read in pairs:
+        if own and read and own.exists() and read.exists() and not _alike(own, read):
+            return (
+                f"{given} is a link to {used}, which goes with {read} and not with {own}; "
+                f"name {used} to use the first, or replace the link with a copy to use the second"
+            )
+    return None
 
 
 def read_raw(path):

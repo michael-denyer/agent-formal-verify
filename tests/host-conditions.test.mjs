@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Michael Denyer
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { commands, eachOf, outcome, skill, within } from "./commands.mjs";
@@ -44,11 +44,14 @@ function linkedFolder(name = "café dir") {
 // Python on Linux decodes a path in the locale's encoding. Nine commands still fail there when that is ASCII and the path is not.
 const inAscii = () => linkedFolder(process.platform === "linux" ? "cafe dir" : undefined);
 
+// A fixture's tools and git history, which are not the project's own.
+const notOfTheProject = [".git", "bin", "kani"];
+const folders = (dir) => readdirSync(dir, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && !notOfTheProject.includes(entry.name)).map(({ name }) => name);
+
 // Leave in each folder of a project what editors and links leave there.
 function clutter(dir) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory() && ![".git", "bin", "kani"].includes(entry.name)) clutter(join(dir, entry.name));
-  }
+  for (const name of folders(dir)) clutter(join(dir, name));
   for (const suffix of ["tla", "matrix", "lean", "rs", "py"]) symlinkSync("user@host.1234:1700000000", join(dir, `.#Note.${suffix}`));
   symlinkSync("loop", join(dir, "loop"));
   symlinkSync(".", join(dir, "self"));
@@ -57,6 +60,33 @@ function clutter(dir) {
 // Make descriptor 4 a pipe that nobody reads, as `| head` leaves one.
 const unread = 'mkfifo "$TMPDIR/pipe" && exec 3<>"$TMPDIR/pipe" 4>"$TMPDIR/pipe" 3<&- && rm "$TMPDIR/pipe" &&';
 const sameStatus = (was, is) => is.status === was.status;
+
+// Move each folder of a project elsewhere and leave a link to it.
+function linkFolders(dir, elsewhere = fixture()) {
+  for (const name of folders(dir)) {
+    renameSync(join(dir, name), join(elsewhere, name));
+    symlinkSync(join(elsewhere, name), join(dir, name));
+  }
+}
+
+// Take the shared files of a project from another version of it, whose models are broken where they are its own.
+const share = (shared) => (dir) => {
+  const other = join(fixture(), "other version");
+  cpSync(dir, other, { recursive: true, filter: (source) => !notOfTheProject.includes(basename(source)) });
+  for (const name of readdirSync(other, { recursive: true })) {
+    if (shared.test(name)) {
+      rmSync(join(dir, name));
+      symlinkSync(join(other, name), join(dir, name));
+    } else if (/\.(tla|lean|rs)$/.test(name)) {
+      writeFileSync(join(other, name), `---- MODULE ${basename(name, ".tla")} ----\nBUG of the other version\n====\n`);
+    }
+  }
+};
+const sameOrOutside = (was, is, { ownFolders }) => same(was, is) || (ownFolders && is.status > 0);
+// No command may check the other version's models without a word.
+const sameOrRefused = (was, is) => same(was, is)
+  || (is.status > 0 && /is a link to|outside the target's directory|not the requested model/.test(is.stdout + is.stderr));
+
 for (const [condition, setting, expected = same] of [
   ["stdin is closed", { streams: "<&-" }],
   ["stdout is closed", { streams: ">&-" }, sameStatus],
@@ -79,6 +109,10 @@ for (const [condition, setting, expected = same] of [
     },
   }],
   ["the project holds an editor's lock links, a link to itself and one to its own folder", { change: clutter }],
+  ["the project's folders are links", { change: linkFolders }, sameOrOutside],
+  ["the project's matrix and mutations are links to those of another version", { change: share(/\.(matrix|mutations)$/) }, sameOrRefused],
+  ["the project's models are links to those of another version, whose imported module is broken", { change: share(/One\.|\.(lean|rs|mutations)$/) },
+    (was, is, command) => sameOrRefused(was, is) || sameOrOutside(was, is, command)],
 ]) {
   test(`every command gives the same result when ${condition}`, async () => {
     assert.deepEqual(await unexpected(setting, expected), {});
