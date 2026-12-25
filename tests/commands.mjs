@@ -116,6 +116,7 @@ export const commands = {
   "compare-steps.py": { call: compareSteps },
   "trace-check.py": { call: () => tla(({ dir, at, env }) => run(dir, "trace-check.py", [at("One.tla"), "1"], env)) },
   "tlc_trace.py": { inPlace: true, call: reduceTrace },
+  "try-changes.py": { call: () => tla(({ dir, at, env }) => run(dir, "try-changes.py", [at("One.tla")], env)) },
   "refute.py": { status: 4, call: () => refused("refute.py", { inputs: [1] }) },
   "search-lean.py": { status: 4, call: () => refused("search-lean.py", { inputs: [[0, 1]] }, (dir) => ["--out", join(dir, "found.json")]) },
 };

@@ -24,6 +24,25 @@ Ask each of these about every property:
 
 For a Lean model, also check its Approximations section against the code. Name each construct the model transcribes that has no entry, and each entry whose class does not hold for the code it cites, such as an `exact` entry whose arithmetic wraps in the code and not in the model, or an `exact` entry whose model leaves out an error path callers reach: `under` when it excludes those inputs, `divergent` when it runs the success path on them. Give the class the code supports and the inputs that show it.
 
+## Changes that no check catches
+
+For a TLA+ model, answer the questions from your own reading first. Then let `try-changes.py` list the small changes to the model that all its checks let through, with the engine settings from your task:
+
+```shell
+python3 <skill-dir>/scripts/try-changes.py <absolute-path>/tla/<Name>.tla
+```
+
+It makes one change at a time in a temporary copy, such as a condition left out, and runs the matrix and the mutations on the copy. Allow the command ten minutes. It stops trying changes after five, and its `SUMMARY` line counts those that it did not try. `TRY_CHANGES_TIMEOUT=30m` gives it longer.
+
+An `UNCAUGHT` line is evidence for question 3, not yet a finding. Find the code that the changed place stands for, then decide what the line shows:
+
+- A step changes in a way that would be a bug in the code. Propose the change as a mutation with its `-` and `+` lines, and name the check that should catch it.
+- A step changes in a way that the code rules out or that no caller could observe. Drop the line.
+- A property changes. Either no bug breaks the changed part alone, or the model has no mutation for such a bug. Propose the mutation if you can name the bug.
+- A property still holds when it implies `FALSE`. No run ever meets its premise, so it checks nothing. Report that as an open finding.
+
+A line that ends in `(may make no difference in any run)` can also mean that another condition already rules the change out. Look for that condition first.
+
 ## Proposed mutations
 
 Write each finding that a bug in the model can show as a mutation, in the syntax that `<skill-dir>/scripts/mutate.py` documents at its top:
@@ -47,6 +66,7 @@ Give:
 
 - each proposed mutation, with the question it answers and the source `file:line` it rests on;
 - each finding that no mutation can express, such as a guarantee that no property states, a code path the model leaves out or an Approximations class that does not hold, with its source `file:line`;
+- for a TLA+ model, the `SUMMARY` line of `try-changes.py` and any `FAIL` or `UNAVAILABLE` line that it printed;
 - "no findings" when there are none.
 
 Do not restate the model, grade it or propose rewrites of its proofs.

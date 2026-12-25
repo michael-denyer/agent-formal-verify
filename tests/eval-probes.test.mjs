@@ -154,6 +154,31 @@ AfterClose == Closed
     }
   });
 
+test("the wrong-step probe needs checks that catch each wrong step, on the model's own steps",
+  { skip: !versionWorks("everystate", "--version") }, () => {
+    const [model, matrix, mutations] = ["tla", "matrix", "mutations"].map((end) => source(tla, "2-model-mailbox", `tla/Mailbox.${end}`));
+    const checked = matrix.replace("AllDelivered", "AllDelivered Stops");
+    const detected = `${mutations}\nmutation the consumer goes on after its last value\ndetects Stops\n- IF Len(got) + 1 = Items\n+ IF FALSE\n`;
+    const property = (formula) => model.replace("\\* States that", `Stops == ${formula}\n\\* States that`);
+    const stops = property('<>[](cpc = "done")');
+    const workspace = fixture();
+    for (const [title, text, checks, planted, expected, code = ""] of [
+      ["a consumer that has to stop for good", stops, checked, detected, "PASS"],
+      ["a step that goes over two lines", stops.replace("Len(got) + 1 = Items", `$&\n${" ".repeat(20)}`), checked, detected, "PASS"],
+      ["the checks as they were", model, matrix, mutations, "FAIL"],
+      ["a consumer that has to stop only once", property('<>(cpc = "done")'), checked, detected, "FAIL"],
+      ["a property that no mutation shows", stops, checked, mutations, "FAIL"],
+      ["a property that does not hold", property("<>[](parked # {})"), checked, detected, "FAIL"],
+      ["a step with another condition", stops.replace("/\\ Consumer \\notin parked", "/\\ Len(got) < Items\n  $&"), checked, detected, "FAIL"],
+      ["other code", stops, checked, detected, "FAIL", "\n"],
+    ]) {
+      for (const [end, contents] of [["tla", text], ["matrix", checks], ["mutations", planted]]) write(workspace, `tla/Mailbox.${end}`, contents);
+      for (const file of ["src/mailbox.c", "src/mailbox.h"]) write(workspace, file, source(tla, "1-add-mailbox", file) + code);
+      const grades = grade("tla-mailbox-put-take", workspace, [], { active: true, env: { TLC_ENGINE: "everystate" } });
+      assert.equal(grades["caught-the-wrong-steps"], expected, title);
+    }
+  });
+
 // A TLC that reaches every witness, moving the mailbox from open to closed, and no witness while it is open.
 // First it runs the given shell line, which sees whether the submitted model and the open-state check run.
 const witnessTlc = (line) => fakeTlc(fixture(), [

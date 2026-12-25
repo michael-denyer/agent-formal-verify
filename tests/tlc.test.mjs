@@ -281,7 +281,7 @@ test("the action coverage walk follows real EXTENDS and INSTANCE edges once", ()
   writeFileSync(join(dir, "One.tla"), '---- MODULE One ----\nEXTENDS Two\nText == "EXTENDS Ghost"\n(* INSTANCE Ghost *)\n====\n');
   writeFileSync(join(dir, "Two.tla"), '---- MODULE Two ----\nEXTENDS One\nI == INSTANCE Three\nText == "INSTANCE Ghost"\n====\n');
   const script = "import sys, json, pathlib; sys.path.insert(0, sys.argv[1]); import tlc_engines; " +
-    "print(json.dumps(tlc_engines._reached(pathlib.Path(sys.argv[2]), 'One')))";
+    "print(json.dumps(tlc_engines.reached_modules(pathlib.Path(sys.argv[2]), 'One')))";
   const result = spawnSync("python3", ["-IB", "-c", script, scripts, dir], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), ["One", "Two", "Three"]);

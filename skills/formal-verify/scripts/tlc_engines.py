@@ -224,7 +224,7 @@ def _bounds(source, line, column):
     return None
 
 
-def _reached(directory, module):
+def reached_modules(directory, module):
     """Follow EXTENDS and INSTANCE edges once per module in this snapshot."""
     reached = [module]
     for name in reached:
@@ -264,7 +264,7 @@ def _written_in(directory, module, line, column):
     The step stands in module or in one that module extends or instances. Spec may only name a formula of another of
     them, so each is searched for a quantifier. Finding one in any counts, which can note a step but never pass it.
     """
-    reached = _reached(directory, module)
+    reached = reached_modules(directory, module)
     quantifiers = [
         name for name in reached if _quantified(directory / f"{name}.tla", line, column)
     ]
@@ -429,7 +429,7 @@ class _Engine:
             return None
         holders = [
             name
-            for name in _reached(directory, module)
+            for name in reached_modules(directory, module)
             if _quantified(directory / f"{name}.tla", step.line, int(column))
         ]
         if (
