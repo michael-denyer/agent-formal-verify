@@ -144,6 +144,28 @@ union U { #[cfg(kani)] ghost: u8, a: u8 }
     return p.y;
 }
 `, []],
+    ["debug assertions that can only stop the program", `fn f(v: &[u8], sum: u8) -> Option<u8> {
+    debug_assert!(sum > 3, "why {sum}?");
+    debug_assert!(v.iter().all(|x| { return *x < 9; }));
+    debug_assert!(|| -> bool { return sum < 200; }());
+    debug_assert!(sum < 9 || v.is_empty(), "above {low}", low = 9);
+    debug_assert_eq!(v.iter().map(|x| x.checked_add(1)).sum::<Option<u8>>(), Some(sum), "of {len}", len = v.len());
+    debug_assert_ne!({ let mut last = 0; for x in v { if *x > 3 { continue; } last = *x; } last }, 7);
+    debug_assert_matches!(v.first(), Some(y) if *y == 3);
+    // debug_assert!(v.first()?);
+    Some(sum)
+}
+#[cfg(debug_assertions)]
+fn g(x: Option<bool>) -> Option<u8> { debug_assert!(x?); None }
+`, []],
+    ["checks in debug builds with an optional message in a macro", `macro_rules! check {
+    ($e:expr $(, $message:expr)?) => {
+        debug_assert!($e $(, $message)?);
+        #[cfg(debug_assertions)]
+        assert!($e $(, $message)?);
+    };
+}
+`, []],
     ["modules of Kani's own, with a file name", {
       "lib.rs": `#[cfg(kani)]
 #[cfg_attr(kani, path = "model.rs")]
@@ -298,6 +320,22 @@ fn g() -> u8 { return 1; }
     Some(x)
 }
 `, ["lib.rs:3", "lib.rs:8", "lib.rs:12", "lib.rs:16", "lib.rs:18", "lib.rs:21"]],
+    ["debug assertions that leave the function or loop, or that assign", `fn f(x: u8, mut count: u8) -> Result<u8, E> {
+    debug_assert!(small(x)?);
+    debug_assert_eq!(
+        x,
+        read()?,
+    );
+    while next() { debug_assert_ne!(x, match low() { Some(y) => y, None => break }); }
+    debug_assert_matches!(read()?, 3 | 4);
+    std::debug_assert!({ count += 1; count < 9 }, "too many");
+    debug_assert!([1, 2].iter().for_each(|y| *slot::<u8, 4>(&mut count) += y) == ());
+    Ok(x + count)
+}
+macro_rules! check {
+    ($e:expr $(, $message:expr)?) => { debug_assert!($e? $(, $message)?) };
+}
+`, ["lib.rs:2", "lib.rs:3", "lib.rs:7", "lib.rs:8", "lib.rs:9", "lib.rs:10", "lib.rs:14"]],
     ["statements beside the name union", `fn f(a: &Set, b: &Set, union: u8) -> u8 {
     for x in a.union(b) {
         #[cfg(debug_assertions)]
