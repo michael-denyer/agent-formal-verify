@@ -158,6 +158,15 @@ union U { #[cfg(kani)] ghost: u8, a: u8 }
 #[cfg(debug_assertions)]
 fn g(x: Option<bool>) -> Option<u8> { debug_assert!(x?); None }
 `, []],
+    ["an attribute with a name after a closure, in a block for debug builds", `fn f(x: u8) {
+    #[cfg(debug_assertions)]
+    {
+        #[derive(Getters)]
+        struct S { #[getter(with = |a| a + 1, name = first)] a: u8 }
+        assert!(S { a: x }.first() > 3);
+    }
+}
+`, []],
     ["checks in debug builds with an optional message in a macro", `macro_rules! check {
     ($e:expr $(, $message:expr)?) => {
         debug_assert!($e $(, $message)?);
@@ -384,6 +393,16 @@ macro_rules! check {
     x
 }
 `, ["lib.rs:3", "lib.rs:4", "lib.rs:6", "lib.rs:8", "lib.rs:10", "lib.rs:11"]],
+    ["assignments in the arguments of a call or a macro, after a bar", `fn f(a: u8, mut count: u8, s: &mut S) -> u8 {
+    if cfg!(debug_assertions) { g(a | 1, count += 1); }
+    if cfg!(debug_assertions) { g(|| 0, count = 1); }
+    #[cfg(debug_assertions)]
+    g(a | 1, s.size += 1);
+    if cfg!(debug_assertions) { both!(a | 1, count -= 1); }
+    debug_assert!(same(a | 1, count = 2));
+    count
+}
+`, ["lib.rs:2", "lib.rs:3", "lib.rs:5", "lib.rs:6", "lib.rs:7"]],
     ["statements in functions that a macro makes", `macro_rules! check {
     ($ty:ty) => {
         fn check(low: $ty) -> Result<(), Error> {
