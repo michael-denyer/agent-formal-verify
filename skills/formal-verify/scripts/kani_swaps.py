@@ -73,6 +73,13 @@ BEFORE_OPERAND = re.compile(
 AFTER_PATTERN = re.compile(r"\s*(?:=(?!=)|\|(?!\|)|in\b)")
 # Braces before one of these belong to a pattern or a type, and end no statement.
 SAME_STATEMENT = re.compile(r"\s*(?:[=|>]|:(?!:))")
+NAME = r"((?:r#|\$)?\w+)"
+# The last name of a path.
+LAST = rf"(?:(?:\$?\w+\s*)?::\s*)*{NAME}"
+DESTRUCTOR = re.compile(rf"\bDrop\s+for\s+{LAST}")
+MEMBER = re.compile(rf"[^(){{}}<>;,=:]*?\b(?:fn|const|type)\s+{NAME}")
+# The name of a trait, or of the one that an `impl` is for, in a header without generics.
+TRAIT = re.compile(rf"\btrait\s+{NAME}|\bimpl\s+{LAST}\s+for\b")
 ELSE = re.compile(r"\s*else\b\s*")
 AT_AN_END = re.compile(r"[()\[\]{};,]|=>")
 DECLARATION = re.compile(r"\b(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+((?:r#)?\w+)\s*;")
@@ -151,6 +158,20 @@ def requires(attribute):
         applied = ("all", *map(requires, applied))
         return ("any", ("not", parsed(condition)), applied)
     return True
+
+
+def lays_out(attribute):
+    """Return the predicate under which a compact attribute sets the layout of the type that carries it."""
+    name, _, rest = attribute.partition("(")
+    if name != "cfg_attr":
+        return name == "repr"
+    condition, *applied = arguments(rest[:-1])
+    return ("all", parsed(condition), ("any", *map(lays_out, applied)))
+
+
+def type_named(name):
+    """Return the pattern of a type's declaration."""
+    return re.compile(rf"\b(?:struct|enum|union)\s+{re.escape(name)}\b")
 
 
 def replaces(new, old):
@@ -395,6 +416,15 @@ def assigns(mask, start, end):
     return False
 
 
+class Member(NamedTuple):
+    """A function, a constant or a type of a trait, or of an `impl` for one."""
+
+    trait: str
+    name: str
+    # Where the block of the `impl` opens, or None for a member of the trait itself.
+    block: object
+
+
 class Guard(NamedTuple):
     """Code with a predicate that decides what a build compiles there."""
 
@@ -407,6 +437,7 @@ class Guard(NamedTuple):
     added: list
     line: int
     shown: str
+    member: object = None
 
 
 class Declaration(NamedTuple):
@@ -494,6 +525,10 @@ class SourceFile:
         """Keep the guard that attributes put on their code, and the files that they name for a declared module."""
         needs, paths, shown = [], [], []
         for start, close, compact in attributes:
+            if varies(layout := lays_out(compact)):
+                text = f"{self.text[start:close]} {self._rest_of_line(code)}"
+                place = self._line(code), text
+                self.guards.append(Guard(code, code, True, layout, SHIPPED, *place))
             needs.append(given(requires(compact), {}))
             declares = DECLARATION.match(self.mask, code)
             found = self._paths(start, close) if declares else []
@@ -510,20 +545,36 @@ class SourceFile:
             end = after_closing(self.mask, opener)
         else:
             end = len(self.mask)
-        added = []
+        added, member = [], None
         guarded = holder_of(self.mask, code) if inner else code
-        # An item or a field of Kani's own changes nothing that ships.
-        if guarded is not None and varies(needs) and runs(self.mask, guarded):
+        varying = guarded is not None and varies(needs)
+        if varying and runs(self.mask, guarded):
             only_checks = not chooses(self.mask, code, end) and self._checks(code, end)
             added = DEBUG if only_checks else SHIPPED
+        # An item or a field of Kani's own changes nothing that ships, but for a member in place of a trait's default.
+        elif varying and (member := self._member(guarded)):
+            added = DEBUG
         place = self._line(code), " ".join([*shown, self._rest_of_line(code)])
-        self.guards.append(Guard(code, end, needs, needs, added, *place))
+        self.guards.append(Guard(code, end, needs, needs, added, *place, member))
         earlier = []
         for condition, _ in paths:
             # Rust uses the first path that a build has.
             decides = ("all", condition, *earlier)
             self.guards.append(Guard(code, end, True, decides, SHIPPED, *place))
             earlier.append(("not", condition))
+
+    def _member(self, code):
+        """Return the member of a trait, or of an `impl` for one, that starts at a position, or None."""
+        member, block = MEMBER.match(self.mask, code), opener_of(self.mask, code)
+        if not member or block < 0:
+            return None
+        header = self.mask[start_of(self.mask, block) : block].replace("->", "")
+        # The generics can hold the word `for` too.
+        header = without_groups(header.translate(str.maketrans("<>", "[]")))
+        found = TRAIT.search(header)
+        if not found:
+            return None
+        return Member(found[1] or found[2], member[1], None if found[1] else block)
 
     def _paths(self, start, close):
         """Return the paths that an attribute gives a module, each after what a build needs to use it."""
@@ -629,20 +680,53 @@ class SourceFile:
         around = (g for g in self.guards if g.code <= position < g.end and g is not but)
         return ("all", *(guard.needs for guard in around))
 
-    def _differs(self, guard):
+    def _differs(self, guard, traits):
         """Say whether a build that ships can have other code here than Kani's build with the same features and target."""
         if not varies(guard.decides):
             return False
         around = self._around(guard.code, guard)
         kani = given(guard.decides, KANI)
+        falls_back = self._falls_back(guard, traits)
         for build in SHIPPED:
             ships = given(guard.decides, build)
             both = given(around, KANI), given(around, build)
             if possible(*both, ships, ("not", kani)):
                 return True
-            if build in guard.added and possible(*both, kani, ("not", ships)):
+            if build in guard.added and possible(
+                *both, kani, ("not", ships), given(falls_back, build)
+            ):
                 return True
         return False
+
+    def _falls_back(self, guard, traits):
+        """Return what a build that lacks a member of Kani's needs to have the default of its trait instead."""
+        if not guard.member:
+            return True
+        in_trait = traits.get(guard.member._replace(block=None), [True])
+        versions = [each.needs for each in self.guards if each.member == guard.member]
+        return ("all", ("any", *in_trait), ("not", ("any", *versions)))
+
+    def destructors(self, loads=True, ships=lambda name: True):
+        """Yield the destructors in Kani's build of types that have none in a debug build.
+
+        loads is what a build needs to load this file, and ships says whether a type from another file ships.
+        """
+
+        def needs(found):
+            return ("all", loads, self._around(found.start()))
+
+        destructors = list(DESTRUCTOR.finditer(self.mask))
+        for each in destructors:
+            if not varies(needs(each)):
+                continue
+            declared = type_named(each[1]).finditer(self.mask)
+            types = [needs(found) for found in declared] or [ships(each[1])]
+            versions = [needs(other) for other in destructors if other[1] == each[1]]
+            lacks = ("all", ("any", *types), ("not", ("any", *versions)))
+            has = given(needs(each), KANI)
+            if any(possible(has, given(lacks, build)) for build in DEBUG):
+                line, shown = self._place(each.start(), each.start())
+                yield Swap(self.path, line, " ".join(shown.split()), [])
 
     def _versions(self, guard):
         """Return what Kani compiles in place of the guarded functions, methods and modules, matched by name."""
@@ -684,21 +768,21 @@ class SourceFile:
             )
         ]
 
-    def swaps(self):
+    def swaps(self, traits):
         """Return the places in this file where Kani compiles other code than the crate ships."""
         found = {}
         for guard in self.guards:
             shown = " ".join(guard.shown.split())
             place = guard.line, shown
-            if place not in found and self._differs(guard):
+            if place not in found and self._differs(guard, traits):
                 found[place] = Swap(self.path, *place, self._versions(guard))
-        return found.values()
+        return [*found.values(), *self.destructors()]
 
 
 def find(paths):
     """Return each place in the crate's compiled source files where Kani compiles other code than the crate ships.
 
-    A file that only test or Kani builds load ships nothing, so it holds none.
+    A file that only test or Kani builds load ships nothing, so it holds none but destructors of types that ship.
     """
     loaded = {path.resolve(): path for path in paths}
     files = {}
@@ -716,8 +800,15 @@ def find(paths):
         loaded.keys(),
         re.compile(rf"\b(?:kani|debug_assert\w*|CARGO_CFG_KANI)\b|{PANIC}"),
     )
-    swaps = [swap for file in files.values() for swap in file.swaps()]
-    if not swaps:
+    # What a build needs to have a member of a trait, for each one with a condition of its own.
+    traits = {}
+    for file in files.values():
+        for guard in file.guards:
+            if guard.member and guard.member.block is None:
+                traits.setdefault(guard.member, []).append(guard.needs)
+    swaps = [swap for file in files.values() for swap in file.swaps(traits)]
+    declared = [module for file in files.values() for module in file.declared]
+    if not swaps and not any(module.kani - module.shipped for module in declared):
         return []
     read(loaded.keys(), DECLARATION)
     declared = [module for file in files.values() for module in file.declared]
@@ -740,7 +831,20 @@ def find(paths):
                 if module.line in version.lines
                 for path in sorted(module.kani - shipped - seen)
             )
-    return sorted(
-        (swap for swap in swaps if swap.path in shipped),
-        key=lambda swap: (swap.path, swap.line),
-    )
+    swaps = [swap for swap in swaps if swap.path in shipped]
+    own = loaded.keys() - shipped
+
+    def ships(name):
+        declares = type_named(name)
+        found = {
+            path
+            for path in own | shipped
+            if declares.search(path.read_text(encoding="utf-8"))
+        }
+        # No file declares a type that a macro call makes.
+        return not found or not found <= own
+
+    read(own, DESTRUCTOR)
+    for path in own & files.keys():
+        swaps += files[path].destructors("kani", ships)
+    return sorted(swaps, key=lambda swap: (swap.path, swap.line))
