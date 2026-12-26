@@ -1,5 +1,23 @@
 # Changes
 
+## 0.5.5 - Show more of the code that only Kani runs
+
+The Rust check prints `DIFFERS` lines for two more kinds of code where Kani's build differs from what ships. These lines change no verdict. Name each place among the assumptions of the proof.
+
+- A debug assertion whose argument can leave the function or loop, or assigns, as in `debug_assert_eq!(length, header?);`. Kani builds with debug assertions on. A release build does not run their arguments.
+- An item for Kani alone that changes shipped code which has no `cfg` attribute of its own. The check finds a destructor, as in `#[cfg(kani)] impl Drop for Slot`, and a method, constant or type in an `impl` where other builds use the trait's default. It also finds a `repr` that only one of the builds has.
+
+Other differences still get no line, so name them yourself. They include:
+
+- an import, a macro, a field or an `enum` variant for Kani alone
+- a method for Kani alone that Rust finds before the shipped one of the same name
+- a destructor that comes from a call of a shipped macro, or that debug builds have too
+- an assertion that changes a value through a call, or that leaves through a macro
+
+A line can also name a place where the builds behave the same, as when an earlier check already rules out the error behind a `?`.
+
+Two kinds of needless lines are gone. A block that only debug builds run no longer gets one for `$(, $message)?` in a macro, or for a named format argument after `||`, as in `assert!(a || b, "{x}", x = 3)`. The check cannot tell such an argument from an assignment that a macro makes, so `record!(a || b, count = 1)` loses its line too. Name that kind yourself.
+
 ## 0.5.4 - Fail proofs of code that never ships, and find the gaps in a TLA+ model's checks
 
 This release fixes four cases in which a helper passed a target that its checks did not cover. A Kani proof could hold for a version of a function that only Kani compiles. A Lean proof could cover a definition while the vectors came from other code. A state predicate under `PROPERTIES` was checked in the initial states only. A linked model could stand beside a different version of itself, and the commands checked the linked one without saying so. The release also adds `try-changes.py`, a command for the reviewer of a TLA+ model.
