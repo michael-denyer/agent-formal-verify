@@ -329,12 +329,13 @@ fn g() -> u8 { return 1; }
     while next() { debug_assert_ne!(x, match low() { Some(y) => y, None => break }); }
     debug_assert_matches!(read()?, 3 | 4);
     std::debug_assert!({ count += 1; count < 9 }, "too many");
+    debug_assert!([1, 2].iter().for_each(|y| *slot::<u8, 4>(&mut count) += y) == ());
     Ok(x + count)
 }
 macro_rules! check {
     ($e:expr $(, $message:expr)?) => { debug_assert!($e? $(, $message)?) };
 }
-`, ["lib.rs:2", "lib.rs:3", "lib.rs:7", "lib.rs:8", "lib.rs:9", "lib.rs:13"]],
+`, ["lib.rs:2", "lib.rs:3", "lib.rs:7", "lib.rs:8", "lib.rs:9", "lib.rs:10", "lib.rs:14"]],
     ["statements beside the name union", `fn f(a: &Set, b: &Set, union: u8) -> u8 {
     for x in a.union(b) {
         #[cfg(debug_assertions)]

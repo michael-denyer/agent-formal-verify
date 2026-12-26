@@ -379,7 +379,8 @@ def assigns(mask, start, end):
         before = without_groups(mask[statement : sign.start()])
         *earlier, target = re.split(r"\||=>", before)
         # In brackets, as in `trace!(a || b, size = 3)`, a name belongs to a macro or an attribute.
-        if mask[statement - 1] in "([" and (not earlier or "," in target):
+        named = not earlier or re.search(r',[\w\s.$#"]*$', target)
+        if named and mask[statement - 1] in "([":
             continue
         # A bar can stand between two patterns, and not only before the body of a closure.
         pattern = re.split(rf"=>|{ASSIGNMENT.pattern}", before)[-1]
