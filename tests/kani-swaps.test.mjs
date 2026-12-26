@@ -196,6 +196,7 @@ impl<T: for<'a> Fn(&'a u8)> Square<T> {
 impl Shape for Circle { const SIDES: u8 = 0; fn is_valid(&self) -> bool { true } fn area(&self) -> u8 { 3 } }
 #[cfg(debug_assertions)]
 impl Drop for Lock { fn drop(&mut self) { assert!(self.free); } }
+struct Token;
 `, []],
     ["layouts for a feature, a target or a type of Kani's own", `#[cfg_attr(feature = "ffi", repr(C))]
 #[cfg_attr(kani, derive(Debug), doc = "repr(C)")]
@@ -547,10 +548,24 @@ pub struct Guard;
 #[cfg(kani)]
 impl Drop for Guard { fn drop(&mut self) {} }
 fn work() { struct Guard; impl Drop for Guard { fn drop(&mut self) {} } }
-`, ["lib.rs:3", "lib.rs:5", "lib.rs:9", "lib.rs:12 <impl Drop for Lock>::drop@lib.rs:14", "lib.rs:19", "lib.rs:20", "lib.rs:24"]],
-    ["a destructor in a file of Kani's own", {
-      "lib.rs": "pub struct Page;\nmake!(Ring);\nmod disk;\n#[cfg(kani)]\nmod proofs;\n#[cfg(kani)]\nstruct Block;\n",
-      "disk.rs": "struct Token;\nimpl Drop for Token { fn drop(&mut self) {} }\n",
+#[cfg(not(kani))]
+impl Drop for a::Conn { fn drop(&mut self) {} }
+#[cfg(kani)]
+impl Drop for b::Conn { fn drop(&mut self) {} }
+#[cfg(any(kani, windows))]
+impl Drop for Count { fn drop(&mut self) { debug_assert!({ self.0 += 1; true }); } }
+`, ["lib.rs:3", "lib.rs:5", "lib.rs:9", "lib.rs:12 <impl Drop for Lock>::drop@lib.rs:14", "lib.rs:19", "lib.rs:20", "lib.rs:24", "lib.rs:27", "lib.rs:29", "lib.rs:31"]],
+    ["destructors for the types of other files", {
+      "lib.rs": "pub struct Page;\npub struct Board;\nmake!(Ring);\nmod disk;\n#[cfg(kani)]\nmod proofs;\n#[cfg(kani)]\nstruct Block;\n#[cfg(kani)]\nstruct Sector;\n",
+      "disk.rs": `struct Token;
+impl Drop for Token { fn drop(&mut self) {} }
+#[cfg(kani)]
+mod model {
+    struct Board;
+    impl Drop for crate::Board { fn drop(&mut self) {} }
+    impl Drop for crate::Sector { fn drop(&mut self) {} }
+}
+`,
       "proofs.rs": `struct Token;
 impl Drop for Token { fn drop(&mut self) {} }
 impl Drop for crate::Page { fn drop(&mut self) {} }
@@ -558,9 +573,10 @@ impl Drop for crate::Ring { fn drop(&mut self) {} }
 mod model;
 impl Drop for model::Disk { fn drop(&mut self) {} }
 impl Drop for crate::Block { fn drop(&mut self) {} }
+struct Page;
 `,
       "proofs/model.rs": "pub struct Disk;\n",
-    }, ["proofs.rs:3", "proofs.rs:4"]],
+    }, ["disk.rs:6", "proofs.rs:3", "proofs.rs:4"]],
     ["members of an `impl` that replace a default", {
       "lib.rs": `mod shape;
 pub trait Limit {
@@ -607,6 +623,10 @@ impl Limit for B {
     #[cfg(not(kani))]
     fn r#while(&self) -> u8 { 3 }
 }
+impl<T>Limit for C<T> {
+    #[cfg(kani)]
+    fn low(&self) -> u8 { 3 }
+}
 `,
       "shape.rs": `pub trait Shape: Sized {
     #[cfg(kani)]
@@ -614,7 +634,7 @@ impl Limit for B {
     fn sides(&self) -> u8 { 0 }
 }
 `,
-    }, ["lib.rs:13", "lib.rs:16", "lib.rs:18", "lib.rs:20 <impl<T:Into<Vec<Option<T>>>>crate::Limit for A<T>>::low@lib.rs:18", "lib.rs:26", "lib.rs:32", "lib.rs:36", "lib.rs:38", "lib.rs:40", "lib.rs:42", "lib.rs:44"]],
+    }, ["lib.rs:13", "lib.rs:16", "lib.rs:18", "lib.rs:20 <impl<T:Into<Vec<Option<T>>>>crate::Limit for A<T>>::low@lib.rs:18", "lib.rs:26", "lib.rs:32", "lib.rs:36", "lib.rs:38", "lib.rs:40", "lib.rs:42", "lib.rs:44", "lib.rs:48"]],
     ["layouts", `#[cfg_attr(kani, repr(C))]
 pub struct A(u8, u32);
 #[derive(Clone)]

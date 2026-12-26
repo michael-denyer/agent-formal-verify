@@ -569,8 +569,8 @@ class SourceFile:
         if not member or block < 0:
             return None
         header = self.mask[start_of(self.mask, block) : block].replace("->", "")
-        # The generics can hold the word `for` too.
-        header = without_groups(header.translate(str.maketrans("<>", "[]")))
+        # The generics can hold the word `for` too, and need no space after them.
+        header = without_groups(header.translate(str.maketrans({"<": "[", ">": "] "})))
         found = TRAIT.search(header)
         if not found:
             return None
@@ -713,26 +713,34 @@ class SourceFile:
             for each in pattern.finditer(self.mask)
         ]
 
-    def destructors(self, loads=True, elsewhere=lambda name: []):
-        """Yield the destructors in Kani's build of types that have none in a debug build.
+    def _beside(self, position, matches):
+        """Return what a build needs to have each of some matches that stand in the same block as a position."""
+        block = opener_of(self.mask, position)
+        return [
+            needs
+            for each, needs in matches
+            if opener_of(self.mask, each.start()) == block
+        ]
 
-        loads is what a build needs to load this file. elsewhere returns the types of a name in all files, as matches.
+    def destructors(self, loads, types):
+        """Yield the destructors in Kani's build of types that a debug build has without a version of them.
+
+        loads is what a build needs to load this file. types returns what it needs for each type of a name in any file.
         """
         destructors = self.matches(DESTRUCTOR, loads)
         for destructor, needs in destructors:
             if not varies(needs):
                 continue
             name, start = destructor[1], destructor.start()
-            types = self.matches(type_named(name), loads) or elsewhere(name)
+            # A name without a path is that of the type beside it, if there is one.
+            beside = self._beside(start, self.matches(type_named(name), loads))
+            declared = beside if "::" not in destructor[0] else []
             # No file declares a type that a macro call makes.
-            declared = [each for _, each in types] or [True]
-            # A type has one destructor in a build, so another one in Kani's build is for another type of this name.
-            versions = [
-                ("all", each, ("not", given(each, KANI)))
-                for other, each in destructors
-                if other[1] == name and other is not destructor
-            ]
-            lacks = ("all", ("any", *declared), ("not", ("any", needs, *versions)))
+            declared = declared or types(name) or [True]
+            # In another block or with another path, the same name can belong to another type.
+            alike = [each for each in destructors if each[0][0] == destructor[0]]
+            versions = self._beside(start, alike)
+            lacks = ("all", ("any", *declared), ("not", ("any", *versions)))
             has = given(needs, KANI)
             if any(possible(has, given(lacks, build)) for build in DEBUG):
                 line, shown = self._place(start, start)
@@ -786,7 +794,7 @@ class SourceFile:
             place = guard.line, shown
             if place not in found and self._differs(guard, traits):
                 found[place] = Swap(self.path, *place, self._versions(guard))
-        return [*found.values(), *self.destructors()]
+        return found.values()
 
 
 def find(paths):
@@ -818,7 +826,14 @@ def find(paths):
                 traits.setdefault(guard.member, []).append(guard.needs)
     swaps = [swap for file in files.values() for swap in file.swaps(traits)]
     declared = [module for file in files.values() for module in file.declared]
-    if not swaps and not any(module.kani - module.shipped for module in declared):
+    destructors = [
+        needs for file in files.values() for _, needs in file.matches(DESTRUCTOR, True)
+    ]
+    if not (
+        swaps
+        or any(module.kani - module.shipped for module in declared)
+        or any(varies(needs) for needs in destructors)
+    ):
         return []
     read(loaded.keys(), DECLARATION)
     declared = [module for file in files.values() for module in file.declared]
@@ -842,18 +857,22 @@ def find(paths):
                 for path in sorted(module.kani - shipped - seen)
             )
     swaps = [swap for swap in swaps if swap.path in shipped]
-    own = loaded.keys() - shipped
 
-    def elsewhere(name):
+    def types(name):
         declares = type_named(name)
-        read(own | shipped, declares)
+        read(loaded.keys() | shipped, declares)
         return [
-            match
+            needs
             for path, file in files.items()
-            for match in file.matches(declares, path in shipped or "kani")
+            for _, needs in file.matches(declares, path in shipped or "kani")
         ]
 
-    read(own, DESTRUCTOR)
-    for path in own & files.keys():
-        swaps += files[path].destructors("kani", elsewhere)
+    read(loaded.keys() - shipped, DESTRUCTOR)
+    listed = {(swap.path, swap.line, swap.shown) for swap in swaps}
+    swaps += [
+        swap
+        for path in loaded.keys() & files.keys()
+        for swap in files[path].destructors(path in shipped or "kani", types)
+        if (swap.path, swap.line, swap.shown) not in listed
+    ]
     return sorted(swaps, key=lambda swap: (swap.path, swap.line))
