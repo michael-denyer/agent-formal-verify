@@ -706,26 +706,31 @@ class SourceFile:
         versions = [each.needs for each in self.guards if each.member == guard.member]
         return ("all", ("any", *in_trait), ("not", ("any", *versions)))
 
-    def destructors(self, loads=True, ships=lambda name: True):
+    def matches(self, pattern, loads):
+        """Return each match of a pattern with what a build needs to have it, where loads is what it needs for the file."""
+        return [
+            (each, ("all", loads, self._around(each.start())))
+            for each in pattern.finditer(self.mask)
+        ]
+
+    def destructors(self, loads=True, elsewhere=lambda name: []):
         """Yield the destructors in Kani's build of types that have none in a debug build.
 
-        loads is what a build needs to load this file, and ships says whether a type from another file ships.
+        loads is what a build needs to load this file. elsewhere returns the types of a name in all files, as matches.
         """
-
-        def needs(found):
-            return ("all", loads, self._around(found.start()))
-
-        destructors = list(DESTRUCTOR.finditer(self.mask))
-        for each in destructors:
-            if not varies(needs(each)):
+        destructors = self.matches(DESTRUCTOR, loads)
+        for destructor, needs in destructors:
+            if not varies(needs):
                 continue
-            declared = type_named(each[1]).finditer(self.mask)
-            types = [needs(found) for found in declared] or [ships(each[1])]
-            versions = [needs(other) for other in destructors if other[1] == each[1]]
-            lacks = ("all", ("any", *types), ("not", ("any", *versions)))
-            has = given(needs(each), KANI)
+            name, start = destructor[1], destructor.start()
+            types = self.matches(type_named(name), loads) or elsewhere(name)
+            # No file declares a type that a macro call makes.
+            declared = [each for _, each in types] or [True]
+            versions = [each for other, each in destructors if other[1] == name]
+            lacks = ("all", ("any", *declared), ("not", ("any", *versions)))
+            has = given(needs, KANI)
             if any(possible(has, given(lacks, build)) for build in DEBUG):
-                line, shown = self._place(each.start(), each.start())
+                line, shown = self._place(start, start)
                 yield Swap(self.path, line, " ".join(shown.split()), [])
 
     def _versions(self, guard):
@@ -834,17 +839,16 @@ def find(paths):
     swaps = [swap for swap in swaps if swap.path in shipped]
     own = loaded.keys() - shipped
 
-    def ships(name):
+    def elsewhere(name):
         declares = type_named(name)
-        found = {
-            path
-            for path in own | shipped
-            if declares.search(path.read_text(encoding="utf-8"))
-        }
-        # No file declares a type that a macro call makes.
-        return not found or not found <= own
+        read(own | shipped, declares)
+        return [
+            match
+            for path, file in files.items()
+            for match in file.matches(declares, path in shipped or "kani")
+        ]
 
     read(own, DESTRUCTOR)
     for path in own & files.keys():
-        swaps += files[path].destructors("kani", ships)
+        swaps += files[path].destructors("kani", elsewhere)
     return sorted(swaps, key=lambda swap: (swap.path, swap.line))

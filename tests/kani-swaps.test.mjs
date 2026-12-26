@@ -545,7 +545,7 @@ mod proofs {
 }
 `, ["lib.rs:3", "lib.rs:5", "lib.rs:9", "lib.rs:12 <impl Drop for Lock>::drop@lib.rs:14", "lib.rs:19", "lib.rs:20"]],
     ["a destructor in a file of Kani's own", {
-      "lib.rs": "pub struct Page;\nmake!(Ring);\nmod disk;\n#[cfg(kani)]\nmod proofs;\n",
+      "lib.rs": "pub struct Page;\nmake!(Ring);\nmod disk;\n#[cfg(kani)]\nmod proofs;\n#[cfg(kani)]\nstruct Block;\n",
       "disk.rs": "struct Token;\nimpl Drop for Token { fn drop(&mut self) {} }\n",
       "proofs.rs": `struct Token;
 impl Drop for Token { fn drop(&mut self) {} }
@@ -553,6 +553,7 @@ impl Drop for crate::Page { fn drop(&mut self) {} }
 impl Drop for crate::Ring { fn drop(&mut self) {} }
 mod model;
 impl Drop for model::Disk { fn drop(&mut self) {} }
+impl Drop for crate::Block { fn drop(&mut self) {} }
 `,
       "proofs/model.rs": "pub struct Disk;\n",
     }, ["proofs.rs:3", "proofs.rs:4"]],
