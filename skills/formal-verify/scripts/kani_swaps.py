@@ -96,6 +96,8 @@ LEAVES = re.compile(
     r"\b(return|break|continue)\b(?:\s*'(\w+))?|(?<![(,=\s])\s*\?(?!\s*Sized\b)"
 )
 ASSIGNMENT = re.compile(r"(?<![=!<>.])(?:[-+*/%&|^]|<<|>>)?=(?![=>])")
+# The text before the brackets of a macro call, or before brackets in an attribute. They can hold `name = value`.
+TAKES_NAMES = re.compile(r"(?:\w\s*!\s*|#\s*(?:!\s*)?\[[^\]]*)$")
 LOOP = re.compile(r"\b(?:loop|while|for(?!\s*<))\b")
 # A function, or the arguments of a closure where an operand can start.
 FUNCTION = re.compile(
@@ -399,8 +401,13 @@ def assigns(mask, start, end):
         statement = start_of(mask, sign.start())
         before = without_groups(mask[statement : sign.start()])
         *earlier, target = re.split(r"\||=>", before)
-        # In brackets, as in `trace!(a || b, size = 3)`, a name belongs to a macro or an attribute.
-        named = not earlier or re.search(r',[\w\s.$#"]*$', target)
+        # In brackets, as in `trace!(a || b, size = 3)`, a name belongs to a macro or an attribute. A call such as
+        # `f(a | b, size = 3)` assigns. Reading only the end of the text before them keeps a long file fast.
+        named = not earlier or (
+            sign[0] == "="
+            and re.search(r',[\w\s.$#"]*$', target)
+            and TAKES_NAMES.search(mask, max(statement - 200, 0), statement - 1)
+        )
         if named and mask[statement - 1] in "([":
             continue
         # A bar can stand between two patterns, and not only before the body of a closure.
