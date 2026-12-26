@@ -726,8 +726,13 @@ class SourceFile:
             types = self.matches(type_named(name), loads) or elsewhere(name)
             # No file declares a type that a macro call makes.
             declared = [each for _, each in types] or [True]
-            versions = [each for other, each in destructors if other[1] == name]
-            lacks = ("all", ("any", *declared), ("not", ("any", *versions)))
+            # A type has one destructor in a build, so another one in Kani's build is for another type of this name.
+            versions = [
+                ("all", each, ("not", given(each, KANI)))
+                for other, each in destructors
+                if other[1] == name and other is not destructor
+            ]
+            lacks = ("all", ("any", *declared), ("not", ("any", needs, *versions)))
             has = given(needs, KANI)
             if any(possible(has, given(lacks, build)) for build in DEBUG):
                 line, shown = self._place(start, start)

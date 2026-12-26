@@ -543,7 +543,11 @@ mod proofs {
     impl Drop for super::Page { fn drop(&mut self) {} }
     const _: () = { impl Drop for crate::r#Ring { fn drop(&mut self) {} } };
 }
-`, ["lib.rs:3", "lib.rs:5", "lib.rs:9", "lib.rs:12 <impl Drop for Lock>::drop@lib.rs:14", "lib.rs:19", "lib.rs:20"]],
+pub struct Guard;
+#[cfg(kani)]
+impl Drop for Guard { fn drop(&mut self) {} }
+fn work() { struct Guard; impl Drop for Guard { fn drop(&mut self) {} } }
+`, ["lib.rs:3", "lib.rs:5", "lib.rs:9", "lib.rs:12 <impl Drop for Lock>::drop@lib.rs:14", "lib.rs:19", "lib.rs:20", "lib.rs:24"]],
     ["a destructor in a file of Kani's own", {
       "lib.rs": "pub struct Page;\nmake!(Ring);\nmod disk;\n#[cfg(kani)]\nmod proofs;\n#[cfg(kani)]\nstruct Block;\n",
       "disk.rs": "struct Token;\nimpl Drop for Token { fn drop(&mut self) {} }\n",
