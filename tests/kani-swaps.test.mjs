@@ -149,6 +149,7 @@ union U { #[cfg(kani)] ghost: u8, a: u8 }
     debug_assert!(v.iter().all(|x| { return *x < 9; }));
     debug_assert!(|| -> bool { return sum < 200; }());
     debug_assert!(sum < 9 || v.is_empty(), "above {low}", low = 9);
+    debug_assert ! (sum < 9 || v.is_empty() , "above {low}" , low = 9);
     debug_assert_eq!(v.iter().map(|x| x.checked_add(1)).sum::<Option<u8>>(), Some(sum), "of {len}", len = v.len());
     debug_assert_ne!({ let mut last = 0; for x in v { if *x > 3 { continue; } last = *x; } last }, 7);
     debug_assert_matches!(v.first(), Some(y) if *y == 3);
@@ -158,11 +159,17 @@ union U { #[cfg(kani)] ghost: u8, a: u8 }
 #[cfg(debug_assertions)]
 fn g(x: Option<bool>) -> Option<u8> { debug_assert!(x?); None }
 `, []],
-    ["an attribute with a name after a closure, in a block for debug builds", `fn f(x: u8) {
+    ["attributes with a name after a closure, in a block for debug builds", `fn f(x: u8) {
     #[cfg(debug_assertions)]
     {
         #[derive(Getters)]
         struct S { #[getter(with = |a| a + 1, name = first)] a: u8 }
+        assert!(S { a: x }.first() > 3);
+    }
+    #[cfg(debug_assertions)]
+    {
+        #[derive(Getters)]
+        struct S { #[cfg_attr(unix, getter(with = |a| a + 1, name = first))] a: u8 }
         assert!(S { a: x }.first() > 3);
     }
 }
