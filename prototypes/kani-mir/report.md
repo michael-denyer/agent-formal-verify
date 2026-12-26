@@ -8,7 +8,7 @@ I tested two versions. The full comparison sets Kani's build against all four bu
 - **The full comparison is noisy.** In the same packages it lists 82 places that the reader does not. 41 of them are noise.
 - **The small comparison is quiet, but it found nothing new in real code.** Four of the tested packages use `cfg(kani)`, and the reader already lists the cause of each line there. The comparison costs about 540 lines of Python and two more compiler runs for each package. To see names from build scripts, it also needs one more `cargo check`, which takes longer than the comparison itself.
 
-The tests did show two gaps in the reader. In both, a harness passes although its claim about the shipped code is false. Both are rare, and I recommend a small text rule for each.
+The tests did show two gaps in the reader. In both, a harness passes although its claim about the shipped code is false. Both are rare. [Pull request 760](https://github.com/michael-denyer/agent-formal-verify/pull/760) and [pull request 761](https://github.com/michael-denyer/agent-formal-verify/pull/761) give the reader a small text rule for each. This report describes the reader before those rules.
 
 ## Items of Kani's own can make a check pass wrongly
 
@@ -57,14 +57,12 @@ The reader's own function `leaves` already recognizes such code, so a rule needs
 
 In the packages here that use Kani, the rule adds only the two wrong lines of `zerocopy`.
 
-## Four decisions are open
+## Two decisions are open
 
-1. Teach the reader the rule for debug assertions. I recommend this, because published code has the form and the rule is short.
-2. Teach the reader the first part of the rule for items of Kani's own. I recommend this too, although no package that I tested needs it. A wrong `PASS` is the worst result that a checker can give.
-3. Add the small comparison as an extra check after all. That is worth its cost only if you expect stand-ins like `Vec` above and the sentence in the guide is not enough.
-4. Keep this folder as a test of the reader, or drop the branch. The checker does not use it.
+The rule for debug assertions is in [pull request 760](https://github.com/michael-denyer/agent-formal-verify/pull/760), and the first part of the rule for items of Kani's own is in [pull request 761](https://github.com/michael-denyer/agent-formal-verify/pull/761). With them the checker prints a `DIFFERS` line for the early return and for 4 of the 14 gaps. The harnesses still get `PASS`.
 
-More sentences in the guide cannot take the place of the two rules. The three guides for Rust hold 29,242 bytes together, and `tests/plugin.test.mjs` allows 29,243.
+1. Add the small comparison as an extra check after all. That is worth its cost only if you expect stand-ins like `Vec` above and the sentence in the guide is not enough.
+2. Keep this folder as a test of the reader, or drop the branch. The checker does not use it.
 
 ## How the comparison works
 
