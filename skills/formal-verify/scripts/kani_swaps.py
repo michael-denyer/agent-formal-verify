@@ -77,6 +77,8 @@ ELSE = re.compile(r"\s*else\b\s*")
 AT_AN_END = re.compile(r"[()\[\]{};,]|=>")
 DECLARATION = re.compile(r"\b(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+((?:r#)?\w+)\s*;")
 CONDITION = re.compile(r"\bcfg(_select|_match|_aliases)?\s*!\s*[(\[{]")
+# Only debug builds run the arguments of such a macro.
+DEBUG_ASSERTION = re.compile(r"\bdebug_assert(?:_eq|_ne|_matches)?\s*!\s*[(\[{]")
 # With this variable Cargo tells a build script that the crate is built with `--cfg kani`.
 KANI_VARIABLE = re.compile(r"(?<!rerun-if-env-changed=)\bCARGO_CFG_KANI\b")
 PANIC = r'\bpanic\s*=\s*"(?:abort|unwind)"'
@@ -347,6 +349,10 @@ def leaves(mask, start, end):
         if named or not chooses(mask, body, close):
             functions.append(range(body, close))
     for leave in LEAVES.finditer(mask, start, end):
+        before = leave.start() - 1
+        # The `?` of `$( .. )?` in a macro says that the code in the brackets is optional.
+        if mask[before] == ")" and mask[opener_of(mask, before) - 1] == "$":
+            continue
         if leave[1] not in ("break", "continue"):
             held = any(leave.start() in function for function in functions)
         elif leave[2]:
@@ -371,10 +377,10 @@ def assigns(mask, start, end):
     for sign in ASSIGNMENT.finditer(mask, start, end):
         statement = start_of(mask, sign.start())
         before = without_groups(mask[statement : sign.start()])
-        # In brackets, as in `trace!(size = 3)`, a name belongs to a macro or an attribute.
-        if mask[statement - 1] in "([" and not re.search(r"\||=>", before):
+        *earlier, target = re.split(r"\||=>", before)
+        # In brackets, as in `trace!(a || b, size = 3)`, a name belongs to a macro or an attribute.
+        if mask[statement - 1] in "([" and (not earlier or "," in target):
             continue
-        target = re.split(r"\||=>", before)[-1]
         # A bar can stand between two patterns, and not only before the body of a closure.
         pattern = re.split(rf"=>|{ASSIGNMENT.pattern}", before)[-1]
         declares = re.compile(r"(?<!#)\b(?:let|const|static|type)\b")
@@ -466,6 +472,12 @@ class SourceFile:
             self._read_attributes(code, inner, attributes)
         for condition in CONDITION.finditer(self.mask):
             self._read_condition(condition)
+        for assertion in DEBUG_ASSERTION.finditer(self.mask):
+            start = assertion.start()
+            close = after_closing(self.mask, assertion.end() - 1)
+            if not self._checks(start, close):
+                decides, place = "debug_assertions", self._place(start, close)
+                self.guards.append(Guard(start, close, True, decides, SHIPPED, *place))
         for variable in KANI_VARIABLE.finditer(self.source.uncommented):
             start, end = variable.span()
             place = self._place(start, end)
@@ -701,7 +713,7 @@ def find(paths):
 
     read(
         loaded.keys(),
-        re.compile(rf"\b(?:kani|debug_assertions|CARGO_CFG_KANI)\b|{PANIC}"),
+        re.compile(rf"\b(?:kani|debug_assert\w*|CARGO_CFG_KANI)\b|{PANIC}"),
     )
     swaps = [swap for file in files.values() for swap in file.swaps()]
     if not swaps:
