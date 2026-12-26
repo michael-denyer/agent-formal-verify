@@ -166,6 +166,48 @@ fn g(x: Option<bool>) -> Option<u8> { debug_assert!(x?); None }
     };
 }
 `, []],
+    ["destructors and members of Kani's own with nothing that they replace", `#[cfg(kani)]
+pub(crate) struct Model<'a>(&'a Cell<u8>);
+#[cfg(kani)]
+impl Drop for Model<'_> { fn drop(&mut self) { self.0.set(0); } }
+#[cfg(kani)]
+mod model {
+    pub struct Token;
+    impl Drop for Token { fn drop(&mut self) {} }
+}
+trait Shape {
+    #[cfg(kani)]
+    fn is_valid(&self) -> bool;
+    #[cfg(kani)]
+    const SIDES: u8;
+    fn area(&self) -> u8 { 1 }
+}
+impl<T: Fn(u8) -> u8> Shape for Square<T> {
+    #[cfg(kani)]
+    fn is_valid(&self) -> bool { true }
+    #[cfg(kani)]
+    const SIDES: u8 = 4;
+}
+impl<T: for<'a> Fn(&'a u8)> Square<T> {
+    #[cfg(kani)]
+    fn corners(&self) -> u8 { 4 }
+}
+#[cfg(kani)]
+impl Shape for Circle { const SIDES: u8 = 0; fn is_valid(&self) -> bool { true } fn area(&self) -> u8 { 3 } }
+#[cfg(debug_assertions)]
+impl Drop for Lock { fn drop(&mut self) { assert!(self.free); } }
+struct Token;
+`, []],
+    ["layouts for a feature, a target or a type of Kani's own", `#[cfg_attr(feature = "ffi", repr(C))]
+#[cfg_attr(kani, derive(Debug), doc = "repr(C)")]
+struct A(u8, u32);
+#[repr(C)]
+#[cfg_attr(target_arch = "x86_64", repr(align(128)))]
+struct B(u8, u32);
+#[cfg(kani)]
+#[cfg_attr(kani, repr(C))]
+struct Model(u8, u32);
+`, []],
     ["modules of Kani's own, with a file name", {
       "lib.rs": `#[cfg(kani)]
 #[cfg_attr(kani, path = "model.rs")]
@@ -481,6 +523,129 @@ fn main() {
 }
 `,
     }, ["build.rs:6", "build.rs:7", "build.rs:8"]],
+    ["destructors for Kani, for one of two targets and in Kani's own code", `pub struct Slot<'a>(&'a Cell<u8>);
+#[cfg(kani)]
+impl Drop for Slot<'_> { fn drop(&mut self) { self.0.set(0); } }
+#[cfg(any(kani, windows))]
+unsafe impl<#[may_dangle] T: Fn(u8) -> u8> ::core::ops::Drop for Pool<T> { fn drop(&mut self) { free(self); } }
+mod disk {
+    pub union File { fd: u8 }
+    #[cfg(kani)]
+    impl Drop for self::File { fn drop(&mut self) {} }
+}
+#[cfg(not(kani))]
+impl Drop for Lock { fn drop(&mut self) { open(self); } }
+#[cfg(kani)]
+impl Drop for Lock { fn drop(&mut self) {} }
+#[cfg(kani)]
+mod proofs {
+    struct Token;
+    impl Drop for Token { fn drop(&mut self) {} }
+    impl Drop for super::Page { fn drop(&mut self) {} }
+    const _: () = { impl Drop for crate::r#Ring { fn drop(&mut self) {} } };
+}
+pub struct Guard;
+#[cfg(kani)]
+impl Drop for Guard { fn drop(&mut self) {} }
+fn work() { struct Guard; impl Drop for Guard { fn drop(&mut self) {} } }
+#[cfg(not(kani))]
+impl Drop for a::Conn { fn drop(&mut self) {} }
+#[cfg(kani)]
+impl Drop for b::Conn { fn drop(&mut self) {} }
+#[cfg(any(kani, windows))]
+impl Drop for Count { fn drop(&mut self) { debug_assert!({ self.0 += 1; true }); } }
+`, ["lib.rs:3", "lib.rs:5", "lib.rs:9", "lib.rs:12 <impl Drop for Lock>::drop@lib.rs:14", "lib.rs:19", "lib.rs:20", "lib.rs:24", "lib.rs:27", "lib.rs:29", "lib.rs:31"]],
+    ["destructors for the types of other files", {
+      "lib.rs": "pub struct Page;\npub struct Board;\nmake!(Ring);\nmod disk;\n#[cfg(kani)]\nmod proofs;\n#[cfg(kani)]\nstruct Block;\n#[cfg(kani)]\nstruct Sector;\n",
+      "disk.rs": `struct Token;
+impl Drop for Token { fn drop(&mut self) {} }
+#[cfg(kani)]
+mod model {
+    struct Board;
+    impl Drop for crate::Board { fn drop(&mut self) {} }
+    impl Drop for crate::Sector { fn drop(&mut self) {} }
+}
+`,
+      "proofs.rs": `struct Token;
+impl Drop for Token { fn drop(&mut self) {} }
+impl Drop for crate::Page { fn drop(&mut self) {} }
+impl Drop for crate::Ring { fn drop(&mut self) {} }
+mod model;
+impl Drop for model::Disk { fn drop(&mut self) {} }
+impl Drop for crate::Block { fn drop(&mut self) {} }
+struct Page;
+`,
+      "proofs/model.rs": "pub struct Disk;\n",
+    }, ["disk.rs:6", "proofs.rs:3", "proofs.rs:4"]],
+    ["members of an `impl` that replace a default", {
+      "lib.rs": `mod shape;
+pub trait Limit {
+    const MAX: u8 = 200;
+    fn limit(&self) -> u8 { 200 }
+    fn low(&self) -> u8 { 0 }
+    fn high(&self) -> u8 { 0 }
+    fn is_valid(&self) -> bool { false }
+    fn r#loop(&self) -> u8 { 0 }
+    fn r#while(&self) -> u8 { 0 }
+}
+impl<T: Into<Vec<Option<T>>>> crate::Limit for A<T> {
+    #[cfg(kani)]
+    const MAX: u8 = 100;
+    #[cfg(kani)]
+    #[inline]
+    fn limit(&self) -> u8 { 100 }
+    #[cfg(any(kani, windows))]
+    fn low(&self) -> u8 { 1 }
+    #[cfg(all(unix, not(kani)))]
+    fn low(&self) -> u8 { 2 }
+}
+impl Iterator for B {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> { None }
+    #[cfg(kani)]
+    fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(9)) }
+}
+impl shape::Shape for B {
+    #[cfg(kani)]
+    fn is_valid(&self) -> bool { true }
+    #[cfg(kani)]
+    fn sides(&self) -> u8 { 4 }
+}
+impl Limit for B {
+    #[cfg(kani)]
+    fn is_valid(&self) -> bool { true }
+    #[cfg(not(kani))]
+    limits! { high }
+    #[cfg(kani)]
+    fn low(&self) -> u8 { 3 }
+    #[cfg(kani)]
+    fn r#loop(&self) -> u8 { 3 }
+    #[cfg(not(kani))]
+    fn r#while(&self) -> u8 { 3 }
+}
+impl<T>Limit for C<T> {
+    #[cfg(kani)]
+    fn low(&self) -> u8 { 3 }
+}
+`,
+      "shape.rs": `pub trait Shape: Sized {
+    #[cfg(kani)]
+    fn is_valid(&self) -> bool;
+    fn sides(&self) -> u8 { 0 }
+}
+`,
+    }, ["lib.rs:13", "lib.rs:16", "lib.rs:18", "lib.rs:20 <impl<T:Into<Vec<Option<T>>>>crate::Limit for A<T>>::low@lib.rs:18", "lib.rs:26", "lib.rs:32", "lib.rs:36", "lib.rs:38", "lib.rs:40", "lib.rs:42", "lib.rs:44", "lib.rs:48"]],
+    ["layouts", `#[cfg_attr(kani, repr(C))]
+pub struct A(u8, u32);
+#[derive(Clone)]
+#[cfg_attr(not(kani), derive(Copy), repr(align(4096)))]
+pub struct B(u8, u32);
+#[cfg_attr(unix, cfg_attr(kani, repr(u8)))]
+pub enum C { D, E }
+#[cfg(unix)]
+#[cfg_attr(debug_assertions, repr(C))]
+pub union F { g: u8, h: u32 }
+`, ["lib.rs:2", "lib.rs:5", "lib.rs:7", "lib.rs:10"]],
     ["a file without its code", { "lib.rs": "mod a;\n", "a.rs": "#![cfg(not(kani))]\npub fn f() {}\n" }, ["a.rs:1"]],
     ["versions with the same code", `#[cfg(kani)]
 #[kani::requires(x < 9)]
