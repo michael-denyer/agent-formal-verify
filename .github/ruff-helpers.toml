@@ -1,5 +1,6 @@
-# For the scripts in skills/formal-verify/scripts other than processes.py. The "ruff check (programs)" hook applies it.
-# processes.py starts every program, so that each one stops on a signal and its text is read in one way.
+# For the scripts in evals/lib and those in skills/formal-verify/scripts other than processes.py. The "ruff check
+# (programs)" hook applies it. processes.py starts every program, so that each one stops on a signal and its text is
+# read in one way.
 [lint]
 select = ["TID251"]
 

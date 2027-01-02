@@ -7,7 +7,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -329,36 +328,26 @@ def probe_env(work):
     return env
 
 
-def kill_group(process):
-    """Kill whatever still runs in the group that this process leads."""
-    # macOS raises PermissionError when every process left in the group has exited but one is not reaped yet.
-    with suppress(ProcessLookupError, PermissionError):
-        os.killpg(process.pid, signal.SIGKILL)
-
-
 def invoke(work, env, command, timeout):
     """Use fixed argv with no shell, private process group and an elapsed-time bound."""
     executable = shutil.which(command[0], path=env["PATH"])
     if not executable:
         raise ProbeUnavailable(f"{command[0]} is not available")
     try:
-        with subprocess.Popen(
+        return processes.guarded(
             [executable, *command[1:]],
+            lambda process: process.wait(timeout=timeout),
+            own_session=True,
             cwd=work,
             env=env,
-            start_new_session=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-        ) as process:
-            try:
-                return process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                kill_group(process)
-                process.wait()
-                raise ValueError(
-                    f"{Path(command[0]).name} timed out after {timeout}s"
-                ) from None
+        )
+    except subprocess.TimeoutExpired:
+        raise ValueError(
+            f"{Path(command[0]).name} timed out after {timeout}s"
+        ) from None
     except OSError as error:
         raise ProbeUnavailable(str(error)) from error
 

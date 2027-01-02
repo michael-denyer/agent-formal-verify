@@ -106,6 +106,21 @@ test("the Bash 3.2 job falls back to ftp.gnu.org over HTTPS when ftpmirror.gnu.o
   assert.equal(allCorrupt.tempPresent, false);
 });
 
+test("the check job fails when the tests leave Python caches in the source folders", () => {
+  const step = jobStep("ci.yml", "check", "Check that the tests left no Python caches in the source folders");
+  const dir = fixture();
+  const caches = join(dir, "evals/lib/__pycache__");
+  mkdirSync(join(dir, "skills"));
+  mkdirSync(join(dir, "evals/lib"), { recursive: true });
+  const check = () => spawnSync("bash", ["-e", "-c", step.run], { cwd: dir, encoding: "utf8" });
+  assert.deepEqual([check().status, check().stdout], [0, ""]);
+  mkdirSync(caches);
+  writeFileSync(join(caches, "grade.cpython-315.pyc"), "");
+  const failed = check();
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout, /grade\.cpython-315\.pyc[^]*Start Python with -B/);
+});
+
 test("the required Example models check passes only when all model suites have passed", () => {
   const ci = loadWorkflow("ci.yml");
   const gateJob = ci.jobs.models;

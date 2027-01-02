@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, test } from "node:test";
-import { fixture, removeFixtures, root } from "./helpers.mjs";
+import { assertProcessStopped, fixture, removeFixtures, root } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 const lib = join(root, "evals/lib");
@@ -127,28 +127,30 @@ const runDir = (done) => done.stdout.match(/^RUN (.+)$/m)[1];
 // The case's timeout starts once the agent's process exists, so on a loaded machine one second can pass before the
 // fake agent starts the child it waits on. Start that clock only once the child has ticked and its pid is written, or
 // the agent has exited, so the timeout has a running child to stop. After 30 s the clock starts anyway.
-function runnerAfterChildStarts(dir, args) {
+function runnerAfterChildStarts(dir, args, then = []) {
   const program = [
-    "import subprocess, sys, time",
+    "import os, signal, sys, time",
     "from pathlib import Path",
     `sys.path.insert(0, ${JSON.stringify(lib)})`,
     "import run",
-    "launch, Popen = run.launch, subprocess.Popen",
-    "class Started(Popen):",
-    "    def __init__(self, command, *, cwd, **options):",
-    "        super().__init__(command, cwd=cwd, **options)",
+    "launch, guarded = run.launch, run.processes.guarded",
+    "def guarded_after_child_starts(command, body, *, cwd, **options):",
+    "    def after_start(process):",
     "        files = [Path(cwd, 'ticks.txt'), Path(cwd, 'child.pid')]",
     "        give_up = time.monotonic() + 30",
-    "        while self.poll() is None and time.monotonic() < give_up and not all(f.exists() and f.stat().st_size for f in files):",
+    "        while process.poll() is None and time.monotonic() < give_up and not all(f.exists() and f.stat().st_size for f in files):",
     "            time.sleep(0.01)",
+    ...then.map((line) => `        ${line}`),
+    "        return body(process)",
+    "    return guarded(command, after_start, cwd=cwd, **options)",
     "def launch_after_child_starts(*args, **kwargs):",
-    "    subprocess.Popen = Started",
+    "    run.processes.guarded = guarded_after_child_starts",
     "    try:",
     "        return launch(*args, **kwargs)",
     "    finally:",
-    "        subprocess.Popen = Popen",
+    "        run.processes.guarded = guarded",
     "run.launch = launch_after_child_starts",
-    "sys.exit(run.main())",
+    "run.start(run.main)",
   ].join("\n");
   return python(["-B", "-c", program, "--root", join(dir, "repo"), "--real-home", join(dir, "real"), "--out", join(dir, "out"), ...args], {
     env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` }, timeout: 60000,
@@ -304,6 +306,20 @@ test("run.py kills an agent that outlives the case's timeout, still grades, and 
   if (survived) process.kill(Number(readFileSync(join(workspace, "child.pid"), "utf8")), "SIGKILL");
   assert.ok(before > 0, "the child never ran");
   assert.ok(!survived, "the agent's child outlived the timeout");
+});
+
+test("a signal that ends run.py stops the agent first", () => {
+  const dir = fakeRoot();
+  const done = runnerAfterChildStarts(dir, ["--harness", "pi", "--model", "prov/m", "--case", "slow"], ["os.kill(os.getpid(), signal.SIGTERM)"]);
+  assert.equal(done.signal, "SIGTERM", done.stderr);
+  const [run] = readdirSync(join(dir, "out"));
+  const child = Number(readFileSync(join(dir, "out", run, "home/cwd/child.pid"), "utf8"));
+  try {
+    assertProcessStopped(child);
+  } catch (error) {
+    process.kill(child, "SIGKILL");
+    throw error;
+  }
 });
 
 test("run.py stops the background jobs that an agent leaves when it exits normally", () => {

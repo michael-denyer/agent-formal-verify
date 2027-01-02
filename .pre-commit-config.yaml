@@ -39,7 +39,7 @@ repos:
         alias: ruff-check-programs
         name: ruff check (programs)
         args: [--config, .github/ruff-helpers.toml]
-        files: ^skills/formal-verify/scripts/[^/]+\.py$
+        files: ^(skills/formal-verify/scripts|evals/lib)/[^/]+\.py$
         exclude: ^skills/formal-verify/scripts/processes\.py$
       - id: ruff-format
         args: [--isolated]

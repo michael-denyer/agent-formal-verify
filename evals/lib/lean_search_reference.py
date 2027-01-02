@@ -12,8 +12,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parents[1] / "skills/formal-verify/scripts")]
 import lean_search_case as case
+import processes
 
 
 def check_fixture(name, workspace):
@@ -106,7 +107,7 @@ def replay_finite(root, work, refute, prepared, rows):
         prepared.mutant_source + declarations(map(reference_goal, rows)),
     )
     env = {**os.environ, "LEAN_PATH": str(reference / ".lake/build/lib/lean")}
-    types = subprocess.run(
+    types = processes.run_captured(
         [
             "elan",
             "run",
@@ -116,12 +117,10 @@ def replay_finite(root, work, refute, prepared, rows):
             HERE / "lean-search-types.lean",
             str(len(rows)),
         ],
-        capture_output=True,
-        text=True,
         timeout=30,
         env=env,
-        check=True,
     )
+    types.check_returncode()
     printed = json.loads(types.stdout)
     if len(printed) != len(rows):
         raise ValueError("reference did not derive every finite proposition")

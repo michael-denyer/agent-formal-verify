@@ -135,7 +135,7 @@ const answersLevel = [
 // Action is TLC's own name for a step no operator surrounds, so the default needs no module that defines it.
 export function fakeTlc(dir, body, explore = `echo "${covered("Action", 1)}"; ${completed}`) {
   return command(dir, "tlc-java", [
-    'if [[ "$*" == *"-help"* ]]; then',
+    'if [[ " $* " == *" -help "* ]]; then',
     '  echo "TLC - provides model checking and simulation of TLA+ specifications - Version 2.19 of 08 August 2024"',
     '  exit 0',
     'fi',

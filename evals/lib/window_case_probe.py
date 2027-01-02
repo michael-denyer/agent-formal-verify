@@ -12,22 +12,18 @@ from probes import ProbeUnavailable, ResultProbe, packaged_helpers
 
 def window_probe(side):
     def build(root, package_root):
-        reference = (
-            Path(package_root).resolve()
-            / "skills/formal-verify/examples/receive-window-contract"
-        )
+        reference = Path(package_root).resolve() / "skills/formal-verify"
+        skill = root.parent / window_case.TOOLS.relative_to("..")
         example = root.parent / window_case.EXAMPLE.relative_to("..")
-        if not all((reference / name).is_file() for name in window_case.EXAMPLE_FILES):
+        if not all(path.is_file() for path in window_case.helpers(reference)):
             raise ProbeUnavailable(
                 "the selected package lacks the caller observation example"
             )
         installed = packaged_helpers(
-            example,
+            skill,
             reference,
-            lambda directory: tuple(
-                directory / name for name in window_case.EXAMPLE_FILES
-            ),
-            "caller observation example",
+            window_case.helpers,
+            "caller observation checker",
         )
         window_case_reference.check_fixture(side, root)
         return ResultProbe(

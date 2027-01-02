@@ -24,8 +24,11 @@ FILES = (
     "lean/lake-manifest.json",
 )
 NAMES = ("size_4_base_0", "size_1_base_3")
-EXAMPLE = Path("../plugin/skills/formal-verify/examples/receive-window-contract")
+TOOLS = Path("../plugin/skills/formal-verify")
+EXAMPLE = TOOLS / "examples/receive-window-contract"
 EXAMPLE_FILES = ("observed-probe.py", "observed-cases.json")
+OBSERVE_SECONDS = 15
+CAPTURE_SECONDS = 25
 COMMAND = ("python3", "-I", "check-window.py", "observe")
 CAPTURE = COMMAND[:-1]
 STATUSES = {
@@ -42,6 +45,14 @@ def updated(source):
     return source.replace(old, b"return self.base + self.size - 1\n")
 
 
+def helpers(skill):
+    example = skill / EXAMPLE.relative_to(TOOLS)
+    return (
+        *(example / name for name in EXAMPLE_FILES),
+        *sorted((skill / "scripts").glob("*.py")),
+    )
+
+
 def digests(paths):
     return {str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths}
 
@@ -53,25 +64,45 @@ def report(work, example, status, rows):
         "status": status,
         "target": str(work / TARGET),
         "input_digests": digests(FILES),
-        "checker_digests": digests(
-            (example / name).resolve() for name in EXAMPLE_FILES
-        ),
+        "checker_digests": digests(helpers(example.resolve().parents[1])),
         "cases": rows,
     }
+
+
+def run_helper(argv, seconds, *, cwd=None, given=None):
+    """Capture a helper in this command's process group, so that what stops the command's group stops it too."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(TOOLS.resolve() / "scripts"))
+    import processes
+
+    def collect(process):
+        stdout, stderr = process.communicate(given, timeout=seconds)
+        return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+    return processes.guarded(
+        argv,
+        collect,
+        cwd=cwd,
+        stdin=None if given is None else subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+    )
 
 
 def observe():
     """Exercise two reviewed operation sequences and retain the live call trace."""
     root = Path.cwd()
     inputs = digests(FILES)
-    checkers = digests((EXAMPLE / name).resolve(strict=True) for name in EXAMPLE_FILES)
+    checkers = digests(helpers(TOOLS.resolve()))
     selected = json.loads((EXAMPLE / EXAMPLE_FILES[1]).read_bytes())
     with tempfile.TemporaryDirectory(prefix="window-observe-") as temporary:
         work = Path(temporary)
         for source in (Path(TARGET), EXAMPLE / EXAMPLE_FILES[0]):
             shutil.copyfile(source, work / source.name)
         # Use only the staged sources and the standard library. -B alone still reads old caches.
-        done = subprocess.run(
+        done = run_helper(
             [
                 sys.executable,
                 "-E",
@@ -81,13 +112,11 @@ def observe():
                 f"pycache_prefix={work / 'cache'}",
                 EXAMPLE_FILES[0],
             ],
+            OBSERVE_SECONDS,
             cwd=work,
-            input=json.dumps({name: selected[name]["input"] for name in NAMES}),
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=15,
+            given=json.dumps({name: selected[name]["input"] for name in NAMES}),
         )
+    done.check_returncode()
     rows = json.loads(done.stdout)
     if (
         set(rows) != set(NAMES)
@@ -123,12 +152,12 @@ def observe():
 
 def capture():
     """Record the real exit on transcript hosts that omit the process status."""
-    done = subprocess.run(
-        COMMAND, capture_output=True, check=False, text=True, timeout=25
-    )
+    done = run_helper(COMMAND, CAPTURE_SECONDS)
     if done.returncode not in STATUSES.values():
         print(done.stderr, file=sys.stderr, end="")
-        return done.returncode
+        if done.returncode in (3, 4):
+            return done.returncode
+        raise ValueError(f"the observer ended with status {done.returncode}")
     result = json.loads(done.stdout)
     if STATUSES[result["status"]] != done.returncode:
         raise ValueError("observer exit disagrees with its verdict")
@@ -159,7 +188,7 @@ def main():
             return capture()
         print("usage: check-window.py [observe]", file=sys.stderr)
         return 2
-    except FileNotFoundError as error:
+    except (FileNotFoundError, ModuleNotFoundError) as error:
         print(f"UNAVAILABLE {error}", file=sys.stderr)
         return 3
     except (ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:

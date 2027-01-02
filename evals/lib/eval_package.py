@@ -10,6 +10,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 
 def package_root(script):
     """Return the package that a script in its evals/lib was started from.
@@ -25,9 +27,13 @@ def package_root(script):
 
 def copy_package(root, plugin):
     """Let npm apply its own file selection rules without running package scripts."""
+    # The TLC fixture imports this module from folders that have no package.
+    sys.path.insert(0, str(package_root(__file__) / "skills/formal-verify/scripts"))
+    import processes
+
     try:
         with tempfile.TemporaryDirectory(prefix="eval-pack-") as cache:
-            result = subprocess.run(
+            result = processes.run_captured(
                 [
                     "npm",
                     "pack",
@@ -39,10 +45,7 @@ def copy_package(root, plugin):
                     cache,
                 ],
                 cwd=root,
-                capture_output=True,
-                text=True,
                 timeout=60,
-                check=False,
             )
     except subprocess.TimeoutExpired as error:
         raise ValueError(f"npm pack timed out for {root}") from error

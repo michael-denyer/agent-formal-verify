@@ -16,9 +16,11 @@ import argparse
 import json
 import os
 import pwd
+import signal
 import subprocess
 import sys
 import tempfile
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -27,10 +29,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grade
 import judging
+import processes
 import transcript
 from case_definition import case_prompt, case_timeout
 from eval_package import copy_package, package_root
-from probes import kill_group
 
 SCAFFOLD_TIMEOUT_SECONDS = 1800
 HARNESSES = ("opencode", "pi")
@@ -161,31 +163,40 @@ def pi_command(model, prompt, plugin, real):
     ]
 
 
+def kill_group(process):
+    """Kill whatever still runs in the group that this process leads."""
+    # macOS raises PermissionError when every process left in the group has exited but one is not reaped yet.
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
 def launch(command, env, workspace, events, stderr, timeout):
     """Run the agent with no stdin and a hard timeout. Return (status, problem)."""
+
+    def finish(process):
+        status = process.wait(timeout=timeout)
+        # Background jobs the agent left stay in its group and could still write to the workspace while it is graded.
+        kill_group(process)
+        return status
+
     with open(events, "wb") as out, open(stderr, "wb") as err:
         try:
-            process = subprocess.Popen(
+            status = processes.guarded(
                 command,
+                finish,
+                own_session=True,
                 cwd=workspace,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=err,
-                start_new_session=True,
             )
         except OSError as error:
             return "failed", f"could not start {command[0]}: {error}"
-        try:
-            process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            kill_group(process)
-            process.wait()
             return "timeout", f"timed out after {timeout} seconds"
-        # Background jobs the agent left stay in its group and could still write to the workspace while it is graded.
-        kill_group(process)
-    if process.returncode != 0:
-        return "failed", f"exited with status {process.returncode}"
+    if status != 0:
+        return "failed", f"exited with status {status}"
     return "completed", None
 
 
@@ -225,15 +236,14 @@ def run_case(
             root, case_dir, run_dir
         )
         with open(scaffold_log, "wb") as log:
-            scaffold = subprocess.run(
+            scaffold_status = processes.guarded(
                 ["bash", str(case_dir / "scaffold.sh")],
-                check=False,
+                lambda process: process.wait(timeout=SCAFFOLD_TIMEOUT_SECONDS),
                 cwd=workspace,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                timeout=SCAFFOLD_TIMEOUT_SECONDS,
             )
     except subprocess.TimeoutExpired:
         return CaseResult(
@@ -241,11 +251,11 @@ def run_case(
         )
     except (grade.UsageError, OSError, ValueError) as error:
         return CaseResult(run_dir, "failed", f"could not prepare case: {error}")
-    if scaffold.returncode != 0:
+    if scaffold_status != 0:
         return CaseResult(
             run_dir,
             "failed",
-            f"scaffold.sh exited with status {scaffold.returncode}; see {scaffold_log}",
+            f"scaffold.sh exited with status {scaffold_status}; see {scaffold_log}",
         )
     events = run_dir / "events.jsonl"
     status, problem = None, None
@@ -388,5 +398,14 @@ def main(argv=None):
     return status
 
 
+def start(command):
+    """Exit with the status of a command's main. A signal stops the scaffold or the agent that it runs first."""
+    try:
+        with processes.signal_cleanup():
+            sys.exit(command())
+    except processes.SignalTerminated as error:
+        error.exit()
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    start(main)
