@@ -96,12 +96,12 @@ test("the Bash 3.2 job falls back to ftp.gnu.org over HTTPS when ftpmirror.gnu.o
   assert.deepEqual(urls(direct.calls), [mirror]);
   assert.match(direct.checked[0], checksum);
   const neither = fetch([mirror, origin]);
-  assert.notEqual(neither.status, 0);
+  assert.equal(neither.status, 28);
   assert.deepEqual(urls(neither.calls), [mirror, origin]);
   assert.equal(neither.tarballPresent, false);
   assert.equal(neither.tempPresent, false);
   const allCorrupt = fetch([], [mirror, origin], "junk");
-  assert.notEqual(allCorrupt.status, 0);
+  assert.equal(allCorrupt.status, 1);
   assert.equal(allCorrupt.tarballPresent, false);
   assert.equal(allCorrupt.tempPresent, false);
 });
@@ -484,7 +484,8 @@ if [ "\${STUB_PUBLISHED:-}" = "1" ]; then printf '%s\\n' "${pkgVersion}"; else e
       PATH: `${join(dir, "bin")}:${process.env.PATH}`,
     },
   });
-  assert.notEqual(badHash.status, 0);
+  assert.equal(badHash.status, 1, badHash.stderr);
+  assert.match(badHash.stderr, /^SHA-256 mismatch: expected 0{64}, got /);
   assert.equal(existsSync(pubLog), false);
 
   const goodHash = spawnSync("bash", ["-euo", "pipefail", "-c", publishStep.run], {

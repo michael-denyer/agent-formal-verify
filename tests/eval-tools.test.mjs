@@ -69,7 +69,9 @@ test("prepared evals survive the scaffold's stripped environment without changin
   assert.equal(provenance.sha256, jarSha256);
   assert.notEqual(prepare().stdout.trim(), stage);
   writeFileSync(join(dir, stage, ".tools/tla", filename), "tampered jar");
-  assert.notEqual(provide(dir, {}, `${stage}/lib/fixture.sh`).status, 0);
+  const tampered = provide(dir, {}, `${stage}/lib/fixture.sh`);
+  assert.equal(tampered.status, 1, tampered.stderr);
+  assert.match(tampered.stderr, /does not match its SHA256$/m);
 });
 
 test("a package that reaches a shared evals folder through a link prepares its own TLC fixture", () => {
@@ -131,9 +133,10 @@ test("TLC fixture rejects missing and unpinned explicit jars", () => {
   const dir = repository();
   const bad = join(dir, "bad.jar");
   writeFileSync(bad, "another TLC version");
-  for (const source of [bad, join(dir, "missing.jar")]) {
+  for (const [source, reason] of [[bad, /bad\.jar does not match its SHA256$/m], [join(dir, "missing.jar"), /No such file or directory: .*missing\.jar/]]) {
     const result = provide(dir, { TLC_JAR: source });
-    assert.notEqual(result.status, 0);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, reason);
     assert.equal(existsSync(join(dir, "home/.cache/tla", filename)), false);
   }
 });
