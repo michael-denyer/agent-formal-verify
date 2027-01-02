@@ -3,11 +3,13 @@
 // Rules for the tests themselves. Each one stops a mistake that came back after it had been repaired.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
-import { refuseShortLimit, root, run } from "./helpers.mjs";
+import { afterEach, test } from "node:test";
+import { fixture, refuseShortLimit, removeFixtures, root, run } from "./helpers.mjs";
+
+afterEach(removeFixtures);
 
 const files = readdirSync(join(root, "tests")).filter((name) => name.endsWith(".mjs") && name !== "suite.test.mjs");
 const read = (name) => readFileSync(join(root, "tests", name), "utf8");
@@ -49,6 +51,13 @@ test("a test sees no setting that the caller's shell or a git hook exports, and 
   assert.deepEqual(Object.keys(planted).filter((name) => name in env), ["FORMAL_MIN_FREE_GIB"]);
   assert.equal(env.FORMAL_MIN_FREE_GIB, "0");
   assert.equal(realpathSync(cwd), realpathSync(root));
+});
+
+test("Bash does not read the developer's bashrc when a test starts it", () => {
+  const dir = fixture();
+  writeFileSync(join(dir, ".bashrc"), "echo read bashrc >&2\n");
+  const result = spawnSync("bash", ["-c", "echo started"], { encoding: "utf8", env: { ...process.env, HOME: dir } });
+  assert.deepEqual([result.stdout, result.stderr], ["started\n", ""]);
 });
 
 test("every test file imports helpers.mjs, which clears the caller's settings", () => {
