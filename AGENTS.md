@@ -38,7 +38,7 @@ Each rule names what fails when you break it. When a mistake comes back, make it
 
 | Rule | Enforced by |
 | --- | --- |
-| Start every program in `skills/formal-verify/scripts` and directly in `evals/lib` through `processes.py`, so that a limit stops it and everything it started. A signal does the same in the shipped scripts. | `ruff check (programs)` hook |
+| Start every program in `skills/formal-verify/scripts` and directly in `evals/lib` through `processes.py`, so that a limit stops it and everything it started. In the shipped scripts and in the evaluator's `run.py` and `compare.py`, a signal does too. | `ruff check (programs)` hook |
 | Make every command work under each host condition, such as a full disk, an ASCII locale, a closed stdout or a link. | `tests/host-conditions.test.mjs`, which also fails for a script without a row in `tests/commands.mjs` |
 | End a checker command that a case copies into its workspace with `INCONCLUSIVE` and exit 4 when its helper gives no verdict. | `tests/eval-case-commands.test.mjs`, which also fails for a command without a row in its table |
 | In a test, assert the exact exit status and the message, never just a failure. | `tests/suite.test.mjs` for the status, nothing for the message |

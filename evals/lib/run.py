@@ -398,5 +398,14 @@ def main(argv=None):
     return status
 
 
+def start(command):
+    """Exit with the status of a command's main. A signal stops the scaffold or the agent that it runs first."""
+    try:
+        with processes.signal_cleanup():
+            sys.exit(command())
+    except processes.SignalTerminated as error:
+        error.exit()
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    start(main)
