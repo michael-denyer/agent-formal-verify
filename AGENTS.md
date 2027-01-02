@@ -41,11 +41,11 @@ Each rule names what fails when you break it. When a mistake comes back, make it
 | Start every program in `skills/formal-verify/scripts` and `evals/lib` through `processes.py`, so that a signal or a limit stops it and everything it started. | `ruff check (programs)` hook |
 | Make every command work under each host condition, such as a full disk, an ASCII locale, a closed stdout or a link. | `tests/host-conditions.test.mjs`, which also fails for a script without a row in `tests/commands.mjs` |
 | End a checker command that a case copies into its workspace with `INCONCLUSIVE` and exit 4 when its helper gives no verdict. | `tests/eval-case-commands.test.mjs`, which also fails for a command without a row in its table |
-| In a test, assert the exact exit status and the message, never just a failure. | `tests/suite.test.mjs` |
+| In a test, assert the exact exit status and the message, never just a failure. | `tests/suite.test.mjs` for the status, nothing for the message |
 | Ask whether a process has stopped only through `tests/helpers.mjs`. | `tests/suite.test.mjs` |
 | Import `tests/helpers.mjs` in every test file. It clears the settings of the shell and of a git hook. | `tests/suite.test.mjs` |
-| Give a program under test at least 3 seconds, or start it with `runAfterStart`. | `run` in `tests/helpers.mjs` |
-| Pass `-B` with `-I` when a test starts Python, so that it leaves no caches in the source folders. | `tests/suite.test.mjs` |
+| Give a program that a test starts with `run` at least 3 seconds, or start it with `runAfterStart`. | `run` in `tests/helpers.mjs` |
+| Pass `-B` with `-I` when a test starts Python, so that it leaves no caches in the source folders. | `tests/suite.test.mjs` for `.mjs` files, nothing for shell and Python files |
 | Keep every skill reference, helper and template under `skills/`, so that copied installations work. | `tests/plugin.test.mjs` |
 | Keep the version the same in every manifest and in `CHANGES.md`. | `tests/plugin.test.mjs` |
 | Describe directory-scanner triggers in words in release notes and guides. The scanner reads prose as it reads code. | `tests/plugin.test.mjs`, for the constructs that it lists |

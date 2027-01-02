@@ -3,11 +3,13 @@
 // Rules for the tests themselves. Each one stops a mistake that came back after it had been repaired.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
-import { refuseShortLimit, root, run } from "./helpers.mjs";
+import { afterEach, test } from "node:test";
+import { fixture, refuseShortLimit, removeFixtures, root, run } from "./helpers.mjs";
+
+afterEach(removeFixtures);
 
 const files = readdirSync(join(root, "tests")).filter((name) => name.endsWith(".mjs") && name !== "suite.test.mjs");
 const read = (name) => readFileSync(join(root, "tests", name), "utf8");
@@ -15,13 +17,13 @@ const lines = (pattern, names = files) => names.flatMap((name) =>
   read(name).split("\n").flatMap((line, i) => (pattern.test(line) ? [`tests/${name}:${i + 1}: ${line.trim()}`] : [])));
 
 test("no test accepts just any failure", () => {
-  assert.deepEqual(lines(/notEqual\(.*status, 0/), [],
+  assert.deepEqual(lines(/not(?:Strict)?Equal\(.*status, 0|assert(?:\.ok)?\(.*status !==? 0/), [],
     "Assert the exact exit status and the message, so that a crash or a missing tool does not count as the failure under test.");
 });
 
 test("only helpers.mjs asks whether a process has stopped", () => {
   const others = files.filter((name) => name !== "helpers.mjs");
-  assert.deepEqual(lines(/process\.kill\([^)]*, 0\)|(?:spawn|exec)\w*\(["']ps["'].*\bstat=/, others), [],
+  assert.deepEqual(lines(/process\.kill\(.*, 0\)|(?:spawn|exec)\w*\(["']ps["'].*\bstat=/, others), [],
     "Use assertProcessStopped, isStopped or assertProcessRuns from helpers.mjs. A killed process can stay listed for a moment, or as a zombie.");
 });
 
@@ -49,6 +51,13 @@ test("a test sees no setting that the caller's shell or a git hook exports, and 
   assert.deepEqual(Object.keys(planted).filter((name) => name in env), ["FORMAL_MIN_FREE_GIB"]);
   assert.equal(env.FORMAL_MIN_FREE_GIB, "0");
   assert.equal(realpathSync(cwd), realpathSync(root));
+});
+
+test("Bash does not read the developer's bashrc when a test starts it", () => {
+  const dir = fixture();
+  writeFileSync(join(dir, ".bashrc"), "echo read bashrc >&2\n");
+  const result = spawnSync("bash", ["-c", "echo started"], { encoding: "utf8", env: { ...process.env, HOME: dir } });
+  assert.deepEqual([result.stdout, result.stderr], ["started\n", ""]);
 });
 
 test("every test file imports helpers.mjs, which clears the caller's settings", () => {

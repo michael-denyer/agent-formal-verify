@@ -17,6 +17,8 @@ for (const name of Object.keys(process.env)) {
 process.env.FORMAL_MIN_FREE_GIB = "0";
 // Tests copy and list the source folders while others run, so Python must not leave its caches there.
 process.env.PYTHONDONTWRITEBYTECODE = "1";
+// Node gives a program a socket as its stdin. Without this, Bash takes that for a remote login and reads bashrc.
+process.env.SHLVL = "1";
 
 export const root = fileURLToPath(new URL("..", import.meta.url));
 // A relative path then means this checkout, wherever the tests are started.
