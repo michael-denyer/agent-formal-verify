@@ -7,7 +7,7 @@ import { readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fixture, refuseShortLimit, removeFixtures, root, run } from "./helpers.mjs";
+import { fakeTlc, fixture, refuseShortLimit, removeFixtures, root, run } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -58,6 +58,13 @@ test("Bash does not read the developer's bashrc when a test starts it", () => {
   writeFileSync(join(dir, ".bashrc"), "echo read bashrc >&2\n");
   const result = spawnSync("bash", ["-c", "echo started"], { encoding: "utf8", env: { ...process.env, HOME: dir } });
   assert.deepEqual([result.stdout, result.stderr], ["started\n", ""]);
+});
+
+test("the stand-in for TLC runs a check in a folder whose name contains -help", () => {
+  const tlc = fakeTlc(fixture(), "echo checked");
+  const answer = (...args) => spawnSync(tlc, args, { encoding: "utf8" }).stdout;
+  assert.equal(answer("tlc2.TLC", "/tmp/formal-tools-help1A/One.tla"), "checked\n");
+  assert.match(answer("tlc2.TLC", "-help"), /^TLC - provides model checking/);
 });
 
 test("every test file imports helpers.mjs, which clears the caller's settings", () => {

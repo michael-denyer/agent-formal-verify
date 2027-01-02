@@ -45,7 +45,7 @@ test("an unversioned custom TLC JAR is identified by its digest in text and HTML
   writeFileSync(join(dir, "One.matrix"), "spec One.tla\nrun one |\n");
   const java = command(dir, "unversioned-java", [
     '[ "$1" = "-version" ] && exit 0',
-    '[[ "$*" == *"-help"* ]] && { echo "TLC - provides model checking"; exit 1; }',
+    '[[ " $* " == *" -help "* ]] && { echo "TLC - provides model checking"; exit 1; }',
     tlcSuccess(),
   ].join("\n"));
   const result = run(dir, "tlc-matrix.sh", [join(dir, "One.matrix")], { JAVA: java, TLC_JAR: jar, TLC_HTML_REPORT: report });
