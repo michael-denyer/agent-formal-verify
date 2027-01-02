@@ -69,7 +69,7 @@ test("a TLA+ checker summary and completion from a matrix with no reach checks s
     "    searches([*checker[:-1], 'SUMMARY 1 of 1 runs passed, 0 of 0 reach checks passed']),",
     "    searches([*checker[:-1], 'SUMMARY 2 of 2 runs passed, 2 distinct states in total'])]))",
   ].join("\n");
-  const done = spawnSync("python3", ["-I", "-c", script, JSON.stringify([checker, completion])], { encoding: "utf8" });
+  const done = spawnSync("python3", ["-I", "-B", "-c", script, JSON.stringify([checker, completion])], { encoding: "utf8" });
   assert.equal(done.status, 0, done.stderr);
   assert.deepEqual(JSON.parse(done.stdout), [["one"], "/work/Cycle.tla", null, null]);
 });

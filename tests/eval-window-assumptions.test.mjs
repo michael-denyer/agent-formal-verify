@@ -18,7 +18,7 @@ test("paired caller-assumption grades require real traces and bounded claims", {
   git("add", "staged.txt");
   const index = join(cwd, ".git", "index");
   const staged = readFileSync(index);
-  const run = spawnSync("python3", ["-I", join(root, "tests/eval-window-assumptions.py")], {
+  const run = spawnSync("python3", ["-I", "-B", join(root, "tests/eval-window-assumptions.py")], {
     encoding: "utf8", timeout: 120_000, env: { ...gitEnv, GIT_INDEX_FILE: index },
   });
   assert.deepEqual(readFileSync(index), staged);

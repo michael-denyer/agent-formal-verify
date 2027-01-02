@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, disconnectProgress, excludes, fakeEverystate, fakeTlc, fixture, includes, locales, logs, removeFixtures, root, run, scripts, statePredicate, tlcSuccess, tlcSuccessBanner, untimed } from "./helpers.mjs";
+import { assertProcessStopped, command, disconnectProgress, excludes, fakeEverystate, fakeTlc, fixture, includes, locales, logs, removeFixtures, root, run, runAfterStart, scripts, statePredicate, tlcSuccess, tlcSuccessBanner, untimed } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -878,7 +878,7 @@ test("timed-out TLC runs terminate their child process and report ordinary failu
     'echo "$$" > "$TASK_PID_FILE"',
     'exec sleep 30',
   ].join("\n"));
-  const result = run(dir, "tlc-matrix.sh", [join(dir, "One.matrix")], {
+  const result = runAfterStart(dir, "tlc.py", [join(dir, "One.matrix")], {
     JAVA: java,
     TLC_JAR: join(dir, "tools.jar"),
     TLC_TIMEOUT: "1s",

@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, excludes, fixture, includes, leanPin, removeFixtures, run, scripts, writeLeanProject } from "./helpers.mjs";
+import { assertProcessStopped, command, excludes, fixture, includes, leanPin, refuseShortLimit, removeFixtures, run, scripts, writeLeanProject } from "./helpers.mjs";
 import { invalidRecords } from "./lean-fixture.mjs";
 import { completeLean, freezeRecord, leanAnalysis, leanCommand, leanDecl, leanError, leanMutations, leanNote, leanProject, ledger, noStep } from "./lean-mutation-fixture.mjs";
 
@@ -129,6 +129,7 @@ test("the Lean mutation runner reads Lean's output as UTF-8 whatever the locale'
 
 // Runs a helper as run() does, with the elapsed-time reports due after 0.05 seconds instead of fifteen.
 function runWithShortProgress(dir, script, args, extra) {
+  refuseShortLimit(extra);
   const program = [
     "import runpy, sys",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
@@ -159,7 +160,7 @@ test("long Lean mutant checks report their elapsed time on stderr without changi
   excludes(quick.stderr, "elapsed");
 });
 
-const leanTimeoutDetail = "Lean declaration analysis timed out after 1s; set LEAN_MUTATION_TIMEOUT to change the limit";
+const leanTimeoutDetail = "Lean declaration analysis timed out after 3s; set LEAN_MUTATION_TIMEOUT to change the limit";
 
 for (const kind of ["original", "mutant"]) {
   test(`Lean mutation checking stops a timed-out ${kind} analysis and its child without a verdict`, () => {
@@ -174,7 +175,7 @@ for (const kind of ["original", "mutant"]) {
     };
     const result = leanMutations("def step (n : Nat) : Nat := n + 1\n", ["Step.property"], leanAnalysis(decls), noStep,
       [{ text: ":= n\n", analysis: leanAnalysis(decls, [leanError(2)]) }],
-      { LEAN_MUTATION_TIMEOUT: "1", TASK_LEAN_HANG: kind, TASK_LEAN_BUILD_DELAY: kind === "mutant" ? "1.1" : "0" }, launch);
+      { LEAN_MUTATION_TIMEOUT: "3", TASK_LEAN_HANG: kind, TASK_LEAN_BUILD_DELAY: kind === "mutant" ? "3.1" : "0" }, launch);
     assert.equal(result.status, 1, result.stdout + result.stderr);
     const label = kind === "original" ? "unmutated model" : "mutation 'no step'";
     assert.equal(result.stdout, `FAIL ${label} did not reach a verdict:\n${leanTimeoutDetail}\n`);
@@ -193,7 +194,7 @@ test("Lean completion records a mutant analysis timeout as an error without cove
   };
   const result = leanMutations("def step (n : Nat) : Nat := n + 1\n", ["Step.property"], leanAnalysis(decls), noStep,
     [{ text: ":= n\n", analysis: leanAnalysis(decls, [leanError(2)]) }],
-    { LEAN_MUTATION_TIMEOUT: "1s", TASK_LEAN_HANG: "mutant" }, launch);
+    { LEAN_MUTATION_TIMEOUT: "3s", TASK_LEAN_HANG: "mutant" }, launch);
   assert.equal(result.status, 1, result.stdout + result.stderr);
   const mutations = JSON.parse(result.stdout).checks.mutations;
   assert.equal(mutations.status, "fail");

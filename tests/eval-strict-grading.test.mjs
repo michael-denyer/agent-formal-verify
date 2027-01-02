@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { root } from "./helpers.mjs";
 
 test("strict grading validates the case files and credits the typed forms of a baseline record", () => {
-  const run = spawnSync("python3", ["-I", join(root, "tests/eval-strict-grading.py")], { encoding: "utf8", timeout: 60_000 });
+  const run = spawnSync("python3", ["-I", "-B", join(root, "tests/eval-strict-grading.py")], { encoding: "utf8", timeout: 60_000 });
   assert.ifError(run.error);
   assert.equal(run.status, 0, run.stdout + run.stderr);
 });
@@ -28,6 +28,6 @@ for invalid in ('{"a":1,"a":2}', 'NaN', 'Infinity', '-Infinity'):
         continue
     raise AssertionError(invalid)
 `;
-  const run = spawnSync("python3", ["-I", "-c", code, join(root, "evals/lib")], { encoding: "utf8" });
+  const run = spawnSync("python3", ["-I", "-B", "-c", code, join(root, "evals/lib")], { encoding: "utf8" });
   assert.equal(run.status, 0, run.stdout + run.stderr);
 });

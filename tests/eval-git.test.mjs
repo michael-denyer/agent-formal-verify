@@ -54,7 +54,8 @@ test("eval Git preparation does not overwrite an existing executable", () => {
   const bytes = Buffer.from([0, 255, 10, 42]);
   writeFileSync(path, bytes);
   const result = provide();
-  assert.notEqual(result.status, 0);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /^Refusing to replace existing eval Git: /);
   assert.deepEqual(readFileSync(path), bytes);
 });
 
@@ -71,7 +72,7 @@ test("eval Git retry makes a complete but non-executable wrapper executable", ()
 
 test("eval Git preparation fails when Xcode discovery fails", () => {
   const { home, provide } = setup("home", "Xcode");
-  assert.notEqual(provide(1).status, 0);
+  assert.equal(provide(7).status, 7);
   assert.equal(existsSync(join(home, ".local/bin/git")), false);
   assert.equal(existsSync(join(home, ".zshenv")), false);
 });

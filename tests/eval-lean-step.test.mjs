@@ -61,7 +61,7 @@ function recheck(action, skill, elan) {
   cpSync(join(root, "evals/lib/lean_step.py"), join(dir, "check-step.py"));
   command(dir, "elan", elan);
   const env = { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` };
-  const argv = ["-I", join(root, "evals/lib/lean_step_reference.py"), "east", action, skill];
+  const argv = ["-I", "-B", join(root, "evals/lib/lean_step_reference.py"), "east", action, skill];
   return spawnSync(python, argv, { cwd: dir, encoding: "utf8", env });
 }
 

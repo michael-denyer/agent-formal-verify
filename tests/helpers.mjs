@@ -7,31 +7,31 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Every test file imports this module, so each helper a test starts sees its own settings at their defaults
-// unless the test sets them, whatever the developer's shell exports.
-delete process.env.TLC_ENGINE;
-delete process.env.EVERYSTATE;
-delete process.env.TLC_TIMEOUT;
-delete process.env.TLC_WORKERS;
-delete process.env.TLC_CACHE;
-delete process.env.TLC_HTML_REPORT;
-delete process.env.KANI_HARNESS_TIMEOUT;
-delete process.env.LEAN_MUTATION_TIMEOUT;
+// Every test file imports this module, so the programs that a test starts see no setting of the developer's shell or of
+// a git hook unless the test sets it. Add a name here only if a program cannot be found or started without it.
+const kept = ["CARGO_HOME", "CI", "ELAN_HOME", "HOME", "JAVA_HOME", "LANG", "LOGNAME", "PATH", "RUSTUP_HOME", "SHELL", "TERM", "TMPDIR", "USER"];
+for (const name of Object.keys(process.env)) {
+  if (!kept.includes(name) && !name.startsWith("NODE_")) Reflect.deleteProperty(process.env, name);
+}
 // At its default, a checker warns on stderr when the disk is nearly full, and a test that reads stderr would fail.
 process.env.FORMAL_MIN_FREE_GIB = "0";
+// Tests copy and list the source folders while others run, so Python must not leave its caches there.
+process.env.PYTHONDONTWRITEBYTECODE = "1";
+// Node gives a program a socket as its stdin. Without this, Bash takes that for a remote login and reads bashrc.
+process.env.SHLVL = "1";
 
 export const root = fileURLToPath(new URL("..", import.meta.url));
+// A relative path then means this checkout, wherever the tests are started.
+process.chdir(root);
 export const scripts = join(root, "skills/formal-verify/scripts");
 export const logs = join(root, "tests/fixtures");
 
-// Git sets GIT_DIR and GIT_INDEX_FILE for a hook such as pre-commit, which runs these tests. Left in place, they
-// would point every git command here at the repository being committed to. The developer's git configuration,
-// such as commit signing, stays out of the fixture repositories too. git commit and git merge would also start a
-// detached git maintenance run --auto. When git's estimate of the loose objects, taken from the objects/17
-// directory alone, passes 100, that run repacks the fixture while the test goes on committing to it and reading
-// it, and has lost objects that the test then failed to read (#201).
+// The developer's git configuration, such as commit signing, stays out of the fixture repositories. git commit and git
+// merge would also start a detached git maintenance run --auto. When git's estimate of the loose objects, taken from
+// the objects/17 directory alone, passes 100, that run repacks the fixture while the test goes on committing to it and
+// reading it, and has lost objects that the test then failed to read (#201).
 export const gitEnv = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
+  ...process.env,
   XDG_CONFIG_HOME: "/dev/null",
   GIT_ATTR_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
@@ -197,21 +197,63 @@ export function heldCall(build) {
   }
 }
 
+// A limit counts from before the program starts, and on a loaded machine a start alone has taken more than a second.
+export function refuseShortLimit(extra) {
+  for (const [name, limit] of Object.entries(extra)) {
+    const seconds = name.endsWith("_TIMEOUT") && /^(\d+)s?$/.exec(limit)?.[1];
+    assert.ok(!(seconds > 0 && seconds < 3),
+      `${name}=${limit} can pass before the program has started. Use 3 seconds or more, or runAfterStart from helpers.mjs.`);
+  }
+}
+
+const runEnv = (dir, extra) => ({
+  ...process.env,
+  PATH: join(dir, "bin") + ":" + process.env.PATH,
+  JAVA: command(dir, "java", "exit 0"),
+  TLC_JAR: "",
+  TASK_TRACE: join(dir, "calls"),
+  ...extra,
+});
+
 export function run(dir, script, args = [], extra = {}) {
+  refuseShortLimit(extra);
   const argv = [script.endsWith(".py") ? "python3" : "bash", join(scripts, script), ...args];
-  const env = {
-    ...process.env,
-    PATH: join(dir, "bin") + ":" + process.env.PATH,
-    JAVA: command(dir, "java", "exit 0"),
-    TLC_JAR: "",
-    TASK_TRACE: join(dir, "calls"),
-    ...extra,
-  };
+  const env = runEnv(dir, extra);
   if (held) {
     held.push({ dir, argv, env });
     return { status: 0, stdout: "", stderr: "" };
   }
   return spawnSync(argv[0], argv.slice(1), { encoding: "utf8", env });
+}
+
+// Runs a Python helper as run does, for a test whose limit must stop a program that has started. Each program that the
+// helper starts is handed on only once it has written its own pid to TASK_PID_FILE or has ended. The limit is unchanged,
+// so it may be short. After 30 s the program is handed on anyway.
+export function runAfterStart(dir, script, args = [], extra = {}) {
+  const program = [
+    "import importlib, os, sys, time",
+    "from pathlib import Path",
+    `sys.path.insert(0, ${JSON.stringify(scripts)})`,
+    "import processes, runner",
+    "guarded = processes.guarded",
+    "def started(process):",
+    "    try:",
+    "        return str(process.pid) in Path(os.environ.get('TASK_PID_FILE')).read_text().split()",
+    "    except FileNotFoundError:",
+    "        return False",
+    "def guarded_after_start(command, body, **options):",
+    "    def after_start(process):",
+    "        give_up = time.monotonic() + 30",
+    "        while process.poll() is None and time.monotonic() < give_up and not started(process):",
+    "            time.sleep(0.01)",
+    "        return body(process)",
+    "    return guarded(command, after_start, **options)",
+    "processes.guarded = guarded_after_start",
+    `sys.argv = ${JSON.stringify([script, ...args])}`,
+    `runner.run(importlib.import_module(${JSON.stringify(script.replace(/\.py$/, ""))}).main)`,
+  ].join("\n");
+  return spawnSync("python3", ["-B", "-c", program],
+    { encoding: "utf8", env: runEnv(dir, { TASK_PID_FILE: join(dir, "started.pid"), ...extra }) });
 }
 
 function isGone(pid) {
@@ -257,4 +299,10 @@ export function assertProcessStopped(pid) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
   }
   assert.ok(isStopped(pid), `expected child process ${pid} to stop`);
+}
+
+// A process that a stop must leave alone is neither ended nor suspended.
+export function assertProcessRuns(pid) {
+  const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+  assert.match(state.stdout, /^\s*[IRS]/, state.stderr);
 }

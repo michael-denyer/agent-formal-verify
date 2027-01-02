@@ -58,7 +58,7 @@ function release() {
   };
   const rehearse = ({ afterCopy, customize } = {}) => {
     prepare(afterCopy, customize);
-    return spawnSync("python3", ["-I", join(root, checkerPath), "--rehearse-inventories"], options);
+    return spawnSync("python3", ["-I", "-B", join(root, checkerPath), "--rehearse-inventories"], options);
   };
   return { write, version, commit, rehearse, prepareInstall: prepare, env, git, cwd };
 }

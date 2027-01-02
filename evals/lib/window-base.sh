@@ -25,7 +25,7 @@ cp "$lib_dir/window_case.py" check-window.py
 # The portable runner has already staged the npm layout at ../plugin.
 # Standalone scaffolding uses the same copy routine and manifest.
 if [ ! -d ../plugin ]; then
-  python3 -I -c '
+  python3 -I -B -c '
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])

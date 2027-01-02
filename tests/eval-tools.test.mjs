@@ -52,7 +52,7 @@ test("TLC fixture respects custom cache and explicit jar precedence", () => {
 
 test("prepared evals survive the scaffold's stripped environment without changing the default suite", () => {
   const dir = repository();
-  const prepare = () => spawnSync("python3", ["-I", join(dir, "evals/lib/tlc-fixture.py"), "prepare"], {
+  const prepare = () => spawnSync("python3", ["-I", "-B", join(dir, "evals/lib/tlc-fixture.py"), "prepare"], {
     cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, HOME: join(dir, "home"), TLC_CACHE: join(dir, "custom cache") },
   });
   const first = prepare();
@@ -69,7 +69,9 @@ test("prepared evals survive the scaffold's stripped environment without changin
   assert.equal(provenance.sha256, jarSha256);
   assert.notEqual(prepare().stdout.trim(), stage);
   writeFileSync(join(dir, stage, ".tools/tla", filename), "tampered jar");
-  assert.notEqual(provide(dir, {}, `${stage}/lib/fixture.sh`).status, 0);
+  const tampered = provide(dir, {}, `${stage}/lib/fixture.sh`);
+  assert.equal(tampered.status, 1, tampered.stderr);
+  assert.match(tampered.stderr, /does not match its SHA256$/m);
 });
 
 test("a package that reaches a shared evals folder through a link prepares its own TLC fixture", () => {
@@ -79,7 +81,7 @@ test("a package that reaches a shared evals folder through a link prepares its o
   // Only the second package has the TLC pin that the fixture reads.
   renameSync(join(first, "skills"), join(second, "skills"));
   const env = { PATH: process.env.PATH, TLC_CACHE: join(first, "custom cache") };
-  const prepared = spawnSync("python3", ["-I", "evals/lib/tlc-fixture.py", "prepare"], { cwd: second, encoding: "utf8", env });
+  const prepared = spawnSync("python3", ["-I", "-B", "evals/lib/tlc-fixture.py", "prepare"], { cwd: second, encoding: "utf8", env });
   assert.equal(prepared.status, 0, prepared.stderr);
   assert.ok(existsSync(join(second, prepared.stdout.trim(), "tla-example/case.yaml")));
   // A case's scaffold names the library through its own directory.
@@ -95,7 +97,7 @@ test("a link to the TLC fixture from a folder that is no package prepares the sc
   symlinkSync(join(dir, "evals/lib"), join(links, "lib"));
   const env = { PATH: process.env.PATH, TLC_CACHE: join(dir, "custom cache") };
   for (const link of ["prepare-tlc", "evals/lib/tlc-fixture.py", "lib/tlc-fixture.py"]) {
-    const prepared = spawnSync("python3", ["-I", join(links, link), "prepare"], { encoding: "utf8", env });
+    const prepared = spawnSync("python3", ["-I", "-B", join(links, link), "prepare"], { encoding: "utf8", env });
     assert.equal(prepared.status, 0, `${link}: ${prepared.stderr}`);
     assert.ok(existsSync(join(dir, prepared.stdout.trim(), "tla-example/case.yaml")), link);
   }
@@ -105,7 +107,7 @@ test("TLC fixture uses the operator's default cache when no override is selected
   const dir = repository();
   mkdirSync(join(dir, "operator/.cache/tla"), { recursive: true });
   writeFileSync(join(dir, "operator/.cache/tla", filename), jar);
-  const result = spawnSync("python3", ["-I", join(dir, "evals/lib/tlc-fixture.py"), "provide", join(dir, "operator"), join(dir, "home")], {
+  const result = spawnSync("python3", ["-I", "-B", join(dir, "evals/lib/tlc-fixture.py"), "provide", join(dir, "operator"), join(dir, "home")], {
     encoding: "utf8", env: { PATH: process.env.PATH },
   });
   assert.equal(result.status, 0, result.stderr);
@@ -131,9 +133,10 @@ test("TLC fixture rejects missing and unpinned explicit jars", () => {
   const dir = repository();
   const bad = join(dir, "bad.jar");
   writeFileSync(bad, "another TLC version");
-  for (const source of [bad, join(dir, "missing.jar")]) {
+  for (const [source, reason] of [[bad, /bad\.jar does not match its SHA256$/m], [join(dir, "missing.jar"), /No such file or directory: .*missing\.jar/]]) {
     const result = provide(dir, { TLC_JAR: source });
-    assert.notEqual(result.status, 0);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, reason);
     assert.equal(existsSync(join(dir, "home/.cache/tla", filename)), false);
   }
 });
