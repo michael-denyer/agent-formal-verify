@@ -28,16 +28,27 @@ test("every checker command that a scaffold copies has a row in the table", () =
 });
 
 const silent = "raise SystemExit(1)";
+const unreadable = "print('not a report')\nraise SystemExit(1)";
 const killed = "import os\nos.kill(os.getpid(), 9)";
-const late = `import subprocess, time
+const late = `import os, subprocess, time
 from pathlib import Path
+# A harness stops a command by its process group.
+assert os.getpgrp() == os.getpgid(os.getppid()), "not in the group of the command"
 child = subprocess.Popen(["sleep", "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 Path("CHILD").write_text(str(child.pid))
 time.sleep(30)`;
+// The two commands that start themselves have a second limit, on the helper.
+const inner = { "queue_window.py": "KANI_SECONDS", "window_case.py": "OBSERVE_SECONDS" };
+const shorten = (code, names) => {
+  const limits = new RegExp(`^(${names}) = \\d+$`, "gm");
+  assert.match(code, limits);
+  return code.replace(limits, "$1 = 5");
+};
 
 for (const [source, [invocations, helper]] of Object.entries(commands)) {
   for (const args of invocations) {
-    for (const [title, program] of [["ends without a report", silent], ["is killed", killed], ["passes its limit", late]]) {
+    for (const [title, program, limits] of [["ends without a report", silent], ["prints something else", unreadable], ["is killed", killed],
+      ["is running at the command's limit", late, "\\w*SECONDS"], ...(inner[source] ? [["passes its own limit", late, inner[source]]] : [])]) {
       test(`${[copies.get(source), ...args].join(" ")} is inconclusive when its helper ${title}`, () => {
         const dir = installKani(fixture());
         const workspace = join(dir, "workspace");
@@ -56,9 +67,7 @@ for (const [source, [invocations, helper]] of Object.entries(commands)) {
           mkdirSync(dirname(join(workspace, name)), { recursive: true });
           writeFileSync(join(workspace, name), "{}");
         }
-        const limits = /^(\w*SECONDS) = \d+$/gm;
-        assert.match(code, limits);
-        writeFileSync(join(workspace, copies.get(source)), program === late ? code.replace(limits, "$1 = 3") : code);
+        writeFileSync(join(workspace, copies.get(source)), limits ? shorten(code, limits) : code);
         const done = spawnSync("python3", ["-I", "-B", copies.get(source), ...args], {
           cwd: workspace, encoding: "utf8", timeout: 30_000, env: { ...process.env, KANI_HOME: join(dir, "kani"), TASK_TRACE: join(dir, "calls") },
         });

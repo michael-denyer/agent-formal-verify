@@ -60,9 +60,22 @@ def undecided(reason):
 def execute(*argv, env=None, timeout=COMPARISON_SECONDS):
     import processes
 
+    def collect(process):
+        stdout, stderr = process.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
     program = Path(argv[2]).name
     try:
-        result = processes.run_captured(argv, timeout=timeout, env=env)
+        # The program stays in this command's process group, so that what stops the command's group stops it too.
+        result = processes.guarded(
+            argv,
+            collect,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+        )
     except subprocess.TimeoutExpired:
         raise undecided(f"{program} did not finish within {timeout}s") from None
     code = result.returncode

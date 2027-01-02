@@ -60,6 +60,26 @@ def digests(paths):
     return {str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths}
 
 
+def run_helper(argv, scripts, seconds):
+    """Capture a helper in this command's process group, so that what stops the command's group stops it too."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(scripts))
+    import processes
+
+    def collect(process):
+        stdout, stderr = process.communicate(timeout=seconds)
+        return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+    return processes.guarded(
+        argv,
+        collect,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
 def capture(action, skill):
     root = Path.cwd()
     argv = command(action, skill)
@@ -69,11 +89,7 @@ def capture(action, skill):
     checkers = digests(helpers(skill.resolve()))
     # The transcript may combine stdout and stderr. Keep a successful
     # capture to one JSON object even when completion prints diagnostics.
-    sys.dont_write_bytecode = True
-    sys.path.insert(0, str(skill.resolve() / "scripts"))
-    import processes
-
-    run = processes.run_captured(argv, timeout=SECONDS)
+    run = run_helper(argv, skill.resolve() / "scripts", SECONDS)
     if run.returncode in (2, 3, 4):
         print(run.stderr, run.stdout, file=sys.stderr)
         raise SystemExit(run.returncode)
@@ -160,4 +176,7 @@ if __name__ == "__main__":
             f"INCONCLUSIVE {sys.argv[1]}.py did not finish within {SECONDS}s",
             file=sys.stderr,
         )
+        sys.exit(4)
+    except (ValueError, KeyError, TypeError) as error:
+        print(f"INCONCLUSIVE {error}", file=sys.stderr)
         sys.exit(4)

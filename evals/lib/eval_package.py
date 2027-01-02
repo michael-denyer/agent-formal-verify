@@ -10,6 +10,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 
 def package_root(script):
     """Return the package that a script in its evals/lib was started from.

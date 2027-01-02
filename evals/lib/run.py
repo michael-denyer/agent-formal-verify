@@ -239,7 +239,6 @@ def run_case(
             scaffold_status = processes.guarded(
                 ["bash", str(case_dir / "scaffold.sh")],
                 lambda process: process.wait(timeout=SCAFFOLD_TIMEOUT_SECONDS),
-                own_session=True,
                 cwd=workspace,
                 env=env,
                 stdin=subprocess.DEVNULL,
