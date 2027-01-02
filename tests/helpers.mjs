@@ -25,9 +25,9 @@ export const scripts = join(root, "skills/formal-verify/scripts");
 export const logs = join(root, "tests/fixtures");
 
 // The developer's git configuration, such as commit signing, stays out of the fixture repositories. git commit and git
-// merge would also start a detached git maintenance run --auto. When git's estimate of the loose objects, taken from the objects/17
-// directory alone, passes 100, that run repacks the fixture while the test goes on committing to it and reading
-// it, and has lost objects that the test then failed to read (#201).
+// merge would also start a detached git maintenance run --auto. When git's estimate of the loose objects, taken from
+// the objects/17 directory alone, passes 100, that run repacks the fixture while the test goes on committing to it and
+// reading it, and has lost objects that the test then failed to read (#201).
 export const gitEnv = {
   ...process.env,
   XDG_CONFIG_HOME: "/dev/null",
@@ -195,21 +195,63 @@ export function heldCall(build) {
   }
 }
 
+// A limit counts from before the program starts, and on a loaded machine a start alone has taken more than a second.
+export function refuseShortLimit(extra) {
+  for (const [name, limit] of Object.entries(extra)) {
+    const seconds = name.endsWith("_TIMEOUT") && /^(\d+)s?$/.exec(limit)?.[1];
+    assert.ok(!(seconds > 0 && seconds < 3),
+      `${name}=${limit} can pass before the program has started. Use 3 seconds or more, or runAfterStart from helpers.mjs.`);
+  }
+}
+
+const runEnv = (dir, extra) => ({
+  ...process.env,
+  PATH: join(dir, "bin") + ":" + process.env.PATH,
+  JAVA: command(dir, "java", "exit 0"),
+  TLC_JAR: "",
+  TASK_TRACE: join(dir, "calls"),
+  ...extra,
+});
+
 export function run(dir, script, args = [], extra = {}) {
+  refuseShortLimit(extra);
   const argv = [script.endsWith(".py") ? "python3" : "bash", join(scripts, script), ...args];
-  const env = {
-    ...process.env,
-    PATH: join(dir, "bin") + ":" + process.env.PATH,
-    JAVA: command(dir, "java", "exit 0"),
-    TLC_JAR: "",
-    TASK_TRACE: join(dir, "calls"),
-    ...extra,
-  };
+  const env = runEnv(dir, extra);
   if (held) {
     held.push({ dir, argv, env });
     return { status: 0, stdout: "", stderr: "" };
   }
   return spawnSync(argv[0], argv.slice(1), { encoding: "utf8", env });
+}
+
+// Runs a Python helper as run does, for a test whose limit must stop a program that has started. Each program that the
+// helper starts is handed on only once it has written its own pid to TASK_PID_FILE or has ended. The limit is unchanged,
+// so it may be short. After 30 s the program is handed on anyway.
+export function runAfterStart(dir, script, args = [], extra = {}) {
+  const program = [
+    "import importlib, os, sys, time",
+    "from pathlib import Path",
+    `sys.path.insert(0, ${JSON.stringify(scripts)})`,
+    "import processes, runner",
+    "guarded = processes.guarded",
+    "def started(process):",
+    "    try:",
+    "        return str(process.pid) in Path(os.environ.get('TASK_PID_FILE')).read_text().split()",
+    "    except FileNotFoundError:",
+    "        return False",
+    "def guarded_after_start(command, body, **options):",
+    "    def after_start(process):",
+    "        give_up = time.monotonic() + 30",
+    "        while process.poll() is None and time.monotonic() < give_up and not started(process):",
+    "            time.sleep(0.01)",
+    "        return body(process)",
+    "    return guarded(command, after_start, **options)",
+    "processes.guarded = guarded_after_start",
+    `sys.argv = ${JSON.stringify([script, ...args])}`,
+    `runner.run(importlib.import_module(${JSON.stringify(script.replace(/\.py$/, ""))}).main)`,
+  ].join("\n");
+  return spawnSync("python3", ["-B", "-c", program],
+    { encoding: "utf8", env: runEnv(dir, { TASK_PID_FILE: join(dir, "started.pid"), ...extra }) });
 }
 
 function isGone(pid) {

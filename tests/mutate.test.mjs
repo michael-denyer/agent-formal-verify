@@ -673,7 +673,7 @@ test("timed-out reach and ordinary mutations never count as detected, and timed-
   includes(reachResult.stdout, "TLC timed out after 1s");
   excludes(reachResult.stdout, "DETECTED hang");
 
-  for (const hangOriginal of [false, true]) {
+  for (const [hangOriginal, limit] of [[false, "1s"], [true, "3s"]]) {
     const dir = fixture();
     writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\nStep == x + 1\nSmall == TRUE\nFull == TRUE\n====\n");
     writeFileSync(join(dir, "One.matrix"), "spec One.tla\ncheck INVARIANTS Small\nrun n=4 | N=4\n");
@@ -694,12 +694,12 @@ test("timed-out reach and ordinary mutations never count as detected, and timed-
       ].join("\n")),
       TLC_JAR: join(dir, "tools.jar"),
       TLC_LOG: join(logs, "tlc-invariant.log"),
-      TLC_TIMEOUT: "1s",
+      TLC_TIMEOUT: limit,
     };
     const result = hangOriginal ? run(dir, "mutate.py", args, extra) : runWithPatientOriginals(dir, args, extra);
     assert.equal(result.status, 1);
     includes(result.stdout, hangOriginal ? "FAIL unmutated model did not pass Small" : "did not reach a verdict");
-    includes(result.stdout, "TLC timed out after 1s");
+    includes(result.stdout, `TLC timed out after ${limit}`);
     excludes(result.stdout, "DETECTED hang");
   }
 });

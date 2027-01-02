@@ -24,9 +24,9 @@ const notStarted = fails(1, "Error: Could not find or load main class tlc2.TLC")
 const step = (fired) => explored([["Step", 4]], fired);
 
 // A model with an engine that gives every check of the original the result that passes, and the same on a changed copy
-// unless changed says what it gives there for run, reach, actions or mutation. original is what it does first in a run of
-// the original. compare is what it gives when it looks in */Added* for behaviours that only the changed copy has, and in
-// */Lost* for those that only the original has. By default it finds one.
+// unless changed says what it gives there for run, reach, actions or mutation. original is what it does first in each
+// check of the original. compare is what it gives when it looks in */Added* for behaviours that only the changed copy
+// has, and in */Lost* for those that only the original has. By default it finds one.
 function project(changed = {}, files = {}) {
   const dir = fixture();
   const at = (name) => join(dir, name);
@@ -37,11 +37,11 @@ function project(changed = {}, files = {}) {
   const there = (check) => `[ "$changed" = 0 ] || { ${changed[check] ?? ":"}; }`;
   const body = [
     look,
+    `[ "$changed" != 0 ] || { ${changed.original ?? ":"}; }`,
     `if [[ $last == */Added* || $last == */Lost* ]]; then ${changed.compare ?? violates("Action property Allowed")}; fi`,
     'reach=$(sed -n "s/^INVARIANT \\(Reach.*\\)/\\1/p" "$cfg")',
     `if [ -n "$reach" ]; then ${there("reach")}; sed "s/ReachNegated/$reach/g" "${join(logs, "tlc-reach.log")}"; exit 12; fi`,
     `if grep -q "x' = 2" "$folder/One.tla"; then ${there("mutation")}; ${violates("Invariant Good")}; fi`,
-    `[ "$changed" != 0 ] || { ${changed.original ?? ":"}; }`,
     there("run"),
     succeeds,
   ].join("\n");
@@ -160,7 +160,7 @@ for (const [title, noAnswer, starts] of [["never ends", '{ sleep 8; touch "$WAIT
 
   test(`a change is not judged when each run of it ${title}, and at most one has its full limit`, () => {
     const { at, tryChanges } = project({ run: `echo >> "$STARTED"; ${noAnswer}` }, runs(3));
-    const result = tryChanges(["Step"], { STARTED: at("started"), TLC_TIMEOUT: "2" });
+    const result = tryChanges(["Step"], { STARTED: at("started"), TLC_TIMEOUT: "3" });
     includes(result.stdout, "\nSUMMARY 0 of 1 changes uncaught, 1 not judged (everystate 0.4.6)\n");
     assert.ok(readFileSync(at("started"), "utf8").length <= starts);
   });
@@ -168,8 +168,9 @@ for (const [title, noAnswer, starts] of [["never ends", '{ sleep 8; touch "$WAIT
 
 test("a run that had its full limit on its first turn does not start again, and a mutation stops at such a run", () => {
   const noAnswer = (name) => `echo ${name} >> "$STARTED"; exec sleep 20`;
-  const { at, tryChanges } = project({ run: noAnswer("run"), mutation: noAnswer("mutation") }, runs(2));
-  const result = tryChanges(["Step"], { STARTED: at("started"), TLC_TIMEOUT: "1" });
+  // A first turn has about twice the time that the check took on the original, which here is the whole limit.
+  const { at, tryChanges } = project({ original: "sleep 1", run: noAnswer("run"), mutation: noAnswer("mutation") }, runs(2));
+  const result = tryChanges(["Step"], { STARTED: at("started"), TLC_TIMEOUT: "3" });
   includes(result.stdout, "\nSUMMARY 0 of 1 changes uncaught, 1 not judged (everystate 0.4.6)\n");
   // The mutation has two runs as well.
   assert.equal(readFileSync(at("started"), "utf8"), "run\nrun\nmutation\n");
@@ -241,10 +242,10 @@ test("a property that a change leaves without its temporal part is judged by the
 
 test("the search stops at its time limit and counts what is left", () => {
   const files = { "One.tla": spec.replace("~x /\\ Set", "~x /\\ x = FALSE /\\ ~Full /\\ Set") };
-  const { at, tryChanges } = project({ run: "sleep 1.2" }, files);
-  const result = tryChanges(["Step"], { TRY_CHANGES_TIMEOUT: "1s" });
+  const { at, tryChanges } = project({ run: "sleep 3.2" }, files);
+  const result = tryChanges(["Step"], { TRY_CHANGES_TIMEOUT: "3s" });
   includes(result.stdout, `UNCAUGHT ${at("One.tla")}:4 Step: leave out the condition ~x\n`);
-  includes(result.stdout, "\nSUMMARY 1 of 1 changes uncaught; 2 more not tried within 1s (everystate 0.4.6)\n");
+  includes(result.stdout, "\nSUMMARY 1 of 1 changes uncaught; 2 more not tried within 3s (everystate 0.4.6)\n");
   assert.equal(result.status, 0, result.stderr);
 });
 

@@ -7,7 +7,7 @@ import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { root } from "./helpers.mjs";
+import { refuseShortLimit, root, run } from "./helpers.mjs";
 
 const files = readdirSync(join(root, "tests")).filter((name) => name.endsWith(".mjs") && name !== "suite.test.mjs");
 const read = (name) => readFileSync(join(root, "tests", name), "utf8");
@@ -23,6 +23,13 @@ test("only helpers.mjs asks whether a process has stopped", () => {
   const others = files.filter((name) => name !== "helpers.mjs");
   assert.deepEqual(lines(/process\.kill\([^)]*, 0\)|(?:spawn|exec)\w*\(["']ps["'].*\bstat=/, others), [],
     "Use assertProcessStopped, isStopped or assertProcessRuns from helpers.mjs. A killed process can stay listed for a moment, or as a zombie.");
+});
+
+test("a limit that can pass before the program has started is refused", () => {
+  for (const limit of ["1", "1s", "2"]) {
+    assert.throws(() => run("/nowhere", "tlc.py", [], { TLC_TIMEOUT: limit }), /Use 3 seconds or more, or runAfterStart/, limit);
+  }
+  for (const limit of ["0", "3", "3s", "90s", "bogus"]) refuseShortLimit({ TLC_TIMEOUT: limit });
 });
 
 test("an isolated Python writes no caches into the source folders", () => {

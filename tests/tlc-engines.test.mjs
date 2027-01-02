@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, excludes, fakeEverystate, fakeTlc, fixture, includes, locales, logs, removeFixtures, root, run, runPython, scripts, statePredicate, tlcSuccess, untimed } from "./helpers.mjs";
+import { assertProcessStopped, command, excludes, fakeEverystate, fakeTlc, fixture, includes, locales, logs, removeFixtures, root, run, runAfterStart, runPython, scripts, statePredicate, tlcSuccess, untimed } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -175,10 +175,10 @@ test("TLC setup is unavailable when TLC prints its help but cannot check a model
   assert.equal(silent.status, 3, silent.stdout + silent.stderr);
   assert.equal(silent.stdout, `UNAVAILABLE TLC did not complete a one-state model with ${killed} and ${join(dir, "tools.jar")}\nTLC exited -9\n`);
   const slow = run(dir, "setup.sh", ["tla"], {
-    JAVA: fakeTlc(dir, "sleep 30"), TLC_JAR: join(dir, "tools.jar"), TLC_TIMEOUT: "1s",
+    JAVA: fakeTlc(dir, "sleep 30"), TLC_JAR: join(dir, "tools.jar"), TLC_TIMEOUT: "3s",
   });
   assert.equal(slow.status, 3, slow.stdout + slow.stderr);
-  assert.equal(slow.stdout, "UNAVAILABLE TLC did not finish a one-state model within 1s; set TLC_TIMEOUT to change the limit\n");
+  assert.equal(slow.stdout, "UNAVAILABLE TLC did not finish a one-state model within 3s; set TLC_TIMEOUT to change the limit\n");
 });
 
 test("TLC setup accepts a JAR whose TLC prints its help and exits non-zero", () => {
@@ -355,47 +355,6 @@ test("TLC_ENGINE=everystate runs native CLI with -lncheck final, no Java/JAR, an
   includes(calls[1], "-lncheck final");
 });
 
-// TLC_TIMEOUT's deadline is set before the binary starts, so on a loaded machine one second can pass before the fake
-// writes its pid. Every processes.guarded call, the `everystate --version` probe included, hands its process on only once
-// the fake has written that process's pid to TASK_PID_FILE or the process has ended, so the limit stops a binary that
-// ran. The deadline is unchanged. After 30 s the process is handed on anyway.
-function tlcAfterStart(dir, args, extra) {
-  const program = [
-    "import sys, time",
-    "from pathlib import Path",
-    `sys.path.insert(0, ${JSON.stringify(scripts)})`,
-    "import processes, runner, tlc",
-    "guarded = processes.guarded",
-    `pid_file = Path(${JSON.stringify(extra.TASK_PID_FILE)})`,
-    "def wrote_pid(process):",
-    "    try:",
-    "        return pid_file.read_text().strip() == str(process.pid)",
-    "    except FileNotFoundError:",
-    "        return False",
-    "def guarded_after_start(command, body, **options):",
-    "    def after_start(process):",
-    "        give_up = time.monotonic() + 30",
-    "        while process.poll() is None and time.monotonic() < give_up and not wrote_pid(process):",
-    "            time.sleep(0.01)",
-    "        return body(process)",
-    "    return guarded(command, after_start, **options)",
-    "processes.guarded = guarded_after_start",
-    `sys.argv = ${JSON.stringify(["tlc.py", ...args])}`,
-    "runner.run(tlc.main)",
-  ].join("\n");
-  return spawnSync("python3", ["-B", "-c", program], {
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      PATH: join(dir, "bin") + ":" + process.env.PATH,
-      JAVA: command(dir, "java", "exit 0"),
-      TLC_JAR: "",
-      TASK_TRACE: join(dir, "calls"),
-      ...extra,
-    },
-  });
-}
-
 test("everystate timeouts stop the binary, report everystate in messages, and forward progress with [everystate]", () => {
   const dir = fixture();
   writeFileSync(join(dir, "One.tla"), "---- MODULE One ----\n====\n");
@@ -406,7 +365,7 @@ test("everystate timeouts stop the binary, report everystate in messages, and fo
     'echo "$$" > "$TASK_PID_FILE"',
     'exec sleep 30',
   ].join("\n"));
-  const timedOut = tlcAfterStart(dir, [join(dir, "One.matrix")], {
+  const timedOut = runAfterStart(dir, "tlc.py", [join(dir, "One.matrix")], {
     TLC_ENGINE: "everystate",
     EVERYSTATE: es,
     JAVA: join(dir, "no-such-java"),
