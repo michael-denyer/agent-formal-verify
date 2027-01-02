@@ -9,8 +9,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parents[1] / "skills/formal-verify/scripts")]
 import lean_step
+import processes
 
 
 class NoVerdict(Exception):
@@ -68,12 +69,8 @@ def reference(side):
     )
     pin = Path("lean/lean-toolchain").read_text().strip()
     # The capture ran first and verified availability of this exact pin.
-    check = subprocess.run(
-        ["elan", "run", pin, "lean", "Reference.lean"],
-        check=False,
-        stdout=subprocess.PIPE,
-        encoding="utf-8",
-        timeout=60,
+    check = processes.run_captured(
+        ["elan", "run", pin, "lean", "Reference.lean"], stderr=None, timeout=60
     )
     if check.returncode not in (0, 1):
         raise NoVerdict(f"lean Reference.lean exited {check.returncode}")
@@ -83,12 +80,7 @@ def reference(side):
 
 def main(side, action, skill):
     check_fixture(side, Path.cwd())
-    try:
-        receipt = lean_step.capture(action, Path(skill))
-    except SystemExit as stopped:
-        if isinstance(stopped.code, int) and stopped.code < 0:
-            raise NoVerdict(f"signal {-stopped.code} ended {action}.py") from None
-        raise
+    receipt = lean_step.capture(action, Path(skill))
     report = receipt["report"]
     result = report["result"]
     live = side == "east"

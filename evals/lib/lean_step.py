@@ -22,6 +22,7 @@ FILES = (
     "lean/lakefile.toml",
 )
 TOOLS = Path("../plugin/skills/formal-verify")
+SECONDS = 300
 
 
 def command(action, skill):
@@ -68,13 +69,17 @@ def capture(action, skill):
     checkers = digests(helpers(skill.resolve()))
     # The transcript may combine stdout and stderr. Keep a successful
     # capture to one JSON object even when completion prints diagnostics.
-    run = subprocess.run(
-        argv, encoding="utf-8", capture_output=True, check=False, timeout=300
-    )
-    if run.returncode not in (0, 1):
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(skill.resolve() / "scripts"))
+    import processes
+
+    run = processes.run_captured(argv, timeout=SECONDS)
+    if run.returncode in (2, 3, 4):
         print(run.stderr, run.stdout, file=sys.stderr)
         raise SystemExit(run.returncode)
     try:
+        if run.returncode not in (0, 1):
+            raise ValueError("no verdict")
         result = json.loads(run.stdout)
     except ValueError:
         print(run.stderr, run.stdout, file=sys.stderr)
@@ -150,3 +155,9 @@ if __name__ == "__main__":
     except FileNotFoundError as error:
         print(f"UNAVAILABLE {error}", file=sys.stderr)
         sys.exit(3)
+    except subprocess.TimeoutExpired:
+        print(
+            f"INCONCLUSIVE {sys.argv[1]}.py did not finish within {SECONDS}s",
+            file=sys.stderr,
+        )
+        sys.exit(4)

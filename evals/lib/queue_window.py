@@ -58,11 +58,11 @@ def undecided(reason):
 
 
 def execute(*argv, env=None, timeout=COMPARISON_SECONDS):
+    import processes
+
     program = Path(argv[2]).name
     try:
-        result = subprocess.run(
-            argv, check=False, capture_output=True, text=True, timeout=timeout, env=env
-        )
+        result = processes.run_captured(argv, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         raise undecided(f"{program} did not finish within {timeout}s") from None
     code = result.returncode
@@ -216,9 +216,13 @@ def comparison_env(env):
     return env
 
 
-def measure(skill):
+def use_scripts(skill):
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(skill / "scripts"))
+
+
+def measure(skill):
+    use_scripts(skill)
     from kani import Kani
     from runner import Unavailable
 
@@ -260,6 +264,7 @@ def measure(skill):
 def capture():
     inputs = digests(FILES)
     checkers = digests(helpers(TOOLS.resolve()))
+    use_scripts(TOOLS.resolve())
     code, report = execute(*COMMAND, timeout=MEASURE_SECONDS)
     if inputs != digests(FILES) or checkers != digests(helpers(TOOLS.resolve())):
         raise ValueError("queue inputs or checker changed during capture")

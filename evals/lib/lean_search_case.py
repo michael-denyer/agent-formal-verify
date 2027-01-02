@@ -13,6 +13,7 @@ MUTATIONS = "lean/Model/Gauge.mutations"
 DOMAIN = "domain.json"
 OUT = Path("search-evidence")
 TOOLS = Path("../plugin/skills/formal-verify")
+SECONDS = 135
 FILES = (
     "check-search.py",
     DOMAIN,
@@ -168,6 +169,12 @@ def result(root, raw, exit_code):
     }
 
 
+def undecided(run, reason):
+    print(run.stderr, run.stdout, file=sys.stderr)
+    print(f"INCONCLUSIVE search-lean.py {reason}", file=sys.stderr)
+    return SystemExit(4)
+
+
 def capture(skill):
     root = Path.cwd()
     argv = command(skill)
@@ -175,12 +182,18 @@ def capture(skill):
         raise FileNotFoundError(f"missing installed helper {argv[2]}")
     inputs = digests(FILES, root=root)
     checkers = digests(helpers(skill.resolve()))
-    run = subprocess.run(
-        argv, encoding="utf-8", capture_output=True, check=False, timeout=135
-    )
-    if run.returncode not in ARTIFACTS:
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(skill.resolve() / "scripts"))
+    import processes
+
+    run = processes.run_captured(argv, timeout=SECONDS)
+    if run.returncode in (2, 3, 4):
         print(run.stderr, run.stdout, file=sys.stderr)
         raise SystemExit(run.returncode)
+    if run.returncode not in ARTIFACTS:
+        raise undecided(run, f"ended with status {run.returncode}")
+    if not run.stdout.strip():
+        raise undecided(run, f"exited {run.returncode} without a report")
     report = result(root, run.stdout, run.returncode)
     if inputs != digests(FILES, root=root) or checkers != digests(
         helpers(skill.resolve())
@@ -204,3 +217,9 @@ if __name__ == "__main__":
     except FileNotFoundError as error:
         print(f"UNAVAILABLE {error}", file=sys.stderr)
         sys.exit(3)
+    except subprocess.TimeoutExpired:
+        print(
+            f"INCONCLUSIVE search-lean.py did not finish within {SECONDS}s",
+            file=sys.stderr,
+        )
+        sys.exit(4)

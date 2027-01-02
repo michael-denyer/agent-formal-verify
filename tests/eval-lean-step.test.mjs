@@ -118,7 +118,7 @@ print(json.dumps({**json.loads(${JSON.stringify(report)}), "target": os.path.abs
   }
   const killed = recheck("complete", skillWith("complete", "import os\nos.kill(os.getpid(), 9)"), "exit 99");
   assert.equal(killed.status, 4, killed.stdout + killed.stderr);
-  assert.match(killed.stderr, none("signal 9 ended complete.py"));
+  assert.match(killed.stderr, /^INCONCLUSIVE complete\.py exited -9 without a report$/m);
   const crashed = recheck("complete", skillWith("complete", "raise OSError('disk full')"), "exit 99");
   assert.equal(crashed.status, 4, crashed.stdout + crashed.stderr);
   assert.match(crashed.stderr, /^INCONCLUSIVE complete\.py exited 1 without a report: OSError: disk full$/m);
