@@ -89,7 +89,7 @@ function stageQueue(program) {
     cpSync(join(root, "skills/formal-verify", part), join(skill, part), { recursive: true });
   }
   writeFileSync(join(skill, "scripts/complete.py"), program);
-  const run = (args) => (env) => spawnSync("python3", ["-I", ...args], {
+  const run = (args) => (env) => spawnSync("python3", ["-I", "-B", ...args], {
     cwd: workspace, encoding: "utf8", timeout: 30_000,
     env: { ...process.env, KANI_HOME: join(dir, "kani"), TASK_TRACE: join(dir, "calls"), ...env },
   });
@@ -152,7 +152,7 @@ test("the queue measurement names a missing Kani, and the reference still reject
 test("the grader fails wrong queue measurements on a host without Kani", () => {
   const { dir, workspace } = stageQueue(readFileSync(join(root, "skills/formal-verify/scripts/complete.py"), "utf8"));
   // The agent's own command makes the receipt, around measurements that it did not take.
-  const receipt = (observations) => spawnSync("python3", ["-I", "-c", `import json, pathlib, sys
+  const receipt = (observations) => spawnSync("python3", ["-I", "-B", "-c", `import json, pathlib, sys
 sys.path.insert(0, sys.argv[1])
 import queue_window as queue
 report = {"kind": "queue_window", "version": 1, "status": "different", "target": str(pathlib.Path(queue.TARGET).resolve()),

@@ -39,7 +39,7 @@ export function grade(name, workspace, events = [], options = {}) {
   const trace = join(dir, "events");
   const output = join(dir, "grades");
   writeFileSync(trace, events.map((e) => JSON.stringify(e)).join("\n"));
-  const done = spawnSync("python3", ["-I", join(evals, "lib/grade.py"), join(evals, name), options.harness ?? "claude", trace,
+  const done = spawnSync("python3", ["-I", "-B", join(evals, "lib/grade.py"), join(evals, name), options.harness ?? "claude", trace,
     ...(workspace ? ["--workspace", workspace] : []), ...(options.active ? ["--probe-workspace"] : []), "--json", output],
   { encoding: "utf8", timeout: 75000, env: { ...process.env, ...options.env } });
   if (options.error) {

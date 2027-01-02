@@ -25,6 +25,11 @@ test("only helpers.mjs asks whether a process has stopped", () => {
     "Use assertProcessStopped, isStopped or assertProcessRuns from helpers.mjs. A killed process can stay listed for a moment, or as a zombie.");
 });
 
+test("an isolated Python writes no caches into the source folders", () => {
+  assert.deepEqual(lines(/^(?!.*["']-B["']).*["']-I["']/), [],
+    "Pass -B after -I. Python ignores PYTHONDONTWRITEBYTECODE with -I, and another test may be copying the folder.");
+});
+
 test("a test sees no setting that the caller's shell or a git hook exports, and starts in this checkout", () => {
   const program = `await import(${JSON.stringify(new URL("helpers.mjs", import.meta.url))}); console.log(JSON.stringify({ cwd: process.cwd(), env: process.env }))`;
   const planted = {

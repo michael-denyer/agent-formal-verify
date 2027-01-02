@@ -26,7 +26,7 @@ const directKaniVariants = [
 // The `proofs::bounds` harness of each source, as the cover criterion credits it.
 // One Python process reads every source, so a table row costs a parse and not a grade.py start.
 function creditedBounds(sources) {
-  const done = spawnSync("python3", ["-I", join(root, "tests/record-offset-credit.py")],
+  const done = spawnSync("python3", ["-I", "-B", join(root, "tests/record-offset-credit.py")],
     { input: JSON.stringify(sources), encoding: "utf8", timeout: 75000 });
   assert.equal(done.status, 0, done.stderr);
   const verdict = (credited) => {

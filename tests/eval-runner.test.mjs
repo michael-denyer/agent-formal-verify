@@ -10,7 +10,7 @@ import { fixture, removeFixtures, root } from "./helpers.mjs";
 afterEach(removeFixtures);
 const lib = join(root, "evals/lib");
 const harnessFixtures = join(root, "tests/fixtures/harness");
-const python = (args, options = {}) => spawnSync("python3", ["-I", ...args], { encoding: "utf8", ...options });
+const python = (args, options = {}) => spawnSync("python3", ["-I", "-B", ...args], { encoding: "utf8", ...options });
 
 // --- the runner ----------------------------------------------------------------------------------------------------
 
