@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { assertProcessStopped, command, fakeTlc, fixture, includes, isStopped, locales, logs, processesWhere, removeFixtures, root, runPython, scripts, waitFor } from "./helpers.mjs";
+import { assertProcessRuns, assertProcessStopped, command, fakeTlc, fixture, includes, isStopped, locales, logs, processesWhere, removeFixtures, root, runPython, scripts, waitFor } from "./helpers.mjs";
 
 afterEach(removeFixtures);
 
@@ -185,10 +185,7 @@ for (const [name, interrupt, separateGroup, launcherWaits, contract] of [
       assert.deepEqual(await finished, interrupt ? { status: null, signal: "SIGTERM" } : { status: contract ? 3 : 4, signal: null }, stderr);
       assertProcessStopped(leader);
       assertProcessStopped(child);
-      if (bystander) {
-        const state = spawnSync("ps", ["-o", "stat=", "-p", String(bystander.pid)], { encoding: "utf8" });
-        assert.match(state.stdout, /^\s*[IRS]/, state.stderr);
-      }
+      if (bystander) assertProcessRuns(bystander.pid);
     } finally {
       bystander?.kill("SIGKILL");
       runner.kill();

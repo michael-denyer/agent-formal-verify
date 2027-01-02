@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, test } from "node:test";
-import { bundle, command, disconnectProgress, DRIVER, excludes, fixture, includes, KANI, locales, logs, python, removeFixtures, run, scripts, TOOLCHAIN, writeJson } from "./helpers.mjs";
+import { assertProcessStopped, bundle, command, disconnectProgress, DRIVER, excludes, fixture, includes, KANI, locales, logs, python, removeFixtures, run, scripts, TOOLCHAIN, writeJson } from "./helpers.mjs";
 import { calls, runKani, kaniBundle, kaniFixture, rustSource, rustMutation } from "./kani-fixture.mjs";
 
 afterEach(removeFixtures);
@@ -247,14 +247,8 @@ test("a second Ctrl-C while Kani's readiness check is stopped still stops the pr
     });
   });
   const pid = Number(readFileSync(sleepPid, "utf8"));
-  const running = () => {
-    const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
-    return state !== "" && !state.startsWith("Z");
-  };
   try {
-    const deadline = Date.now() + 1000;
-    while (running() && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-    assert.ok(!running(), `the driver's sleep ${pid} is still running`);
+    assertProcessStopped(pid);
     assert.equal(outcome.signalName, "SIGINT", JSON.stringify(outcome));
   } finally {
     for (const signal of ["SIGCONT", "SIGKILL"]) {

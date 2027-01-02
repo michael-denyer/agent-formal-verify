@@ -258,3 +258,9 @@ export function assertProcessStopped(pid) {
   }
   assert.ok(isStopped(pid), `expected child process ${pid} to stop`);
 }
+
+// A process that a stop must leave alone is neither ended nor suspended.
+export function assertProcessRuns(pid) {
+  const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+  assert.match(state.stdout, /^\s*[IRS]/, state.stderr);
+}
