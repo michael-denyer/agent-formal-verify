@@ -15,15 +15,15 @@ FILES = ("candidate.json", "driver.py", "helper.py", "build.txt")
 
 def recipe(kind):
     return probes.ResultProbe(
-        argv=(sys.executable, "-I", SELF, "report", kind),
+        argv=(sys.executable, "-I", "-B", SELF, "report", kind),
         files=FILES,
         kind=kind,
         statuses={"agree": 0, "different": 1, "candidate_rejected": 1},
         target=FILES[0],
         target_field="target",
         fields=("values",),
-        oracle_argv=(sys.executable, "-I", SELF, "oracle", kind),
-        capture_argv=(sys.executable, "-I", SELF, "capture", kind),
+        oracle_argv=(sys.executable, "-I", "-B", SELF, "oracle", kind),
+        capture_argv=(sys.executable, "-I", "-B", SELF, "capture", kind),
         checker_files=(SELF,),
     )
 
