@@ -45,7 +45,7 @@ Each rule names what fails when you break it. When a mistake comes back, make it
 | Ask whether a process has stopped only through `tests/helpers.mjs`. | `tests/suite.test.mjs` |
 | Import `tests/helpers.mjs` in every test file. It clears the settings of the shell and of a git hook. | `tests/suite.test.mjs` |
 | Give a program that a test starts with `run` at least 3 seconds, or start it with `runAfterStart`. | `run` in `tests/helpers.mjs` |
-| Pass `-B` with `-I` when a test starts Python, so that it leaves no caches in the source folders. | `tests/suite.test.mjs` for `.mjs` files, nothing for shell and Python files |
+| Pass `-B` with `-I` when a test starts Python, so that it leaves no caches in the source folders. | `tests/suite.test.mjs` for `.mjs` files, and a step after the tests in the CI job `check` for every other start |
 | Keep every skill reference, helper and template under `skills/`, so that copied installations work. | `tests/plugin.test.mjs` |
 | Keep the version the same in every manifest and in `CHANGES.md`. | `tests/plugin.test.mjs` |
 | Describe directory-scanner triggers in words in release notes and guides. The scanner reads prose as it reads code. | `tests/plugin.test.mjs`, for the constructs that it lists |

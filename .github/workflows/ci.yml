@@ -27,6 +27,14 @@ jobs:
           "$RUNNER_TEMP/prek/bin/pip" install --only-binary=:all: --require-hashes -r .github/requirements.txt
       - name: Validate repository
         run: '"$RUNNER_TEMP/prek/bin/prek" run --all-files'
+      - name: Check that the tests left no Python caches in the source folders
+        run: |
+          caches=$(find skills evals -name __pycache__ -exec ls -R {} +)
+          if [ -n "$caches" ]; then
+            echo "$caches"
+            echo "Start Python with -B, or set sys.dont_write_bytecode before the import that wrote these."
+            exit 1
+          fi
 
   skills-only:
     runs-on: ubuntu-24.04

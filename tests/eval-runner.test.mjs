@@ -313,7 +313,13 @@ test("a signal that ends run.py stops the agent first", () => {
   const done = runnerAfterChildStarts(dir, ["--harness", "pi", "--model", "prov/m", "--case", "slow"], ["os.kill(os.getpid(), signal.SIGTERM)"]);
   assert.equal(done.signal, "SIGTERM", done.stderr);
   const [run] = readdirSync(join(dir, "out"));
-  assertProcessStopped(Number(readFileSync(join(dir, "out", run, "home/cwd/child.pid"), "utf8")));
+  const child = Number(readFileSync(join(dir, "out", run, "home/cwd/child.pid"), "utf8"));
+  try {
+    assertProcessStopped(child);
+  } catch (error) {
+    process.kill(child, "SIGKILL");
+    throw error;
+  }
 });
 
 test("run.py stops the background jobs that an agent leaves when it exits normally", () => {
