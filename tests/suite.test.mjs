@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Rules for the tests themselves. Each one stops a mistake that came back after it had been repaired.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { root } from "./helpers.mjs";
@@ -21,4 +23,23 @@ test("only helpers.mjs asks whether a process has stopped", () => {
   const others = files.filter((name) => name !== "helpers.mjs");
   assert.deepEqual(lines(/process\.kill\([^)]*, 0\)|(?:spawn|exec)\w*\(["']ps["'].*\bstat=/, others), [],
     "Use assertProcessStopped, isStopped or assertProcessRuns from helpers.mjs. A killed process can stay listed for a moment, or as a zombie.");
+});
+
+test("a test sees no setting that the caller's shell or a git hook exports, and starts in this checkout", () => {
+  const program = `await import(${JSON.stringify(new URL("helpers.mjs", import.meta.url))}); console.log(JSON.stringify({ cwd: process.cwd(), env: process.env }))`;
+  const planted = {
+    TLC_TIMEOUT: "0", TRY_CHANGES_TIMEOUT: "0", FORMAL_MIN_FREE_GIB: "999999", KANI_HOME: "/nowhere", GIT_DIR: "/nowhere",
+    GIT_INDEX_FILE: "/nowhere", PYTHONPATH: "/nowhere", PYTHONSAFEPATH: "1", A_SETTING_ADDED_LATER: "1",
+  };
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", program], { cwd: tmpdir(), encoding: "utf8", env: { ...process.env, ...planted } });
+  assert.equal(result.status, 0, result.stderr);
+  const { cwd, env } = JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(planted).filter((name) => name in env), ["FORMAL_MIN_FREE_GIB"]);
+  assert.equal(env.FORMAL_MIN_FREE_GIB, "0");
+  assert.equal(realpathSync(cwd), realpathSync(root));
+});
+
+test("every test file imports helpers.mjs, which clears the caller's settings", () => {
+  assert.deepEqual(files.filter((name) => name.endsWith(".test.mjs")
+    && !/from ["']\.\/helpers\.mjs["']/.test(read(name))), []);
 });

@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { root } from "./helpers.mjs";
 
-const root = fileURLToPath(new URL("..", import.meta.url));
 const read = (file) => readFileSync(join(root, file), "utf8");
 const json = (file) => JSON.parse(read(file));
 const manifests = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "package.json", ".antigravity-plugin/plugin.json"].map(json);

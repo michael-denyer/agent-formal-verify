@@ -7,31 +7,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Every test file imports this module, so each helper a test starts sees its own settings at their defaults
-// unless the test sets them, whatever the developer's shell exports.
-delete process.env.TLC_ENGINE;
-delete process.env.EVERYSTATE;
-delete process.env.TLC_TIMEOUT;
-delete process.env.TLC_WORKERS;
-delete process.env.TLC_CACHE;
-delete process.env.TLC_HTML_REPORT;
-delete process.env.KANI_HARNESS_TIMEOUT;
-delete process.env.LEAN_MUTATION_TIMEOUT;
+// Every test file imports this module, so the programs that a test starts see no setting of the developer's shell or of
+// a git hook unless the test sets it. Add a name here only if a program cannot be found or started without it.
+const kept = ["CARGO_HOME", "CI", "ELAN_HOME", "HOME", "JAVA_HOME", "LANG", "LOGNAME", "PATH", "RUSTUP_HOME", "SHELL", "TERM", "TMPDIR", "USER"];
+for (const name of Object.keys(process.env)) {
+  if (!kept.includes(name) && !name.startsWith("NODE_")) Reflect.deleteProperty(process.env, name);
+}
 // At its default, a checker warns on stderr when the disk is nearly full, and a test that reads stderr would fail.
 process.env.FORMAL_MIN_FREE_GIB = "0";
+// Tests copy and list the source folders while others run, so Python must not leave its caches there.
+process.env.PYTHONDONTWRITEBYTECODE = "1";
 
 export const root = fileURLToPath(new URL("..", import.meta.url));
+// A relative path then means this checkout, wherever the tests are started.
+process.chdir(root);
 export const scripts = join(root, "skills/formal-verify/scripts");
 export const logs = join(root, "tests/fixtures");
 
-// Git sets GIT_DIR and GIT_INDEX_FILE for a hook such as pre-commit, which runs these tests. Left in place, they
-// would point every git command here at the repository being committed to. The developer's git configuration,
-// such as commit signing, stays out of the fixture repositories too. git commit and git merge would also start a
-// detached git maintenance run --auto. When git's estimate of the loose objects, taken from the objects/17
+// The developer's git configuration, such as commit signing, stays out of the fixture repositories. git commit and git
+// merge would also start a detached git maintenance run --auto. When git's estimate of the loose objects, taken from the objects/17
 // directory alone, passes 100, that run repacks the fixture while the test goes on committing to it and reading
 // it, and has lost objects that the test then failed to read (#201).
 export const gitEnv = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
+  ...process.env,
   XDG_CONFIG_HOME: "/dev/null",
   GIT_ATTR_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
